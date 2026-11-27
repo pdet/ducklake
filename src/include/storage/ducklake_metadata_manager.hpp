@@ -871,6 +871,20 @@ public:
 	virtual void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots);
 	//! Deletes the metadata that only the deleted snapshots referenced, once the caller checked the catalog version
 	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots);
+	//! The companions holding ends, which bound the row model cleanup of an expiry
+	struct ExpiryCompanions {
+		//! The kinds whose companion holds no end
+		set<string> empty_kinds;
+		//! The inlined tables with an end in the shared companion
+		set<idx_t> inlined_tables;
+		//! Whether main holds a delete event of a data file or of a delete file
+		bool file_deletes = false;
+		bool delete_file_deletes = false;
+	};
+	//! Probes every companion in one statement, so the cleanup skips the kinds, tables and files without ends
+	ExpiryCompanions ProbeExpiryCompanions();
+	//! The probe of the companions, standard SQL a Postgres catalog ships to the server
+	virtual string ExpiryCompanionProbeQuery() const;
 	//! Deletes the ends of a kind whose version row is gone
 	void DeleteOrphanRowEnds(const RowVisibilityKind &kind);
 	virtual vector<DuckLakeTableSizeInfo> GetTableSizes(DuckLakeSnapshot snapshot);

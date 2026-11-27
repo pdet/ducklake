@@ -8966,15 +8966,63 @@ static optional_ptr<const DuckLakeMetadataManager::RowVisibilityKind> V2_0RowCom
 	return nullptr;
 }
 
+string DuckLakeMetadataManager::ExpiryCompanionProbeQuery() const {
+	vector<string> arms;
+	for (auto &kind : RowVisibilityKinds()) {
+		arms.push_back(StringUtil::Format("SELECT '%s' AS kind, CAST(NULL AS BIGINT) AS table_id, "
+		                                  "EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s) AS present",
+		                                  kind.kind, RowVisibilityTableName(kind.kind)));
+	}
+	arms.push_back("SELECT 'inlined', table_id, TRUE FROM (SELECT DISTINCT table_id FROM "
+	               "{METADATA_CATALOG}.ducklake_inlined_data_visibility) inlined");
+	arms.push_back("SELECT 'file', CAST(NULL AS BIGINT), EXISTS (SELECT 1 FROM "
+	               "{METADATA_CATALOG}.ducklake_file_visibility WHERE branch_id = 0 AND is_delete)");
+	arms.push_back("SELECT 'delete_file', CAST(NULL AS BIGINT), EXISTS (SELECT 1 FROM "
+	               "{METADATA_CATALOG}.ducklake_delete_file_visibility WHERE branch_id = 0 AND is_delete)");
+	return StringUtil::Join(arms, "\nUNION ALL ");
+}
+
+DuckLakeMetadataManager::ExpiryCompanions DuckLakeMetadataManager::ProbeExpiryCompanions() {
+	ExpiryCompanions companions;
+	auto result = Query(ExpiryCompanionProbeQuery());
+	result->ThrowIfError("Failed to probe the visibility tables for cleanup in DuckLake: ");
+	for (auto &row : *result) {
+		auto kind = row.GetValue<string>(0);
+		bool present = row.GetValue<bool>(2);
+		if (kind == "inlined") {
+			companions.inlined_tables.insert(row.GetValue<idx_t>(1));
+		} else if (kind == "file") {
+			companions.file_deletes = present;
+		} else if (kind == "delete_file") {
+			companions.delete_file_deletes = present;
+		} else if (!present) {
+			companions.empty_kinds.insert(kind);
+		}
+	}
+	return companions;
+}
+
 void DuckLakeMetadataManager::CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots) {
 	unique_ptr<QueryResult> result;
 	bool row_visibility = transaction.GetCatalog().SupportsRowVisibility();
 	auto main_filter = MainSnapshotFilter();
+	// an unreachable row needs an end of main and a sweep removes ends alone, so the probe bounds the cleanup
+	// an end committed between the probe and a sweep waits for the next expiry, as a stray end does
+	ExpiryCompanions companions;
+	if (row_visibility) {
+		companions = ProbeExpiryCompanions();
+	}
+	// before 2.0 nothing is probed and every kind counts as holding ends
+	auto has_ends = [&](const string &kind) {
+		return !row_visibility || companions.empty_kinds.count(kind) == 0;
+	};
 
 	// get a list of tables that are no longer required after these deletions
-	if (row_visibility) {
-		// a table goes when every one of its version rows is unreachable
-		result = Query(StringUtil::Format(R"(
+	vector<TableIndex> cleanup_tables;
+	if (has_ends("table")) {
+		if (row_visibility) {
+			// a table goes when every one of its version rows is unreachable
+			result = Query(StringUtil::Format(R"(
 SELECT DISTINCT t.table_id
 FROM {METADATA_CATALOG}.ducklake_table t
 WHERE %s AND NOT EXISTS (
@@ -8982,10 +9030,10 @@ WHERE %s AND NOT EXISTS (
     FROM {METADATA_CATALOG}.ducklake_table t2
     WHERE t2.table_id = t.table_id AND NOT (%s)
 );)",
-		                                  UnreachableRowFilter(RowKind("table"), "t", main_filter),
-		                                  UnreachableRowFilter(RowKind("table"), "t2", main_filter)));
-	} else {
-		result = Query(R"(
+			                                  UnreachableRowFilter(RowKind("table"), "t", main_filter),
+			                                  UnreachableRowFilter(RowKind("table"), "t2", main_filter)));
+		} else {
+			result = Query(R"(
 SELECT table_id
 FROM {METADATA_CATALOG}.ducklake_table t
 WHERE end_snapshot IS NOT NULL AND NOT EXISTS (
@@ -9001,11 +9049,10 @@ AND NOT EXISTS (
     FROM {METADATA_CATALOG}.ducklake_snapshot
     WHERE  snapshot_id >= begin_snapshot AND snapshot_id < t2.end_snapshot))
   );)");
-	}
-
-	vector<TableIndex> cleanup_tables;
-	for (auto &row : *result) {
-		cleanup_tables.push_back(TableIndex(row.GetValue<idx_t>(0)));
+		}
+		for (auto &row : *result) {
+			cleanup_tables.push_back(TableIndex(row.GetValue<idx_t>(0)));
+		}
 	}
 	auto deleted_table_ids = GenerateIDList(cleanup_tables);
 
@@ -9042,9 +9089,13 @@ AND NOT EXISTS (
 	}
 
 	auto file_events = WritesFileVisibilityEvents();
-	result = Query(UnusedFilesQuery(DataFiles(), "data_file_id", table_id_filter,
-	                                FileVisibilityGuard("ducklake_file_visibility", "data_file_id"), main_filter));
-	auto cleanup_files = read_cleanup_files(*result);
+	vector<DuckLakeFileForCleanup> cleanup_files;
+	if (!row_visibility || companions.file_deletes || !deleted_table_ids.empty()) {
+		// a file goes with its table or once a delete event of main ended it
+		result = Query(UnusedFilesQuery(DataFiles(), "data_file_id", table_id_filter,
+		                                FileVisibilityGuard("ducklake_file_visibility", "data_file_id"), main_filter));
+		cleanup_files = read_cleanup_files(*result);
+	}
 	auto deleted_file_ids = CleanupFileIdList(cleanup_files);
 	vector<string> tables_to_delete_from;
 	if (!cleanup_files.empty()) {
@@ -9071,10 +9122,14 @@ WHERE data_file_id IN (%s);
 		file_id_filter = StringUtil::Format("f.data_file_id IN (%s) OR ", deleted_file_ids);
 	}
 
-	result =
-	    Query(UnusedFilesQuery(DeleteFiles(), "delete_file_id", table_id_filter + file_id_filter,
-	                           FileVisibilityGuard("ducklake_delete_file_visibility", "delete_file_id"), main_filter));
-	auto cleanup_deletes = read_cleanup_files(*result);
+	vector<DuckLakeFileForCleanup> cleanup_deletes;
+	if (!row_visibility || companions.delete_file_deletes || !deleted_table_ids.empty() || !deleted_file_ids.empty()) {
+		// a delete file goes with its table or its data file or once a delete event of main ended it
+		result = Query(UnusedFilesQuery(DeleteFiles(), "delete_file_id", table_id_filter + file_id_filter,
+		                                FileVisibilityGuard("ducklake_delete_file_visibility", "delete_file_id"),
+		                                main_filter));
+		cleanup_deletes = read_cleanup_files(*result);
+	}
 	if (!cleanup_deletes.empty()) {
 		// delete the delete files
 		auto deleted_delete_file_ids = CleanupFileIdList(cleanup_deletes);
@@ -9155,7 +9210,9 @@ WHERE scope = 'table' AND scope_id IN (%s);)",
 		// an expiry interrupted between the rows of a table and their ends cannot find the table again, so the ends
 		// of the kinds keyed by a table go whenever their row is gone, the column tags with the unreachable tags below
 		for (auto kind_name : {"table", "column", "partition", "sort"}) {
-			DeleteOrphanRowEnds(RowKind(kind_name));
+			if (has_ends(kind_name)) {
+				DeleteOrphanRowEnds(RowKind(kind_name));
+			}
 		}
 	}
 
@@ -9179,6 +9236,10 @@ WHERE scope = 'table' AND scope_id IN (%s);)",
 			row_kind = V2_0RowCompanionKind(delete_tbl);
 		}
 		if (row_kind) {
+			if (!has_ends(row_kind->kind)) {
+				// a kind without ends has no unreachable row and no orphan end, and deletes no schema
+				continue;
+			}
 			// the unreachable version rows go first, then the ends that named them
 			result = Execute(StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s AS r WHERE %s;", delete_tbl,
 			                                    UnreachableRowFilter(*row_kind, "r", main_filter)));
@@ -9217,14 +9278,19 @@ WHERE scope = 'schema' AND NOT EXISTS(
 	// A v1.1 catalog prefixes the bound column names, so inlined tables cannot share the statement
 	// above. Runs after the drop block, so dropped tables are already unregistered and this needs
 	// no table_id filter.
-	{
+	if (!row_visibility || !companions.inlined_tables.empty()) {
 		auto inlined = Query("SELECT table_id, table_name FROM {METADATA_CATALOG}.ducklake_inlined_data_tables;");
 		inlined->ThrowIfError("Failed to list inlined-data tables for cleanup in DuckLake: ");
 		auto col_names = InlinedColNames();
 		for (auto &row : *inlined) {
 			auto inlined_table_name = row.GetValue<Identifier>(1);
 			if (row_visibility) {
-				VerifyInlinedTableName(inlined_table_name, TableIndex(row.GetValue<idx_t>(0)));
+				auto table_id = row.GetValue<idx_t>(0);
+				VerifyInlinedTableName(inlined_table_name, TableIndex(table_id));
+				if (companions.inlined_tables.count(table_id) == 0) {
+					// a table without ends holds no unreachable version
+					continue;
+				}
 			}
 			unique_ptr<QueryResult> result;
 			if (row_visibility) {
