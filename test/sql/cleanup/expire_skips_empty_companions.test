@@ -1,0 +1,170 @@
+# name: test/sql/cleanup/expire_skips_empty_companions.test
+# description: an expiry probes the companions once and skips the cleanup of the kinds, tables and files without ends
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.t FROM range(100)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+# nothing was dropped, deleted or updated, so every companion is empty
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_table_visibility), (SELECT count(*) FROM meta.ducklake_column_visibility),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_visibility)
+----
+0	0	0
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE is_delete),
+    (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE is_delete)
+----
+0	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [1, 2, 3])
+
+statement ok
+CALL disable_logging()
+
+# one probe of the companions
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%EXISTS (SELECT 1 FROM%ducklake_schema_visibility)%'
+----
+1
+
+# no DELETE names a companion or a payload
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%DELETE FROM%' AND (query LIKE '%visibility%' OR query LIKE '%ducklake_inlined_data_%')
+----
+0
+
+# no table query, no unused file query and no listing of the inlined tables runs
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%SELECT DISTINCT t.table_id%' OR query LIKE '%ASOF LEFT JOIN%'
+    OR query LIKE '%SELECT table_id, table_name FROM%ducklake_inlined_data_tables%'
+----
+0
+
+# the expiry commits a snapshot of its own
+query I
+SELECT snapshot_id FROM dl.snapshots() ORDER BY snapshot_id
+----
+0
+4
+5
+6
+
+query I
+SELECT count(*) FROM dl.t
+----
+103
+
+# a dropped table ends its row, its columns and its file
+statement ok
+DROP TABLE dl.t
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_table_visibility), (SELECT count(*) FROM meta.ducklake_column_visibility),
+    (SELECT count(*) FROM meta.ducklake_file_visibility WHERE is_delete)
+----
+1	1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [4, 5, 6])
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%EXISTS (SELECT 1 FROM%ducklake_schema_visibility)%'
+----
+1
+
+# the table query and both unused file queries run and read the snapshots of main
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%SELECT DISTINCT t.table_id%' AND query LIKE '%snapshot_id < e.end_snapshot AND branch_id = 0%'
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ASOF LEFT JOIN (SELECT snapshot_id FROM %ducklake_snapshot WHERE TRUE AND branch_id = 0) s%'
+----
+2
+
+# the orphan ends of the table and of its columns are swept
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_table_visibility AS e%' OR query LIKE '%ducklake_column_visibility AS e%'
+----
+2
+
+# the kinds without ends and the inlined tables still run nothing
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%AS r WHERE%' OR query LIKE '%SELECT table_id, table_name FROM%ducklake_inlined_data_tables%'
+    OR (query LIKE '%_visibility AS e%' AND query NOT LIKE '%ducklake_table_visibility AS e%'
+        AND query NOT LIKE '%ducklake_column_visibility AS e%')
+----
+0
+
+# the dropped table went with its ends and its file
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_table), (SELECT count(*) FROM meta.ducklake_table_visibility),
+    (SELECT count(*) FROM meta.ducklake_column_visibility)
+----
+1	0	0
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_file_visibility)
+----
+0	0
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+1
+
+query I
+SELECT i FROM dl.u
+----
+1

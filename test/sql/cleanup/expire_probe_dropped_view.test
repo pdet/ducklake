@@ -1,0 +1,76 @@
+# name: test/sql/cleanup/expire_probe_dropped_view.test
+# description: a dropped view opens the cleanup of the view kind alone, the kinds without ends run no statement
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE VIEW dl.v AS SELECT 42 AS x
+
+statement ok
+CREATE VIEW dl.kept AS SELECT 7 AS y
+
+statement ok
+DROP VIEW dl.v
+
+# the view companion holds the only end of the catalog
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_view), (SELECT count(*) FROM meta.ducklake_view_visibility)
+----
+2	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [2, 3])
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%EXISTS (SELECT 1 FROM%ducklake_schema_visibility)%'
+----
+1
+
+# the unreachable row of the view goes, then the end that named it
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%DELETE FROM%ducklake_view AS r WHERE%'),
+    count(*) FILTER (WHERE query LIKE '%DELETE FROM%ducklake_view_visibility AS e%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1
+
+# no other kind, no table and no file has an end, so nothing else of the row cleanup runs
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%AS r WHERE%' OR query LIKE '%_visibility AS e%' OR query LIKE '%SELECT DISTINCT t.table_id%'
+    OR query LIKE '%ASOF LEFT JOIN%' OR query LIKE '%SELECT table_id, table_name FROM%ducklake_inlined_data_tables%'
+----
+2
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_view), (SELECT count(*) FROM meta.ducklake_view_visibility)
+----
+1	0
+
+query I
+SELECT y FROM dl.kept
+----
+7
