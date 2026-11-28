@@ -68,12 +68,13 @@ WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_2_2%'
 ----
 0
 
-# the ends of the cleaned versions go in one statement over the shared companion
-query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+# the ends of the cleaned versions go in one statement, which names the table the probe listed alone
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%WHERE e.table_id IN (1) AND e.branch_id = 0%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_visibility AS e%'
 ----
-1
+1	1
 
 # no kind, no table and no file has an end, so nothing else of the row cleanup runs
 query I
@@ -100,3 +101,49 @@ SELECT i FROM dl.u ORDER BY i
 ----
 4
 5
+
+# two tables with ends are listed, a third table without ends is not
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+INSERT INTO dl.v VALUES (6)
+
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+statement ok
+DELETE FROM dl.u WHERE i = 4
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL disable_logging()
+
+# both payloads are cleaned and their ends go in the one statement, the third payload is not touched
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_1_1%AS r WHERE%'
+        OR query LIKE '%DELETE FROM%ducklake_inlined_data_2_2%AS r WHERE%'),
+    count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_visibility AS e%WHERE e.table_id IN (1, 2) AND%'),
+    count(*) FILTER (WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_3_3%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1	0
+
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_inlined_data_2_2),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_3_3), (SELECT count(*) FROM meta.ducklake_inlined_data_visibility)
+----
+1	1	1	0
+
+query III
+SELECT (SELECT list(i) FROM dl.t), (SELECT list(i) FROM dl.u), (SELECT list(i) FROM dl.v)
+----
+[1]	[5]	[6]
