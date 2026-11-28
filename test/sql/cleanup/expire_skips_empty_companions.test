@@ -131,7 +131,7 @@ WHERE query LIKE '%ASOF LEFT JOIN (SELECT snapshot_id FROM %ducklake_snapshot WH
 ----
 2
 
-# the orphan ends of the table and of its columns are swept
+# the end sweeps of the table and column kinds run, their companions held ends at the probe
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%ducklake_table_visibility AS e%' OR query LIKE '%ducklake_column_visibility AS e%'
