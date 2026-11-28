@@ -49,9 +49,10 @@ WHERE query LIKE '%EXISTS (SELECT 1 FROM%ducklake_schema_visibility)%'
 ----
 1
 
-# the unreachable row of the view goes, then the end that named it
+# the unreachable row of the view goes in a sweep that scans the snapshots of main, then the end that named it
 query II
-SELECT count(*) FILTER (WHERE query LIKE '%DELETE FROM%ducklake_view AS r WHERE%'),
+SELECT count(*) FILTER (WHERE query LIKE '%DELETE FROM%ducklake_view AS r WHERE%'
+        AND query LIKE '%snapshot_id < e.end_snapshot AND branch_id = 0%'),
     count(*) FILTER (WHERE query LIKE '%DELETE FROM%ducklake_view_visibility AS e%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
