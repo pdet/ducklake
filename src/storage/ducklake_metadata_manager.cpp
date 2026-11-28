@@ -8990,7 +8990,7 @@ DuckLakeMetadataManager::ExpiryCompanions DuckLakeMetadataManager::ProbeExpiryCo
 		auto kind = row.GetValue<string>(0);
 		bool present = row.GetValue<bool>(2);
 		if (kind == "inlined") {
-			companions.inlined_tables.insert(row.GetValue<idx_t>(1));
+			companions.inlined_tables.insert(TableIndex(row.GetValue<idx_t>(1)));
 		} else if (kind == "file") {
 			companions.file_deletes = present;
 		} else if (kind == "delete_file") {
@@ -9007,7 +9007,7 @@ void DuckLakeMetadataManager::CleanupExpiredSnapshots(const vector<DuckLakeSnaps
 	bool row_visibility = transaction.GetCatalog().SupportsRowVisibility();
 	auto main_filter = MainSnapshotFilter();
 	// an unreachable row needs an end of main and a sweep removes ends alone, so the probe bounds the cleanup
-	// an end committed between the probe and a sweep waits for the next expiry, as a stray end does
+	// an end committed after the probe to a kind or a table it found without ends waits for the next expiry
 	ExpiryCompanions companions;
 	if (row_visibility) {
 		companions = ProbeExpiryCompanions();
@@ -9285,8 +9285,8 @@ WHERE scope = 'schema' AND NOT EXISTS(
 		for (auto &row : *inlined) {
 			auto inlined_table_name = row.GetValue<Identifier>(1);
 			if (row_visibility) {
-				auto table_id = row.GetValue<idx_t>(0);
-				VerifyInlinedTableName(inlined_table_name, TableIndex(table_id));
+				TableIndex table_id(row.GetValue<idx_t>(0));
+				VerifyInlinedTableName(inlined_table_name, table_id);
 				if (companions.inlined_tables.count(table_id) == 0) {
 					// a table without ends holds no unreachable version
 					continue;
@@ -9313,14 +9313,15 @@ WHERE %s IS NOT NULL AND NOT EXISTS(
 		}
 		if (row_visibility) {
 			// the ends of those versions, the end row alone spans the snapshots that could read its version
+			// an end of a table the probe did not list stays, the payload of its version was not cleaned
 			auto ends = Execute(StringUtil::Format(R"(
 DELETE FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility AS e
-WHERE e.branch_id = 0 AND e.row_branch_id = 0 AND NOT EXISTS (
+WHERE e.table_id IN (%s) AND e.branch_id = 0 AND e.row_branch_id = 0 AND NOT EXISTS (
     SELECT 1
     FROM {METADATA_CATALOG}.ducklake_snapshot
     WHERE snapshot_id >= e.row_snapshot AND snapshot_id < e.end_snapshot%s
 );)",
-			                                       main_filter));
+			                                       GenerateIDList(companions.inlined_tables), main_filter));
 			ends->ThrowIfError("Failed to delete from ducklake_inlined_data_visibility in DuckLake: ");
 		}
 	}

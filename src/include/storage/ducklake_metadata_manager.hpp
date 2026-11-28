@@ -876,7 +876,7 @@ public:
 		//! The kinds whose companion holds no end
 		set<string> empty_kinds;
 		//! The inlined tables with an end in the shared companion
-		set<idx_t> inlined_tables;
+		set<TableIndex> inlined_tables;
 		//! Whether main holds a delete event of a data file or of a delete file
 		bool file_deletes = false;
 		bool delete_file_deletes = false;
