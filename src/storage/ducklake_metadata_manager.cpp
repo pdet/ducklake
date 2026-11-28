@@ -5386,9 +5386,15 @@ string DuckLakeMetadataManager::CastColumnToTarget(const string &column, const L
 string DuckLakeMetadataManager::InlinedFlushSource(const Identifier &inlined_table_name,
                                                    const DuckLakeTableEntry &table) {
 	auto col_names = InlinedColNames();
+	auto local_deletes = transaction.GetInlinedDeletes(table.GetTableId(), inlined_table_name);
+	bool local_rows = local_deletes && !local_deletes->rows.empty();
+	// the ends only filter out the rows this transaction deleted
+	bool with_ends = local_rows || !transaction.GetCatalog().SupportsRowVisibility();
 	vector<string> projection {SQLIdentifier::ToString(col_names.row_id),
-	                           SQLIdentifier::ToString(col_names.begin_snapshot),
-	                           SQLIdentifier::ToString(col_names.end_snapshot)};
+	                           SQLIdentifier::ToString(col_names.begin_snapshot)};
+	if (with_ends) {
+		projection.push_back(SQLIdentifier::ToString(col_names.end_snapshot));
+	}
 	bool has_casts = false;
 	for (auto &col : table.GetColumns().Physical()) {
 		auto name = SQLIdentifier::ToString(col.Name());
@@ -5400,8 +5406,7 @@ string DuckLakeMetadataManager::InlinedFlushSource(const Identifier &inlined_tab
 		projection.push_back(typed_column);
 	}
 	string filter;
-	auto local_deletes = transaction.GetInlinedDeletes(table.GetTableId(), inlined_table_name);
-	if (local_deletes && !local_deletes->rows.empty()) {
+	if (local_rows) {
 		vector<string> row_ids;
 		for (auto &row_id : local_deletes->rows) {
 			row_ids.push_back(to_string(row_id));
@@ -5412,7 +5417,13 @@ string DuckLakeMetadataManager::InlinedFlushSource(const Identifier &inlined_tab
 		                            col_names.row_id, SQLString(StringUtil::Join(row_ids, ",")), col_names.end_snapshot,
 		                            col_names.end_snapshot);
 	}
-	auto source = InlinedRowSource(inlined_table_name);
+	string source;
+	if (with_ends) {
+		source = InlinedRowSource(inlined_table_name);
+	} else {
+		source = StringUtil::Format("(SELECT * FROM {METADATA_CATALOG}.%s WHERE %s = 0)", inlined_table_name,
+		                            col_names.branch_id);
+	}
 	if (!has_casts && filter.empty()) {
 		return source;
 	}
@@ -9311,6 +9322,7 @@ string DuckLakeMetadataManager::GenerateDeleteFlushedInlinedData(const vector<Fl
                                                                  const DuckLakeInlinedColNames &col_names,
                                                                  bool row_visibility) {
 	string result;
+	set<idx_t> tables_ends_deleted;
 	for (auto &flushed : flushed_tables) {
 		if (!flushed.wrote_files) {
 			// a concurrent schema change can drop an inlined table without rows
@@ -9325,15 +9337,26 @@ string DuckLakeMetadataManager::GenerateDeleteFlushedInlinedData(const vector<Fl
 			                       col_names.end_snapshot, col_names.end_snapshot, flushed.flush_snapshot_id);
 			continue;
 		}
-		// the ends of main up to the flush go first, the delete file of the flushed file dates its deletes by them
 		auto kind = InlinedRowKind(table_name, col_names);
-		result += StringUtil::Format(R"(DELETE FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility AS e
+		auto table_id = InlinedTableId(table_name);
+		if (flushed.has_own_ends && flushed.ends_by_table) {
+			// the versions of main ended by the flush snapshot have moved, so their ends go once, by table id
+			if (tables_ends_deleted.insert(table_id).second) {
+				result += StringUtil::Format(
+				    "DELETE FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility WHERE "
+				    "table_id = %d AND branch_id = 0 AND row_branch_id = 0 AND end_snapshot <= %d;\n",
+				    table_id, flushed.flush_snapshot_id);
+			}
+		} else if (flushed.has_own_ends) {
+			// the ends of main up to the flush go first, the delete file of the flushed file dates its deletes by them
+			result += StringUtil::Format(R"(DELETE FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility AS e
 WHERE e.branch_id = 0 AND e.end_snapshot <= %d AND EXISTS (
     SELECT 1 FROM {METADATA_CATALOG}.%s d
     WHERE %s AND d.%s = e.row_branch_id AND d.%s = e.row_snapshot);
 )",
-		                             flushed.flush_snapshot_id, table_name, KeyMatches(kind, "e", "d"),
-		                             col_names.branch_id, col_names.begin_snapshot);
+			                             flushed.flush_snapshot_id, table_name, KeyMatches(kind, "e", "d"),
+			                             col_names.branch_id, col_names.begin_snapshot);
+		}
 		if (!flushed.rehomed_ends.empty()) {
 			// the ends of other branches on the moved versions, rehomed as deletion rows of the written files
 			vector<string> ends;

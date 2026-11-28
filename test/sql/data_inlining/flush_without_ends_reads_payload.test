@@ -1,0 +1,193 @@
+# name: test/sql/data_inlining/flush_without_ends_reads_payload.test
+# description: a flush reads the payload alone, deletes no end of main for a table without one and the ends of a table once by table id
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+CALL disable_logging()
+
+# the ends are read from the companion by table id, the payload read joins nothing and the commit deletes no end
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%FROM%ducklake_inlined_data_visibility WHERE table_id = 1%'
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%JOIN%ducklake_inlined_data_visibility%' OR query LIKE '%DELETE FROM%ducklake_inlined_data_visibility%'
+----
+0
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+1
+2
+3
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_1_1
+----
+0
+
+# another branch alone ended a row of main, so the flush still joins nothing and deletes no end of main
+statement ok
+CREATE TABLE dl.u(i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (10), (20)
+
+# dev forks from main at 5 and ends the first row of u at its snapshot 6
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 5)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 6, NOW(), schema_version, next_catalog_id, next_file_id, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 5 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (6, NULL, NULL, NULL, NULL, 1)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility VALUES (2, 0, 0, 5, 1, 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT i FROM dev.u ORDER BY i
+----
+20
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+CALL disable_logging()
+
+# no join, no probe of the payload and no delete of ends of main by table id
+query III
+SELECT count(*) FILTER (query LIKE '%JOIN%ducklake_inlined_data_visibility%'),
+       count(*) FILTER (query LIKE '%ducklake_inlined_data_visibility AS e%'),
+       count(*) FILTER (query LIKE '%ducklake_inlined_data_visibility WHERE table_id = 2 AND branch_id = 0%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+0	0	0
+
+# the end of dev went to the flushed file as its deletion row
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_visibility
+----
+0
+
+query I
+SELECT i FROM dl.u ORDER BY i
+----
+10
+20
+
+query I
+SELECT i FROM dev.u ORDER BY i
+----
+20
+
+# a table with two inlined tables after an added column, the ends of both go in one delete by table id
+statement ok
+CREATE TABLE dl.w(i INTEGER)
+
+statement ok
+INSERT INTO dl.w VALUES (1), (2), (3)
+
+statement ok
+ALTER TABLE dl.w ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO dl.w VALUES (4, 40), (5, 50)
+
+statement ok
+DELETE FROM dl.w WHERE i IN (2, 4)
+
+statement ok
+SET VARIABLE w_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'w')
+
+query II
+SELECT count(*), count(DISTINCT row_snapshot) FROM meta.ducklake_inlined_data_visibility
+WHERE table_id = getvariable('w_id')
+----
+2	2
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT sum(len(regexp_extract_all(query, 'ducklake_inlined_data_visibility WHERE table_id = ' || getvariable('w_id')
+           || ' AND branch_id = 0'))),
+       count(*) FILTER (query LIKE '%ducklake_inlined_data_visibility AS e%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+1	0
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_visibility), (SELECT count(*) FROM meta.ducklake_delete_file)
+----
+0	2
+
+query II
+SELECT i, j FROM dl.w ORDER BY i
+----
+1	NULL
+3	NULL
+5	50
+
+# the versions the deletes ended are read from the flushed files
+query II
+SELECT i, j FROM dl.w AT (VERSION => 10) ORDER BY i
+----
+1	NULL
+2	NULL
+3	NULL
+4	40
+5	50
