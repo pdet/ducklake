@@ -121,6 +121,13 @@ WHERE query LIKE '%ducklake_snapshot_changes USING (snapshot_id, branch_id)%WHER
 ----
 true
 
+# the server runs the probe of the companions in one statement
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE 'SELECT * FROM postgres_query(%' AND query LIKE '%EXISTS (SELECT 1 FROM%ducklake_schema_visibility)%'
+----
+1
+
 # the row sweeps of the cleanup scan the snapshots of main, the table check of 1.x does not run
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
