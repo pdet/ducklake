@@ -548,9 +548,11 @@ public:
 	                                        bool exclude_new_files = false);
 	static string GetNetInlinedRowCountSql(const Identifier &inlined_table_name,
 	                                       const DuckLakeInlinedColNames &col_names, bool row_visibility);
-	//! The rows that are stored, deleted ones included, and the rows that are live
-	static string GetInlinedRowCountsSql(const Identifier &inlined_table_name, const DuckLakeInlinedColNames &col_names,
-	                                     bool row_visibility);
+	//! The rows that are stored, deleted ones included, and the rows that are live, before 2.0
+	static string GetInlinedRowCountsSql(const Identifier &inlined_table_name,
+	                                     const DuckLakeInlinedColNames &col_names);
+	//! One row when a delete ended an inlined row of the table by the snapshot, from 2.0 on
+	static string InlinedTableHasEndsQuery(TableIndex table_id);
 	static string GetTableColumnSchemaSql(TableIndex table_id, bool row_visibility);
 	static string GetInlinedTableNamesSql(TableIndex table_id);
 	static string GetInlinedTablesBeforeSchemaChangeSql(TableIndex table_id);
@@ -791,6 +793,9 @@ public:
 	//! Caller substitutes `{METADATA_CATALOG}` / `{SNAPSHOT_ID}` and executes via the commit context's executor.
 	static string ReadInlinedDataAggregatesSql(const Identifier &inlined_table_name, const string &select_list,
 	                                           const DuckLakeInlinedColNames &col_names, bool row_visibility);
+	//! The same over the rows of main stored at the snapshot, ended ones included, from 2.0 on
+	static string ReadStoredInlinedDataAggregatesSql(const Identifier &inlined_table_name, const string &select_list,
+	                                                 const DuckLakeInlinedColNames &col_names);
 	//! The column stats of the data files committed before the snapshot's next file id
 	static string ReadFileColumnStatsForTableSql(TableIndex table_id, bool include_exactness, bool file_events);
 	//! Throws on a failed inlined data read, hinting at the migration for legacy named catalogs

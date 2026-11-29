@@ -2278,14 +2278,22 @@ string DuckLakeMetadataManager::GetNetInlinedRowCountSql(const Identifier &inlin
 }
 
 string DuckLakeMetadataManager::GetInlinedRowCountsSql(const Identifier &inlined_table_name,
-                                                       const DuckLakeInlinedColNames &col_names, bool row_visibility) {
+                                                       const DuckLakeInlinedColNames &col_names) {
 	return StringUtil::Format(R"(
 SELECT COUNT(*), COUNT(CASE WHEN {SNAPSHOT_ID} < %s OR %s IS NULL THEN 1 END)
-FROM %s inlined_data
+FROM {METADATA_CATALOG}.%s
 WHERE {SNAPSHOT_ID} >= %s)",
-	                          col_names.end_snapshot, col_names.end_snapshot,
-	                          InlinedRowSource(inlined_table_name, col_names, row_visibility),
+	                          col_names.end_snapshot, col_names.end_snapshot, inlined_table_name,
 	                          col_names.begin_snapshot);
+}
+
+string DuckLakeMetadataManager::InlinedTableHasEndsQuery(TableIndex table_id) {
+	return StringUtil::Format(R"(
+SELECT 1
+FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility
+WHERE table_id = %d AND branch_id = 0 AND row_branch_id = 0 AND end_snapshot <= {SNAPSHOT_ID}
+LIMIT 1)",
+	                          table_id.index);
 }
 
 optional_idx DuckLakeMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) {
@@ -6120,6 +6128,17 @@ WHERE {SNAPSHOT_ID} >= %s AND ({SNAPSHOT_ID} < %s OR %s IS NULL);
 )",
 	                          select_list, InlinedRowSource(inlined_table_name, col_names, row_visibility),
 	                          col_names.begin_snapshot, col_names.end_snapshot, col_names.end_snapshot);
+}
+
+string DuckLakeMetadataManager::ReadStoredInlinedDataAggregatesSql(const Identifier &inlined_table_name,
+                                                                   const string &select_list,
+                                                                   const DuckLakeInlinedColNames &col_names) {
+	return StringUtil::Format(R"(
+SELECT %s
+FROM {METADATA_CATALOG}.%s inlined_data
+WHERE {SNAPSHOT_ID} >= %s AND %s = 0;
+)",
+	                          select_list, inlined_table_name, col_names.begin_snapshot, col_names.branch_id);
 }
 
 string DuckLakeMetadataManager::ReadFileColumnStatsForTableSql(TableIndex table_id, bool include_exactness,

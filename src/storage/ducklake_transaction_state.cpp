@@ -1051,20 +1051,60 @@ ReadInlinedTableColumns(TableIndex table_id, const DuckLakeCommitContext &contex
 	return result;
 }
 
-static void CountInlinedRows(const vector<Identifier> &inlined_table_names, DuckLakeSnapshot snapshot,
-                             const DuckLakeCommitContext &context, idx_t &stored_rows, idx_t &live_rows) {
-	stored_rows = 0;
-	live_rows = 0;
+//! Whether a delete ended an inlined row of the table by the snapshot, read from the companion by table id
+static bool HasEndedInlinedRows(TableIndex table_id, DuckLakeSnapshot snapshot, const DuckLakeCommitContext &context) {
+	auto result =
+	    context.query_metadata_with_snapshot(snapshot, DuckLakeMetadataManager::InlinedTableHasEndsQuery(table_id));
+	result->ThrowIfError("Failed to read the ends of inlined rows from DuckLake: ");
+	return result->begin() != result->end();
+}
+
+//! Sums the count that the statement of each inlined table reads
+static idx_t SumInlinedRows(const vector<Identifier> &inlined_table_names, DuckLakeSnapshot snapshot,
+                            const DuckLakeCommitContext &context,
+                            const std::function<string(const Identifier &)> &count_sql) {
+	idx_t rows = 0;
 	for (auto &inlined_table_name : inlined_table_names) {
-		auto sql = DuckLakeMetadataManager::GetInlinedRowCountsSql(inlined_table_name, context.InlinedColNames(),
-		                                                           context.supports_row_visibility);
-		auto result = context.query_metadata_with_snapshot(snapshot, sql);
+		auto result = context.query_metadata_with_snapshot(snapshot, count_sql(inlined_table_name));
 		result->ThrowIfError("Failed to read the inlined row counts from DuckLake: ");
 		for (auto &row : *result) {
-			stored_rows += row.GetValue<idx_t>(0);
-			live_rows += row.GetValue<idx_t>(1);
+			rows += row.GetValue<idx_t>(0);
 		}
 	}
+	return rows;
+}
+
+//! The live inlined rows of the table, or false when a delete ended a stored one
+static bool CountInlinedRows(TableIndex table_id, const vector<Identifier> &inlined_table_names,
+                             DuckLakeSnapshot snapshot, const DuckLakeCommitContext &context, idx_t &live_rows) {
+	auto col_names = context.InlinedColNames();
+	idx_t stored_rows = 0;
+	live_rows = 0;
+	if (!context.supports_row_visibility) {
+		// before 2.0 the payload holds the ends
+		for (auto &inlined_table_name : inlined_table_names) {
+			auto sql = DuckLakeMetadataManager::GetInlinedRowCountsSql(inlined_table_name, col_names);
+			auto result = context.query_metadata_with_snapshot(snapshot, sql);
+			result->ThrowIfError("Failed to read the inlined row counts from DuckLake: ");
+			for (auto &row : *result) {
+				stored_rows += row.GetValue<idx_t>(0);
+				live_rows += row.GetValue<idx_t>(1);
+			}
+		}
+		return stored_rows == live_rows;
+	}
+	// from 2.0 on the companion holds the ends, without one of the table every stored row is live
+	stored_rows = SumInlinedRows(inlined_table_names, snapshot, context, [&](const Identifier &inlined_table_name) {
+		return DuckLakeMetadataManager::ReadStoredInlinedDataAggregatesSql(inlined_table_name, "COUNT(*)", col_names);
+	});
+	live_rows = stored_rows;
+	if (stored_rows > 0 && HasEndedInlinedRows(table_id, snapshot, context)) {
+		// an end need not close a stored row, so the row source counts the live ones
+		live_rows = SumInlinedRows(inlined_table_names, snapshot, context, [&](const Identifier &inlined_table_name) {
+			return DuckLakeMetadataManager::GetNetInlinedRowCountSql(inlined_table_name, col_names, true);
+		});
+	}
+	return stored_rows == live_rows;
 }
 
 bool DuckLakeTransactionState::TryMergeInlinedStats(TableIndex table_id,
@@ -1108,8 +1148,12 @@ bool DuckLakeTransactionState::TryMergeInlinedStats(TableIndex table_id,
 			select_list += StringUtil::Format(", MIN(%s)::VARCHAR, MAX(%s)::VARCHAR, COUNT(%s), %s", col_expr, col_expr,
 			                                  col_expr, nan_expr);
 		}
-		auto sql = DuckLakeMetadataManager::ReadInlinedDataAggregatesSql(
-		    inlined_table_name, select_list, context.InlinedColNames(), context.supports_row_visibility);
+		// no stored row is ended, so from 2.0 on the payload alone holds the live rows
+		auto sql = context.supports_row_visibility
+		               ? DuckLakeMetadataManager::ReadStoredInlinedDataAggregatesSql(inlined_table_name, select_list,
+		                                                                             context.InlinedColNames())
+		               : DuckLakeMetadataManager::ReadInlinedDataAggregatesSql(inlined_table_name, select_list,
+		                                                                       context.InlinedColNames(), false);
 		auto result = context.query_metadata_with_snapshot(snapshot, sql);
 		result->ThrowIfError("Failed to read inlined-data aggregates from DuckLake: ");
 		for (auto &row : *result) {
@@ -1306,10 +1350,8 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
 	}
 	// deleted inlined rows stay stored, and flushing them later does not count them again
 	auto inlined_table_names = context.get_inlined_table_names(table_id);
-	idx_t stored_inlined;
 	idx_t net_inlined;
-	CountInlinedRows(inlined_table_names, snapshot, context, stored_inlined, net_inlined);
-	if (stored_inlined != net_inlined) {
+	if (!CountInlinedRows(table_id, inlined_table_names, snapshot, context, net_inlined)) {
 		deleted_rows_remain = true;
 		return false;
 	}
