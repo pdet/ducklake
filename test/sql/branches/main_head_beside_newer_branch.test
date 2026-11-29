@@ -1,0 +1,98 @@
+# name: test/sql/branches/main_head_beside_newer_branch.test
+# description: main reads and commits at its own head while a branch holds the newest snapshot ids of the catalog
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev forks at the head of main and moves two snapshots ahead of it
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 2 + n, NOW(), schema_version, next_catalog_id, next_file_id, 1 FROM meta.ducklake_snapshot,
+    (VALUES (1), (2)) v(n) WHERE snapshot_id = 2 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (3, NULL, NULL, NULL, NULL, 1), (4, NULL, NULL, NULL, NULL, 1)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the newest snapshot of the catalog is not main's, the head of main is its own snapshot 2
+query I
+SELECT id FROM dl.current_snapshot()
+----
+2
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1]
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM dl.snapshots()
+----
+[0, 1, 2]
+
+# a commit of main takes the next id of main, which the branch holds too
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+query I
+SELECT id FROM dl.current_snapshot()
+----
+3
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+# main catches up and passes the branch, its head stays its own at every step
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+query II
+SELECT id, (SELECT list(i ORDER BY i) FROM dl.t) FROM dl.current_snapshot()
+----
+5	[1, 2, 3, 4]
+
+statement ok
+DETACH dl
+
+# a new attachment finds the newest snapshot on main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT id, (SELECT list(snapshot_id ORDER BY snapshot_id) FROM dl.snapshots()) FROM dl.current_snapshot()
+----
+5	[0, 1, 2, 3, 4, 5]
+
+statement ok
+DETACH dl
