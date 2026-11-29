@@ -410,6 +410,13 @@ public:
 	void SetAttachedChain(DuckLakeBranchChain chain) {
 		attached_chain = std::move(chain);
 	}
+	//! Whether the head read of main may try its text without the lineage first, until it misses once
+	bool TriesBranchlessHeadRead() const {
+		return SupportsBranching() && !OnBranch() && !branch_head_seen;
+	}
+	void SetBranchHeadSeen() {
+		branch_head_seen = true;
+	}
 
 	void OnDetach(ClientContext &context) override;
 
@@ -590,6 +597,8 @@ private:
 	DuckLakeVersion ducklake_version = DuckLakeVersion::V1_0;
 	//! The chain of the branch the catalog is attached at, main by default
 	DuckLakeBranchChain attached_chain = DuckLakeBranchChain::Main();
+	//! Set once a branch held the newest snapshot id at a head read of main, a hint that no result depends on
+	atomic<bool> branch_head_seen {false};
 	//! A per-instance identifier used to scope ObjectCache keys.
 	string instance_id;
 	mutex cache_entries_lock;

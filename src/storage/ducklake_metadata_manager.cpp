@@ -7645,10 +7645,14 @@ DuckLakeMetadataManager::GetSnapshotAndStatsAndChanges(SnapshotAndStats &current
 	return change_info;
 }
 
-unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::ParseSnapshot(QueryResult &result,
-                                                                    optional_ptr<string> catalog_version) {
+unique_ptr<DuckLakeSnapshot>
+DuckLakeMetadataManager::ParseSnapshot(QueryResult &result, optional_ptr<string> catalog_version, bool main_rows_only) {
 	unique_ptr<DuckLakeSnapshot> snapshot;
 	for (auto &row : result) {
+		if (main_rows_only && row.GetValue<idx_t>(5) != 0) {
+			// a branch holds a snapshot with the same id
+			continue;
+		}
 		if (snapshot) {
 			throw InvalidInputException("Corrupt DuckLake - multiple snapshots returned from database");
 		}
@@ -7688,6 +7692,13 @@ WHERE (%s) AND %s;)",
 	                          head_predicate, HeadSnapshotFilter(head_predicate));
 }
 
+string DuckLakeMetadataManager::BranchlessHeadSnapshotQuery() {
+	return R"(SELECT snapshot_id, schema_version, next_catalog_id, next_file_id,
+(SELECT MAX(value) FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = 'version'), branch_id
+FROM {METADATA_CATALOG}.ducklake_snapshot
+WHERE snapshot_id = (SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot);)";
+}
+
 string DuckLakeMetadataManager::BranchLineageFilter() const {
 	auto &catalog = transaction.GetCatalog();
 	if (!catalog.SupportsBranching()) {
@@ -7717,10 +7728,20 @@ string DuckLakeMetadataManager::MainSnapshotFilter() const {
 }
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
-	auto result = Query(GetLatestSnapshotQuery());
+	auto &catalog = transaction.GetCatalog();
+	// the snapshot key of the other databases leads with the branch, their unfiltered MAX would scan
+	bool newest_first = catalog.TriesBranchlessHeadRead() && IsDuckDBMetadataType(catalog.MetadataType());
+	auto result = Query(newest_first ? BranchlessHeadSnapshotQuery() : GetLatestSnapshotQuery());
 	result->ThrowIfError("Failed to query most recent snapshot for DuckLake: ");
 	string catalog_version;
-	auto snapshot = ParseSnapshot(*result, &catalog_version);
+	auto snapshot = ParseSnapshot(*result, &catalog_version, newest_first);
+	if (!snapshot && newest_first) {
+		// a branch holds the newest snapshot id, the head of main is read through the lineage from here on
+		catalog.SetBranchHeadSeen();
+		result = Query(GetLatestSnapshotQuery());
+		result->ThrowIfError("Failed to query most recent snapshot for DuckLake: ");
+		snapshot = ParseSnapshot(*result, &catalog_version);
+	}
 	if (!snapshot) {
 		throw InvalidInputException("No snapshot found in DuckLake");
 	}

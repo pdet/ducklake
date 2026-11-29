@@ -500,9 +500,11 @@ public:
 	static string HeadSnapshotFilter(const string &head_predicate);
 	//! The head of the snapshots the predicate selects with the catalog version and its branch
 	static string HeadSnapshotQuery(const string &head_predicate);
-	//! Pure parsers for the results of the above queries.
-	static unique_ptr<DuckLakeSnapshot> ParseSnapshot(QueryResult &result,
-	                                                  optional_ptr<string> catalog_version = nullptr);
+	//! The snapshots at the newest id of the catalog with their branch, one of main is the head of main
+	static string BranchlessHeadSnapshotQuery();
+	//! Pure parsers for the results of the above queries, the rows of other branches can be skipped
+	static unique_ptr<DuckLakeSnapshot>
+	ParseSnapshot(QueryResult &result, optional_ptr<string> catalog_version = nullptr, bool main_rows_only = false);
 	static vector<DuckLakeGlobalStatsInfo> ParseGlobalTableStats(QueryResult &result);
 	//! Take the table sizes that stats rows lack from the live data files of the source
 	static void FillMissingTableSizes(vector<DuckLakeGlobalStatsInfo> &stats,
