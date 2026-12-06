@@ -765,9 +765,9 @@ public:
 	//! Selects the number of live inlined values of each check, the checks of a table are consecutive
 	static string GetInlinedValuesSql(const vector<DuckLakeInlinedValueCheck> &checks,
 	                                  const DuckLakeInlinedColNames &col_names, bool row_visibility);
-	//! Selects the given tables or views renamed after the snapshot
+	//! Selects the given tables or views a commit of the branch renamed after the snapshot
 	static string GetRenamedAfterSnapshotSql(const string &metadata_table_name, const string &id_name,
-	                                         const set<TableIndex> &ids, bool row_visibility);
+	                                         const set<TableIndex> &ids, bool row_visibility, idx_t branch_id);
 	//! Caller supplies one resolved path per overwritten file, in the same order.
 	static string DeleteOverwrittenDeleteFiles(const vector<DuckLakeOverwrittenDeleteFile> &overwritten_files,
 	                                           const vector<DuckLakePath> &resolved_paths, bool file_events);

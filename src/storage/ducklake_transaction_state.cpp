@@ -268,7 +268,7 @@ static set<TableIndex> GetRenamedAfterSnapshot(const string &metadata_table_name
 		return result;
 	}
 	auto query_result = context.conflict_query_executor(DuckLakeMetadataManager::GetRenamedAfterSnapshotSql(
-	    metadata_table_name, id_name, ids, context.supports_row_visibility));
+	    metadata_table_name, id_name, ids, context.supports_row_visibility, context.commit_chain.BranchId()));
 	query_result->ThrowIfError("Failed to commit DuckLake transaction - failed to get renamed tables and views for "
 	                           "conflict resolution:");
 	for (auto &row : *query_result) {
@@ -2725,9 +2725,9 @@ static FloatWidenedBounds GetFloatBoundsToRewrite(DuckLakeCommitState &commit_st
 	}
 	unique_ptr<QueryResult> query_result;
 	if (context.supports_row_visibility) {
-		// the live version rows are those no end of main closes at the commit snapshot
-		auto live =
-		    DuckLakeMetadataManager::RowVisibility("c", DuckLakeMetadataManager::RowKind("column"), "{SNAPSHOT_ID}");
+		// the live version rows are those no end of the commit chain closes at the commit snapshot
+		auto live = DuckLakeMetadataManager::RowVisibility(context.commit_chain, "c",
+		                                                   DuckLakeMetadataManager::RowKind("column"), "{SNAPSHOT_ID}");
 		auto query = StringUtil::Format(R"(
 SELECT c.table_id, c.column_id, c.column_type, %s
 FROM {METADATA_CATALOG}.ducklake_column c WHERE (c.table_id, c.column_id) IN (%s))",
@@ -2900,7 +2900,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			// only a commit that changes a partition or sort spec compares it with the committed ones
 			existing_catalog = DuckLakeMetadataManager::BuildCatalogForSnapshot(
 			    commit_snapshot, context.query_metadata_with_snapshot, data_path, separator,
-			    context.supports_v1_1_metadata, context.supports_row_visibility, DuckLakeBranchChain::Main());
+			    context.supports_v1_1_metadata, context.supports_row_visibility, context.commit_chain);
 		}
 		batch_queries +=
 		    DuckLakeMetadataManager::WriteNewPartitionKeys(existing_catalog.partitions, result.new_partition_keys,

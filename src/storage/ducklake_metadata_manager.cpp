@@ -7656,12 +7656,13 @@ string DuckLakeMetadataManager::GetExistingDataFilesSql(const set<DataFileIndex>
 }
 
 string DuckLakeMetadataManager::GetRenamedAfterSnapshotSql(const string &metadata_table_name, const string &id_name,
-                                                           const set<TableIndex> &ids, bool row_visibility) {
+                                                           const set<TableIndex> &ids, bool row_visibility,
+                                                           idx_t branch_id) {
 	if (row_visibility) {
-		// a version row born on main after the snapshot of the transaction
-		return StringUtil::Format("SELECT t.%s FROM {METADATA_CATALOG}.%s t WHERE t.branch_id = 0 AND "
+		// a version row born on the branch after the snapshot of the transaction
+		return StringUtil::Format("SELECT t.%s FROM {METADATA_CATALOG}.%s t WHERE t.branch_id = %llu AND "
 		                          "t.begin_snapshot > {SNAPSHOT_ID} AND t.%s IN (%s)",
-		                          id_name, metadata_table_name, id_name, GenerateIDList(ids));
+		                          id_name, metadata_table_name, branch_id, id_name, GenerateIDList(ids));
 	}
 	return StringUtil::Format(
 	    "SELECT %s FROM {METADATA_CATALOG}.%s WHERE begin_snapshot > {SNAPSHOT_ID} AND %s IN (%s)", id_name,
