@@ -6047,7 +6047,7 @@ string DuckLakeMetadataManager::WriteNewMacros(const vector<DuckLakeMacroInfo> &
 		if (row_visibility) {
 			batch_query += StringUtil::Format(R"(
 INSERT INTO {METADATA_CATALOG}.ducklake_macro (schema_id, macro_id, macro_name, begin_snapshot, branch_id)
-VALUES (%llu, %llu, %s, {SNAPSHOT_ID}, 0);
+VALUES (%llu, %llu, %s, {SNAPSHOT_ID}, {BRANCH_ID});
 )",
 			                                  macro.schema_id.index, macro.macro_id.index,
 			                                  SQLString(macro.macro_name.GetIdentifierName()));
@@ -9522,7 +9522,7 @@ string DuckLakeMetadataManager::WriteSnapshotTagChanges(const case_insensitive_m
 		auto expires_at = tag.expires_at.IsNull() ? string("NULL") : tag.expires_at.ToSQLString();
 		result += StringUtil::Format("INSERT INTO {METADATA_CATALOG}.ducklake_snapshot_tag (tag_name, snapshot_id, "
 		                             "snapshot_branch_id, begin_snapshot, expires_at, branch_id) VALUES (%s, %d, %d, "
-		                             "{SNAPSHOT_ID}, %s, 0);\n",
+		                             "{SNAPSHOT_ID}, %s, {BRANCH_ID});\n",
 		                             SQLString(entry.first), tag.snapshot_id, tag.snapshot_branch_id, expires_at);
 	}
 	return result;
