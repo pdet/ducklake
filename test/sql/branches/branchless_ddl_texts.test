@@ -1,0 +1,405 @@
+# name: test/sql/branches/branchless_ddl_texts.test
+# description: the DDL commits of main write and end their catalog rows under branch 0, with and without a branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the logged statements of the lake with the quotes of a quoted batch undoubled and white space folded
+statement ok
+CREATE MACRO logged() AS TABLE
+SELECT regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS q,
+       query LIKE '%INSERT INTO %ducklake_snapshot_changes %' AS batch
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+
+statement ok
+CREATE MACRO occurrences(pattern) AS (SELECT coalesce(sum(len(regexp_extract_all(q, pattern))), 0) FROM logged())
+
+# the inserts of version rows into a row table whose last tuple ends in branch 0
+statement ok
+CREATE MACRO births(row_table) AS occurrences('INSERT INTO \S*' || row_table || ' \([^)]*\) VALUES \([^;]*, 0\);')
+
+# the statements of the end writer over the companion of a kind
+statement ok
+CREATE MACRO end_statements(kind) AS
+    occurrences('INSERT INTO \S*ducklake_' || kind || '_visibility \(branch_id, [^)]*\) SELECT ')
+
+# those that end for branch 0 the rows the view of main holds at the commit
+statement ok
+CREATE MACRO main_ends(kind) AS
+    occurrences('INSERT INTO \S*ducklake_' || kind || '_visibility \(branch_id, [^)]*\) SELECT 0, [^;]*, ' ||
+        't\.branch_id, t\.begin_snapshot, \d+ FROM \S+ t WHERE [^;]* AND t\.branch_id = 0 AND ' ||
+        't\.begin_snapshot <= \d+ AND NOT EXISTS \(SELECT 1 FROM \S+ vis WHERE [^;]* AND vis\.branch_id = 0 AND ' ||
+        'vis\.end_snapshot <= \d+\);')
+
+# the ends a commit writes as tuples for the rows it bears, by branch 0 over a row of branch 0
+statement ok
+CREATE MACRO same_commit_ends(kind, keys, key_values) AS
+    occurrences('INSERT INTO \S*ducklake_' || kind || '_visibility \(branch_id, ' || keys || ', row_branch_id, ' ||
+        'row_snapshot, end_snapshot\) VALUES \(0, ' || key_values || ', 0, \d+, \d+\);')
+
+# the delete events of branch 0 for the files of a table that the events of main hold without one
+statement ok
+CREATE MACRO main_file_ends(event_table, file_id) AS
+    occurrences('INSERT INTO \S*' || event_table || ' SELECT 0, v\.table_id, v\.' || file_id || ', \d+, TRUE ' ||
+        'FROM \S+ v WHERE v\.branch_id = 0 AND v\.is_delete = FALSE AND v\.table_id IN \(\d+\) AND NOT EXISTS ' ||
+        '\( SELECT 1 FROM \S+ d WHERE d\.branch_id = 0 AND d\.is_delete = TRUE AND d\.' || file_id || ' = v\.' ||
+        file_id || '\);')
+
+# the commits run twice, the second time beside the branch the first round leaves
+loop round 1 3
+
+query I
+SELECT count(*) = {round} FROM ducklake_branches('dl')
+----
+true
+
+statement ok
+CREATE SCHEMA dl.s{round}
+
+statement ok
+CREATE TABLE dl.s{round}.t (i INTEGER, k INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.s{round}.t VALUES (1, 1, 'a')
+
+# a birth of each of the eleven kinds
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CREATE SCHEMA dl.b{round}
+
+statement ok
+CREATE TABLE dl.b{round}.u (x INTEGER)
+
+statement ok
+ALTER TABLE dl.b{round}.u SET PARTITIONED BY (x)
+
+statement ok
+ALTER TABLE dl.b{round}.u SET SORTED BY (x)
+
+statement ok
+CREATE VIEW dl.b{round}.w AS SELECT 1 AS a, 2 AS b
+
+statement ok
+CREATE MACRO dl.b{round}.m(x) AS x + 1
+
+statement ok
+COMMENT ON TABLE dl.b{round}.u IS 'a table'
+
+statement ok
+COMMENT ON COLUMN dl.b{round}.u.x IS 'a column'
+
+statement ok
+COMMENT ON COLUMN dl.b{round}.w.a IS 'a view column'
+
+statement ok
+CALL ducklake_create_tag('dl', 'tag{round}')
+
+statement ok
+CALL disable_logging()
+
+# each is one insert that ends in branch 0, and so are the two version rows of the table
+query IIIIIIIIIIII
+SELECT births('ducklake_schema'), births('ducklake_table'), births('ducklake_column'), births('ducklake_view'),
+       births('ducklake_macro'), births('ducklake_partition_info'), births('ducklake_sort_info'),
+       births('ducklake_tag'), births('ducklake_column_tag'), births('ducklake_view_column_tag'),
+       births('ducklake_snapshot_tag'),
+       occurrences('INSERT INTO \S*ducklake_schema_versions VALUES \(\d+,\d+,\d+, 0\);')
+----
+1	1	1	1	1	1	1	1	1	1	1	2
+
+# no row of these kinds is born in another form
+query I
+SELECT sum(len(regexp_extract_all(q, 'INSERT INTO \S*ducklake_(schema|table|column|view|macro|partition_info|' ||
+                                     'sort_info|tag|column_tag|view_column_tag|snapshot_tag) \(')))
+FROM logged()
+----
+11
+
+# a new spec and a comment end what they replace, each end is an end of branch 0 over the view of main
+query II
+SELECT end_statements('\w+'), main_ends('\w+')
+----
+5	5
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the rename and the drop of a view with a column comment
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ALTER VIEW dl.b{round}.w RENAME TO w2
+
+statement ok
+DROP VIEW dl.b{round}.w2
+
+statement ok
+CALL disable_logging()
+
+# the rename ends the view row and the column comment and writes both again, the drop ends the rows the view owns
+query IIIIII
+SELECT end_statements('\w+'), main_ends('view'), main_ends('view_column_tag'), main_ends('tag'),
+       births('ducklake_view'), births('ducklake_view_column_tag')
+----
+5	2	2	1	1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a column added and dropped in one transaction
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.s{round}.t ADD COLUMN x INTEGER
+
+statement ok
+ALTER TABLE dl.s{round}.t DROP COLUMN x
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# its row is born and ended by branch 0 at the snapshot of the commit
+query II
+SELECT births('ducklake_column'), same_commit_ends('column', 'table_id, column_id', '\d+, \d+')
+----
+1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# two partition specs in one transaction with an insert between them
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.s{round}.t SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO dl.s{round}.t VALUES (2, 2, 'b')
+
+statement ok
+ALTER TABLE dl.s{round}.t SET PARTITIONED BY (i)
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# both specs are born on branch 0 and the first is ended by branch 0 at the snapshot of the commit
+query III
+SELECT occurrences('ducklake_partition_info \([^)]*\) VALUES \(\d+, \d+, \d+, 0\), \(\d+, \d+, \d+, 0\);'),
+       same_commit_ends('partition', 'partition_id', '\d+'), main_ends('partition')
+----
+1	1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# an expiry behind the expiry time of a tag
+statement ok
+CALL ducklake_create_tag('dl', 'soon{round}', expires_at => now()::TIMESTAMP + INTERVAL 2 SECOND)
+
+sleep 2100 milliseconds
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dl', versions => [{round}])
+----
+1
+
+statement ok
+CALL disable_logging()
+
+# its one batch deletes the snapshot and ends the tag for branch 0
+query III
+SELECT count(*) FILTER (WHERE batch),
+       count(*) FILTER (WHERE batch AND q LIKE '%DELETE FROM %ducklake_snapshot WHERE snapshot_id IN ({round})%'),
+       main_ends('snapshot_tag')
+FROM logged()
+----
+1	1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a table of 650 columns
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CREATE TABLE dl.s{round}.wide (c1 INTEGER, c2 INTEGER, c3 INTEGER, c4 INTEGER, c5 INTEGER, c6 INTEGER, c7 INTEGER,
+    c8 INTEGER, c9 INTEGER, c10 INTEGER, c11 INTEGER, c12 INTEGER, c13 INTEGER, c14 INTEGER, c15 INTEGER, c16 INTEGER,
+    c17 INTEGER, c18 INTEGER, c19 INTEGER, c20 INTEGER, c21 INTEGER, c22 INTEGER, c23 INTEGER, c24 INTEGER, c25 INTEGER,
+    c26 INTEGER, c27 INTEGER, c28 INTEGER, c29 INTEGER, c30 INTEGER, c31 INTEGER, c32 INTEGER, c33 INTEGER, c34 INTEGER,
+    c35 INTEGER, c36 INTEGER, c37 INTEGER, c38 INTEGER, c39 INTEGER, c40 INTEGER, c41 INTEGER, c42 INTEGER, c43 INTEGER,
+    c44 INTEGER, c45 INTEGER, c46 INTEGER, c47 INTEGER, c48 INTEGER, c49 INTEGER, c50 INTEGER, c51 INTEGER, c52 INTEGER,
+    c53 INTEGER, c54 INTEGER, c55 INTEGER, c56 INTEGER, c57 INTEGER, c58 INTEGER, c59 INTEGER, c60 INTEGER, c61 INTEGER,
+    c62 INTEGER, c63 INTEGER, c64 INTEGER, c65 INTEGER, c66 INTEGER, c67 INTEGER, c68 INTEGER, c69 INTEGER, c70 INTEGER,
+    c71 INTEGER, c72 INTEGER, c73 INTEGER, c74 INTEGER, c75 INTEGER, c76 INTEGER, c77 INTEGER, c78 INTEGER, c79 INTEGER,
+    c80 INTEGER, c81 INTEGER, c82 INTEGER, c83 INTEGER, c84 INTEGER, c85 INTEGER, c86 INTEGER, c87 INTEGER, c88 INTEGER,
+    c89 INTEGER, c90 INTEGER, c91 INTEGER, c92 INTEGER, c93 INTEGER, c94 INTEGER, c95 INTEGER, c96 INTEGER, c97 INTEGER,
+    c98 INTEGER, c99 INTEGER, c100 INTEGER, c101 INTEGER, c102 INTEGER, c103 INTEGER, c104 INTEGER, c105 INTEGER, c106
+    INTEGER, c107 INTEGER, c108 INTEGER, c109 INTEGER, c110 INTEGER, c111 INTEGER, c112 INTEGER, c113 INTEGER, c114
+    INTEGER, c115 INTEGER, c116 INTEGER, c117 INTEGER, c118 INTEGER, c119 INTEGER, c120 INTEGER, c121 INTEGER, c122
+    INTEGER, c123 INTEGER, c124 INTEGER, c125 INTEGER, c126 INTEGER, c127 INTEGER, c128 INTEGER, c129 INTEGER, c130
+    INTEGER, c131 INTEGER, c132 INTEGER, c133 INTEGER, c134 INTEGER, c135 INTEGER, c136 INTEGER, c137 INTEGER, c138
+    INTEGER, c139 INTEGER, c140 INTEGER, c141 INTEGER, c142 INTEGER, c143 INTEGER, c144 INTEGER, c145 INTEGER, c146
+    INTEGER, c147 INTEGER, c148 INTEGER, c149 INTEGER, c150 INTEGER, c151 INTEGER, c152 INTEGER, c153 INTEGER, c154
+    INTEGER, c155 INTEGER, c156 INTEGER, c157 INTEGER, c158 INTEGER, c159 INTEGER, c160 INTEGER, c161 INTEGER, c162
+    INTEGER, c163 INTEGER, c164 INTEGER, c165 INTEGER, c166 INTEGER, c167 INTEGER, c168 INTEGER, c169 INTEGER, c170
+    INTEGER, c171 INTEGER, c172 INTEGER, c173 INTEGER, c174 INTEGER, c175 INTEGER, c176 INTEGER, c177 INTEGER, c178
+    INTEGER, c179 INTEGER, c180 INTEGER, c181 INTEGER, c182 INTEGER, c183 INTEGER, c184 INTEGER, c185 INTEGER, c186
+    INTEGER, c187 INTEGER, c188 INTEGER, c189 INTEGER, c190 INTEGER, c191 INTEGER, c192 INTEGER, c193 INTEGER, c194
+    INTEGER, c195 INTEGER, c196 INTEGER, c197 INTEGER, c198 INTEGER, c199 INTEGER, c200 INTEGER, c201 INTEGER, c202
+    INTEGER, c203 INTEGER, c204 INTEGER, c205 INTEGER, c206 INTEGER, c207 INTEGER, c208 INTEGER, c209 INTEGER, c210
+    INTEGER, c211 INTEGER, c212 INTEGER, c213 INTEGER, c214 INTEGER, c215 INTEGER, c216 INTEGER, c217 INTEGER, c218
+    INTEGER, c219 INTEGER, c220 INTEGER, c221 INTEGER, c222 INTEGER, c223 INTEGER, c224 INTEGER, c225 INTEGER, c226
+    INTEGER, c227 INTEGER, c228 INTEGER, c229 INTEGER, c230 INTEGER, c231 INTEGER, c232 INTEGER, c233 INTEGER, c234
+    INTEGER, c235 INTEGER, c236 INTEGER, c237 INTEGER, c238 INTEGER, c239 INTEGER, c240 INTEGER, c241 INTEGER, c242
+    INTEGER, c243 INTEGER, c244 INTEGER, c245 INTEGER, c246 INTEGER, c247 INTEGER, c248 INTEGER, c249 INTEGER, c250
+    INTEGER, c251 INTEGER, c252 INTEGER, c253 INTEGER, c254 INTEGER, c255 INTEGER, c256 INTEGER, c257 INTEGER, c258
+    INTEGER, c259 INTEGER, c260 INTEGER, c261 INTEGER, c262 INTEGER, c263 INTEGER, c264 INTEGER, c265 INTEGER, c266
+    INTEGER, c267 INTEGER, c268 INTEGER, c269 INTEGER, c270 INTEGER, c271 INTEGER, c272 INTEGER, c273 INTEGER, c274
+    INTEGER, c275 INTEGER, c276 INTEGER, c277 INTEGER, c278 INTEGER, c279 INTEGER, c280 INTEGER, c281 INTEGER, c282
+    INTEGER, c283 INTEGER, c284 INTEGER, c285 INTEGER, c286 INTEGER, c287 INTEGER, c288 INTEGER, c289 INTEGER, c290
+    INTEGER, c291 INTEGER, c292 INTEGER, c293 INTEGER, c294 INTEGER, c295 INTEGER, c296 INTEGER, c297 INTEGER, c298
+    INTEGER, c299 INTEGER, c300 INTEGER, c301 INTEGER, c302 INTEGER, c303 INTEGER, c304 INTEGER, c305 INTEGER, c306
+    INTEGER, c307 INTEGER, c308 INTEGER, c309 INTEGER, c310 INTEGER, c311 INTEGER, c312 INTEGER, c313 INTEGER, c314
+    INTEGER, c315 INTEGER, c316 INTEGER, c317 INTEGER, c318 INTEGER, c319 INTEGER, c320 INTEGER, c321 INTEGER, c322
+    INTEGER, c323 INTEGER, c324 INTEGER, c325 INTEGER, c326 INTEGER, c327 INTEGER, c328 INTEGER, c329 INTEGER, c330
+    INTEGER, c331 INTEGER, c332 INTEGER, c333 INTEGER, c334 INTEGER, c335 INTEGER, c336 INTEGER, c337 INTEGER, c338
+    INTEGER, c339 INTEGER, c340 INTEGER, c341 INTEGER, c342 INTEGER, c343 INTEGER, c344 INTEGER, c345 INTEGER, c346
+    INTEGER, c347 INTEGER, c348 INTEGER, c349 INTEGER, c350 INTEGER, c351 INTEGER, c352 INTEGER, c353 INTEGER, c354
+    INTEGER, c355 INTEGER, c356 INTEGER, c357 INTEGER, c358 INTEGER, c359 INTEGER, c360 INTEGER, c361 INTEGER, c362
+    INTEGER, c363 INTEGER, c364 INTEGER, c365 INTEGER, c366 INTEGER, c367 INTEGER, c368 INTEGER, c369 INTEGER, c370
+    INTEGER, c371 INTEGER, c372 INTEGER, c373 INTEGER, c374 INTEGER, c375 INTEGER, c376 INTEGER, c377 INTEGER, c378
+    INTEGER, c379 INTEGER, c380 INTEGER, c381 INTEGER, c382 INTEGER, c383 INTEGER, c384 INTEGER, c385 INTEGER, c386
+    INTEGER, c387 INTEGER, c388 INTEGER, c389 INTEGER, c390 INTEGER, c391 INTEGER, c392 INTEGER, c393 INTEGER, c394
+    INTEGER, c395 INTEGER, c396 INTEGER, c397 INTEGER, c398 INTEGER, c399 INTEGER, c400 INTEGER, c401 INTEGER, c402
+    INTEGER, c403 INTEGER, c404 INTEGER, c405 INTEGER, c406 INTEGER, c407 INTEGER, c408 INTEGER, c409 INTEGER, c410
+    INTEGER, c411 INTEGER, c412 INTEGER, c413 INTEGER, c414 INTEGER, c415 INTEGER, c416 INTEGER, c417 INTEGER, c418
+    INTEGER, c419 INTEGER, c420 INTEGER, c421 INTEGER, c422 INTEGER, c423 INTEGER, c424 INTEGER, c425 INTEGER, c426
+    INTEGER, c427 INTEGER, c428 INTEGER, c429 INTEGER, c430 INTEGER, c431 INTEGER, c432 INTEGER, c433 INTEGER, c434
+    INTEGER, c435 INTEGER, c436 INTEGER, c437 INTEGER, c438 INTEGER, c439 INTEGER, c440 INTEGER, c441 INTEGER, c442
+    INTEGER, c443 INTEGER, c444 INTEGER, c445 INTEGER, c446 INTEGER, c447 INTEGER, c448 INTEGER, c449 INTEGER, c450
+    INTEGER, c451 INTEGER, c452 INTEGER, c453 INTEGER, c454 INTEGER, c455 INTEGER, c456 INTEGER, c457 INTEGER, c458
+    INTEGER, c459 INTEGER, c460 INTEGER, c461 INTEGER, c462 INTEGER, c463 INTEGER, c464 INTEGER, c465 INTEGER, c466
+    INTEGER, c467 INTEGER, c468 INTEGER, c469 INTEGER, c470 INTEGER, c471 INTEGER, c472 INTEGER, c473 INTEGER, c474
+    INTEGER, c475 INTEGER, c476 INTEGER, c477 INTEGER, c478 INTEGER, c479 INTEGER, c480 INTEGER, c481 INTEGER, c482
+    INTEGER, c483 INTEGER, c484 INTEGER, c485 INTEGER, c486 INTEGER, c487 INTEGER, c488 INTEGER, c489 INTEGER, c490
+    INTEGER, c491 INTEGER, c492 INTEGER, c493 INTEGER, c494 INTEGER, c495 INTEGER, c496 INTEGER, c497 INTEGER, c498
+    INTEGER, c499 INTEGER, c500 INTEGER, c501 INTEGER, c502 INTEGER, c503 INTEGER, c504 INTEGER, c505 INTEGER, c506
+    INTEGER, c507 INTEGER, c508 INTEGER, c509 INTEGER, c510 INTEGER, c511 INTEGER, c512 INTEGER, c513 INTEGER, c514
+    INTEGER, c515 INTEGER, c516 INTEGER, c517 INTEGER, c518 INTEGER, c519 INTEGER, c520 INTEGER, c521 INTEGER, c522
+    INTEGER, c523 INTEGER, c524 INTEGER, c525 INTEGER, c526 INTEGER, c527 INTEGER, c528 INTEGER, c529 INTEGER, c530
+    INTEGER, c531 INTEGER, c532 INTEGER, c533 INTEGER, c534 INTEGER, c535 INTEGER, c536 INTEGER, c537 INTEGER, c538
+    INTEGER, c539 INTEGER, c540 INTEGER, c541 INTEGER, c542 INTEGER, c543 INTEGER, c544 INTEGER, c545 INTEGER, c546
+    INTEGER, c547 INTEGER, c548 INTEGER, c549 INTEGER, c550 INTEGER, c551 INTEGER, c552 INTEGER, c553 INTEGER, c554
+    INTEGER, c555 INTEGER, c556 INTEGER, c557 INTEGER, c558 INTEGER, c559 INTEGER, c560 INTEGER, c561 INTEGER, c562
+    INTEGER, c563 INTEGER, c564 INTEGER, c565 INTEGER, c566 INTEGER, c567 INTEGER, c568 INTEGER, c569 INTEGER, c570
+    INTEGER, c571 INTEGER, c572 INTEGER, c573 INTEGER, c574 INTEGER, c575 INTEGER, c576 INTEGER, c577 INTEGER, c578
+    INTEGER, c579 INTEGER, c580 INTEGER, c581 INTEGER, c582 INTEGER, c583 INTEGER, c584 INTEGER, c585 INTEGER, c586
+    INTEGER, c587 INTEGER, c588 INTEGER, c589 INTEGER, c590 INTEGER, c591 INTEGER, c592 INTEGER, c593 INTEGER, c594
+    INTEGER, c595 INTEGER, c596 INTEGER, c597 INTEGER, c598 INTEGER, c599 INTEGER, c600 INTEGER, c601 INTEGER, c602
+    INTEGER, c603 INTEGER, c604 INTEGER, c605 INTEGER, c606 INTEGER, c607 INTEGER, c608 INTEGER, c609 INTEGER, c610
+    INTEGER, c611 INTEGER, c612 INTEGER, c613 INTEGER, c614 INTEGER, c615 INTEGER, c616 INTEGER, c617 INTEGER, c618
+    INTEGER, c619 INTEGER, c620 INTEGER, c621 INTEGER, c622 INTEGER, c623 INTEGER, c624 INTEGER, c625 INTEGER, c626
+    INTEGER, c627 INTEGER, c628 INTEGER, c629 INTEGER, c630 INTEGER, c631 INTEGER, c632 INTEGER, c633 INTEGER, c634
+    INTEGER, c635 INTEGER, c636 INTEGER, c637 INTEGER, c638 INTEGER, c639 INTEGER, c640 INTEGER, c641 INTEGER, c642
+    INTEGER, c643 INTEGER, c644 INTEGER, c645 INTEGER, c646 INTEGER, c647 INTEGER, c648 INTEGER, c649 INTEGER, c650
+    INTEGER)
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_columns() WHERE database_name = 'dl' AND schema_name = 's{round}' AND table_name = 'wide'
+----
+650
+
+# the column rows of its one commit are one insert, the list stays below the bound of one statement
+query II
+SELECT count(*) FILTER (WHERE batch),
+       (SELECT sum(len(regexp_extract_all(query, 'INSERT INTO [^ ]*ducklake_column( \([^)]*\))? VALUES')))
+        FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl')
+FROM logged()
+----
+1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a retype to DOUBLE
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ALTER TABLE dl.s{round}.wide ALTER c1 TYPE DOUBLE
+
+statement ok
+CALL disable_logging()
+
+# the commit reads which version row of the column is live in the view of main
+query III
+SELECT sum(len(regexp_extract_all(q, 'SELECT c\.table_id, c\.column_id, c\.column_type, c\.branch_id = 0 AND ' ||
+           'c\.begin_snapshot <= \d+ AND NOT EXISTS \(SELECT 1 FROM \S+ vis WHERE [^;]* AND vis\.branch_id = 0 AND ' ||
+           'vis\.end_snapshot <= \d+\) FROM \S+ c WHERE \(c\.table_id, c\.column_id\) IN \(\(\d+, 1\)\)'))),
+       main_ends('column'), births('ducklake_column')
+FROM logged()
+----
+1	1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the drop of a table
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+DROP TABLE dl.b{round}.u
+
+statement ok
+CALL disable_logging()
+
+# the rows the table owns are ended for branch 0, and so are its data files and delete files in the events of main
+query IIII
+SELECT end_statements('\w+'), main_ends('\w+'), main_file_ends('ducklake_file_visibility', 'data_file_id'),
+       main_file_ends('ducklake_delete_file_visibility', 'delete_file_id')
+----
+6	6	1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the next round commits beside this branch
+statement ok
+CALL ducklake_create_branch('dl', 'dev{round}')
+
+endloop
