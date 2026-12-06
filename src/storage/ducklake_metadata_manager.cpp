@@ -641,21 +641,23 @@ static string KeyValues(const DuckLakeMetadataManager::RowVisibilityKind &kind, 
 	return StringUtil::Join(keys, ", ");
 }
 
-string DuckLakeMetadataManager::EndRows(const RowVisibilityKind &kind, const string &filter) {
+string DuckLakeMetadataManager::EndRows(const DuckLakeBranchChain &chain, const RowVisibilityKind &kind,
+                                        const string &filter) {
 	// a row born at the commit snapshot is not ended, the callers write it after the ends or leave it out
 	return StringUtil::Format(R"(INSERT INTO {METADATA_CATALOG}.ducklake_%s_visibility
     (branch_id, %s, row_branch_id, row_snapshot, end_snapshot)
-SELECT 0, %s, t.%s, t.%s, {SNAPSHOT_ID}
+SELECT {BRANCH_ID}, %s, t.%s, t.%s, {SNAPSHOT_ID}
 FROM {METADATA_CATALOG}.%s t
 WHERE %s AND %s;
 )",
 	                          kind.kind, StringUtil::Join(kind.key_columns, ", "), KeyValues(kind, "t"),
 	                          kind.branch_column, kind.begin_column, RowTableName(kind), filter,
-	                          RowVisibility("t", kind, "{SNAPSHOT_ID}"));
+	                          RowVisibility(chain, "t", kind, "{SNAPSHOT_ID}"));
 }
 
-string DuckLakeMetadataManager::EndRows(const string &kind_name, const string &filter) {
-	return EndRows(RowKind(kind_name), filter);
+string DuckLakeMetadataManager::EndRows(const DuckLakeBranchChain &chain, const string &kind_name,
+                                        const string &filter) {
+	return EndRows(chain, RowKind(kind_name), filter);
 }
 
 string DuckLakeMetadataManager::DataFileTableColumns(bool with_ranges, bool with_row_group_count) {
@@ -5399,30 +5401,33 @@ string DuckLakeMetadataManager::FlushDrop(const string &metadata_table_name, con
 
 //! The end rows of the version rows with the given ids
 template <class T>
-static string EndRowsById(const string &kind, const string &id_name, const set<T> &ids) {
+static string EndRowsById(const DuckLakeBranchChain &chain, const string &kind, const string &id_name,
+                          const set<T> &ids) {
 	if (ids.empty()) {
 		return {};
 	}
-	return DuckLakeMetadataManager::EndRows(kind, StringUtil::Format("t.%s IN (%s)", id_name, GenerateIDList(ids)));
+	return DuckLakeMetadataManager::EndRows(chain, kind,
+	                                        StringUtil::Format("t.%s IN (%s)", id_name, GenerateIDList(ids)));
 }
 
-string DuckLakeMetadataManager::DropSchemas(const set<SchemaIndex> &ids, bool row_visibility) {
+string DuckLakeMetadataManager::DropSchemas(const set<SchemaIndex> &ids, bool row_visibility,
+                                            const DuckLakeBranchChain &chain) {
 	if (row_visibility) {
-		return EndRowsById("schema", "schema_id", ids);
+		return EndRowsById(chain, "schema", "schema_id", ids);
 	}
 	return FlushDrop("ducklake_schema", "schema_id", ids);
 }
 
 string DuckLakeMetadataManager::DropTables(const set<TableIndex> &ids, bool renamed, bool file_events,
-                                           bool row_visibility) {
+                                           bool row_visibility, const DuckLakeBranchChain &chain) {
 	string batch_query =
-	    row_visibility ? EndRowsById("table", "table_id", ids) : FlushDrop("ducklake_table", "table_id", ids);
+	    row_visibility ? EndRowsById(chain, "table", "table_id", ids) : FlushDrop("ducklake_table", "table_id", ids);
 	if (renamed == false) {
 		if (row_visibility) {
 			// the rows a table owns are named by its id
-			batch_query += EndRowsById("partition", "table_id", ids);
-			batch_query += EndRowsById("column", "table_id", ids);
-			batch_query += EndRowsById("column_tag", "table_id", ids);
+			batch_query += EndRowsById(chain, "partition", "table_id", ids);
+			batch_query += EndRowsById(chain, "column", "table_id", ids);
+			batch_query += EndRowsById(chain, "column_tag", "table_id", ids);
 		} else {
 			batch_query += FlushDrop("ducklake_partition_info", "table_id", ids);
 			batch_query += FlushDrop("ducklake_column", "table_id", ids);
@@ -5430,18 +5435,18 @@ string DuckLakeMetadataManager::DropTables(const set<TableIndex> &ids, bool rena
 		}
 		if (file_events) {
 			auto id_list = GenerateIDList(ids);
-			auto chain = DuckLakeBranchChain::Main();
-			batch_query +=
-			    FileEndEvents(chain, "ducklake_file_visibility", "data_file_id", "table_id", id_list, "{SNAPSHOT_ID}");
-			batch_query += FileEndEvents(chain, "ducklake_delete_file_visibility", "delete_file_id", "table_id",
+			auto main_chain = DuckLakeBranchChain::Main();
+			batch_query += FileEndEvents(main_chain, "ducklake_file_visibility", "data_file_id", "table_id", id_list,
+			                             "{SNAPSHOT_ID}");
+			batch_query += FileEndEvents(main_chain, "ducklake_delete_file_visibility", "delete_file_id", "table_id",
 			                             id_list, "{SNAPSHOT_ID}");
 		} else {
 			batch_query += FlushDrop("ducklake_data_file", "table_id", ids);
 			batch_query += FlushDrop("ducklake_delete_file", "table_id", ids);
 		}
 		if (row_visibility) {
-			batch_query += EndRowsById("tag", "object_id", ids);
-			batch_query += EndRowsById("sort", "table_id", ids);
+			batch_query += EndRowsById(chain, "tag", "object_id", ids);
+			batch_query += EndRowsById(chain, "sort", "table_id", ids);
 		} else {
 			batch_query += FlushDrop("ducklake_tag", "object_id", ids);
 			batch_query += FlushDrop("ducklake_sort_info", "table_id", ids);
@@ -5451,16 +5456,16 @@ string DuckLakeMetadataManager::DropTables(const set<TableIndex> &ids, bool rena
 }
 
 string DuckLakeMetadataManager::DropViews(const set<TableIndex> &ids, bool renamed, bool drop_view_column_tags,
-                                          bool row_visibility) {
+                                          bool row_visibility, const DuckLakeBranchChain &chain) {
 	string batch_query =
-	    row_visibility ? EndRowsById("view", "view_id", ids) : FlushDrop("ducklake_view", "view_id", ids);
+	    row_visibility ? EndRowsById(chain, "view", "view_id", ids) : FlushDrop("ducklake_view", "view_id", ids);
 	if (renamed) {
 		return batch_query;
 	}
 	if (row_visibility) {
-		batch_query += EndRowsById("tag", "object_id", ids);
+		batch_query += EndRowsById(chain, "tag", "object_id", ids);
 		if (drop_view_column_tags) {
-			batch_query += EndRowsById("view_column_tag", "view_id", ids);
+			batch_query += EndRowsById(chain, "view_column_tag", "view_id", ids);
 		}
 	} else {
 		batch_query += FlushDrop("ducklake_tag", "object_id", ids);
@@ -5574,9 +5579,10 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::Query(string &&query) {
 	return Query(query);
 }
 
-string DuckLakeMetadataManager::DropMacros(const set<MacroIndex> &ids, bool row_visibility) {
+string DuckLakeMetadataManager::DropMacros(const set<MacroIndex> &ids, bool row_visibility,
+                                           const DuckLakeBranchChain &chain) {
 	if (row_visibility) {
-		return EndRowsById("macro", "macro_id", ids);
+		return EndRowsById(chain, "macro", "macro_id", ids);
 	}
 	return FlushDrop("ducklake_macro", "macro_id", ids);
 }
@@ -6149,29 +6155,30 @@ WHERE table_id=tid AND column_id=cid AND end_snapshot IS NULL
 }
 
 //! The ends of the rows of a kind the dropped columns own
-static string EndDroppedColumnRows(const vector<DuckLakeDroppedColumn> &dropped_columns, const string &kind) {
+static string EndDroppedColumnRows(const DuckLakeBranchChain &chain,
+                                   const vector<DuckLakeDroppedColumn> &dropped_columns, const string &kind) {
 	if (dropped_columns.empty()) {
 		return {};
 	}
 	string filter = "EXISTS (SELECT 1 FROM dropped_cols "
 	                "WHERE dropped_cols.tid = t.table_id AND dropped_cols.cid = t.column_id)";
-	return DroppedColumnsCte(dropped_columns) + DuckLakeMetadataManager::EndRows(kind, filter);
+	return DroppedColumnsCte(dropped_columns) + DuckLakeMetadataManager::EndRows(chain, kind, filter);
 }
 
 string DuckLakeMetadataManager::WriteDroppedColumns(const vector<DuckLakeDroppedColumn> &dropped_columns,
-                                                    bool row_visibility) {
+                                                    bool row_visibility, const DuckLakeBranchChain &chain) {
 	if (!row_visibility) {
 		return ExpireDroppedColumns(dropped_columns, "ducklake_column");
 	}
-	return EndDroppedColumnRows(dropped_columns, "column");
+	return EndDroppedColumnRows(chain, dropped_columns, "column");
 }
 
 string DuckLakeMetadataManager::WriteExpiredColumnTags(const vector<DuckLakeDroppedColumn> &dropped_columns,
-                                                       bool row_visibility) {
+                                                       bool row_visibility, const DuckLakeBranchChain &chain) {
 	if (!row_visibility) {
 		return ExpireDroppedColumns(dropped_columns, "ducklake_column_tag");
 	}
-	return EndDroppedColumnRows(dropped_columns, "column_tag");
+	return EndDroppedColumnRows(chain, dropped_columns, "column_tag");
 }
 
 static string InsertColumnsSql(const vector<DuckLakeNewColumn> &new_columns, const string &end_snapshot,
@@ -8424,7 +8431,7 @@ DuckLakeMetadataManager::GetUnchangedPartitionIds(const vector<DuckLakePartition
 
 string DuckLakeMetadataManager::WriteNewPartitionKeys(const vector<DuckLakePartitionInfo> &existing_partitions,
                                                       const vector<DuckLakePartitionInfo> &new_partitions,
-                                                      bool row_visibility) {
+                                                      bool row_visibility, const DuckLakeBranchChain &chain) {
 	if (new_partitions.empty()) {
 		return {};
 	}
@@ -8487,7 +8494,7 @@ string DuckLakeMetadataManager::WriteNewPartitionKeys(const vector<DuckLakeParti
 		       InsertValuesSql("ducklake_partition_column", partition_columns);
 	}
 	// the ends of the replaced specs come first, the rows added below are born at the commit snapshot
-	return EndRowsById("partition", "table_id", altered_tables) +
+	return EndRowsById(chain, "partition", "table_id", altered_tables) +
 	       InsertValuesSql("ducklake_partition_info (partition_id, table_id, begin_snapshot, branch_id)",
 	                       partition_values) +
 	       InsertValuesSql("ducklake_partition_visibility (branch_id, partition_id, row_branch_id, row_snapshot, "
@@ -8497,7 +8504,8 @@ string DuckLakeMetadataManager::WriteNewPartitionKeys(const vector<DuckLakeParti
 }
 
 string DuckLakeMetadataManager::WriteNewSortKeys(const vector<DuckLakeSortInfo> &existing_sorts,
-                                                 const vector<DuckLakeSortInfo> &new_sorts, bool row_visibility) {
+                                                 const vector<DuckLakeSortInfo> &new_sorts, bool row_visibility,
+                                                 const DuckLakeBranchChain &chain) {
 	if (new_sorts.empty()) {
 		return {};
 	}
@@ -8529,7 +8537,7 @@ string DuckLakeMetadataManager::WriteNewSortKeys(const vector<DuckLakeSortInfo> 
 		       InsertValuesSql("ducklake_sort_expression", sort_expressions);
 	}
 	// the ends of the replaced sorts come first, the rows added below are born at the commit snapshot
-	return EndRowsById("sort", "table_id", altered_tables) +
+	return EndRowsById(chain, "sort", "table_id", altered_tables) +
 	       InsertValuesSql("ducklake_sort_info (sort_id, table_id, begin_snapshot, branch_id)", sort_values) +
 	       InsertValuesSql("ducklake_sort_expression", sort_expressions);
 }
@@ -8545,8 +8553,8 @@ string DuckLakeMetadataManager::WriteNewTableOptions(const vector<DuckLakeConfig
 
 //! The ends of the tag rows the new values overwrite, then the new version rows born at the commit snapshot
 template <class T, class OverwrittenValues, class NewValues>
-static string WriteNewColumnTagBatch(const vector<T> &new_tags, bool row_visibility, const string &kind,
-                                     const string &cte_columns, const string &update_condition,
+static string WriteNewColumnTagBatch(const DuckLakeBranchChain &chain, const vector<T> &new_tags, bool row_visibility,
+                                     const string &kind, const string &cte_columns, const string &update_condition,
                                      const string &end_filter, const string &insert_columns,
                                      OverwrittenValues overwritten_values, NewValues new_values) {
 	if (new_tags.empty()) {
@@ -8558,7 +8566,7 @@ static string WriteNewColumnTagBatch(const vector<T> &new_tags, bool row_visibil
 	    StringUtil::Format("\nWITH overwritten_tags(%s) AS (\nVALUES %s\n)\n", cte_columns, tags_list);
 	string batch_query;
 	if (row_visibility) {
-		batch_query = overwritten_cte + DuckLakeMetadataManager::EndRows(kind, end_filter);
+		batch_query = overwritten_cte + DuckLakeMetadataManager::EndRows(chain, kind, end_filter);
 	} else {
 		batch_query = overwritten_cte + StringUtil::Format(R"(UPDATE {METADATA_CATALOG}.%s
 SET end_snapshot = {SNAPSHOT_ID}
@@ -8575,12 +8583,13 @@ WHERE %s AND end_snapshot IS NULL
 	return batch_query + DuckLakeMetadataManager::InsertValuesSql(target, new_tag_values);
 }
 
-string DuckLakeMetadataManager::WriteNewTags(const vector<DuckLakeTagInfo> &new_tags, bool row_visibility) {
+string DuckLakeMetadataManager::WriteNewTags(const vector<DuckLakeTagInfo> &new_tags, bool row_visibility,
+                                             const DuckLakeBranchChain &chain) {
 	auto end_filter =
 	    StringUtil::Format("EXISTS (SELECT 1 FROM overwritten_tags o WHERE o.tid = t.object_id AND %s = %s)",
 	                       KeyColumn("o", "key"), KeyColumn("t", "key"));
 	return WriteNewColumnTagBatch(
-	    new_tags, row_visibility, "tag", "tid, key", "object_id=tid AND ducklake_tag.key=overwritten_tags.key",
+	    chain, new_tags, row_visibility, "tag", "tid, key", "object_id=tid AND ducklake_tag.key=overwritten_tags.key",
 	    end_filter, "object_id, begin_snapshot, key, value, branch_id",
 	    [](const DuckLakeTagInfo &tag) { return StringUtil::Format("(%d, %s)", tag.id, SQLString(tag.key)); },
 	    [row_visibility](const DuckLakeTagInfo &tag) {
@@ -8590,12 +8599,13 @@ string DuckLakeMetadataManager::WriteNewTags(const vector<DuckLakeTagInfo> &new_
 	    });
 }
 
-string DuckLakeMetadataManager::WriteNewColumnTags(const vector<DuckLakeColumnTagInfo> &new_tags, bool row_visibility) {
+string DuckLakeMetadataManager::WriteNewColumnTags(const vector<DuckLakeColumnTagInfo> &new_tags, bool row_visibility,
+                                                   const DuckLakeBranchChain &chain) {
 	auto end_filter = StringUtil::Format(
 	    "EXISTS (SELECT 1 FROM overwritten_tags o WHERE o.tid = t.table_id AND o.cid = t.column_id AND %s = %s)",
 	    KeyColumn("o", "key"), KeyColumn("t", "key"));
 	return WriteNewColumnTagBatch(
-	    new_tags, row_visibility, "column_tag", "tid, cid, key",
+	    chain, new_tags, row_visibility, "column_tag", "tid, cid, key",
 	    "table_id=tid AND column_id=cid AND ducklake_column_tag.key=overwritten_tags.key", end_filter,
 	    "table_id, column_id, begin_snapshot, key, value, branch_id",
 	    [](const DuckLakeColumnTagInfo &tag) {
@@ -8610,13 +8620,13 @@ string DuckLakeMetadataManager::WriteNewColumnTags(const vector<DuckLakeColumnTa
 }
 
 string DuckLakeMetadataManager::WriteNewViewColumnTags(const vector<DuckLakeViewColumnTagInfo> &new_tags,
-                                                       bool row_visibility) {
+                                                       bool row_visibility, const DuckLakeBranchChain &chain) {
 	auto end_filter =
 	    StringUtil::Format("EXISTS (SELECT 1 FROM overwritten_tags o WHERE o.vid = t.view_id AND %s = %s AND %s = %s)",
 	                       DuckLakeUtil::WithBinaryCollation("o.col"), KeyColumn("t", "column_name"),
 	                       DuckLakeUtil::WithBinaryCollation("o.k"), KeyColumn("t", "key"));
 	return WriteNewColumnTagBatch(
-	    new_tags, row_visibility, "view_column_tag", "vid, col, k",
+	    chain, new_tags, row_visibility, "view_column_tag", "vid, col, k",
 	    "view_id=vid AND ducklake_view_column_tag.column_name=overwritten_tags.col AND "
 	    "ducklake_view_column_tag.key=overwritten_tags.k",
 	    end_filter, "view_id, column_name, begin_snapshot, key, value, branch_id",
@@ -9479,21 +9489,22 @@ void DuckLakeMetadataManager::ThrowUnknownSnapshotName(const string &name) {
 	throw InvalidInputException("No snapshot found at version %s", name);
 }
 
-string DuckLakeMetadataManager::EndSnapshotTagSql(const DuckLakeSnapshotTagInfo &tag) {
+string DuckLakeMetadataManager::EndSnapshotTagSql(const DuckLakeSnapshotTagInfo &tag,
+                                                  const DuckLakeBranchChain &chain) {
 	// the row is named by its birth, the collation of the catalog can fold names so they compare byte for byte
 	auto filter = StringUtil::Format("%s = %s AND t.branch_id = %llu AND t.begin_snapshot = %d",
 	                                 DuckLakeUtil::WithBinaryCollation("t.tag_name"), SQLString(tag.name),
 	                                 tag.created_branch_id, tag.created_snapshot_id.GetIndex());
-	return EndRows("snapshot_tag", filter);
+	return EndRows(chain, "snapshot_tag", filter);
 }
 
-string
-DuckLakeMetadataManager::WriteSnapshotTagChanges(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &created,
-                                                 const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &dropped) {
+string DuckLakeMetadataManager::WriteSnapshotTagChanges(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &created,
+                                                        const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &dropped,
+                                                        const DuckLakeBranchChain &chain) {
 	// the ends of the replaced tags come first, the new rows of the same names are born at the commit snapshot
 	string result;
 	for (auto &entry : dropped) {
-		result += EndSnapshotTagSql(entry.second);
+		result += EndSnapshotTagSql(entry.second, chain);
 	}
 	for (auto &entry : created) {
 		auto &tag = entry.second;
