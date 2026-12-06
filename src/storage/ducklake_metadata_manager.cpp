@@ -1235,9 +1235,10 @@ vector<DuckLakeBranchChain> DuckLakeMetadataManager::LoadBranchChains() {
 	return chains;
 }
 
-set<idx_t> DuckLakeMetadataManager::LoadBranchCaps(idx_t branch_id) {
+//! The snapshots of the branch that the chains of other branches read it up to
+static set<idx_t> BranchCaps(const vector<DuckLakeBranchChain> &chains, idx_t branch_id) {
 	set<idx_t> caps;
-	for (auto &chain : LoadBranchChains()) {
+	for (auto &chain : chains) {
 		if (chain.BranchId() == branch_id) {
 			continue;
 		}
@@ -1250,13 +1251,33 @@ set<idx_t> DuckLakeMetadataManager::LoadBranchCaps(idx_t branch_id) {
 	return caps;
 }
 
+set<idx_t> DuckLakeMetadataManager::LoadBranchCaps(idx_t branch_id) {
+	return BranchCaps(LoadBranchChains(), branch_id);
+}
+
+//! The segments of the chains of every other branch as rows of (chain, branch_id, cap), empty without such a chain
+static string OtherChainSegments(const vector<DuckLakeBranchChain> &chains, idx_t branch_id) {
+	vector<string> rows;
+	for (idx_t chain_id = 0; chain_id < chains.size(); chain_id++) {
+		if (chains[chain_id].BranchId() == branch_id) {
+			continue;
+		}
+		for (auto &segment : chains[chain_id].Segments()) {
+			auto cap = segment.last_snapshot.IsValid() ? to_string(segment.last_snapshot.GetIndex()) : "NULL::BIGINT";
+			rows.push_back(StringUtil::Format("(%llu, %llu, %s)", chain_id, segment.branch_id, cap));
+		}
+	}
+	return StringUtil::Join(rows, ", ");
+}
+
 set<idx_t> DuckLakeMetadataManager::GetBranchProtectedSnapshots(idx_t branch_id, timestamp_tz_t start_time) {
 	set<idx_t> result;
 	if (!HasBranches()) {
 		return result;
 	}
 	// expiries are per branch, it keeps the snapshots other branches continue from and its head
-	result = LoadBranchCaps(branch_id);
+	auto chains = LoadBranchChains();
+	result = BranchCaps(chains, branch_id);
 	auto query = Query(StringUtil::Format(
 	    "SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu;", branch_id));
 	query->ThrowIfError("Failed to get branch protected snapshots from DuckLake: ");
@@ -1266,21 +1287,26 @@ set<idx_t> DuckLakeMetadataManager::GetBranchProtectedSnapshots(idx_t branch_id,
 		}
 	}
 	// a tag live in the view of another branch protects the snapshot of the branch it names until its time has passed
-	auto cutoff = Value::TIMESTAMPTZ(start_time).ToSQLString();
-	vector<string> tagged;
-	for (auto &chain : LoadBranchChains()) {
-		if (chain.BranchId() == branch_id) {
-			continue;
-		}
-		tagged.push_back(StringUtil::Format(R"(SELECT DISTINCT t.snapshot_id
-FROM {METADATA_CATALOG}.ducklake_snapshot_tag t
-WHERE t.snapshot_branch_id = %llu AND (t.expires_at IS NULL OR t.expires_at::TIMESTAMPTZ > %s) AND %s)",
-		                                    branch_id, cutoff, RowVisibility(chain, "t", RowKind("snapshot_tag"), "")));
-	}
-	if (tagged.empty()) {
+	auto segments = OtherChainSegments(chains, branch_id);
+	if (segments.empty()) {
 		return result;
 	}
-	auto tags = Query(StringUtil::Join(tagged, "\nUNION ALL\n") + ";");
+	// one statement for every chain: a segment of the chain holds the birth of the tag and none of them an end of it
+	auto cutoff = Value::TIMESTAMPTZ(start_time).ToSQLString();
+	auto tags = Query(StringUtil::Format(R"(
+WITH seg(chain_id, branch_id, cap) AS (VALUES %s)
+SELECT DISTINCT t.snapshot_id
+FROM {METADATA_CATALOG}.ducklake_snapshot_tag t
+JOIN seg ON seg.branch_id = t.branch_id AND (seg.cap IS NULL OR t.begin_snapshot <= seg.cap)
+WHERE t.snapshot_branch_id = %llu AND (t.expires_at IS NULL OR t.expires_at::TIMESTAMPTZ > %s)
+AND NOT EXISTS (
+    SELECT 1
+    FROM {METADATA_CATALOG}.ducklake_snapshot_tag_visibility vis
+    JOIN seg ended ON ended.branch_id = vis.branch_id AND (ended.cap IS NULL OR vis.end_snapshot <= ended.cap)
+    WHERE ended.chain_id = seg.chain_id AND %s AND vis.row_branch_id = t.branch_id
+      AND vis.row_snapshot = t.begin_snapshot
+);)",
+	                                     segments, branch_id, cutoff, KeyMatches(RowKind("snapshot_tag"), "vis", "t")));
 	tags->ThrowIfError("Failed to get the tagged snapshots of a branch from DuckLake: ");
 	for (auto &row : *tags) {
 		result.insert(row.GetValue<idx_t>(0));
