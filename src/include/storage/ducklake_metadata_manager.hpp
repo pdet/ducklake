@@ -623,12 +623,14 @@ public:
 	//! since path resolution depends on the catalog's data_path / separator (instance state).
 	static string WriteNewSchemas(const vector<DuckLakeSchemaInfo> &new_schemas,
 	                              const vector<DuckLakePath> &resolved_paths, bool supports_v1_1_metadata,
-	                              bool row_visibility);
+	                              bool row_visibility, const DuckLakeBranchChain &chain);
 	//! Emits the INSERT for new tables and their columns. Caller supplies resolved paths (one per
 	//! table, same order). commit_snapshot is currently unused by the body — kept off the signature.
 	static string WriteNewTables(const vector<DuckLakeTableInfo> &new_tables,
-	                             const vector<DuckLakePath> &resolved_paths, bool row_visibility);
-	static string WriteNewViews(const vector<DuckLakeViewInfo> &new_views, bool row_visibility);
+	                             const vector<DuckLakePath> &resolved_paths, bool row_visibility,
+	                             const DuckLakeBranchChain &chain);
+	static string WriteNewViews(const vector<DuckLakeViewInfo> &new_views, bool row_visibility,
+	                            const DuckLakeBranchChain &chain);
 	//! Emits the partition-key diff SQL. Caller supplies the existing partition state (fetched
 	//! via GetCatalogForSnapshot) since the diff is computed against it.
 	static string WriteNewPartitionKeys(const vector<DuckLakePartitionInfo> &existing_partitions,
@@ -655,9 +657,11 @@ public:
 	                                         idx_t next_file_id);
 	static string WriteExpiredColumnTags(const vector<DuckLakeDroppedColumn> &dropped_columns, bool row_visibility,
 	                                     const DuckLakeBranchChain &chain);
-	static string WriteNewColumns(const vector<DuckLakeNewColumn> &new_columns, bool row_visibility);
+	static string WriteNewColumns(const vector<DuckLakeNewColumn> &new_columns, bool row_visibility,
+	                              const DuckLakeBranchChain &chain);
 	//! Columns added and dropped in the same commit, which begin and end in its snapshot
-	static string WriteDroppedNewColumns(const vector<DuckLakeNewColumn> &columns, bool row_visibility);
+	static string WriteDroppedNewColumns(const vector<DuckLakeNewColumn> &columns, bool row_visibility,
+	                                     const DuckLakeBranchChain &chain);
 	static string WriteNewTags(const vector<DuckLakeTagInfo> &new_tags, bool row_visibility,
 	                           const DuckLakeBranchChain &chain);
 	static string WriteNewTableOptions(const vector<DuckLakeConfigOption> &new_options);
@@ -873,7 +877,7 @@ public:
 	                                               const map<TableIndex, idx_t> &flushed_file_deletions,
 	                                               const identifier_set_t &deleted_payloads,
 	                                               const DuckLakeInlinedColNames &col_names, bool row_visibility);
-	//! The schema version rows of the changed tables, born on main from 2.0 on
+	//! The schema version rows of the changed tables, born on the branch of the snapshot from 2.0 on
 	static string InsertNewSchema(const DuckLakeSnapshot &snapshot, const set<TableIndex> &table_ids,
 	                              bool write_branch_id);
 

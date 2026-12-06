@@ -2845,9 +2845,9 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	vector<DuckLakeSchemaInfo> new_schemas_result;
 	if (new_schemas) {
 		new_schemas_result = GetNewSchemas(commit_state);
-		batch_queries +=
-		    DuckLakeMetadataManager::WriteNewSchemas(new_schemas_result, relative_paths(new_schemas_result),
-		                                             context.supports_v1_1_metadata, context.supports_row_visibility);
+		batch_queries += DuckLakeMetadataManager::WriteNewSchemas(
+		    new_schemas_result, relative_paths(new_schemas_result), context.supports_v1_1_metadata,
+		    context.supports_row_visibility, context.commit_chain);
 	}
 
 	// write new tables
@@ -2892,7 +2892,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			    DuckLakeMetadataManager::GetRelativePath(table.path, get_schema_path(table.schema_id), separator));
 		}
 		batch_queries += DuckLakeMetadataManager::WriteNewTables(result.new_tables, resolved_table_paths,
-		                                                         context.supports_row_visibility);
+		                                                         context.supports_row_visibility, context.commit_chain);
 		batch_queries += DuckLakeMetadataManager::WriteNewTableOptions(result.new_table_options);
 		committed_table_options = result.new_table_options;
 		DuckLakeCatalogInfo existing_catalog;
@@ -2914,7 +2914,8 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 				partition_id.second = unchanged->second;
 			}
 		}
-		batch_queries += DuckLakeMetadataManager::WriteNewViews(result.new_views, context.supports_row_visibility);
+		batch_queries += DuckLakeMetadataManager::WriteNewViews(result.new_views, context.supports_row_visibility,
+		                                                        context.commit_chain);
 		batch_queries += DuckLakeMetadataManager::WriteNewTags(result.new_tags, context.supports_row_visibility,
 		                                                       context.commit_chain);
 		batch_queries += DuckLakeMetadataManager::WriteNewColumnTags(
@@ -2942,9 +2943,10 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		}
 		batch_queries += DuckLakeMetadataManager::WriteExpiredColumnTags(
 		    expired_column_tags, context.supports_row_visibility, context.commit_chain);
-		batch_queries += DuckLakeMetadataManager::WriteNewColumns(result.new_columns, context.supports_row_visibility);
-		batch_queries += DuckLakeMetadataManager::WriteDroppedNewColumns(result.dropped_new_columns,
-		                                                                 context.supports_row_visibility);
+		batch_queries += DuckLakeMetadataManager::WriteNewColumns(result.new_columns, context.supports_row_visibility,
+		                                                          context.commit_chain);
+		batch_queries += DuckLakeMetadataManager::WriteDroppedNewColumns(
+		    result.dropped_new_columns, context.supports_row_visibility, context.commit_chain);
 		batch_queries += WriteAddedFieldStats(result.added_fields, stats, context);
 		batch_queries += context.write_inlined_tables(commit_snapshot, result.new_inlined_data_tables,
 		                                              commit_state.replaced_inlined_tables);
