@@ -1,0 +1,262 @@
+# name: test/sql/branches/branch_expire_many_branch_rows.test
+# description: an expiry of main beside many branch rows keeps the forks and what a tag protects in the view of a chain
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+# the tags are the snapshots 5 to 7, the drop of gone is 8 and sits below every fork
+statement ok
+CALL ducklake_create_tag('dl', 'kept', version => 2)
+
+statement ok
+CALL ducklake_create_tag('dl', 'solo', version => 3)
+
+statement ok
+CALL ducklake_create_tag('dl', 'gone', version => 4)
+
+statement ok
+CALL ducklake_drop_tag('dl', 'gone')
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+INSERT INTO dl.t VALUES (5)
+
+statement ok
+INSERT INTO dl.t VALUES (6)
+
+query I
+SELECT id FROM dl.current_snapshot()
+----
+11
+
+# sixty branches continue from the snapshots 9 to 11 of main, every fifth from the branch before it
+statement ok
+INSERT INTO meta.ducklake_branch
+SELECT 100 + r, 'b' || r, CASE WHEN r % 5 = 4 THEN 100 + r - 1 ELSE 0 END,
+    CASE WHEN r % 5 = 4 THEN 9 + (r - 1) % 3 ELSE 9 + r % 3 END
+FROM range(60) t(r)
+
+# p continues from 10 and holds the snapshots 11 to 13 of its own, c continues from p at 12
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (200, 'p', 0, 10), (201, 'c', 200, 12)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 11 + r, NOW(), schema_version, next_catalog_id, next_file_id, 200
+FROM meta.ducklake_snapshot, range(3) t(r) WHERE snapshot_id = 10 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (11, NULL, NULL, NULL, NULL, 200), (12, NULL, NULL, NULL, NULL, 200),
+    (13, NULL, NULL, NULL, NULL, 200)
+
+# main creates the tag late above every fork and drops its tags, its own view holds none of them
+statement ok
+CALL ducklake_create_tag('dl', 'late', version => 6)
+
+statement ok
+CALL ducklake_drop_tag('dl', 'kept')
+
+statement ok
+CALL ducklake_drop_tag('dl', 'solo')
+
+statement ok
+CALL ducklake_drop_tag('dl', 'late')
+
+statement ok
+INSERT INTO dl.t VALUES (7)
+
+query I
+SELECT count(*) FROM ducklake_tags('dl')
+----
+0
+
+# every branch but b7 ends solo at a snapshot of its own, p ends it at the fork of c
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag_visibility
+SELECT 100 + r, 'solo', 0, 6, 20 + r FROM range(60) t(r) WHERE r <> 7
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag_visibility VALUES (200, 'solo', 0, 6, 12)
+
+# p tags the snapshot 5 of main at its snapshot 11 and drops the tag above the fork of c
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot,
+    expires_at) VALUES ('ptag', 5, 0, 200, 11, NULL)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag_visibility VALUES (200, 'ptag', 200, 11, 13)
+
+# 2 stays for every branch, 3 for b7 alone, 5 for c alone and 9 to 11 as forks
+# the end of gone lies below every fork and the birth of late above, so 4 and 6 go
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', dry_run => true,
+    versions => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]) ORDER BY snapshot_id
+----
+1
+4
+6
+7
+8
+12
+13
+14
+15
+
+# once b7 and c end them as well no chain reads the two tags
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag_visibility VALUES (107, 'solo', 0, 6, 27), (201, 'ptag', 200, 11, 13)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', dry_run => true, versions => [2, 3, 5]) ORDER BY snapshot_id
+----
+3
+5
+
+# the delete ends two files at 17, the expiry leaves 0, 2, the forks and the head
+statement ok
+DELETE FROM dl.t WHERE i IN (4, 7)
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dl',
+    versions => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+----
+12
+
+query I
+SELECT snapshot_id FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id <= 17 ORDER BY snapshot_id
+----
+0
+2
+9
+10
+11
+17
+
+# the forks still read the file of 4, the file of 7 is read by no snapshot that is left
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+1
+
+query I
+SELECT count(*) FROM dl.t
+----
+5
+
+statement ok
+DETACH dl
+
+# a branch reads main at its fork with the file main ended above it, and the tag main dropped above it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'b7')
+
+query I
+SELECT count(*) FROM dl.t
+----
+5
+
+query I
+SELECT tag_name FROM ducklake_tags('dl')
+----
+kept
+
+query I
+SELECT count(*) FROM dl.t AT (VERSION => 'kept')
+----
+1
+
+statement ok
+DETACH dl
+
+# a nested branch reads main through the fork of its parent
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'b59')
+
+query I
+SELECT count(*) FROM dl.t
+----
+5
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'c')
+
+query I
+SELECT count(*) FROM dl.t
+----
+5
+
+statement ok
+DETACH dl
+
+# an expiry of p keeps its head, the fork of c and the snapshot 11 that c reads two tags on
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'p')
+
+# c tags 11 at a snapshot of its own, p tags it at 12 and drops that tag above the fork of c
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot,
+    expires_at) VALUES ('ctag', 11, 200, 201, 13, NULL), ('own', 11, 200, 200, 12, NULL)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag_visibility VALUES (200, 'own', 200, 12, 13)
+
+query I
+SELECT tag_name FROM ducklake_tags('dl')
+----
+kept
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dl', dry_run => true, versions => [11, 12, 13])
+----
+0
+
+# without the tag of c the tag p dropped still keeps 11, through the segment of p in the chain of c
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag_visibility VALUES (201, 'ctag', 201, 13, 14)
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dl', dry_run => true, versions => [11, 12, 13])
+----
+0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag_visibility VALUES (201, 'own', 200, 12, 14)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', dry_run => true, versions => [11, 12, 13])
+----
+11
+
+statement ok
+DETACH dl

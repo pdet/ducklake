@@ -1,0 +1,64 @@
+# name: test/sql/branches/branch_expire_file_without_begin.test
+# description: a file of main whose begin is unknown stays in the cleanup of an expiry while a fork lies below its end
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the first file lives from 1 to 2, the second from 3 to 4
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+statement ok
+DELETE FROM dl.t
+
+statement ok
+INSERT INTO dl.t VALUES (7)
+
+statement ok
+DELETE FROM dl.t
+
+statement ok
+INSERT INTO dl.t VALUES (8)
+
+# one branch forks at the end of the first file, one between the two ends
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'at_end', 0, 2), (2, 'dev', 0, 3)
+
+# the add events of both ended files are gone, so the begin of each is unknown
+statement ok
+DELETE FROM meta.ducklake_file_visibility WHERE is_delete = FALSE AND snapshot_id < 5
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [1, 2, 3, 4]) ORDER BY snapshot_id
+----
+1
+4
+
+# both forks lie below the end of the second file, none below the end of the first
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+1
+
+query I
+SELECT snapshot_id FROM meta.ducklake_file_visibility WHERE is_delete ORDER BY snapshot_id
+----
+4
+
+query I
+SELECT i FROM dl.t
+----
+8
+
+statement ok
+DETACH dl
