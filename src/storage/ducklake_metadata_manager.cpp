@@ -8439,6 +8439,7 @@ string DuckLakeMetadataManager::WriteNewPartitionKeys(const vector<DuckLakeParti
 	vector<string> partition_values;
 	vector<string> partition_ends;
 	vector<string> partition_columns;
+	auto branch_id = chain.BranchId();
 	auto append_partition = [&](const DuckLakePartitionInfo &partition, bool closed) {
 		if (!partition.id.IsValid()) {
 			// LCOV_EXCL_START
@@ -8449,9 +8450,10 @@ string DuckLakeMetadataManager::WriteNewPartitionKeys(const vector<DuckLakeParti
 		if (row_visibility) {
 			// a spec closed in its own commit gets its end next to its row
 			partition_values.push_back(
-			    StringUtil::Format("(%d, %d, {SNAPSHOT_ID}, 0)", partition_id, partition.table_id.index));
+			    StringUtil::Format("(%d, %d, {SNAPSHOT_ID}, %d)", partition_id, partition.table_id.index, branch_id));
 			if (closed) {
-				partition_ends.push_back(StringUtil::Format("(0, %d, 0, {SNAPSHOT_ID}, {SNAPSHOT_ID})", partition_id));
+				partition_ends.push_back(StringUtil::Format("(%d, %d, %d, {SNAPSHOT_ID}, {SNAPSHOT_ID})", branch_id,
+				                                            partition_id, branch_id));
 			}
 		} else {
 			partition_values.push_back(StringUtil::Format("(%d, %d, {SNAPSHOT_ID}, %s)", partition_id,
@@ -8521,7 +8523,7 @@ string DuckLakeMetadataManager::WriteNewSortKeys(const vector<DuckLakeSortInfo> 
 		}
 		auto sort_id = new_sort.second.id.GetIndex();
 		sort_values.push_back(StringUtil::Format("(%d, %d, {SNAPSHOT_ID}, %s)", sort_id, new_sort.second.table_id.index,
-		                                         row_visibility ? "0" : "NULL"));
+		                                         row_visibility ? to_string(chain.BranchId()) : "NULL"));
 		for (auto &field : new_sort.second.fields) {
 			string sort_direction = (field.sort_direction == OrderType::DESCENDING ? "DESC" : "ASC");
 			string null_order = (field.null_order == OrderByNullType::NULLS_FIRST ? "NULLS_FIRST" : "NULLS_LAST");
@@ -8588,14 +8590,16 @@ string DuckLakeMetadataManager::WriteNewTags(const vector<DuckLakeTagInfo> &new_
 	auto end_filter =
 	    StringUtil::Format("EXISTS (SELECT 1 FROM overwritten_tags o WHERE o.tid = t.object_id AND %s = %s)",
 	                       KeyColumn("o", "key"), KeyColumn("t", "key"));
+	auto branch_id = chain.BranchId();
 	return WriteNewColumnTagBatch(
 	    chain, new_tags, row_visibility, "tag", "tid, key", "object_id=tid AND ducklake_tag.key=overwritten_tags.key",
 	    end_filter, "object_id, begin_snapshot, key, value, branch_id",
 	    [](const DuckLakeTagInfo &tag) { return StringUtil::Format("(%d, %s)", tag.id, SQLString(tag.key)); },
-	    [row_visibility](const DuckLakeTagInfo &tag) {
-		    return StringUtil::Format(row_visibility ? "(%d, {SNAPSHOT_ID}, %s, %s, 0)"
-		                                             : "(%d, {SNAPSHOT_ID}, NULL, %s, %s)",
-		                              tag.id, SQLString(tag.key), DuckLakeUtil::TextLiteralOrNull(tag.value));
+	    [row_visibility, branch_id](const DuckLakeTagInfo &tag) {
+		    auto key = SQLString(tag.key);
+		    auto value = DuckLakeUtil::TextLiteralOrNull(tag.value);
+		    return row_visibility ? StringUtil::Format("(%d, {SNAPSHOT_ID}, %s, %s, %d)", tag.id, key, value, branch_id)
+		                          : StringUtil::Format("(%d, {SNAPSHOT_ID}, NULL, %s, %s)", tag.id, key, value);
 	    });
 }
 
@@ -8604,6 +8608,7 @@ string DuckLakeMetadataManager::WriteNewColumnTags(const vector<DuckLakeColumnTa
 	auto end_filter = StringUtil::Format(
 	    "EXISTS (SELECT 1 FROM overwritten_tags o WHERE o.tid = t.table_id AND o.cid = t.column_id AND %s = %s)",
 	    KeyColumn("o", "key"), KeyColumn("t", "key"));
+	auto branch_id = chain.BranchId();
 	return WriteNewColumnTagBatch(
 	    chain, new_tags, row_visibility, "column_tag", "tid, cid, key",
 	    "table_id=tid AND column_id=cid AND ducklake_column_tag.key=overwritten_tags.key", end_filter,
@@ -8611,11 +8616,13 @@ string DuckLakeMetadataManager::WriteNewColumnTags(const vector<DuckLakeColumnTa
 	    [](const DuckLakeColumnTagInfo &tag) {
 		    return StringUtil::Format("(%d, %d, %s)", tag.table_id.index, tag.field_index.index, SQLString(tag.key));
 	    },
-	    [row_visibility](const DuckLakeColumnTagInfo &tag) {
-		    return StringUtil::Format(row_visibility ? "(%d, %d, {SNAPSHOT_ID}, %s, %s, 0)"
-		                                             : "(%d, %d, {SNAPSHOT_ID}, NULL, %s, %s)",
-		                              tag.table_id.index, tag.field_index.index, SQLString(tag.key),
-		                              DuckLakeUtil::TextLiteralOrNull(tag.value));
+	    [row_visibility, branch_id](const DuckLakeColumnTagInfo &tag) {
+		    auto key = SQLString(tag.key);
+		    auto value = DuckLakeUtil::TextLiteralOrNull(tag.value);
+		    return row_visibility ? StringUtil::Format("(%d, %d, {SNAPSHOT_ID}, %s, %s, %d)", tag.table_id.index,
+		                                               tag.field_index.index, key, value, branch_id)
+		                          : StringUtil::Format("(%d, %d, {SNAPSHOT_ID}, NULL, %s, %s)", tag.table_id.index,
+		                                               tag.field_index.index, key, value);
 	    });
 }
 
@@ -8625,6 +8632,7 @@ string DuckLakeMetadataManager::WriteNewViewColumnTags(const vector<DuckLakeView
 	    StringUtil::Format("EXISTS (SELECT 1 FROM overwritten_tags o WHERE o.vid = t.view_id AND %s = %s AND %s = %s)",
 	                       DuckLakeUtil::WithBinaryCollation("o.col"), KeyColumn("t", "column_name"),
 	                       DuckLakeUtil::WithBinaryCollation("o.k"), KeyColumn("t", "key"));
+	auto branch_id = chain.BranchId();
 	return WriteNewColumnTagBatch(
 	    chain, new_tags, row_visibility, "view_column_tag", "vid, col, k",
 	    "view_id=vid AND ducklake_view_column_tag.column_name=overwritten_tags.col AND "
@@ -8634,11 +8642,14 @@ string DuckLakeMetadataManager::WriteNewViewColumnTags(const vector<DuckLakeView
 		    return StringUtil::Format("(%d, %s, %s)", tag.view_id.index, SQLString(tag.column_name.GetIdentifierName()),
 		                              SQLString(tag.key));
 	    },
-	    [row_visibility](const DuckLakeViewColumnTagInfo &tag) {
-		    return StringUtil::Format(row_visibility ? "(%d, %s, {SNAPSHOT_ID}, %s, %s, 0)"
-		                                             : "(%d, %s, {SNAPSHOT_ID}, NULL, %s, %s)",
-		                              tag.view_id.index, SQLString(tag.column_name.GetIdentifierName()),
-		                              SQLString(tag.key), DuckLakeUtil::TextLiteralOrNull(tag.value));
+	    [row_visibility, branch_id](const DuckLakeViewColumnTagInfo &tag) {
+		    auto column_name = SQLString(tag.column_name.GetIdentifierName());
+		    auto key = SQLString(tag.key);
+		    auto value = DuckLakeUtil::TextLiteralOrNull(tag.value);
+		    return row_visibility ? StringUtil::Format("(%d, %s, {SNAPSHOT_ID}, %s, %s, %d)", tag.view_id.index,
+		                                               column_name, key, value, branch_id)
+		                          : StringUtil::Format("(%d, %s, {SNAPSHOT_ID}, NULL, %s, %s)", tag.view_id.index,
+		                                               column_name, key, value);
 	    });
 }
 
