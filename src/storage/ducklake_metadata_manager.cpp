@@ -5435,11 +5435,11 @@ string DuckLakeMetadataManager::DropTables(const set<TableIndex> &ids, bool rena
 		}
 		if (file_events) {
 			auto id_list = GenerateIDList(ids);
-			auto main_chain = DuckLakeBranchChain::Main();
-			batch_query += FileEndEvents(main_chain, "ducklake_file_visibility", "data_file_id", "table_id", id_list,
-			                             "{SNAPSHOT_ID}");
-			batch_query += FileEndEvents(main_chain, "ducklake_delete_file_visibility", "delete_file_id", "table_id",
-			                             id_list, "{SNAPSHOT_ID}");
+			batch_query +=
+			    FileEndEvents(chain, "ducklake_file_visibility", "data_file_id", "table_id", id_list, "{SNAPSHOT_ID}");
+			// only the delete files the committing branch wrote get an end
+			batch_query += FileEndEvents(chain.OwnSegment(), "ducklake_delete_file_visibility", "delete_file_id",
+			                             "table_id", id_list, "{SNAPSHOT_ID}");
 		} else {
 			batch_query += FlushDrop("ducklake_data_file", "table_id", ids);
 			batch_query += FlushDrop("ducklake_delete_file", "table_id", ids);
