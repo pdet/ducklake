@@ -1,0 +1,51 @@
+# name: benchmark/micro/fixtures/branch_rows.benchmark.in
+# description: Lake with 263 snapshots of main, 200 branch rows that fork at 160 of them and 20 tags, 10 dropped
+# group: [fixtures]
+
+argument lake branch_rows
+
+cache_file ${lake}_ready.marker
+
+# Branch rows written directly, every fifth forks from the branch before it; the branches alone read the dropped tags
+load
+@create ${lake}_pristine
+@attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
+CALL lake.set_option('data_inlining_row_limit', 0);
+CREATE TABLE lake.t (id BIGINT);
+@for k in range(20)
+INSERT INTO lake.t VALUES (@{k});
+@end
+@for k in range(20)
+CALL ducklake_create_tag('lake', 'tag_@{k}', version => @{k} + 2);
+@end
+@for k in range(20, 230)
+INSERT INTO lake.t VALUES (@{k});
+@end
+INSERT INTO __ducklake_metadata_lake.ducklake_branch
+SELECT 1000 + r, 'b' || r, CASE WHEN r % 5 = 4 THEN 1000 + r - 1 ELSE 0 END,
+CASE WHEN r % 5 = 4 THEN 42 + r - 1 ELSE 42 + r END FROM range(200) t(r);
+@for k in range(10)
+CALL ducklake_drop_tag('lake', 'tag_@{k * 2}');
+@end
+DELETE FROM lake.t WHERE id >= 130;
+SELECT CASE WHEN (SELECT count(*) FROM lake.snapshots()) <> 263
+OR (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_branch) <> 201
+OR (SELECT count(DISTINCT parent_branch_snapshot) FROM __ducklake_metadata_lake.ducklake_branch) <> 160
+OR (SELECT count(*) FROM ducklake_tags('lake')) <> 10
+OR (SELECT count(*) FROM lake.t) <> 130
+THEN error('unexpected branch rows fixture') END;
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+DETACH lake;
+COPY (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+TO '${BENCHMARK_DIR}/${lake}_filecount.csv' (FORMAT CSV, HEADER false);
+@seal ${lake}_pristine
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+@attach ${work} AS lake
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+SELECT CASE WHEN (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+<> (SELECT column0 FROM read_csv('${BENCHMARK_DIR}/${lake}_filecount.csv', header = false))
+THEN error('the fixture files were not restored') END;
+
+include benchmark/micro/fixtures/restore_reload.benchmark.in
