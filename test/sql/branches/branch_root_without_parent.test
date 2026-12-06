@@ -44,7 +44,7 @@ true
 
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%AND NOT ((f.begin_snapshot <=%'
+WHERE query LIKE '%caps(cap)%'
 ----
 0
 

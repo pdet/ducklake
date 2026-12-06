@@ -8789,16 +8789,18 @@ string DuckLakeMetadataManager::FileVisibilityGuard(const string &visibility_tab
 		return guard;
 	}
 	// a branch inherits the files of main through the root cap of its chain
-	vector<string> inherited;
+	vector<string> caps;
 	for (auto &cap : LoadBranchCaps(0)) {
-		inherited.push_back(StringUtil::Format("(%s.begin_snapshot <= %llu AND (%s.end_snapshot IS NULL OR %llu < "
-		                                       "%s.end_snapshot))",
-		                                       alias, cap, alias, cap, alias));
+		caps.push_back(StringUtil::Format("(%llu)", cap));
 	}
-	if (inherited.empty()) {
+	if (caps.empty()) {
 		return guard;
 	}
-	return guard + " AND NOT (" + StringUtil::Join(inherited, " OR ") + ")";
+	// a file whose begin is unknown counts as inherited through every cap below its end
+	return guard + StringUtil::Format(" AND NOT EXISTS (SELECT 1 FROM (VALUES %s) caps(cap) WHERE "
+	                                  "COALESCE(%s.begin_snapshot, 0) <= caps.cap AND (%s.end_snapshot IS NULL OR "
+	                                  "caps.cap < %s.end_snapshot))",
+	                                  StringUtil::Join(caps, ", "), alias, alias, alias);
 }
 
 string DuckLakeMetadataManager::CompactionBranchGuard(CompactionType type, TableIndex table_id) {
