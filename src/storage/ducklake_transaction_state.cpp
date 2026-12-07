@@ -2924,8 +2924,8 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			batch_queries += DuckLakeMetadataManager::WriteNewViewColumnTags(
 			    result.new_view_column_tags, context.supports_row_visibility, context.commit_chain);
 		}
-		batch_queries += DuckLakeMetadataManager::WriteFloatWidenedStats(float_bounds.widened, float_bounds.cleared,
-		                                                                 commit_snapshot.next_file_id);
+		batch_queries += DuckLakeMetadataManager::WriteFloatWidenedStats(
+		    float_bounds.widened, float_bounds.cleared, commit_snapshot.next_file_id, context.commit_chain);
 		batch_queries += DuckLakeMetadataManager::WriteDroppedColumns(
 		    result.dropped_columns, context.supports_row_visibility, context.commit_chain);
 		// Truly dropped columns - i.e. not re-added under the same field id in this commit, as
@@ -3081,8 +3081,8 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		refreshed_table_sizes.insert(compacted_tables.begin(), compacted_tables.end());
 	}
 	// runs after this commit writes its files and table stats, so it clears those too
-	batch_queries += DuckLakeMetadataManager::WriteRefinedTimestampStats(commit_state.refined_timestamp_columns,
-	                                                                     commit_snapshot.next_file_id);
+	batch_queries += DuckLakeMetadataManager::WriteRefinedTimestampStats(
+	    commit_state.refined_timestamp_columns, commit_snapshot.next_file_id, context.commit_chain);
 
 	// delete the flushed inlined rows and inlined file deletions after the deletes of the transaction
 	batch_queries += DuckLakeMetadataManager::GenerateDeleteFlushedInlinedData(
