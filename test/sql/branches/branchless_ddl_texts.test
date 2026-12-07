@@ -403,7 +403,7 @@ SELECT end_statements('\w+'), main_ends('\w+'), main_file_ends('ducklake_file_vi
 statement ok
 CALL truncate_duckdb_logs()
 
-# the next round commits beside this branch
+# each round ends by creating a branch, outside every logged section
 statement ok
 CALL ducklake_create_branch('dl', 'dev{round}')
 
