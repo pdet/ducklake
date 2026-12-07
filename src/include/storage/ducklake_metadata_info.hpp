@@ -656,6 +656,14 @@ struct DuckLakeCompactedFileInfo {
 	optional_idx delete_file_end_snapshot;
 };
 
+//! The snapshots of a range that compacted a table without changing its rows
+struct DuckLakeCompactionSnapshots {
+	//! Snapshots that rewrote files of the table: the files they ended answer the change feed
+	set<idx_t> rewrites;
+	//! Snapshots that only merged files of the table: the merged file answers the change feed
+	set<idx_t> merges;
+};
+
 struct DuckLakeMergeAdjacentOptions {
 	optional_idx min_file_size;
 	optional_idx max_file_size;

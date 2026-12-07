@@ -53,11 +53,11 @@ test	3	1
 statement ok
 CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true);
 
-# verify we are down to two files now
+# the snapshots below the merges still read the sources, the clean-up deletes nothing
 query I
-SELECT COUNT(*) FROM GLOB('{DATA_PATH}/compaction_size_limit/main/test/*')
+SELECT COUNT(*) > 2 FROM GLOB('{DATA_PATH}/compaction_size_limit/main/test/*')
 ----
-2
+true
 
 
 # Verify the data is still correct in size
@@ -65,3 +65,16 @@ query I
 select count(*) FROM test;
 ----
 300875
+
+# an expiry of the snapshots below the merges lets the clean-up delete their sources
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now());
+
+statement ok
+CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true);
+
+# verify we are down to two files now
+query I
+SELECT COUNT(*) FROM GLOB('{DATA_PATH}/compaction_size_limit/main/test/*')
+----
+2

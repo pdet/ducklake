@@ -81,6 +81,10 @@ EXECUTE list_files
 ----
 1
 
+# the sources of the merge are queued once no snapshot reads them
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => '2099-01-01'::TIMESTAMPTZ)
+
 query I
 EXECUTE cleanup_old_files
 ----

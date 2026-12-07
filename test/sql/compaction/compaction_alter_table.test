@@ -142,11 +142,11 @@ SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_compaction_alter_files/**/*')
 statement ok
 CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true);
 
-# three files remain
+# the snapshots below the merges still read the sources, the clean-up deletes nothing
 query I
-SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_compaction_alter_files/**/*')
+SELECT COUNT(*) > 3 FROM GLOB('{DATA_PATH}/ducklake_compaction_alter_files/**/*')
 ----
-3
+true
 
 # verify correct behavior when operating on the compacted file
 # time travel
@@ -189,3 +189,16 @@ SELECT rowid, * FROM ducklake.test ORDER BY ALL
 5	6	600	NULL
 6	7	700	hello
 7	8	800	world
+
+# an expiry of the snapshots below the merges lets the clean-up delete their sources
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now());
+
+statement ok
+CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true);
+
+# three files remain
+query I
+SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_compaction_alter_files/**/*')
+----
+3

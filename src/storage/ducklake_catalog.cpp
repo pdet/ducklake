@@ -1619,32 +1619,38 @@ void DuckLakeCatalog::CacheInlinedDeletionTableResult(TableIndex table_id, DuckL
 	}
 }
 
-bool DuckLakeCatalog::TryGetRewriteSnapshots(TableIndex table_id, idx_t start_snapshot, idx_t end_snapshot,
-                                             set<idx_t> &result) {
-	lock_guard<mutex> guard(rewrite_snapshots_lock);
-	if (!rewrite_snapshots_read_until.IsValid() || rewrite_snapshots_read_until.GetIndex() < end_snapshot) {
+bool DuckLakeCatalog::TryGetCompactionSnapshots(TableIndex table_id, idx_t start_snapshot, idx_t end_snapshot,
+                                                DuckLakeCompactionSnapshots &result) {
+	lock_guard<mutex> guard(compaction_snapshots_lock);
+	if (!compaction_snapshots_read_until.IsValid() || compaction_snapshots_read_until.GetIndex() < end_snapshot) {
 		return false;
 	}
-	auto entry = rewrite_snapshots.find(table_id.index);
-	if (entry != rewrite_snapshots.end() && start_snapshot <= end_snapshot) {
-		auto &snapshots = entry->second;
-		result.insert(snapshots.lower_bound(start_snapshot), snapshots.upper_bound(end_snapshot));
+	auto entry = compaction_snapshots.find(table_id.index);
+	if (entry != compaction_snapshots.end() && start_snapshot <= end_snapshot) {
+		auto &rewrites = entry->second.rewrites;
+		auto &merges = entry->second.merges;
+		result.rewrites.insert(rewrites.lower_bound(start_snapshot), rewrites.upper_bound(end_snapshot));
+		result.merges.insert(merges.lower_bound(start_snapshot), merges.upper_bound(end_snapshot));
 	}
 	return true;
 }
 
-idx_t DuckLakeCatalog::GetFirstUnreadRewriteSnapshot() {
-	lock_guard<mutex> guard(rewrite_snapshots_lock);
-	return rewrite_snapshots_read_until.IsValid() ? rewrite_snapshots_read_until.GetIndex() + 1 : 0;
+idx_t DuckLakeCatalog::GetFirstUnreadCompactionSnapshot() {
+	lock_guard<mutex> guard(compaction_snapshots_lock);
+	return compaction_snapshots_read_until.IsValid() ? compaction_snapshots_read_until.GetIndex() + 1 : 0;
 }
 
-void DuckLakeCatalog::CacheRewriteSnapshots(const vector<pair<TableIndex, idx_t>> &rewrites, idx_t end_snapshot) {
-	lock_guard<mutex> guard(rewrite_snapshots_lock);
+void DuckLakeCatalog::CacheCompactionSnapshots(const vector<pair<TableIndex, idx_t>> &rewrites,
+                                               const vector<pair<TableIndex, idx_t>> &merges, idx_t end_snapshot) {
+	lock_guard<mutex> guard(compaction_snapshots_lock);
 	for (auto &rewrite : rewrites) {
-		rewrite_snapshots[rewrite.first.index].insert(rewrite.second);
+		compaction_snapshots[rewrite.first.index].rewrites.insert(rewrite.second);
 	}
-	if (!rewrite_snapshots_read_until.IsValid() || rewrite_snapshots_read_until.GetIndex() < end_snapshot) {
-		rewrite_snapshots_read_until = end_snapshot;
+	for (auto &merge : merges) {
+		compaction_snapshots[merge.first.index].merges.insert(merge.second);
+	}
+	if (!compaction_snapshots_read_until.IsValid() || compaction_snapshots_read_until.GetIndex() < end_snapshot) {
+		compaction_snapshots_read_until = end_snapshot;
 	}
 }
 

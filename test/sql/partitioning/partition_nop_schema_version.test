@@ -76,6 +76,10 @@ FROM ducklake_merge_adjacent_files('ducklake', 'test')
 ----
 test	2	1
 
+# the sources of the merge go once no snapshot reads them
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now());
+
 statement ok
 CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true);
 

@@ -37,6 +37,9 @@ SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
 ----
 3	1
 
+# the merged file as a catalog written before merges ended their sources holds it
+include test/template/merged_file_first_row_begin.test_template
+
 statement ok
 DELETE FROM dl.t WHERE i = 21
 
@@ -191,11 +194,11 @@ SELECT count(DISTINCT main) FROM lake_state
 ----
 1
 
-# the three files scheduled for deletion are the files main merged
+# nothing is scheduled for deletion
 query I
 SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
 ----
-3
+0
 
 query I
 SELECT list(i ORDER BY i) FROM dl.t

@@ -92,9 +92,9 @@ tbl	5	1
 statement ok
 CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true);
 
-# we should have fewer files now (2 large files + 1 merged small file)
+# the snapshots below the merge still read the sources, the clean-up deletes nothing
 query I
-SELECT COUNT(*) < 7 FROM GLOB('{DATA_PATH}/ducklake_compaction_mix_files/**/*.parquet')
+SELECT COUNT(*) > 7 FROM GLOB('{DATA_PATH}/ducklake_compaction_mix_files/**/*.parquet')
 ----
 true
 
@@ -107,3 +107,16 @@ SELECT rowid, * FROM ducklake.tbl WHERE id < 10 ORDER BY ALL
 10002	3	and
 20003	3	my
 20004	3	friends
+
+# an expiry of the snapshots below the merge lets the clean-up delete its sources
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now());
+
+statement ok
+CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true);
+
+# we should have fewer files now (2 large files + 1 merged small file)
+query I
+SELECT COUNT(*) < 7 FROM GLOB('{DATA_PATH}/ducklake_compaction_mix_files/**/*.parquet')
+----
+true
