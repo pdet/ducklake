@@ -586,17 +586,21 @@ map<idx_t, idx_t> DuckLakeTransactionState::DroppedBranchKeys(const DuckLakeComm
 	return keys;
 }
 
+vector<idx_t> DuckLakeTransactionState::DroppedBranchIds() const {
+	vector<idx_t> branch_ids;
+	for (auto &branch : dropped_branches) {
+		branch_ids.push_back(branch.branch_id);
+	}
+	return branch_ids;
+}
+
 string DuckLakeTransactionState::WriteDroppedBranchFiles(const DuckLakeCommitContext &context) const {
 	if (!dropped_branch_holds_snapshot) {
 		// a branch without a snapshot of its own committed no file
 		return string();
 	}
-	vector<idx_t> branch_ids;
-	for (auto &branch : dropped_branches) {
-		branch_ids.push_back(branch.branch_id);
-	}
 	// every attempt lists again, a commit of a dropped branch since the last listing takes the key of the drop
-	auto files = context.list_branch_files(branch_ids);
+	auto files = context.list_branch_files(DroppedBranchIds());
 	set<TableIndex> tables;
 	for (auto &file : files.data_files) {
 		tables.insert(file.table_id);
@@ -619,6 +623,31 @@ string DuckLakeTransactionState::WriteDroppedBranchFiles(const DuckLakeCommitCon
 	};
 	return DuckLakeMetadataManager::DropBranchFiles(files, resolved_paths(files.data_files),
 	                                                resolved_paths(files.delete_files));
+}
+
+string DuckLakeTransactionState::WriteDroppedBranchChildRows(const DuckLakeCommitContext &context) const {
+	if (!dropped_branch_holds_snapshot) {
+		// a branch without a snapshot of its own committed no catalog row
+		return string();
+	}
+	// every attempt lists again, a commit of a dropped branch since the last listing takes the key of the drop
+	auto ids = context.list_branch_row_ids(DroppedBranchIds());
+	string batch_query;
+	auto delete_rows = [&](const string &table, const string &id_filter, const vector<idx_t> &listed) {
+		if (listed.empty()) {
+			return;
+		}
+		auto id_list = StringUtil::Join(listed, ", ", [](idx_t id) { return to_string(id); });
+		batch_query +=
+		    StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s IN (%s);\n", table, id_filter, id_list);
+	};
+	// these rows hold no branch, the deletes of the drop by branch leave them
+	delete_rows("ducklake_partition_column", "partition_id", ids.partition_specs);
+	delete_rows("ducklake_sort_expression", "sort_id", ids.sort_specs);
+	delete_rows("ducklake_macro_impl", "macro_id", ids.macros);
+	delete_rows("ducklake_macro_parameters", "macro_id", ids.macros);
+	delete_rows("ducklake_metadata", "scope = 'table' AND scope_id", ids.tables);
+	return batch_query;
 }
 
 namespace {
@@ -2833,6 +2862,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	batch_queries +=
 	    DuckLakeMetadataManager::WriteBranchChanges(new_branches, next_branch_id, dropped_branch_keys, inlined_tables);
 	batch_queries += WriteDroppedBranchFiles(context);
+	batch_queries += WriteDroppedBranchChildRows(context);
 	auto relative_paths = [&](const auto &entries) {
 		vector<DuckLakePath> result;
 		result.reserve(entries.size());

@@ -1,0 +1,564 @@
+# name: test/sql/branches/branch_drop_born_rows.test
+# description: a drop of a branch removes the child rows and the table options under the ids only dropped branches name
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main bears the table 1 with an option, the partition spec 2, the sort spec 3 and the macro 4
+statement ok
+CREATE TABLE dl.t (i INTEGER, g INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 1), (2, 2)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (g)
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (i ASC)
+
+statement ok
+CREATE MACRO dl.m_main(a) AS a + 1
+
+statement ok
+CALL dl.set_option('parquet_compression', 'zstd', table_name => 't')
+
+# the function gives dev the id 1, keep the id 2 and wrote the id 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'keep')
+
+statement ok
+CALL ducklake_create_branch('dl', 'wrote')
+
+query IIT
+SELECT branch_id, parent_branch_snapshot, branch_name FROM meta.ducklake_branch WHERE branch_id <> 0
+ORDER BY branch_id
+----
+1	5	dev
+2	6	keep
+3	7	wrote
+
+# the commits by hand take their ids from this row and move it
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+5	1
+
+include test/template/hand_batch.test_template
+
+# dev bears the table 5 with an option and its two counter rows, the specs 6 and 7 on it and the macro 8
+statement ok
+{batch_begin}
+INSERT INTO {batch_tables}ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id,
+    next_file_id, branch_id) VALUES (6, NOW(), 5, 9, 1, 1);
+UPDATE {batch_tables}ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 5 AND
+    next_file_id = 1 THEN '9' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT),
+    next_file_id = 1;
+INSERT INTO {batch_tables}ducklake_table (table_id, table_uuid, begin_snapshot, schema_id, table_name, path,
+    path_is_relative, branch_id) VALUES (5, '00000000-0000-0000-0000-000000000005', 6, 0, 'born', 'born/', true, 1);
+INSERT INTO {batch_tables}ducklake_column VALUES (1, 6, 5, 1, 'k', 'int32', NULL, NULL, true, NULL, 'literal',
+    'duckdb', 1);
+INSERT INTO {batch_tables}ducklake_column_id_counter (table_id, next_column_id) VALUES (5, 2);
+INSERT INTO {batch_tables}ducklake_metadata VALUES ('parquet_compression', 'zstd', 'table', 5);
+INSERT INTO {batch_tables}ducklake_partition_info (partition_id, table_id, begin_snapshot, branch_id)
+    VALUES (6, 5, 6, 1);
+INSERT INTO {batch_tables}ducklake_partition_column VALUES (6, 5, 0, 1, 'identity');
+INSERT INTO {batch_tables}ducklake_sort_info (sort_id, table_id, begin_snapshot, branch_id) VALUES (7, 5, 6, 1);
+INSERT INTO {batch_tables}ducklake_sort_expression VALUES (7, 5, 0, 'k', 'duckdb', 'ASC', 'NULLS_LAST');
+INSERT INTO {batch_tables}ducklake_macro (schema_id, macro_id, macro_name, begin_snapshot, branch_id)
+    VALUES (0, 8, 'm_dev', 6, 1);
+INSERT INTO {batch_tables}ducklake_macro_impl VALUES (8, 0, 'duckdb', '(a + 2)', 'scalar');
+INSERT INTO {batch_tables}ducklake_macro_parameters VALUES (8, 0, 0, 'a', 'unknown', 'NULL', 'unknown');
+INSERT INTO {batch_tables}ducklake_table_stats VALUES (5, 0, 2, 0);
+INSERT INTO {batch_tables}ducklake_schema_versions VALUES (6, 5, 5, 1);
+INSERT INTO {batch_tables}ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (6, 'created_table:"main"."born",created_scalar_macro:"main"."m_dev"',
+    NULL, NULL, NULL, 1);
+{batch_end}
+
+# the deletion table of the table 5 holds a deletion of dev
+statement ok
+CREATE TABLE meta.ducklake_inlined_delete_5(file_id BIGINT, row_id BIGINT, begin_snapshot BIGINT,
+    branch_id BIGINT DEFAULT 0)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_5 VALUES (0, 0, 6, 1)
+
+# dev renames the table 1 of main, sets the specs 9 and 10 on it, adds a column to it and numbers two of its rows
+statement ok
+{batch_begin}
+INSERT INTO {batch_tables}ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id,
+    next_file_id, branch_id) VALUES (7, NOW(), 6, 11, 1, 1);
+UPDATE {batch_tables}ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 9 AND
+    next_file_id = 1 THEN '11' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT),
+    next_file_id = 1;
+UPDATE {batch_tables}ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 3 THEN '4'
+    ELSE 'Transaction conflict - another commit moved the column id counter of table 1' END AS BIGINT)
+    WHERE table_id = 1;
+INSERT INTO {batch_tables}ducklake_table_visibility VALUES (1, 1, 0, 1, 7);
+INSERT INTO {batch_tables}ducklake_table (table_id, table_uuid, begin_snapshot, schema_id, table_name, path,
+    path_is_relative, branch_id) SELECT table_id, table_uuid, 7, schema_id, 'renamed', path, path_is_relative, 1
+    FROM {batch_tables}ducklake_table WHERE table_id = 1 AND branch_id = 0;
+INSERT INTO {batch_tables}ducklake_column VALUES (3, 7, 1, 3, 'h', 'int32', NULL, NULL, true, NULL, 'literal',
+    'duckdb', 1);
+INSERT INTO {batch_tables}ducklake_partition_visibility VALUES (1, 2, 0, 3, 7);
+INSERT INTO {batch_tables}ducklake_partition_info (partition_id, table_id, begin_snapshot, branch_id)
+    VALUES (9, 1, 7, 1);
+INSERT INTO {batch_tables}ducklake_partition_column VALUES (9, 1, 0, 1, 'identity');
+INSERT INTO {batch_tables}ducklake_sort_visibility VALUES (1, 3, 0, 4, 7);
+INSERT INTO {batch_tables}ducklake_sort_info (sort_id, table_id, begin_snapshot, branch_id) VALUES (10, 1, 7, 1);
+INSERT INTO {batch_tables}ducklake_sort_expression VALUES (10, 1, 0, 'g', 'duckdb', 'ASC', 'NULLS_LAST');
+UPDATE {batch_tables}ducklake_table_stats SET next_row_id = CAST(CASE WHEN next_row_id = 2 THEN '4'
+    ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT)
+    WHERE table_id = 1;
+INSERT INTO {batch_tables}ducklake_schema_versions VALUES (7, 6, 1, 1);
+INSERT INTO {batch_tables}ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (7, 'altered_table:1,inserted_into_table:1', NULL, NULL, NULL, 1);
+{batch_end}
+
+# keep stays, it sets the spec 11 on the table of main
+statement ok
+{batch_begin}
+INSERT INTO {batch_tables}ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id,
+    next_file_id, branch_id) VALUES (7, NOW(), 5, 12, 1, 2);
+UPDATE {batch_tables}ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 11 AND
+    next_file_id = 1 THEN '12' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT),
+    next_file_id = 1;
+INSERT INTO {batch_tables}ducklake_partition_visibility VALUES (2, 2, 0, 3, 7);
+INSERT INTO {batch_tables}ducklake_partition_info (partition_id, table_id, begin_snapshot, branch_id)
+    VALUES (11, 1, 7, 2);
+INSERT INTO {batch_tables}ducklake_partition_column VALUES (11, 1, 0, 1, 'identity');
+INSERT INTO {batch_tables}ducklake_schema_versions VALUES (7, 5, 1, 2);
+INSERT INTO {batch_tables}ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (7, 'altered_table:1', NULL, NULL, NULL, 2);
+{batch_end}
+
+# kc and kd continue from the second snapshot of dev, the function creates no child of a branch
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (4, 'kc', 1, 7), (5, 'kd', 1, 7)
+
+# kc renames the table 5 of dev, sets the spec 12 on it and bears the table 13 with an option and the macro 14
+statement ok
+{batch_begin}
+INSERT INTO {batch_tables}ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id,
+    next_file_id, branch_id) VALUES (8, NOW(), 7, 15, 1, 4);
+UPDATE {batch_tables}ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 12 AND
+    next_file_id = 1 THEN '15' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT),
+    next_file_id = 1;
+INSERT INTO {batch_tables}ducklake_table_visibility VALUES (4, 5, 1, 6, 8);
+INSERT INTO {batch_tables}ducklake_table (table_id, table_uuid, begin_snapshot, schema_id, table_name, path,
+    path_is_relative, branch_id) VALUES (5, '00000000-0000-0000-0000-000000000005', 8, 0, 'born_kc', 'born/', true,
+    4);
+INSERT INTO {batch_tables}ducklake_partition_visibility VALUES (4, 6, 1, 6, 8);
+INSERT INTO {batch_tables}ducklake_partition_info (partition_id, table_id, begin_snapshot, branch_id)
+    VALUES (12, 5, 8, 4);
+INSERT INTO {batch_tables}ducklake_partition_column VALUES (12, 5, 0, 1, 'identity');
+INSERT INTO {batch_tables}ducklake_table (table_id, table_uuid, begin_snapshot, schema_id, table_name, path,
+    path_is_relative, branch_id) VALUES (13, '00000000-0000-0000-0000-000000000013', 8, 0, 'z', 'z/', true, 4);
+INSERT INTO {batch_tables}ducklake_column VALUES (1, 8, 13, 1, 'x', 'int32', NULL, NULL, true, NULL, 'literal',
+    'duckdb', 4);
+INSERT INTO {batch_tables}ducklake_column_id_counter (table_id, next_column_id) VALUES (13, 2);
+INSERT INTO {batch_tables}ducklake_metadata VALUES ('parquet_compression', 'zstd', 'table', 13);
+INSERT INTO {batch_tables}ducklake_macro (schema_id, macro_id, macro_name, begin_snapshot, branch_id)
+    VALUES (0, 14, 'm_kc', 8, 4);
+INSERT INTO {batch_tables}ducklake_macro_impl VALUES (14, 0, 'duckdb', '(a + 3)', 'scalar');
+INSERT INTO {batch_tables}ducklake_macro_parameters VALUES (14, 0, 0, 'a', 'unknown', 'NULL', 'unknown');
+INSERT INTO {batch_tables}ducklake_table_stats VALUES (13, 0, 1, 0);
+INSERT INTO {batch_tables}ducklake_schema_versions VALUES (8, 7, 5, 4), (8, 7, 13, 4);
+INSERT INTO {batch_tables}ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (8,
+    'altered_table:5,created_table:"main"."z",created_scalar_macro:"main"."m_kc"', NULL, NULL, NULL, 4);
+{batch_end}
+
+# kd renames the table 5 of dev as well and bears the macro 15
+statement ok
+{batch_begin}
+INSERT INTO {batch_tables}ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id,
+    next_file_id, branch_id) VALUES (8, NOW(), 7, 16, 1, 5);
+UPDATE {batch_tables}ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 15 AND
+    next_file_id = 1 THEN '16' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT),
+    next_file_id = 1;
+INSERT INTO {batch_tables}ducklake_table_visibility VALUES (5, 5, 1, 6, 8);
+INSERT INTO {batch_tables}ducklake_table (table_id, table_uuid, begin_snapshot, schema_id, table_name, path,
+    path_is_relative, branch_id) VALUES (5, '00000000-0000-0000-0000-000000000005', 8, 0, 'born_kd', 'born/', true,
+    5);
+INSERT INTO {batch_tables}ducklake_macro (schema_id, macro_id, macro_name, begin_snapshot, branch_id)
+    VALUES (0, 15, 'm_kd', 8, 5);
+INSERT INTO {batch_tables}ducklake_macro_impl VALUES (15, 0, 'duckdb', '(a + 4)', 'scalar');
+INSERT INTO {batch_tables}ducklake_macro_parameters VALUES (15, 0, 0, 'a', 'unknown', 'NULL', 'unknown');
+INSERT INTO {batch_tables}ducklake_schema_versions VALUES (8, 7, 5, 5);
+INSERT INTO {batch_tables}ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (8, 'altered_table:5,created_scalar_macro:"main"."m_kd"', NULL, NULL,
+    NULL, 5);
+{batch_end}
+
+# wrote holds a snapshot and no catalog row, as a branch that committed data alone
+statement ok
+{batch_begin}
+INSERT INTO {batch_tables}ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id,
+    next_file_id, branch_id) VALUES (8, NOW(), 4, 5, 1, 3);
+INSERT INTO {batch_tables}ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (8, 'deleted_from_table:1', NULL, NULL, NULL, 3);
+{batch_end}
+
+include test/template/branch_write_invariants.test_template
+
+# the child rows and the options of tables, by the id they hang under
+query TTTTT
+SELECT (SELECT list(partition_id ORDER BY partition_id) FROM meta.ducklake_partition_column),
+       (SELECT list(sort_id ORDER BY sort_id) FROM meta.ducklake_sort_expression),
+       (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_impl),
+       (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_parameters),
+       (SELECT list(scope_id ORDER BY scope_id) FROM meta.ducklake_metadata WHERE scope = 'table')
+----
+[2, 6, 9, 11, 12]	[3, 7, 10]	[4, 8, 14, 15]	[4, 8, 14, 15]	[1, 5, 13]
+
+# main reads on beside the rows of the branches and lists the options of their two tables without a table
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), dl.m_main(1),
+       (SELECT count(*) FROM duckdb_tables() WHERE database_name = 'dl')
+----
+[1, 2]	2	1
+
+query TTTT
+SELECT option_name, value, scope, scope_entry FROM ducklake_options('dl') WHERE scope <> 'GLOBAL' ORDER BY ALL
+----
+parquet_compression	zstd	TABLE	main.t
+parquet_compression	zstd	TABLE	NULL
+parquet_compression	zstd	TABLE	NULL
+
+# the statements of a drop from the head read of its branch on, by kind, a kind of no interest is left out
+statement ok
+CREATE MACRO drop_statements() AS (
+SELECT list(kind ORDER BY timestamp) FROM (
+	SELECT timestamp,
+	       CASE WHEN regexp_matches(query, 'MAX\(snapshot_id\) FROM \S+ducklake_snapshot WHERE branch_id = \d+;')
+	                THEN 'head'
+	            WHEN query LIKE '%(SELECT MAX(value) FROM %ducklake_metadata WHERE key = %' THEN 'head of main'
+	            WHEN query LIKE '%f.data_file_id, f.table_id, f.path, f.path_is_relative%' THEN 'data files'
+	            WHEN query LIKE '%f.delete_file_id, f.table_id, f.path, f.path_is_relative%' THEN 'delete files'
+	            WHEN query LIKE '%s.path_is_relative AS s_path_is_relative%' THEN 'table paths'
+	            WHEN regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') THEN 'batch'
+	            WHEN regexp_matches(query, 'SELECT DISTINCT r\.\w+ FROM \S+ducklake_\w+ r WHERE r\.branch_id IN')
+	                THEN regexp_extract(query, 'SELECT DISTINCT r\.(\w+)_id FROM', 1) || ' ids'
+	            WHEN regexp_matches(query, 'FROM \S+ducklake_(schema|table|column)\b') THEN 'catalog'
+	            END AS kind
+	FROM duckdb_logs_parsed('DuckLakeMetadata')
+	WHERE timestamp >= (
+	    SELECT min(timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata')
+	    WHERE regexp_matches(query, 'MAX\(snapshot_id\) FROM \S+ducklake_snapshot WHERE branch_id = \d+;')))
+WHERE kind IS NOT NULL)
+
+# the statements of the batch of a drop by the table each writes
+statement ok
+CREATE MACRO drop_batch_tables() AS (
+SELECT regexp_extract_all(query, '(?:INSERT INTO|DELETE FROM|UPDATE) \S+ducklake_(\w+)', 1)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b'))
+
+# the deletes of that batch by the ids of a listing, each with its table and its ids
+statement ok
+CREATE MACRO drop_listed_deletes() AS (
+SELECT array_to_string(list_transform(
+    list_zip(regexp_extract_all(query, 'DELETE FROM \S+ducklake_(\w+) WHERE [^;]*IN \([0-9, ]*\);', 1),
+             regexp_extract_all(query, 'DELETE FROM \S+ducklake_\w+ WHERE [^;]*IN \(([0-9, ]*)\);', 1)),
+    lambda d: d[1] || ' (' || d[2] || ')'), ' ')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b'))
+
+query I
+SELECT count(*) FROM dl.t
+----
+2
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kc')
+
+statement ok
+CALL disable_logging()
+
+# the rows under the spec 12, the macro 14 and the table 13 are gone, the option of the table 5 that dev names stays
+query TTTTT
+SELECT (SELECT list(partition_id ORDER BY partition_id) FROM meta.ducklake_partition_column),
+       (SELECT list(sort_id ORDER BY sort_id) FROM meta.ducklake_sort_expression),
+       (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_impl),
+       (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_parameters),
+       (SELECT list(scope_id ORDER BY scope_id) FROM meta.ducklake_metadata WHERE scope = 'table')
+----
+[2, 6, 9, 11]	[3, 7, 10]	[4, 8, 15]	[4, 8, 15]	[1, 5]
+
+# the four listings stand behind the file listings, the names of the deletion tables are a statement without a kind
+query T
+SELECT drop_statements()
+----
+[head, data files, delete files, table ids, partition ids, sort ids, macro ids, batch]
+
+# kc bore no sort spec, so the batch holds four deletes by listed ids
+query T
+SELECT drop_listed_deletes()
+----
+partition_column (12) macro_impl (14) macro_parameters (14) metadata (13)
+
+# they stand behind the deletes by branch and the sweep of tag ends, ahead of the key and the changes row of main
+query T
+SELECT unnest(drop_batch_tables()[-8:])
+----
+branch
+snapshot_tag_visibility
+partition_column
+macro_impl
+macro_parameters
+metadata
+snapshot_changes
+snapshot_changes
+
+# the drop stands alone in its transaction, its batch names no counter table and drops no table
+query III
+SELECT count(*) FILTER (WHERE contains(query, 'ducklake_table_stats')),
+       count(*) FILTER (WHERE contains(query, 'ducklake_column_id_counter')),
+       count(*) FILTER (WHERE contains(query, 'DROP TABLE'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+0	0	0
+
+# kd and dev go in one transaction
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kd')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# what main bore and the spec 11 of keep stay, the table 1 that dev renamed keeps its option
+query TTTTT
+SELECT (SELECT list(partition_id ORDER BY partition_id) FROM meta.ducklake_partition_column),
+       (SELECT list(sort_id ORDER BY sort_id) FROM meta.ducklake_sort_expression),
+       (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_impl),
+       (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_parameters),
+       (SELECT list(scope_id ORDER BY scope_id) FROM meta.ducklake_metadata WHERE scope = 'table')
+----
+[2, 11]	[3]	[4]	[4]	[1]
+
+# no child row and no option of a table is left without the row it hangs under
+query IIIII
+SELECT (SELECT count(*) FROM meta.ducklake_partition_column c WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_partition_info i WHERE i.partition_id = c.partition_id)),
+       (SELECT count(*) FROM meta.ducklake_sort_expression c WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_sort_info i WHERE i.sort_id = c.sort_id)),
+       (SELECT count(*) FROM meta.ducklake_macro_impl c WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_macro i WHERE i.macro_id = c.macro_id)),
+       (SELECT count(*) FROM meta.ducklake_macro_parameters c WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_macro i WHERE i.macro_id = c.macro_id)),
+       (SELECT count(*) FROM meta.ducklake_metadata c WHERE c.scope = 'table' AND NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_table i WHERE i.table_id = c.scope_id))
+----
+0	0	0	0	0
+
+# main lists no option without a table
+query TTTT
+SELECT option_name, value, scope, scope_entry FROM ducklake_options('dl') WHERE scope <> 'GLOBAL' ORDER BY ALL
+----
+parquet_compression	zstd	TABLE	main.t
+
+# each branch has its head read, the table 5 that both branches name stands once in its list
+query T
+SELECT drop_statements()
+----
+[head, head, data files, delete files, table ids, partition ids, sort ids, macro ids, batch]
+
+query T
+SELECT drop_listed_deletes()
+----
+partition_column (6, 9) sort_expression (7, 10) macro_impl (8, 15) macro_parameters (8, 15) metadata (5)
+
+# the keys of both branches follow the five deletes
+query T
+SELECT unnest(drop_batch_tables()[-10:])
+----
+branch
+snapshot_tag_visibility
+partition_column
+sort_expression
+macro_impl
+macro_parameters
+metadata
+snapshot_changes
+snapshot_changes
+snapshot_changes
+
+query III
+SELECT count(*) FILTER (WHERE contains(query, 'ducklake_table_stats')),
+       count(*) FILTER (WHERE contains(query, 'ducklake_column_id_counter')),
+       count(*) FILTER (WHERE contains(query, 'DROP TABLE'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+0	0	0
+
+# the two counter rows of the born tables stay, the rows of the table of main keep the numbers dev moved them to
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	4
+5	2
+13	2
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	2	4
+5	0	2
+13	0	1
+
+# the deletion table of the table 5 stays without a row
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_5
+----
+0
+
+# no statistics, no mapping and no inlined data table of a born table exist
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id IN (5, 13)),
+       (SELECT count(*) FROM meta.ducklake_column_mapping WHERE table_id IN (5, 13)),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE table_id IN (5, 13))
+----
+0	0	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'wrote')
+
+statement ok
+CALL disable_logging()
+
+# a branch that committed data alone holds a snapshot, so the four listings run, they list nothing
+query T
+SELECT drop_statements()
+----
+[head, data files, delete files, table ids, partition ids, sort ids, macro ids, batch]
+
+query T
+SELECT drop_listed_deletes()
+----
+(empty)
+
+include test/template/branch_write_invariants.test_template
+
+# main reads, inserts, alters, expires and cleans up
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), dl.m_main(1),
+       (SELECT count(*) FROM duckdb_tables() WHERE database_name = 'dl')
+----
+[1, 2]	2	1
+
+statement ok
+INSERT INTO dl.t VALUES (3, 3)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN h INTEGER
+
+# the column and the row take the numbers behind those dev took
+query II
+SELECT column_id, column_name FROM meta.ducklake_column WHERE table_id = 1 ORDER BY column_id
+----
+1	i
+2	g
+4	h
+
+query II
+SELECT rowid, i FROM dl.t ORDER BY i
+----
+0	1
+1	2
+4	3
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+# a table and a branch of main take ids above every id the dropped branches took
+statement ok
+CREATE TABLE dl.w (x INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'again')
+
+query II
+SELECT (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'w'),
+       (SELECT branch_id FROM meta.ducklake_branch WHERE branch_name = 'again')
+----
+16	6
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'again')
+
+statement ok
+CALL disable_logging()
+
+# a branch without a snapshot of its own lists nothing
+query T
+SELECT drop_statements()
+----
+[head, batch]
+
+query T
+SELECT drop_listed_deletes()
+----
+(empty)
+
+# its batch holds the deletes by branch, one of them on the deletion table that stayed, and the sweep
+query I
+SELECT len(regexp_extract_all(query, 'DELETE FROM '))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+30
+
+query II
+SELECT list(i ORDER BY i), count(h) FROM dl.t
+----
+[1, 2, 3]	0
+
+include test/template/branch_write_invariants.test_template

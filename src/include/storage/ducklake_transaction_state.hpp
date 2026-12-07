@@ -266,8 +266,12 @@ public:
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
 	//! The id of the first branch this commit creates
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
+	//! The ids of the branches this commit drops
+	vector<idx_t> DroppedBranchIds() const;
 	//! The statements that remove the files only the dropped branches name, for a drop of a branch that committed
 	string WriteDroppedBranchFiles(const DuckLakeCommitContext &context) const;
+	//! The statements that remove the child rows and the table options under the ids only the dropped branches name
+	string WriteDroppedBranchChildRows(const DuckLakeCommitContext &context) const;
 	//! The next snapshot key of every branch this commit drops, by the id of the branch, and whether one committed
 	map<idx_t, idx_t> DroppedBranchKeys(const DuckLakeCommitContext &context,
 	                                    const vector<DuckLakeBranchInfo> &branches, bool &holds_snapshot) const;
