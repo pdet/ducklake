@@ -75,7 +75,7 @@ SELECT snapshot_id, changes FROM dl.snapshots() WHERE snapshot_id = 2
 ----
 2	{tables_inserted_into=[1]}
 
-# a commit of main continues the counters of the row of main
+# the snapshot a commit of main writes continues the row of main, not the row of the branch
 statement ok
 INSERT INTO dl.t VALUES (44)
 
