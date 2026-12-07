@@ -36,6 +36,8 @@ struct DuckLakeCommitContext {
 	std::function<DuckLakeInlinedTables()> list_inlined_tables;
 	//! The files that only the given branches name by an event, a branch drop removes them
 	std::function<DuckLakeBranchFiles(const vector<idx_t> &)> list_branch_files;
+	//! The ids that only the given branches name by a row, a branch drop removes their child rows and options
+	std::function<DuckLakeBranchRowIds(const vector<idx_t> &)> list_branch_row_ids;
 	//! Returns the latest snapshot for the first commit attempt.
 	std::function<DuckLakeSnapshot()> get_snapshot;
 	//! What the expiries of the transaction delete in the commit attempt, read after the latest snapshot

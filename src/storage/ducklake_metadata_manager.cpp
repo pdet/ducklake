@@ -6771,6 +6771,35 @@ DuckLakeBranchFiles DuckLakeMetadataManager::ListBranchFiles(const vector<idx_t>
 	return files;
 }
 
+//! The ids of a row table whose rows all name one of the branches
+static string BranchRowIdsQuery(const string &row_table, const string &id_column, const string &branch_ids) {
+	return StringUtil::Format("SELECT DISTINCT r.%s FROM {METADATA_CATALOG}.%s r WHERE r.branch_id IN (%s) AND NOT "
+	                          "EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s o WHERE o.%s = r.%s AND o.branch_id NOT IN "
+	                          "(%s));",
+	                          id_column, row_table, branch_ids, row_table, id_column, id_column, branch_ids);
+}
+
+DuckLakeBranchRowIds DuckLakeMetadataManager::ListBranchRowIds(const vector<idx_t> &branch_ids) {
+	auto id_list = StringUtil::Join(branch_ids, ", ", [](idx_t branch_id) { return to_string(branch_id); });
+	auto list_ids = [&](const string &row_table, const string &id_column) {
+		auto result = Query(BranchRowIdsQuery(row_table, id_column, id_list));
+		result->ThrowIfError("Failed to list the catalog rows of dropped branches of DuckLake: ");
+		vector<idx_t> ids;
+		for (auto &row : *result) {
+			ids.push_back(row.GetValue<idx_t>(0));
+		}
+		// the statements of the drop name the ids in ascending order
+		std::sort(ids.begin(), ids.end());
+		return ids;
+	};
+	DuckLakeBranchRowIds ids;
+	ids.tables = list_ids("ducklake_table", "table_id");
+	ids.partition_specs = list_ids("ducklake_partition_info", "partition_id");
+	ids.sort_specs = list_ids("ducklake_sort_info", "sort_id");
+	ids.macros = list_ids("ducklake_macro", "macro_id");
+	return ids;
+}
+
 shared_ptr<const unordered_set<string>> DuckLakeMetadataManager::InlinedDeletionTables() {
 	// keyed by the transaction's newest snapshot, which an attach at an older snapshot reads too
 	return transaction.GetCatalog().GetInlinedDeletionTables(transaction.GetNewestVisibleSnapshotId(),

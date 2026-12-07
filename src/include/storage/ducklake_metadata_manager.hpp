@@ -726,6 +726,8 @@ public:
 	DuckLakeInlinedTables ListInlinedTables();
 	//! The data files and delete files with an event of one of the branches and no event of another branch
 	DuckLakeBranchFiles ListBranchFiles(const vector<idx_t> &branch_ids);
+	//! The tables, specs and macros with a row of one of the branches and no row of another branch, sorted by id
+	DuckLakeBranchRowIds ListBranchRowIds(const vector<idx_t> &branch_ids);
 	//! The listing of the inlined deletion tables the transaction's snapshot shares
 	shared_ptr<const unordered_set<string>> InlinedDeletionTables();
 	//! Also drops the empty inlined data tables of the replaced tables
