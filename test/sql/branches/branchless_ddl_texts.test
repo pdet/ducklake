@@ -33,13 +33,17 @@ statement ok
 CREATE MACRO end_statements(kind) AS
     occurrences('INSERT INTO \S*ducklake_' || kind || '_visibility \(branch_id, [^)]*\) SELECT ')
 
-# those that end for branch 0 the rows the view of main holds at the commit
+# the text of one that ends for branch 0 the rows the view of main holds at the commit
 statement ok
-CREATE MACRO main_ends(kind) AS
-    occurrences('INSERT INTO \S*ducklake_' || kind || '_visibility \(branch_id, [^)]*\) SELECT 0, [^;]*, ' ||
-        't\.branch_id, t\.begin_snapshot, \d+ FROM \S+ t WHERE [^;]* AND t\.branch_id = 0 AND ' ||
-        't\.begin_snapshot <= \d+ AND NOT EXISTS \(SELECT 1 FROM \S+ vis WHERE [^;]* AND vis\.branch_id = 0 AND ' ||
-        'vis\.end_snapshot <= \d+\);')
+CREATE MACRO main_end(kind, keys := '[^;]*') AS
+    'INSERT INTO \S*ducklake_' || kind || '_visibility \(branch_id, [^)]*\) SELECT 0, ' || keys || ', ' ||
+    't\.branch_id, t\.begin_snapshot, \d+ FROM \S+ t WHERE [^;]* AND t\.branch_id = 0 AND ' ||
+    't\.begin_snapshot <= \d+ AND NOT EXISTS \(SELECT 1 FROM \S+ vis WHERE [^;]* AND vis\.branch_id = 0 AND ' ||
+    'vis\.end_snapshot <= \d+\);'
+
+# the statements with that text
+statement ok
+CREATE MACRO main_ends(kind, keys := '[^;]*') AS occurrences(main_end(kind, keys))
 
 # the ends a commit writes as tuples for the rows it bears, by branch 0 over a row of branch 0
 statement ok
@@ -151,7 +155,7 @@ CALL disable_logging()
 
 # the rename ends the view row and the column comment and writes both again, the drop ends the rows the view owns
 query IIIIII
-SELECT end_statements('\w+'), main_ends('view'), main_ends('view_column_tag'), main_ends('tag'),
+SELECT end_statements('\w+'), main_ends('view', 't\.view_id'), main_ends('view_column_tag'), main_ends('tag'),
        births('ducklake_view'), births('ducklake_view_column_tag')
 ----
 5	2	2	1	1	1
@@ -239,7 +243,8 @@ CALL disable_logging()
 # its one batch deletes the snapshot and ends the tag for branch 0
 query III
 SELECT count(*) FILTER (WHERE batch),
-       count(*) FILTER (WHERE batch AND q LIKE '%DELETE FROM %ducklake_snapshot WHERE snapshot_id IN ({round})%'),
+       count(*) FILTER (WHERE batch AND q LIKE '%DELETE FROM %ducklake_snapshot WHERE snapshot_id IN ({round})%'
+                              AND regexp_matches(q, main_end('snapshot_tag'))),
        main_ends('snapshot_tag')
 FROM logged()
 ----
