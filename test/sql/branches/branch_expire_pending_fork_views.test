@@ -1,0 +1,103 @@
+# name: test/sql/branches/branch_expire_pending_fork_views.test
+# description: two branches created in the transaction of an expiry each read the tags of main up to their own fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+    (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# the tag is born at snapshot 3 and names snapshot 2, its drop is snapshot 5
+statement ok
+CALL ducklake_create_tag('dl', 'kept', version => 2)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+CALL ducklake_drop_tag('dl', 'kept')
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2], dry_run => true)
+----
+2
+
+statement ok
+BEGIN
+
+# a branch that forks behind the drop reads no tag
+statement ok
+CALL ducklake_create_branch('dl', 'high', version => 6)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2], dry_run => true)
+----
+2
+
+# a second branch forks ahead of the drop and reads the tag, the end the first one reads does not count for it
+statement ok
+CALL ducklake_create_branch('dl', 'low', version => 4)
+
+query I
+SELECT COUNT(*) FROM ducklake_expire_snapshots('dl', versions => [2], dry_run => true)
+----
+0
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [2])
+
+statement ok
+COMMIT
+
+query I
+SELECT COUNT(*) FROM ducklake_snapshots('dl') WHERE snapshot_id = 2
+----
+1
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low
+    (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', BRANCH 'low', READ_ONLY)
+
+query II
+SELECT tag_name, snapshot_id FROM ducklake_tags('low')
+----
+kept	2
+
+query I
+SELECT i FROM low.t AT (VERSION => 'kept')
+----
+1
+
+statement ok
+DETACH low
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS high
+    (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', BRANCH 'high', READ_ONLY)
+
+query I
+SELECT COUNT(*) FROM ducklake_tags('high')
+----
+0
+
+statement ok
+DETACH high
