@@ -124,6 +124,10 @@ DuckLakeCatalogInfo SQLiteMetadataManager::GetCatalogForSnapshot(DuckLakeSnapsho
 		return DuckLakeMetadataManager::GetCatalogForSnapshot(snapshot);
 		// LCOV_EXCL_STOP
 	}
+	if (catalog.OnBranch()) {
+		// the view of a branch loads through the scanner
+		return DuckLakeMetadataManager::GetCatalogForSnapshot(snapshot);
+	}
 	CatalogLoadDialect dialect;
 	dialect.render_list_aggregation = SQLiteJsonAggregation;
 	dialect.render_ordered_list_subquery = SQLiteOrderedListSubquery;
@@ -137,7 +141,8 @@ DuckLakeCatalogInfo SQLiteMetadataManager::GetCatalogForSnapshot(DuckLakeSnapsho
 		return Query(s, q);
 	};
 	return BuildCatalogForSnapshot(snapshot, executor, catalog.DataPath(), catalog.Separator(),
-	                               catalog.SupportsV1_1Metadata(), catalog.SupportsRowVisibility(), dialect);
+	                               catalog.SupportsV1_1Metadata(), catalog.SupportsRowVisibility(),
+	                               catalog.AttachedChain(), dialect);
 }
 
 string SQLiteMetadataManager::GetLatestSnapshotQuery() const {
@@ -146,11 +151,15 @@ string SQLiteMetadataManager::GetLatestSnapshotQuery() const {
 		return DuckLakeMetadataManager::GetLatestSnapshotQuery();
 		// LCOV_EXCL_STOP
 	}
-	const vector<CatalogLoadColumn> columns {{"snapshot_id", LogicalType::BIGINT},
-	                                         {"schema_version", LogicalType::BIGINT},
-	                                         {"next_catalog_id", LogicalType::BIGINT},
-	                                         {"next_file_id", LogicalType::BIGINT},
-	                                         {"version", LogicalType::VARCHAR}};
+	vector<CatalogLoadColumn> columns {{"snapshot_id", LogicalType::BIGINT},
+	                                   {"schema_version", LogicalType::BIGINT},
+	                                   {"next_catalog_id", LogicalType::BIGINT},
+	                                   {"next_file_id", LogicalType::BIGINT},
+	                                   {"version", LogicalType::VARCHAR}};
+	if (transaction.GetCatalog().SupportsBranching()) {
+		// the head of a chain names its branch
+		columns.push_back({"branch_id", LogicalType::BIGINT});
+	}
 	return NativeStatement(DuckLakeMetadataManager::GetLatestSnapshotQuery(), columns);
 }
 
