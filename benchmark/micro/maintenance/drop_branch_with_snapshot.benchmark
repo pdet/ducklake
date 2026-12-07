@@ -24,10 +24,9 @@ SELECT b.parent_branch_snapshot + 1, now(), s.schema_version, s.next_catalog_id,
 FROM __ducklake_metadata_lake.ducklake_branch b JOIN __ducklake_metadata_lake.ducklake_snapshot s
 ON s.branch_id = 0 AND s.snapshot_id = b.parent_branch_snapshot WHERE b.branch_name = 'dev';
 CALL ducklake_drop_branch('lake', 'dev');
-SELECT count(*) AS branches FROM __ducklake_metadata_lake.ducklake_branch WHERE branch_id <> 0;
 
 # A drop that did not commit leaves the branch row
 result_query I
-SELECT branches FROM __answer
+SELECT count(*) FROM __ducklake_metadata_lake.ducklake_branch WHERE branch_id <> 0
 ----
 0
