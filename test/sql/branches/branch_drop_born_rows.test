@@ -132,7 +132,8 @@ UPDATE {batch_tables}ducklake_table_stats SET next_row_id = CAST(CASE WHEN next_
     WHERE table_id = 1;
 INSERT INTO {batch_tables}ducklake_schema_versions VALUES (7, 6, 1, 1);
 INSERT INTO {batch_tables}ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
-    commit_extra_info, branch_id) VALUES (7, 'altered_table:1,inserted_into_table:1', NULL, NULL, NULL, 1);
+    commit_extra_info, branch_id) VALUES (7,
+    'created_table:"main"."renamed",inserted_into_table:1,altered_table:1', NULL, NULL, NULL, 1);
 {batch_end}
 
 # keep stays, it sets the spec 11 on the table of main
@@ -186,7 +187,8 @@ INSERT INTO {batch_tables}ducklake_table_stats VALUES (13, 0, 1, 0);
 INSERT INTO {batch_tables}ducklake_schema_versions VALUES (8, 7, 5, 4), (8, 7, 13, 4);
 INSERT INTO {batch_tables}ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
     commit_extra_info, branch_id) VALUES (8,
-    'altered_table:5,created_table:"main"."z",created_scalar_macro:"main"."m_kc"', NULL, NULL, NULL, 4);
+    'created_table:"main"."z",created_table:"main"."born_kc",created_scalar_macro:"main"."m_kc",altered_table:5',
+    NULL, NULL, NULL, 4);
 {batch_end}
 
 # kd renames the table 5 of dev as well and bears the macro 15
@@ -207,8 +209,8 @@ INSERT INTO {batch_tables}ducklake_macro_impl VALUES (15, 0, 'duckdb', '(a + 4)'
 INSERT INTO {batch_tables}ducklake_macro_parameters VALUES (15, 0, 0, 'a', 'unknown', 'NULL', 'unknown');
 INSERT INTO {batch_tables}ducklake_schema_versions VALUES (8, 7, 5, 5);
 INSERT INTO {batch_tables}ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
-    commit_extra_info, branch_id) VALUES (8, 'altered_table:5,created_scalar_macro:"main"."m_kd"', NULL, NULL,
-    NULL, 5);
+    commit_extra_info, branch_id) VALUES (8,
+    'created_table:"main"."born_kd",created_scalar_macro:"main"."m_kd"', NULL, NULL, NULL, 5);
 {batch_end}
 
 # wrote holds a snapshot and no catalog row, as a branch that committed data alone
