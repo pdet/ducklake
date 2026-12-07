@@ -192,6 +192,11 @@ structure AlterRequest {
 
     /// For `set_partitioned_by`: an id of the client for the new partitioning (as for `create_table`).
     partition_id: UInt64
+
+    /// The next column id of the table that the transaction of the client numbered its new columns and fields from,
+    /// absent if it numbered none. The server numbers them again from the counter of the table: the commit fails
+    /// with a `409` if the two numbers differ, since another commit numbered a column of the table in between.
+    next_column_id: UInt64
 }
 
 /// Drops a schema, a table, a view or a macro. A schema has to be empty.
