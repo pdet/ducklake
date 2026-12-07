@@ -51,11 +51,16 @@ ORDER BY branch_id
 2	6	keep
 3	7	wrote
 
-# the commits by hand take their ids from this row and move it
+# the commits by hand take their ids from this row and move it, one of them numbers rows of the table of main
 query II
 SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
 ----
 5	1
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	2	2
 
 include test/template/hand_batch.test_template
 
@@ -215,6 +220,13 @@ INSERT INTO {batch_tables}ducklake_snapshot_changes (snapshot_id, changes_made, 
 {batch_end}
 
 include test/template/branch_write_invariants.test_template
+
+# no snapshot of any lineage is without its changes row
+query I
+SELECT count(*) FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE c.snapshot_id IS NULL
+----
+0
 
 # the child rows and the options of tables, by the id they hang under
 query TTTTT
@@ -560,5 +572,11 @@ query II
 SELECT list(i ORDER BY i), count(h) FROM dl.t
 ----
 [1, 2, 3]	0
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE c.snapshot_id IS NULL
+----
+0
 
 include test/template/branch_write_invariants.test_template
