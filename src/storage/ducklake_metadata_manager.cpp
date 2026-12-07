@@ -9138,6 +9138,8 @@ string DuckLakeMetadataManager::WriteCompactions(const vector<DuckLakeCompactedF
 		}
 	}
 
+	// the sources of one merge share their new file
+	set<idx_t> seen_new_files;
 	if (file_events) {
 		map<idx_t, vector<DataFileIndex>> ended_delete_files;
 		map<idx_t, vector<DataFileIndex>> ended_data_files;
@@ -9149,7 +9151,7 @@ string DuckLakeMetadataManager::WriteCompactions(const vector<DuckLakeCompactedF
 				ended_delete_files[last_snapshot].push_back(compaction.delete_file_id);
 			}
 			ended_data_files[last_snapshot].push_back(compaction.source_id);
-			if (compaction.new_id.IsValid()) {
+			if (compaction.new_id.IsValid() && seen_new_files.insert(compaction.new_id.index).second) {
 				new_data_files[last_snapshot].push_back(compaction.new_id);
 			}
 		}
@@ -9188,7 +9190,7 @@ string DuckLakeMetadataManager::WriteCompactions(const vector<DuckLakeCompactedF
 		)",
 		                       table_idx_last_snapshot[compaction.table_index.index], compaction.source_id.index);
 		// update the snapshot of our newly added file (if it was created)
-		if (compaction.new_id.IsValid()) {
+		if (compaction.new_id.IsValid() && seen_new_files.insert(compaction.new_id.index).second) {
 			batch_query +=
 			    StringUtil::Format(R"(
 				UPDATE {METADATA_CATALOG}.ducklake_data_file SET begin_snapshot = %llu
