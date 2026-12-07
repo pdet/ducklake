@@ -27,13 +27,13 @@ SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
 ----
 1	3	3
 
-# dev bears the table 2 with an option and its two counter rows, the spec 3 on it and the macro 4
+# dev bears the table 2 with an option and its two counter rows, the specs 3 and 4 on it and the macro 5
 statement ok
 {batch_begin}
 INSERT INTO {batch_tables}ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id,
-    next_file_id, branch_id) VALUES (3, NOW(), 2, 5, 1, 1);
+    next_file_id, branch_id) VALUES (3, NOW(), 2, 6, 1, 1);
 UPDATE {batch_tables}ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 2 AND
-    next_file_id = 1 THEN '5' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT),
+    next_file_id = 1 THEN '6' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT),
     next_file_id = 1;
 INSERT INTO {batch_tables}ducklake_table (table_id, table_uuid, begin_snapshot, schema_id, table_name, path,
     path_is_relative, branch_id) VALUES (2, '00000000-0000-0000-0000-000000000002', 3, 0, 'born', 'born/', true, 1);
@@ -44,10 +44,12 @@ INSERT INTO {batch_tables}ducklake_metadata VALUES ('parquet_compression', 'zstd
 INSERT INTO {batch_tables}ducklake_partition_info (partition_id, table_id, begin_snapshot, branch_id)
     VALUES (3, 2, 3, 1);
 INSERT INTO {batch_tables}ducklake_partition_column VALUES (3, 2, 0, 1, 'identity');
+INSERT INTO {batch_tables}ducklake_sort_info (sort_id, table_id, begin_snapshot, branch_id) VALUES (4, 2, 3, 1);
+INSERT INTO {batch_tables}ducklake_sort_expression VALUES (4, 2, 0, 'k', 'duckdb', 'ASC', 'NULLS_LAST');
 INSERT INTO {batch_tables}ducklake_macro (schema_id, macro_id, macro_name, begin_snapshot, branch_id)
-    VALUES (0, 4, 'm_dev', 3, 1);
-INSERT INTO {batch_tables}ducklake_macro_impl VALUES (4, 0, 'duckdb', '(a + 2)', 'scalar');
-INSERT INTO {batch_tables}ducklake_macro_parameters VALUES (4, 0, 0, 'a', 'unknown', 'NULL', 'unknown');
+    VALUES (0, 5, 'm_dev', 3, 1);
+INSERT INTO {batch_tables}ducklake_macro_impl VALUES (5, 0, 'duckdb', '(a + 2)', 'scalar');
+INSERT INTO {batch_tables}ducklake_macro_parameters VALUES (5, 0, 0, 'a', 'unknown', 'NULL', 'unknown');
 INSERT INTO {batch_tables}ducklake_table_stats VALUES (2, 0, 1, 0);
 INSERT INTO {batch_tables}ducklake_schema_versions VALUES (3, 2, 2, 1);
 INSERT INTO {batch_tables}ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
@@ -145,8 +147,8 @@ query T
 SELECT drop_listed_deletes(query) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') ORDER BY timestamp
 ----
-partition_column (3) macro_impl (4) macro_parameters (4) metadata (2)
-data_file (1) partition_column (3) macro_impl (4) macro_parameters (4) metadata (2)
+partition_column (3) sort_expression (4) macro_impl (5) macro_parameters (5) metadata (2)
+data_file (1) partition_column (3) sort_expression (4) macro_impl (5) macro_parameters (5) metadata (2)
 
 # where reads show concurrent commits the one attempt of the drop reads the head behind that commit and lists once
 onlyif catalog=quack
@@ -164,7 +166,7 @@ query T
 SELECT drop_listed_deletes(query) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') ORDER BY timestamp
 ----
-data_file (1) partition_column (3) macro_impl (4) macro_parameters (4) metadata (2)
+data_file (1) partition_column (3) sort_expression (4) macro_impl (5) macro_parameters (5) metadata (2)
 
 endloop
 
@@ -173,6 +175,7 @@ query IIII
 SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1),
        (SELECT count(*) FROM meta.ducklake_table WHERE branch_id = 1)
        + (SELECT count(*) FROM meta.ducklake_partition_info WHERE branch_id = 1)
+       + (SELECT count(*) FROM meta.ducklake_sort_info WHERE branch_id = 1)
        + (SELECT count(*) FROM meta.ducklake_macro WHERE branch_id = 1),
        (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1),
        (SELECT count(*) FROM meta.ducklake_data_file f WHERE NOT EXISTS (
@@ -184,7 +187,7 @@ SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1),
 query II
 SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
 ----
-5	2
+6	2
 
 query III
 SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
@@ -223,4 +226,4 @@ CREATE TABLE dl.w (x INTEGER)
 query I
 SELECT table_id FROM meta.ducklake_table WHERE table_name = 'w'
 ----
-5
+6
