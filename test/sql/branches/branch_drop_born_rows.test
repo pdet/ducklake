@@ -155,7 +155,7 @@ INSERT INTO {batch_tables}ducklake_snapshot_changes (snapshot_id, changes_made, 
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (4, 'kc', 1, 7), (5, 'kd', 1, 7)
 
-# kc renames the table 5 of dev, sets the spec 12 on it and bears the table 13 with an option and the macro 14
+# kc renames the table 5 of dev, sets the bucket spec 12 on it and bears the table 13 with an option and the macro 14
 statement ok
 {batch_begin}
 INSERT INTO {batch_tables}ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id,
@@ -170,7 +170,7 @@ INSERT INTO {batch_tables}ducklake_table (table_id, table_uuid, begin_snapshot, 
 INSERT INTO {batch_tables}ducklake_partition_visibility VALUES (4, 6, 1, 6, 8);
 INSERT INTO {batch_tables}ducklake_partition_info (partition_id, table_id, begin_snapshot, branch_id)
     VALUES (12, 5, 8, 4);
-INSERT INTO {batch_tables}ducklake_partition_column VALUES (12, 5, 0, 1, 'identity');
+INSERT INTO {batch_tables}ducklake_partition_column VALUES (12, 5, 0, 1, 'bucket(4)');
 INSERT INTO {batch_tables}ducklake_table (table_id, table_uuid, begin_snapshot, schema_id, table_name, path,
     path_is_relative, branch_id) VALUES (13, '00000000-0000-0000-0000-000000000013', 8, 0, 'z', 'z/', true, 4);
 INSERT INTO {batch_tables}ducklake_column VALUES (1, 8, 13, 1, 'x', 'int32', NULL, NULL, true, NULL, 'literal',
