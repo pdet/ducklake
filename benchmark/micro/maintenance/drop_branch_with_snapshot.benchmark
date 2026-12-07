@@ -16,7 +16,7 @@ include benchmark/micro/fixtures/compaction.benchmark.in
 
 include benchmark/micro/fixtures/restore_cleanup.benchmark.in
 
-# The fixture is shared and restored after every run, so the run creates the branch and seeds its snapshot at the fork
+# The fixture is shared and restored after every run, so the run creates the branch and seeds its first snapshot
 run
 CALL ducklake_create_branch('lake', 'dev');
 INSERT INTO __ducklake_metadata_lake.ducklake_snapshot
