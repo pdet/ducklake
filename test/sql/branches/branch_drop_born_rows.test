@@ -99,6 +99,7 @@ statement ok
 CREATE TABLE meta.ducklake_inlined_delete_5(file_id BIGINT, row_id BIGINT, begin_snapshot BIGINT,
     branch_id BIGINT DEFAULT 0)
 
+# its row stands for an inlined deletion of dev and names the file 0 of main, the state holds no file of the born table
 statement ok
 INSERT INTO meta.ducklake_inlined_delete_5 VALUES (0, 0, 6, 1)
 
