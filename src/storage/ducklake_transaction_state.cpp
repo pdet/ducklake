@@ -2947,7 +2947,9 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		                                                          context.commit_chain);
 		batch_queries += DuckLakeMetadataManager::WriteDroppedNewColumns(
 		    result.dropped_new_columns, context.supports_row_visibility, context.commit_chain);
-		batch_queries += WriteAddedFieldStats(result.added_fields, stats, context);
+		if (context.KeepsTableStats()) {
+			batch_queries += WriteAddedFieldStats(result.added_fields, stats, context);
+		}
 		batch_queries += context.write_inlined_tables(commit_snapshot, result.new_inlined_data_tables,
 		                                              commit_state.replaced_inlined_tables);
 		batch_queries += DuckLakeMetadataManager::WriteNewSortKeys(
