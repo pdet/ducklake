@@ -237,6 +237,8 @@ public:
 	map<TableIndex, DuckLakeColumnCounterMove> GetNumberedTables() const;
 	//! Fails with the conflict of an alter when the counter of a numbered table no longer holds what was read
 	void CheckColumnCounters(const DuckLakeCommitContext &context) const;
+	//! Throws the conflict of an action on the entry with the index that another transaction changed
+	[[noreturn]] static void ThrowIndexConflict(idx_t index, const char *action, const char *conflict_action);
 	void CheckForConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
 	                       DuckLakeSnapshot transaction_snapshot, const DuckLakeCommitContext &context) const;
 	//! Fails when a snapshot tagged by this transaction was expired meanwhile
