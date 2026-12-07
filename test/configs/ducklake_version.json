@@ -504,7 +504,9 @@
         "test/sql/retry/retry_main_beside_branch_delete_files.test",
         "test/sql/branches/branch_invariants_flushed_versions.test",
         "test/sql/branches/branch_drop_born_rows.test",
-        "test/sql/branches/branchless_ddl_texts.test"
+        "test/sql/branches/branch_drop_born_rows_writer.test",
+        "test/sql/branches/branchless_ddl_texts.test",
+        "test/sql/branches/sqlite_wal_branch_drop_born_rows_writer.test"
       ]
     }
   ]
