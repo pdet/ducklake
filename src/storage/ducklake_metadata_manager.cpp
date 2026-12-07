@@ -4661,9 +4661,8 @@ WHERE data.table_id=%d AND data.begin_snapshot <= {SNAPSHOT_ID} AND (
 		if (catalog.OnBranch()) {
 			begin_segment = row.GetValue<idx_t>(col_idx++);
 		}
-		if (file_end.IsValid() && file_end.GetIndex() <= end_snapshot.snapshot_id &&
-		    compactions.merges.count(file_end.GetIndex())) {
-			// the merged file answers for the rows of a file a merge ended
+		if (file_end.IsValid() && compactions.merges.count(file_end.GetIndex())) {
+			// the merged file answers for the rows of a file a merge of the range ended
 			continue;
 		}
 		if (partial_max.IsValid()) {
