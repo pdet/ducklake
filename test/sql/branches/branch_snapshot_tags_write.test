@@ -80,7 +80,6 @@ FROM (SELECT commit_name, trim(unnest(string_split(query, ';'))) AS statement,
 WHERE statement LIKE '%ducklake_%'
 
 # the state of the lake is recorded here and after every statement dev is refused
-
 include test/template/branch_lake_state.test_template
 
 # a tag written on a branch names a snapshot of that branch, dev has none before its first commit
@@ -563,7 +562,6 @@ SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
 19	10	11
 
 # it lists the inherited tags as they stood at its fork beside its own
-
 query IIII
 SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dev') ORDER BY tag_name
 ----
@@ -599,7 +597,6 @@ SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
 19	19
 
 # it lists its own tags alone, a name of dev is unknown to it
-
 query IIII
 SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dl') ORDER BY tag_name
 ----
@@ -1111,7 +1108,6 @@ SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
 26	26	26	25
 
 # each lineage lists its own row of the name and reads its own snapshot under it
-
 query IIII
 SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dev') WHERE tag_name = 'both'
 ----
@@ -1263,7 +1259,6 @@ SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 2)
 28	27	28
 
 # kid lists what dev listed at the fork, the tag dev dropped since among it and not the one dev created since
-
 query IIII
 SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('kid') ORDER BY tag_name
 ----
@@ -1563,7 +1558,6 @@ SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id = 3 OR s
 0	0
 
 # main, dev and kid list their tags as before the drop
-
 query IIII
 SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dl') ORDER BY tag_name
 ----
