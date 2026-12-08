@@ -444,6 +444,8 @@ public:
 
 private:
 	void FlushChanges();
+	//! Lists the branch rows and fails when they no longer give the attached branch its chain, which sets check_failed
+	void VerifyAttachedChain(optional_ptr<bool> check_failed = nullptr);
 	void BeginMetadataTransaction();
 	void ReportMetadataQuery(const string &query, std::chrono::steady_clock::duration elapsed);
 	void FlushNameMapCacheInvalidations();

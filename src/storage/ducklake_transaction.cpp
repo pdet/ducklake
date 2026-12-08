@@ -923,6 +923,11 @@ void DuckLakeTransaction::Commit() {
 			GetConnection().Commit();
 			DropEmptySupersededInlinedTablesClientSide();
 		} else if (connection) {
+			if (ducklake_catalog.OnBranch() && metadata_manager->CommitsEachStatement() &&
+			    !state->tables_delete_attempted.empty()) {
+				// a delete that matched nothing sends no batch, its scan may have run after the branch ended
+				VerifyAttachedChain();
+			}
 			try {
 				connection->Commit();
 			} catch (std::exception &ex) {
@@ -1644,6 +1649,18 @@ void DuckLakeTransaction::FlushChanges() {
 	forget_columns_with_values();
 }
 
+void DuckLakeTransaction::VerifyAttachedChain(optional_ptr<bool> check_failed) {
+	auto branches = metadata_manager->LoadBranches();
+	try {
+		ducklake_catalog.VerifyAttachedChain(branches);
+	} catch (...) {
+		if (check_failed) {
+			*check_failed = true;
+		}
+		throw;
+	}
+}
+
 void DuckLakeTransaction::CleanupFiles() {
 	state->CleanupFiles();
 }
@@ -1997,13 +2014,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 			}
 		};
 		context.verify_commit_chain = [&]() {
-			auto branches = metadata_manager->LoadBranches();
-			try {
-				ducklake_catalog.VerifyAttachedChain(branches);
-			} catch (...) {
-				chain_check_failed = true;
-				throw;
-			}
+			VerifyAttachedChain(chain_check_failed);
 		};
 	}
 	context.snapshot_and_stats_query =
