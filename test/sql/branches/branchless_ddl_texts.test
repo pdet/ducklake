@@ -38,8 +38,8 @@ statement ok
 CREATE MACRO main_end(kind, keys := '[^;]*') AS
     'INSERT INTO \S*ducklake_' || kind || '_visibility \(branch_id, [^)]*\) SELECT 0, ' || keys || ', ' ||
     't\.branch_id, t\.begin_snapshot, \d+ FROM \S+ t WHERE [^;]* AND t\.branch_id = 0 AND ' ||
-    't\.begin_snapshot <= \d+ AND NOT EXISTS \(SELECT 1 FROM \S+ vis WHERE [^;]* AND vis\.branch_id = 0 AND ' ||
-    'vis\.end_snapshot <= \d+\);'
+    't\.begin_snapshot <= \d+ AND NOT EXISTS \(SELECT 1 FROM \S+ vis WHERE [^;]* AND vis\.row_branch_id = ' ||
+    't\.branch_id AND vis\.row_snapshot = t\.begin_snapshot AND vis\.branch_id = 0 AND vis\.end_snapshot <= \d+\);'
 
 # the statements with that text
 statement ok
@@ -373,7 +373,8 @@ CALL disable_logging()
 # the commit reads which version row of the column is live in the view of main
 query III
 SELECT sum(len(regexp_extract_all(q, 'SELECT c\.table_id, c\.column_id, c\.column_type, c\.branch_id = 0 AND ' ||
-           'c\.begin_snapshot <= \d+ AND NOT EXISTS \(SELECT 1 FROM \S+ vis WHERE [^;]* AND vis\.branch_id = 0 AND ' ||
+           'c\.begin_snapshot <= \d+ AND NOT EXISTS \(SELECT 1 FROM \S+ vis WHERE [^;]* AND vis\.row_branch_id = ' ||
+           'c\.branch_id AND vis\.row_snapshot = c\.begin_snapshot AND vis\.branch_id = 0 AND ' ||
            'vis\.end_snapshot <= \d+\) FROM \S+ c WHERE \(c\.table_id, c\.column_id\) IN \(\(\d+, 1\)\)'))),
        main_ends('column'), births('ducklake_column')
 FROM logged()
