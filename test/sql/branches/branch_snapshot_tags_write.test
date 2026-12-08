@@ -757,7 +757,7 @@ FROM logged
 ----
 1	0
 
-# they update and delete nothing, write no table that has no branch column and create or drop no table
+# they update and delete nothing, write none of four tables that every lineage shares and create or drop no table
 query III
 SELECT count(*) FILTER (WHERE regexp_matches(query, '\b(UPDATE|DELETE)\b')),
        count(*) FILTER (WHERE regexp_matches(query, '(INSERT INTO|UPDATE|DELETE FROM) \S*ducklake_' ||
@@ -906,7 +906,7 @@ SELECT tag_name, snapshot_id, created_snapshot_id, expires_at < now() FROM duckl
 ----
 soon	22	23	true
 
-# an expiry of main lands and ends no tag of dev, no expiry runs on a branch
+# an expiry of main lands and writes no end for the tag whose time has passed
 query I
 SELECT count(*) FROM ducklake_expire_snapshots('dl', versions => [9])
 ----
