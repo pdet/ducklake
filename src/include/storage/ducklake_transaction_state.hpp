@@ -233,7 +233,7 @@ public:
 	bool FindConflictWithOtherCommits(DuckLakeSnapshot transaction_snapshot,
 	                                  const TransactionChangeInformation &changes, const DuckLakeCommitContext &context,
 	                                  ErrorData &error);
-	//! The next column id the transaction read for the table when the entry ended above it, unset otherwise
+	//! The next column id the transaction read for the table, set once the table numbered a column from it
 	optional_idx NumberedFrom(const DuckLakeTableEntry &table) const;
 	//! The tables that existed before the transaction and whose columns it numbered, with the move of their counter
 	map<TableIndex, DuckLakeColumnCounterMove> GetNumberedTables() const;
