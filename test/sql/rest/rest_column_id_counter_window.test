@@ -449,7 +449,7 @@ WHERE c.table_id = 2 AND c.branch_id = 0 ORDER BY c.column_id
 4	a	1	1
 5	b	1000	1000
 
-# a transaction that reads the number and numbers nothing names none, here a file added in front of a RENAME
+# a transaction that reads the next column id and adds no column sends no number, here a file added before a RENAME
 statement ok
 COPY (SELECT 7 AS k, 'm' AS v, 53 AS w, 54 AS u, 55 AS t, 56 AS a, 57 AS b)
 TO '{TEST_DIR}/{BASE_TEST_NAME}_c2.parquet' (FORMAT PARQUET)
