@@ -579,7 +579,7 @@ SELECT k2, s.p FROM rest_lake.n
 statement ok rest_db:rest_server_con
 CALL truncate_duckdb_logs()
 
-# an alter that changes no entry behind the alter that numbers, the add that is skipped leaves the alter of i alone
+# an alter that changes no entry names no number behind the alter that numbers, a skipped add leaves that of i alone
 statement ok rest_db:rest_server_con
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
@@ -630,7 +630,7 @@ SELECT v2 FROM dl.i ORDER BY k
 x
 y
 
-# such an alter names no number behind a read that numbered nothing, dev3 moves the row of n behind that read
+# such an alter names none behind a read that numbered nothing either, dev3 moves the row of n behind that read
 statement ok rest_db:rest_server_con
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 

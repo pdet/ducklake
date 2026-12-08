@@ -110,7 +110,6 @@ public:
 	void OnAlterEntry(CatalogEntry &entry, const AlterInfo &info) override;
 	void OnDropEntry(CatalogEntry &entry) override;
 	void OnEntryChanged(CatalogEntry &entry) override;
-	void OnEntryUnchanged(CatalogEntry &entry) override;
 	void OnDropFile(TableIndex table_id, DataFileIndex data_file_id, const string &path, idx_t row_count,
 	                idx_t file_size_bytes) override;
 
@@ -151,8 +150,6 @@ private:
 private:
 	//! The catalog changes of the transaction, in the order in which they were made
 	vector<unique_ptr<RESTCommitRequest>> catalog_requests;
-	//! The alter recorded for the alteration that is being applied, unset when it recorded none
-	optional_ptr<RESTAlterRequest> recorded_alter;
 	//! The oids of the entries that the transaction created, by their placeholder ids
 	map<int64_t, idx_t> created_oids;
 	//! The placeholder ids of the macros that the transaction created

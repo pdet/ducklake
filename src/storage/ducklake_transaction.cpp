@@ -3115,7 +3115,6 @@ bool DuckLakeTransaction::IsRenamed(CatalogEntry &entry) {
 void DuckLakeTransaction::AlterEntry(CatalogEntry &entry, unique_ptr<CatalogEntry> new_entry) {
 	catalog_version = ducklake_catalog.GetNewUncommittedCatalogVersion();
 	if (!new_entry) {
-		metadata_manager->OnEntryUnchanged(entry);
 		return;
 	}
 	metadata_manager->OnEntryChanged(*new_entry);
