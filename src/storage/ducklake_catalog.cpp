@@ -1522,7 +1522,7 @@ void DuckLakeCatalog::VerifyWritable() const {
 	}
 }
 
-void DuckLakeCatalog::ThrowUnsupportedOnBranch(const string &what, const string &hint) const {
+void DuckLakeCatalog::ThrowUnsupportedOnBranch(const string &what, const string &hint) {
 	auto message = StringUtil::Format("A DuckLake attached at a branch does not support %s yet", what);
 	if (!hint.empty()) {
 		message += ": " + hint;

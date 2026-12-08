@@ -6110,8 +6110,7 @@ static string RewriteColumnStatsBoundsSql(const map<TableIndex, set<FieldIndex>>
 	if (chain.OnBranch()) {
 		// the bounds of a file are one row for every lineage that reads it
 		// LCOV_EXCL_START
-		throw NotImplementedException(
-		    "A DuckLake attached at a branch does not support type changes that rewrite file statistics yet");
+		DuckLakeCatalog::ThrowUnsupportedOnBranch("type changes that rewrite file statistics");
 		// LCOV_EXCL_STOP
 	}
 	string file_condition;

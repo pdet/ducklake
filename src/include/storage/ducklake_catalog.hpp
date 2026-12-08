@@ -236,7 +236,7 @@ public:
 	//! Throws when the catalog is attached at a snapshot or in read-only mode
 	void VerifyWritable() const;
 	//! Refuses what an attach at a branch cannot do yet, the hint names the way out
-	[[noreturn]] void ThrowUnsupportedOnBranch(const string &what, const string &hint = string()) const;
+	[[noreturn]] static void ThrowUnsupportedOnBranch(const string &what, const string &hint = string());
 	idx_t GetTargetFileSize(ClientContext &context, SchemaIndex schema_id, TableIndex table_id,
 	                        optional_ptr<const map<string, string>> table_options = nullptr) const;
 	idx_t GetTargetFileSize(ClientContext &context, DuckLakeTableEntry &table) const;
