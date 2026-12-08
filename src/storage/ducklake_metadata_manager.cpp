@@ -4605,8 +4605,7 @@ DuckLakeMetadataManager::GetTableInsertions(DuckLakeTableEntry &table, DuckLakeS
 	auto &catalog = transaction.GetCatalog();
 	auto &chain = catalog.AttachedChain();
 	string select_list = GetDataFileSelectList("data") +
-	                     ", data.row_id_start, data.begin_snapshot, data.partial_max, data.end_snapshot, "
-	                     "data.data_file_id, data.mapping_id, " +
+	                     ", data.row_id_start, data.begin_snapshot, data.partial_max, data.mapping_id, " +
 	                     GetDeleteFileSelectList("del");
 	if (catalog.OnBranch()) {
 		// the segment of the add event bounds the rows of an inherited partial file
@@ -4641,8 +4640,7 @@ WHERE data.table_id=%d AND data.begin_snapshot <= {SNAPSHOT_ID} AND (
 
 	auto result = Query(end_snapshot, query);
 	result->ThrowIfError("Failed to get table insertion file list from DuckLake: ");
-	auto compactions = GetTableCompactionSnapshots(table_id, start_snapshot, end_snapshot);
-	auto rewritten_files = GetFilesRewrittenBesideMerges(table_id, compactions, end_snapshot);
+	auto compaction_snapshots = GetTableCompactionSnapshots(table_id, start_snapshot, end_snapshot);
 	vector<DuckLakeFileListEntry> files;
 	for (auto &row : *result) {
 		DuckLakeFileListEntry file_entry;
@@ -4652,8 +4650,6 @@ WHERE data.table_id=%d AND data.begin_snapshot <= {SNAPSHOT_ID} AND (
 		auto begin_snapshot = row.GetValue<idx_t>(col_idx++);
 		file_entry.snapshot_id = begin_snapshot;
 		auto partial_max = OptIdx(row, col_idx++);
-		auto file_end = OptIdx(row, col_idx++);
-		auto file_id = row.GetValue<idx_t>(col_idx++);
 		if (!row.IsNull(col_idx)) {
 			file_entry.mapping_id = MappingIndex(row.GetValue<idx_t>(col_idx));
 		}
@@ -4663,13 +4659,11 @@ WHERE data.table_id=%d AND data.begin_snapshot <= {SNAPSHOT_ID} AND (
 		if (catalog.OnBranch()) {
 			begin_segment = row.GetValue<idx_t>(col_idx++);
 		}
-		if (file_end.IsValid() && compactions.merges.count(file_end.GetIndex()) && !rewritten_files.count(file_id)) {
-			// the merged file answers for the rows of a file a merge of the range ended
-			continue;
-		}
 		if (partial_max.IsValid()) {
-			// the rows of a file a merge wrote at its begin are all dated below it
-			bool merged_at_begin = partial_max.GetIndex() < begin_snapshot;
+			if (partial_max.GetIndex() < begin_snapshot) {
+				// the rows of a file a merge wrote were inserted before, the files it ended answer for them
+				continue;
+			}
 			// the rows of an inherited partial file dated past the cap of its writer's segment were never visible
 			auto row_bound = chain.SnapshotBound(begin_segment, end_snapshot.snapshot_id);
 			if (row_bound < start_snapshot.snapshot_id) {
@@ -4680,15 +4674,15 @@ WHERE data.table_id=%d AND data.begin_snapshot <= {SNAPSHOT_ID} AND (
 			SetSnapshotFilter(row_bound, partial_max.GetIndex(), file_entry);
 			// Set lower bound filter if begin_snapshot < start_snapshot
 			// This means the file contains rows from before start_snapshot that we need to filter out
-			if (begin_snapshot < start_snapshot.snapshot_id || merged_at_begin) {
+			if (begin_snapshot < start_snapshot.snapshot_id) {
 				file_entry.snapshot_filter_min = start_snapshot.snapshot_id;
 			}
-			for (auto snapshot_id : compactions.rewrites) {
-				if ((merged_at_begin || snapshot_id >= begin_snapshot) && snapshot_id <= partial_max.GetIndex()) {
+			for (auto snapshot_id : compaction_snapshots) {
+				if (snapshot_id >= begin_snapshot && snapshot_id <= partial_max.GetIndex()) {
 					file_entry.snapshot_filter_excluded.push_back(snapshot_id);
 				}
 			}
-		} else if (compactions.rewrites.count(begin_snapshot)) {
+		} else if (compaction_snapshots.count(begin_snapshot)) {
 			// the rows of a file written by a rewrite were inserted before
 			continue;
 		}
@@ -4732,12 +4726,10 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 	// a compaction ends data files without deleting their rows
 	string compaction_end_filter;
 	string compaction_end_condition;
-	auto compactions = GetTableCompactionSnapshots(table_id, start_snapshot, end_snapshot);
-	auto compaction_ends = compactions.rewrites;
-	compaction_ends.insert(compactions.merges.begin(), compactions.merges.end());
-	if (!compaction_ends.empty()) {
+	auto compaction_snapshots = GetTableCompactionSnapshots(table_id, start_snapshot, end_snapshot);
+	if (!compaction_snapshots.empty()) {
 		auto snapshot_list =
-		    StringUtil::Join(compaction_ends, ", ", [](idx_t snapshot_id) { return to_string(snapshot_id); });
+		    StringUtil::Join(compaction_snapshots, ", ", [](idx_t snapshot_id) { return to_string(snapshot_id); });
 		compaction_end_filter = StringUtil::Format(" AND end_snapshot NOT IN (%s)", snapshot_list);
 		compaction_end_condition = StringUtil::Format(" OR data.end_snapshot IN (%s)", snapshot_list);
 	}
@@ -5049,81 +5041,30 @@ void DuckLakeMetadataManager::ReadEarlierDeleteFiles(DuckLakeTableEntry &table, 
 	}
 }
 
-DuckLakeCompactionSnapshots DuckLakeMetadataManager::GetTableCompactionSnapshots(TableIndex table_id,
-                                                                                 DuckLakeSnapshot start_snapshot,
-                                                                                 DuckLakeSnapshot snapshot) {
+set<idx_t> DuckLakeMetadataManager::GetTableCompactionSnapshots(TableIndex table_id, DuckLakeSnapshot start_snapshot,
+                                                                DuckLakeSnapshot snapshot) {
 	auto &catalog = transaction.GetCatalog();
-	DuckLakeCompactionSnapshots compactions;
-	if (catalog.TryGetCompactionSnapshots(table_id, start_snapshot.snapshot_id, snapshot.snapshot_id, compactions)) {
-		return compactions;
+	set<idx_t> compaction_snapshots;
+	if (catalog.TryGetCompactionSnapshots(table_id, start_snapshot.snapshot_id, snapshot.snapshot_id,
+	                                      compaction_snapshots)) {
+		return compaction_snapshots;
 	}
 	// the changes of committed snapshots never change, so the catalog caches them
 	auto result = Query(GetCompactionSnapshotsQuery(catalog.GetFirstUnreadCompactionSnapshot(), snapshot.snapshot_id));
 	result->ThrowIfError("Failed to get compaction snapshots from DuckLake: ");
-	vector<pair<TableIndex, idx_t>> rewrites;
-	vector<pair<TableIndex, idx_t>> merges;
+	vector<pair<TableIndex, idx_t>> compactions;
 	for (auto &row : *result) {
-		auto snapshot_id = row.GetValue<idx_t>(0);
 		auto changes = SnapshotChangeInformation::ParseChangesMade(row.GetValue<string>(1));
 		for (auto &rewritten_table : changes.tables_rewrite_delete) {
-			rewrites.emplace_back(rewritten_table, snapshot_id);
+			compactions.emplace_back(rewritten_table, row.GetValue<idx_t>(0));
 		}
 		for (auto &merged_table : changes.tables_merge_adjacent) {
-			merges.emplace_back(merged_table, snapshot_id);
+			compactions.emplace_back(merged_table, row.GetValue<idx_t>(0));
 		}
 	}
-	catalog.CacheCompactionSnapshots(rewrites, merges, snapshot.snapshot_id);
-	catalog.TryGetCompactionSnapshots(table_id, start_snapshot.snapshot_id, snapshot.snapshot_id, compactions);
-	return compactions;
-}
-
-unordered_set<idx_t> DuckLakeMetadataManager::GetFilesRewrittenBesideMerges(
-    TableIndex table_id, const DuckLakeCompactionSnapshots &compactions, DuckLakeSnapshot snapshot) {
-	set<idx_t> snapshots;
-	for (auto snapshot_id : compactions.merges) {
-		if (compactions.rewrites.count(snapshot_id)) {
-			snapshots.insert(snapshot_id);
-		}
-	}
-	if (snapshots.empty()) {
-		return unordered_set<idx_t>();
-	}
-	auto ends = StringUtil::Join(snapshots, ", ", [](idx_t snapshot_id) { return to_string(snapshot_id); });
-	// the merge of an older DuckLake removed its sources and left no merged file that begins at its snapshot
-	auto query = StringUtil::Format(R"(
-SELECT s.snapshot_id
-FROM {METADATA_CATALOG}.ducklake_snapshot s
-WHERE s.snapshot_id IN (%s)%s AND NOT EXISTS (
-	SELECT 1 FROM %s merged
-	WHERE merged.table_id = %d AND merged.begin_snapshot = s.snapshot_id
-	  AND merged.partial_max < merged.begin_snapshot)
-)",
-	                                ends, BranchLineageFilter(), DataFiles(table_id), table_id.index);
-	auto result = Query(snapshot, query);
-	result->ThrowIfError("Failed to get the merges of older catalogs from DuckLake: ");
-	set<idx_t> older_merges;
-	for (auto &row : *result) {
-		older_merges.insert(row.GetValue<idx_t>(0));
-	}
-	// a rewrite takes files with deletions, a merge takes none of them
-	auto inlined_deletions = GetFileIdsWithInlinedDeletions(table_id, snapshot, false);
-	query = StringUtil::Format(R"(
-SELECT DISTINCT data.data_file_id, data.end_snapshot, del.data_file_id IS NOT NULL
-FROM %s data
-LEFT JOIN %s del ON del.data_file_id = data.data_file_id
-WHERE data.table_id = %d AND data.end_snapshot IN (%s)
-)",
-	                           DataFiles(table_id), DeleteFiles(table_id), table_id.index, ends);
-	result = Query(snapshot, query);
-	result->ThrowIfError("Failed to get the rewritten files of a compaction from DuckLake: ");
-	unordered_set<idx_t> files;
-	for (auto &row : *result) {
-		auto file_id = row.GetValue<idx_t>(0);
-		if (older_merges.count(row.GetValue<idx_t>(1)) || row.GetValue<bool>(2) || inlined_deletions.count(file_id)) {
-			files.insert(file_id);
-		}
-	}
-	return files;
+	catalog.CacheCompactionSnapshots(compactions, snapshot.snapshot_id);
+	catalog.TryGetCompactionSnapshots(table_id, start_snapshot.snapshot_id, snapshot.snapshot_id, compaction_snapshots);
+	return compaction_snapshots;
 }
 
 string DuckLakeMetadataManager::GetCompactionSnapshotsQuery(idx_t first_snapshot, idx_t last_snapshot) const {
@@ -6705,10 +6646,9 @@ map<idx_t, set<idx_t>> DuckLakeMetadataManager::ReadInlinedFileDeletions(
 }
 
 unordered_set<idx_t> DuckLakeMetadataManager::GetFileIdsWithInlinedDeletions(TableIndex table_id,
-                                                                             DuckLakeSnapshot snapshot,
-                                                                             bool include_local_changes) {
+                                                                             DuckLakeSnapshot snapshot) {
 	unordered_set<idx_t> result;
-	auto inlined_table_name = GetInlinedDeletionTableName(table_id, snapshot, include_local_changes);
+	auto inlined_table_name = GetInlinedDeletionTableName(table_id, snapshot);
 	if (inlined_table_name.empty()) {
 		return result;
 	}
@@ -9099,45 +9039,6 @@ static string CleanupFileIdList(const vector<DuckLakeFileForCleanup> &files) {
 	                        [](const DuckLakeFileForCleanup &file) { return to_string(file.id.index); });
 }
 
-void DuckLakeMetadataManager::KeepDeleteFilesBesideMerges(vector<DuckLakeFileForCleanup> &delete_files,
-                                                          const set<idx_t> &end_snapshots) {
-	if (end_snapshots.empty()) {
-		return;
-	}
-	auto ends = StringUtil::Join(end_snapshots, ", ", [](idx_t snapshot_id) { return to_string(snapshot_id); });
-	auto result = Query(StringUtil::Format(R"(
-SELECT snapshot_id
-FROM {METADATA_CATALOG}.ducklake_snapshot_changes
-WHERE snapshot_id IN (%s) AND changes_made LIKE '%%merge_adjacent:%%'
-  AND changes_made LIKE '%%rewrite_delete:%%'%s;)",
-	                                       ends, MainSnapshotFilter()));
-	result->ThrowIfError("Failed to get the compactions of ended delete files in DuckLake: ");
-	set<idx_t> snapshots;
-	for (auto &row : *result) {
-		snapshots.insert(row.GetValue<idx_t>(0));
-	}
-	if (snapshots.empty()) {
-		return;
-	}
-	// the change feed tells the files such a snapshot ended apart by their deletions
-	ends = StringUtil::Join(snapshots, ", ", [](idx_t snapshot_id) { return to_string(snapshot_id); });
-	result = Query(StringUtil::Format(R"(
-SELECT f.delete_file_id
-FROM %s f
-JOIN %s data ON data.data_file_id = f.data_file_id AND data.end_snapshot = f.end_snapshot
-WHERE f.delete_file_id IN (%s) AND f.end_snapshot IN (%s);)",
-	                                  DeleteFiles(), DataFiles(), CleanupFileIdList(delete_files), ends));
-	result->ThrowIfError("Failed to get the delete files of rewritten files in DuckLake: ");
-	set<idx_t> kept;
-	for (auto &row : *result) {
-		kept.insert(row.GetValue<idx_t>(0));
-	}
-	delete_files.erase(
-	    std::remove_if(delete_files.begin(), delete_files.end(),
-	                   [&](const DuckLakeFileForCleanup &file) { return kept.count(file.id.index) > 0; }),
-	    delete_files.end());
-}
-
 void DuckLakeMetadataManager::RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &cleaned_up_files) {
 	auto deleted_file_ids = CleanupFileIdList(cleaned_up_files);
 	auto result = Execute(StringUtil::Format(R"(
@@ -9305,7 +9206,7 @@ static string UnusedFilesQuery(const string &file_source, const string &file_id_
 		snapshots = "(SELECT snapshot_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE TRUE" + snapshot_filter + ")";
 	}
 	return StringUtil::Format(R"(
-SELECT f.%s, f.table_id, f.path, f.path_is_relative, f.end_snapshot
+SELECT f.%s, f.table_id, f.path, f.path_is_relative
 FROM %s f
 ASOF LEFT JOIN %s s ON f.begin_snapshot <= s.snapshot_id
 WHERE %s;)",
@@ -9644,20 +9545,15 @@ AND NOT EXISTS (
 	}
 	auto deleted_table_ids = GenerateIDList(cleanup_tables);
 
-	set<idx_t> file_ends;
 	auto read_cleanup_files = [&](QueryResult &files) {
 		vector<DuckLakeFileForCleanup> cleanup_files;
 		vector<TableIndex> file_tables;
 		vector<DuckLakePath> file_paths;
-		file_ends.clear();
 		for (auto &row : files) {
 			DuckLakeFileForCleanup info;
 			info.id = DataFileIndex(row.GetValue<idx_t>(0));
 			file_tables.push_back(TableIndex(row.GetValue<idx_t>(1)));
 			file_paths.push_back(ReadPath(row, 2));
-			if (!row.IsNull(4)) {
-				file_ends.insert(row.GetValue<idx_t>(4));
-			}
 			cleanup_files.push_back(std::move(info));
 		}
 		LoadTablePaths(file_tables);
@@ -9714,7 +9610,6 @@ WHERE data_file_id IN (%s);
 	    Query(UnusedFilesQuery(DeleteFiles(), "delete_file_id", table_id_filter + file_id_filter,
 	                           FileVisibilityGuard("ducklake_delete_file_visibility", "delete_file_id"), main_filter));
 	auto cleanup_deletes = read_cleanup_files(*result);
-	KeepDeleteFilesBesideMerges(cleanup_deletes, file_ends);
 	if (!cleanup_deletes.empty()) {
 		// delete the delete files
 		auto deleted_delete_file_ids = CleanupFileIdList(cleanup_deletes);

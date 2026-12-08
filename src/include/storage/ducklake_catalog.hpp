@@ -504,13 +504,11 @@ public:
 	//! Cache the result of an inlined deletion table existence check
 	void CacheInlinedDeletionTableResult(TableIndex table_id, DuckLakeSnapshot snapshot, bool exists);
 	//! The compaction snapshots of the table in the range, unless the snapshot changes were not read up to its end
-	bool TryGetCompactionSnapshots(TableIndex table_id, idx_t start_snapshot, idx_t end_snapshot,
-	                               DuckLakeCompactionSnapshots &result);
+	bool TryGetCompactionSnapshots(TableIndex table_id, idx_t start_snapshot, idx_t end_snapshot, set<idx_t> &result);
 	//! The first snapshot whose changes were not read for compactions yet
 	idx_t GetFirstUnreadCompactionSnapshot();
 	//! Cache the compaction snapshots of every table, read from the snapshot changes up to end_snapshot
-	void CacheCompactionSnapshots(const vector<pair<TableIndex, idx_t>> &rewrites,
-	                              const vector<pair<TableIndex, idx_t>> &merges, idx_t end_snapshot);
+	void CacheCompactionSnapshots(const vector<pair<TableIndex, idx_t>> &compactions, idx_t end_snapshot);
 	//! The inlined deletion tables at the snapshot, list runs once per snapshot even for concurrent callers
 	shared_ptr<const unordered_set<string>>
 	GetInlinedDeletionTables(idx_t snapshot_id, const std::function<unordered_set<string>()> &list);
@@ -632,7 +630,7 @@ private:
 	//! The compaction snapshots of each table, read from the snapshot changes of committed snapshots
 	mutex compaction_snapshots_lock;
 	optional_idx compaction_snapshots_read_until;
-	unordered_map<idx_t, DuckLakeCompactionSnapshots> compaction_snapshots;
+	unordered_map<idx_t, set<idx_t>> compaction_snapshots;
 	//! The inlined deletion tables of the metadata catalog, listed per snapshot id for the latest snapshots
 	map<idx_t, shared_ptr<const unordered_set<string>>> inlined_deletion_tables;
 	//! Held while the inlined deletion tables are listed
