@@ -120,6 +120,7 @@
         "test/sql/concurrent/column_id_counter_concurrent_postgres.test",
         "test/sql/concurrent/id_counter_concurrent_postgres.test",
         "test/sql/branches/branch_create_beside_merge_read_committed_postgres.test",
+        "test/sql/time_travel/time_travel_below_merge_read_committed_postgres.test",
         "test/sql/branches/branch_drop_writer_read_committed_postgres.test",
         "test/sql/branches/branch_write_read_committed_postgres.test",
         "test/sql/branches/branch_write_read_committed_retry_postgres.test",
@@ -278,7 +279,9 @@
     {
       "reason": "FIXME: Not implemented Error: Multiple streaming scans or streaming scans + CTAS / insert in the same query are not currently supported",
       "paths": [
-        "test/sql/sorted_table/set_sorted_by_idempotent.test"
+        "test/sql/sorted_table/set_sorted_by_idempotent.test",
+        "test/sql/branches/branch_time_travel_below_merge.test",
+        "test/sql/time_travel/time_travel_below_merge.test"
       ]
     },
     {

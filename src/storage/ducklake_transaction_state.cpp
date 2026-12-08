@@ -1141,7 +1141,7 @@ CompactionInformation DuckLakeTransactionState::GetCompactionChanges(DuckLakeCom
 							merged_max_partial_snapshot = file_max_snapshot;
 						}
 					}
-					// the merged file begins at the merge, below it the sources are read
+					// the merged file begins at the merge
 					output_begin_snapshot = commit_snapshot.snapshot_id;
 					output_max_partial_snapshot = merged_max_partial_snapshot;
 					break;

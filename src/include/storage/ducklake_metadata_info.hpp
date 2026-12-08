@@ -13,6 +13,7 @@
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/mutex.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "common/index.hpp"
@@ -480,6 +481,13 @@ struct DuckLakeFileColumnStats {
 	bool has_max = false;
 	bool contains_nan = false;
 	bool has_contains_nan = false;
+};
+
+//! The sources of the merged files that scans read in their place, proven once for a transaction
+struct DuckLakeMergedFileChoices {
+	mutex lock;
+	//! No sources for a merged file the catalog does not prove
+	unordered_map<idx_t, vector<idx_t>> sources;
 };
 
 struct DuckLakeFileListEntry {

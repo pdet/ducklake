@@ -1,0 +1,18 @@
+# name: test/sql/time_travel/sqlite_wal_time_travel_below_merge_open_transaction.test
+# description: on a SQLite catalog in WAL mode a scan below a merge reads the merged file only in a transaction that reads it at its own snapshot
+# group: [time_travel]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, which none of these statements may raise
+set ignore_error_messages
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', META_JOURNAL_MODE 'wal',
+    DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/time_travel_below_merge_open_transaction.test_template
