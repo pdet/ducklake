@@ -505,7 +505,8 @@
         "test/sql/retry/retry_main_beside_branch_delete_files.test",
         "test/sql/branches/branch_invariants_flushed_versions.test",
         "test/sql/branches/branch_write_unknown_publication_files.test",
-        "test/sql/branches/branch_drop_inlined_tables.test"
+        "test/sql/branches/branch_drop_inlined_tables.test",
+        "test/sql/branches/branch_drop_inlined_tables_postgres.test"
       ]
     }
   ]
