@@ -119,7 +119,7 @@ CALL truncate_duckdb_logs()
 statement ok rest_db:rest_server_con
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# an alter by hand that names the number the row of t held in front of that commit ends with the conflict of an alter
+# a raw alter through the relay that names 4, the number of t before that commit, ends with the alter conflict
 query II
 SELECT status, response->>'$.error.message'
 FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
