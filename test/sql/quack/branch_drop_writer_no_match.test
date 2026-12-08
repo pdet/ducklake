@@ -310,6 +310,52 @@ SELECT (SELECT branch_listings FROM sent('late')), (SELECT branch_listings FROM 
 ----
 2	0
 
+# late is the second branch of the catalog and forks from main at its head
+query IIII
+SELECT * FROM meta.ducklake_branch WHERE branch_name = 'late'
+----
+2	late	0	4
+
+# by hand its row forks one snapshot earlier, the head read of the attach finds its id and the chain is another
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'late', 0, 3)
+
+# a read commits, a write statement in autocommit that stages nothing fails at its commit with the other text
+query I
+SELECT list(i ORDER BY i) FROM late.t
+----
+[1, 2, 20]
+
+statement error
+DELETE FROM late.t WHERE i = 99
+----
+<REGEX>:.*Failed to commit: Branch "late" was dropped or changed since it was attached: detach and attach it again\s*
+
+statement error
+INSERT INTO late.t SELECT i FROM late.t WHERE i = 99
+----
+<REGEX>:.*Failed to commit: Branch "late" was dropped or changed since it was attached: detach and attach it again\s*
+
+statement error
+CREATE TABLE IF NOT EXISTS late.t (i INTEGER)
+----
+<REGEX>:.*Failed to commit: Branch "late" was dropped or changed since it was attached: detach and attach it again\s*
+
+# with its row back the delete commits
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'late', 0, 4)
+
+query I
+DELETE FROM late.t WHERE i = 99
+----
+0
+
 # a delete in autocommit reads its head, stalls in front of its scan and late is dropped meanwhile
 concurrentloop threadid 0 2
 
