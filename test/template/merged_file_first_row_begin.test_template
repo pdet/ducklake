@@ -1,5 +1,5 @@
-# Needs meta. Gives the merged files of main the form of a catalog written before a merge ended its sources:
-# the merged file begins at its first row, the rows and events of its sources are gone.
+# Needs meta. Gives the merged files of main the form of a catalog written before a merge ended its sources.
+# The merged file begins at its first row, the rows and events of its sources are gone.
 # One merge per table and snapshot. A file with a delete file of main is the source of a rewrite and stays.
 
 statement ok

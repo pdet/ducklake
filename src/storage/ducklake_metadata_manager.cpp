@@ -5093,12 +5093,12 @@ unordered_set<idx_t> DuckLakeMetadataManager::GetFilesRewrittenBesideMerges(
 	auto query = StringUtil::Format(R"(
 SELECT s.snapshot_id
 FROM {METADATA_CATALOG}.ducklake_snapshot s
-WHERE s.snapshot_id IN (%s) AND NOT EXISTS (
+WHERE s.snapshot_id IN (%s)%s AND NOT EXISTS (
 	SELECT 1 FROM %s merged
 	WHERE merged.table_id = %d AND merged.begin_snapshot = s.snapshot_id
 	  AND merged.partial_max < merged.begin_snapshot)
 )",
-	                                ends, DataFiles(table_id), table_id.index);
+	                                ends, BranchLineageFilter(), DataFiles(table_id), table_id.index);
 	auto result = Query(snapshot, query);
 	result->ThrowIfError("Failed to get the merges of older catalogs from DuckLake: ");
 	set<idx_t> older_merges;

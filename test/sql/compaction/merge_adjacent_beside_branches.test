@@ -199,3 +199,83 @@ query I
 SELECT list(i ORDER BY i) FROM late.t
 ----
 [1, 2, 3, 4, 5, 11, 12, 13, 14, 15]
+
+# a branch numbers its snapshots from its fork on, so one of them carries the number of a snapshot of main
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+statement ok
+INSERT INTO dl.u VALUES (2)
+
+statement ok
+INSERT INTO dl.u VALUES (3), (4)
+
+statement ok
+DELETE FROM dl.u WHERE i = 3
+
+statement ok
+CALL ducklake_create_branch('dl', 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'side', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO side.u VALUES (100)
+
+statement ok
+INSERT INTO side.u VALUES (101)
+
+# main merges and rewrites u in one snapshot, then merges the two new files
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'u')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'u', delete_threshold => 0)
+
+statement ok
+COMMIT
+
+statement ok
+SET VARIABLE both = (SELECT max(snapshot_id) FROM dl.snapshots())
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('both') AND branch_id <> 0
+----
+1
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'u')
+----
+2	1
+
+# an expiry of that snapshot of main takes its two files, the snapshot of side with its number stands
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [getvariable('both')])
+
+query II
+SELECT count(*) FILTER (WHERE branch_id = 0), count(*) FILTER (WHERE branch_id <> 0) FROM meta.ducklake_snapshot
+WHERE snapshot_id = getvariable('both')
+----
+0	1
+
+query IIII
+SELECT snapshot_id - getvariable('both'), rowid, change_type, i FROM ducklake_table_changes('dl', 'main', 'u',
+    getvariable('both') - 5, getvariable('both') + 1) ORDER BY ALL
+----
+-5	0	insert	1
+-4	1	insert	2
+-3	2	insert	3
+-3	3	insert	4
+-2	2	delete	3
+
+query I
+SELECT list(i ORDER BY i) FROM side.u
+----
+[1, 2, 4, 100, 101]
