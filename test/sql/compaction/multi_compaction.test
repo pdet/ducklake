@@ -50,9 +50,9 @@ CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true);
 
 # the snapshots below the merges still read the sources, the clean-up deletes nothing
 query I
-SELECT COUNT(*) > 1 FROM GLOB('{DATA_PATH}/ducklake_multi_compaction_files/**/*')
+SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_multi_compaction_files/**/*')
 ----
-true
+8
 
 # verify that after multi-compaction time travel still works
 query I

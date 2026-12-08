@@ -144,9 +144,9 @@ CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true);
 
 # the snapshots below the merges still read the sources, the clean-up deletes nothing
 query I
-SELECT COUNT(*) > 3 FROM GLOB('{DATA_PATH}/ducklake_compaction_alter_files/**/*')
+SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_compaction_alter_files/**/*')
 ----
-true
+11
 
 # verify correct behavior when operating on the compacted file
 # time travel

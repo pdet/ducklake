@@ -94,9 +94,9 @@ CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true);
 
 # the snapshots below the merge still read the sources, the clean-up deletes nothing
 query I
-SELECT COUNT(*) > 7 FROM GLOB('{DATA_PATH}/ducklake_compaction_mix_files/**/*.parquet')
+SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_compaction_mix_files/**/*.parquet')
 ----
-true
+8
 
 # all row-ids are still intact
 query III
@@ -117,6 +117,6 @@ CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true);
 
 # we should have fewer files now (2 large files + 1 merged small file)
 query I
-SELECT COUNT(*) < 7 FROM GLOB('{DATA_PATH}/ducklake_compaction_mix_files/**/*.parquet')
+SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_compaction_mix_files/**/*.parquet')
 ----
-true
+3

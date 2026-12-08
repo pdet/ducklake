@@ -547,6 +547,10 @@ public:
 	//! The snapshots of the range that rewrote or merged data files of the table without changing its rows
 	DuckLakeCompactionSnapshots GetTableCompactionSnapshots(TableIndex table_id, DuckLakeSnapshot start_snapshot,
 	                                                        DuckLakeSnapshot snapshot);
+	//! The files a rewrite ended in the snapshots that also merged the table
+	unordered_set<idx_t> GetFilesRewrittenBesideMerges(TableIndex table_id,
+	                                                   const DuckLakeCompactionSnapshots &compactions,
+	                                                   DuckLakeSnapshot snapshot);
 	virtual vector<DuckLakeFileListExtendedEntry>
 	GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                         const FilterPushdownInfo *filter_info = nullptr,
@@ -892,6 +896,8 @@ public:
 	virtual void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots);
 	//! Deletes the metadata that only the deleted snapshots referenced, once the caller checked the catalog version
 	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots);
+	//! Keeps the delete files of rewritten data files that still stand beside a merge
+	void KeepDeleteFilesBesideMerges(vector<DuckLakeFileForCleanup> &delete_files, const set<idx_t> &end_snapshots);
 	//! Deletes the ends of a kind whose version row is gone
 	void DeleteOrphanRowEnds(const RowVisibilityKind &kind);
 	//! The statement that deletes those ends, a branch drop runs it in its commit batch
@@ -1311,7 +1317,8 @@ private:
 	static unordered_map<string /* name */, create_t> metadata_managers;
 	static mutex metadata_managers_lock;
 
-	unordered_set<idx_t> GetFileIdsWithInlinedDeletions(TableIndex table_id, DuckLakeSnapshot snapshot);
+	unordered_set<idx_t> GetFileIdsWithInlinedDeletions(TableIndex table_id, DuckLakeSnapshot snapshot,
+	                                                    bool include_local_changes = true);
 	unique_ptr<QueryResult> ReadInlinedDataChanges(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
 	                                               const Identifier &inlined_table_name,
 	                                               const vector<string> &columns_to_read,

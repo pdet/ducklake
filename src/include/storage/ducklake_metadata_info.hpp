@@ -658,9 +658,9 @@ struct DuckLakeCompactedFileInfo {
 
 //! The snapshots of a range that compacted a table without changing its rows
 struct DuckLakeCompactionSnapshots {
-	//! Snapshots that rewrote files of the table: the files they ended answer the change feed
+	//! Snapshots that rewrote files of the table, the files they ended answer the change feed
 	set<idx_t> rewrites;
-	//! Snapshots that only merged files of the table: the merged file answers the change feed
+	//! Snapshots that merged files of the table, the merged file answers the change feed
 	set<idx_t> merges;
 };
 

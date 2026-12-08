@@ -75,9 +75,9 @@ CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true);
 
 # the snapshots below the merges still read the sources, the clean-up deletes nothing
 query I
-SELECT COUNT(*) > 2 FROM GLOB('{DATA_PATH}/ducklake_partitioned_compact_non_adjacent_files/**/*.parquet')
+SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_partitioned_compact_non_adjacent_files/**/*.parquet')
 ----
-true
+6
 
 statement ok
 SET VARIABLE s1 = (SELECT snapshot_id FROM (SELECT snapshot_id, row_number() OVER (ORDER BY snapshot_id) as rn FROM ducklake_snapshots('ducklake') WHERE changes::VARCHAR LIKE '%insert%=[1]%') WHERE rn = 1);

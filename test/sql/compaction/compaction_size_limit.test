@@ -55,9 +55,9 @@ CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true);
 
 # the snapshots below the merges still read the sources, the clean-up deletes nothing
 query I
-SELECT COUNT(*) > 2 FROM GLOB('{DATA_PATH}/compaction_size_limit/main/test/*')
+SELECT COUNT(*) FROM GLOB('{DATA_PATH}/compaction_size_limit/main/test/*')
 ----
-true
+7
 
 
 # Verify the data is still correct in size
