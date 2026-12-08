@@ -32,7 +32,8 @@ statement ok
 CALL ducklake_create_tag('dl', 'same')
 
 query II
-SELECT (SELECT snapshot_id FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND changes_made = 'created_tag:"same"'),
+SELECT (SELECT snapshot_id FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 0 AND changes_made = 'created_tag:"same"'),
        (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
 ----
 5	3
@@ -136,7 +137,8 @@ statement ok
 CALL ducklake_drop_tag('dl', 'same')
 
 query II
-SELECT (SELECT snapshot_id FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND changes_made = 'dropped_tag:"same"'),
+SELECT (SELECT snapshot_id FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 0 AND changes_made = 'dropped_tag:"same"'),
        (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
 ----
 8	6
@@ -167,7 +169,8 @@ statement ok
 CALL ducklake_drop_tag('dl', 'a')
 
 query II
-SELECT (SELECT snapshot_id FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND changes_made = 'dropped_tag:"a"'),
+SELECT (SELECT snapshot_id FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 0 AND changes_made = 'dropped_tag:"a"'),
        (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
 ----
 9	7
@@ -206,7 +209,8 @@ SELECT t.tag_name, t.snapshot_id, t.begin_snapshot, e.end_snapshot,
        (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
 FROM meta.ducklake_snapshot_tag t
 LEFT JOIN meta.ducklake_snapshot_tag_visibility e
-    ON e.tag_name = t.tag_name AND e.row_branch_id = t.branch_id AND e.row_snapshot = t.begin_snapshot AND e.branch_id = 1
+    ON e.tag_name = t.tag_name AND e.row_branch_id = t.branch_id AND e.row_snapshot = t.begin_snapshot
+    AND e.branch_id = 1
 WHERE t.branch_id = 1 ORDER BY t.begin_snapshot, t.tag_name
 ----
 same	3	4	7	[3, 4, 5, 6, 7, 8]
@@ -257,9 +261,11 @@ INSERT INTO dev.t VALUES (11)
 
 query IIII
 SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
-       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND contains(changes_made, '_tag:')),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 0 AND contains(changes_made, '_tag:')),
        (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
-       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND contains(changes_made, '_tag:'))
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 1 AND contains(changes_made, '_tag:'))
 ----
 11	11	11	10
 

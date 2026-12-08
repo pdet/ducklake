@@ -1,5 +1,5 @@
 # name: test/sql/branches/sqlite_wal_branch_snapshot_tags_conflict.test
-# description: on a SQLite catalog in WAL mode the later of two tag commits meets the lock, then the changes of its branch
+# description: on a SQLite catalog in WAL mode two writers of a branch conflict on a snapshot tag name behind the lock
 # group: [branches]
 
 require ducklake
