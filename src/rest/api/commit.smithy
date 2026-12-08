@@ -194,9 +194,10 @@ structure AlterRequest {
     partition_id: UInt64
 
     /// The next column id of the table that the client numbered its new columns and fields from.
-    /// It is absent if the transaction numbered none or drops the table. The server numbers them again from the
-    /// counter of the table and answers `409` if the two numbers differ, since another commit numbered a column of
-    /// the table in between.
+    /// It is absent if the transaction numbered none or drops the table. All alters of a table in one commit name
+    /// the same number: it does not advance with the columns that the commit adds. The server numbers them again
+    /// from the counter of the table and answers `409` if the two numbers differ, since another commit numbered a
+    /// column of the table in between.
     next_column_id: UInt64
 }
 
