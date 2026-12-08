@@ -1,0 +1,110 @@
+# name: test/sql/branches/branch_inlined_tables_names.test
+# description: a registration of main whose name carries a branch part is refused by a read and by an inlined insert
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 100, DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+DETACH dl
+
+# the inlined data table of t takes the name of a table of branch 7 by hand, in the table and in its registration
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_1_1 RENAME TO ducklake_inlined_data_1_1_7
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name='ducklake_inlined_data_1_1_7' WHERE table_id=1
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 100)
+
+# a read of main refuses the name
+statement error
+SELECT list(i ORDER BY i) FROM dl.t
+----
+inlined data table ducklake_inlined_data_1_1_7 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only
+
+# the state of the catalog in front of the insert
+include test/template/branch_lake_state.test_template
+
+# a small insert passes its statement and is refused with the same text at its commit
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement error
+COMMIT
+----
+inlined data table ducklake_inlined_data_1_1_7 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only
+
+include test/template/branch_lake_state.test_template
+
+# the refused commit left the metadata catalog and the data path as they were
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+# and no row in the table of that name
+query III
+SELECT count(*), min(i), max(i) FROM meta.ducklake_inlined_data_1_1_7
+----
+2	1	2
+
+query II
+SELECT table_id, table_name FROM meta.ducklake_inlined_data_tables
+----
+1	ducklake_inlined_data_1_1_7
+
+statement ok
+DETACH dl
+
+# the registry put right reads and inserts again
+statement ok
+DETACH DATABASE IF EXISTS meta
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_1_1_7 RENAME TO ducklake_inlined_data_1_1
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name='ducklake_inlined_data_1_1' WHERE table_id=1
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 100)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
