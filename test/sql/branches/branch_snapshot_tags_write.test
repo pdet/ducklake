@@ -79,6 +79,20 @@ FROM (SELECT commit_name, trim(unnest(string_split(query, ';'))) AS statement,
       FROM logged WHERE commit_name LIKE name AND query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
 WHERE statement LIKE '%ducklake_%'
 
+# the tag rows of a branch on a snapshot of another branch, its tag rows and ends dated at its fork, the ends of no row
+statement ok
+SET VARIABLE stray_tag_rows = $q$SELECT
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND snapshot_branch_id <> branch_id),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag r JOIN meta.ducklake_branch b ON b.branch_id = r.branch_id
+        WHERE r.begin_snapshot <= b.parent_branch_snapshot)
+       + (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
+          JOIN meta.ducklake_branch b ON b.branch_id = e.branch_id WHERE e.end_snapshot <= b.parent_branch_snapshot),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
+        WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag r WHERE r.tag_name = e.tag_name
+                          AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))$q$
+
+set variable stray_tag_rows <variable:stray_tag_rows>
+
 # the state of the lake is recorded here and after every statement dev is refused
 include test/template/branch_lake_state.test_template
 
@@ -130,14 +144,7 @@ include test/template/branch_write_invariants.test_template
 
 # no tag row of a branch names a snapshot of another branch or is dated at its fork, no end is without its row
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND snapshot_branch_id <> branch_id),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag r JOIN meta.ducklake_branch b ON b.branch_id = r.branch_id
-        WHERE r.begin_snapshot <= b.parent_branch_snapshot)
-       + (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-          JOIN meta.ducklake_branch b ON b.branch_id = e.branch_id WHERE e.end_snapshot <= b.parent_branch_snapshot),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-        WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag r WHERE r.tag_name = e.tag_name
-                          AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))
+{stray_tag_rows}
 ----
 0	0	0
 
@@ -171,14 +178,7 @@ CALL ducklake_create_tag('dev', 'start')
 include test/template/branch_write_invariants.test_template
 
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND snapshot_branch_id <> branch_id),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag r JOIN meta.ducklake_branch b ON b.branch_id = r.branch_id
-        WHERE r.begin_snapshot <= b.parent_branch_snapshot)
-       + (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-          JOIN meta.ducklake_branch b ON b.branch_id = e.branch_id WHERE e.end_snapshot <= b.parent_branch_snapshot),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-        WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag r WHERE r.tag_name = e.tag_name
-                          AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))
+{stray_tag_rows}
 ----
 0	0	0
 
@@ -224,14 +224,7 @@ CALL ducklake_create_tag('dev', 'row')
 include test/template/branch_write_invariants.test_template
 
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND snapshot_branch_id <> branch_id),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag r JOIN meta.ducklake_branch b ON b.branch_id = r.branch_id
-        WHERE r.begin_snapshot <= b.parent_branch_snapshot)
-       + (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-          JOIN meta.ducklake_branch b ON b.branch_id = e.branch_id WHERE e.end_snapshot <= b.parent_branch_snapshot),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-        WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag r WHERE r.tag_name = e.tag_name
-                          AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))
+{stray_tag_rows}
 ----
 0	0	0
 
@@ -294,14 +287,7 @@ CALL truncate_duckdb_logs()
 include test/template/branch_write_invariants.test_template
 
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND snapshot_branch_id <> branch_id),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag r JOIN meta.ducklake_branch b ON b.branch_id = r.branch_id
-        WHERE r.begin_snapshot <= b.parent_branch_snapshot)
-       + (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-          JOIN meta.ducklake_branch b ON b.branch_id = e.branch_id WHERE e.end_snapshot <= b.parent_branch_snapshot),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-        WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag r WHERE r.tag_name = e.tag_name
-                          AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))
+{stray_tag_rows}
 ----
 0	0	0
 
@@ -355,14 +341,7 @@ CALL ducklake_replace_tag('dev', 'pick', version => 13)
 include test/template/branch_write_invariants.test_template
 
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND snapshot_branch_id <> branch_id),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag r JOIN meta.ducklake_branch b ON b.branch_id = r.branch_id
-        WHERE r.begin_snapshot <= b.parent_branch_snapshot)
-       + (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-          JOIN meta.ducklake_branch b ON b.branch_id = e.branch_id WHERE e.end_snapshot <= b.parent_branch_snapshot),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-        WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag r WHERE r.tag_name = e.tag_name
-                          AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))
+{stray_tag_rows}
 ----
 0	0	0
 
@@ -412,14 +391,7 @@ CALL truncate_duckdb_logs()
 include test/template/branch_write_invariants.test_template
 
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND snapshot_branch_id <> branch_id),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag r JOIN meta.ducklake_branch b ON b.branch_id = r.branch_id
-        WHERE r.begin_snapshot <= b.parent_branch_snapshot)
-       + (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-          JOIN meta.ducklake_branch b ON b.branch_id = e.branch_id WHERE e.end_snapshot <= b.parent_branch_snapshot),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-        WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag r WHERE r.tag_name = e.tag_name
-                          AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))
+{stray_tag_rows}
 ----
 0	0	0
 
@@ -475,14 +447,7 @@ CALL ducklake_set_tag_expiry('dev', 'pick', TIMESTAMPTZ '2100-01-01 00:00:00+00'
 include test/template/branch_write_invariants.test_template
 
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND snapshot_branch_id <> branch_id),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag r JOIN meta.ducklake_branch b ON b.branch_id = r.branch_id
-        WHERE r.begin_snapshot <= b.parent_branch_snapshot)
-       + (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-          JOIN meta.ducklake_branch b ON b.branch_id = e.branch_id WHERE e.end_snapshot <= b.parent_branch_snapshot),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-        WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag r WHERE r.tag_name = e.tag_name
-                          AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))
+{stray_tag_rows}
 ----
 0	0	0
 
@@ -503,14 +468,7 @@ CALL ducklake_set_tag_expiry('dev', 'pick', NULL)
 include test/template/branch_write_invariants.test_template
 
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND snapshot_branch_id <> branch_id),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag r JOIN meta.ducklake_branch b ON b.branch_id = r.branch_id
-        WHERE r.begin_snapshot <= b.parent_branch_snapshot)
-       + (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-          JOIN meta.ducklake_branch b ON b.branch_id = e.branch_id WHERE e.end_snapshot <= b.parent_branch_snapshot),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-        WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag r WHERE r.tag_name = e.tag_name
-                          AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))
+{stray_tag_rows}
 ----
 0	0	0
 
@@ -530,14 +488,7 @@ CALL ducklake_drop_tag('dev', 'pick')
 include test/template/branch_write_invariants.test_template
 
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND snapshot_branch_id <> branch_id),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag r JOIN meta.ducklake_branch b ON b.branch_id = r.branch_id
-        WHERE r.begin_snapshot <= b.parent_branch_snapshot)
-       + (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-          JOIN meta.ducklake_branch b ON b.branch_id = e.branch_id WHERE e.end_snapshot <= b.parent_branch_snapshot),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-        WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag r WHERE r.tag_name = e.tag_name
-                          AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))
+{stray_tag_rows}
 ----
 0	0	0
 
@@ -691,14 +642,7 @@ CALL ducklake_replace_tag('dev', 'moved', version => 13)
 include test/template/branch_write_invariants.test_template
 
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND snapshot_branch_id <> branch_id),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag r JOIN meta.ducklake_branch b ON b.branch_id = r.branch_id
-        WHERE r.begin_snapshot <= b.parent_branch_snapshot)
-       + (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-          JOIN meta.ducklake_branch b ON b.branch_id = e.branch_id WHERE e.end_snapshot <= b.parent_branch_snapshot),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-        WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag r WHERE r.tag_name = e.tag_name
-                          AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))
+{stray_tag_rows}
 ----
 0	0	0
 
@@ -775,14 +719,7 @@ CALL truncate_duckdb_logs()
 include test/template/branch_write_invariants.test_template
 
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND snapshot_branch_id <> branch_id),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag r JOIN meta.ducklake_branch b ON b.branch_id = r.branch_id
-        WHERE r.begin_snapshot <= b.parent_branch_snapshot)
-       + (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-          JOIN meta.ducklake_branch b ON b.branch_id = e.branch_id WHERE e.end_snapshot <= b.parent_branch_snapshot),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-        WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag r WHERE r.tag_name = e.tag_name
-                          AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))
+{stray_tag_rows}
 ----
 0	0	0
 
@@ -925,14 +862,7 @@ CALL ducklake_create_tag('dev', 'shared', version => 12)
 include test/template/branch_write_invariants.test_template
 
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND snapshot_branch_id <> branch_id),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag r JOIN meta.ducklake_branch b ON b.branch_id = r.branch_id
-        WHERE r.begin_snapshot <= b.parent_branch_snapshot)
-       + (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-          JOIN meta.ducklake_branch b ON b.branch_id = e.branch_id WHERE e.end_snapshot <= b.parent_branch_snapshot),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-        WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag r WHERE r.tag_name = e.tag_name
-                          AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))
+{stray_tag_rows}
 ----
 0	0	0
 
@@ -983,14 +913,7 @@ CALL ducklake_create_tag('dev', 'soon', expires_at => now()::TIMESTAMP + INTERVA
 include test/template/branch_write_invariants.test_template
 
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND snapshot_branch_id <> branch_id),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag r JOIN meta.ducklake_branch b ON b.branch_id = r.branch_id
-        WHERE r.begin_snapshot <= b.parent_branch_snapshot)
-       + (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-          JOIN meta.ducklake_branch b ON b.branch_id = e.branch_id WHERE e.end_snapshot <= b.parent_branch_snapshot),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-        WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag r WHERE r.tag_name = e.tag_name
-                          AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))
+{stray_tag_rows}
 ----
 0	0	0
 
@@ -1041,14 +964,7 @@ CALL ducklake_drop_tag('dev', 'soon')
 include test/template/branch_write_invariants.test_template
 
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND snapshot_branch_id <> branch_id),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag r JOIN meta.ducklake_branch b ON b.branch_id = r.branch_id
-        WHERE r.begin_snapshot <= b.parent_branch_snapshot)
-       + (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-          JOIN meta.ducklake_branch b ON b.branch_id = e.branch_id WHERE e.end_snapshot <= b.parent_branch_snapshot),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-        WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag r WHERE r.tag_name = e.tag_name
-                          AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))
+{stray_tag_rows}
 ----
 0	0	0
 
@@ -1094,14 +1010,7 @@ CALL ducklake_create_tag('dev', 'both')
 include test/template/branch_write_invariants.test_template
 
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND snapshot_branch_id <> branch_id),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag r JOIN meta.ducklake_branch b ON b.branch_id = r.branch_id
-        WHERE r.begin_snapshot <= b.parent_branch_snapshot)
-       + (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-          JOIN meta.ducklake_branch b ON b.branch_id = e.branch_id WHERE e.end_snapshot <= b.parent_branch_snapshot),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-        WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag r WHERE r.tag_name = e.tag_name
-                          AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))
+{stray_tag_rows}
 ----
 0	0	0
 
@@ -1180,14 +1089,7 @@ CALL ducklake_create_tag('dev', 'after')
 include test/template/branch_write_invariants.test_template
 
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND snapshot_branch_id <> branch_id),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag r JOIN meta.ducklake_branch b ON b.branch_id = r.branch_id
-        WHERE r.begin_snapshot <= b.parent_branch_snapshot)
-       + (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-          JOIN meta.ducklake_branch b ON b.branch_id = e.branch_id WHERE e.end_snapshot <= b.parent_branch_snapshot),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-        WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag r WHERE r.tag_name = e.tag_name
-                          AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))
+{stray_tag_rows}
 ----
 0	0	0
 
@@ -1197,14 +1099,7 @@ CALL ducklake_drop_tag('dev', 'kept')
 include test/template/branch_write_invariants.test_template
 
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND snapshot_branch_id <> branch_id),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag r JOIN meta.ducklake_branch b ON b.branch_id = r.branch_id
-        WHERE r.begin_snapshot <= b.parent_branch_snapshot)
-       + (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-          JOIN meta.ducklake_branch b ON b.branch_id = e.branch_id WHERE e.end_snapshot <= b.parent_branch_snapshot),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-        WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag r WHERE r.tag_name = e.tag_name
-                          AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))
+{stray_tag_rows}
 ----
 0	0	0
 
@@ -1317,14 +1212,7 @@ CALL ducklake_create_tag('kid', 'leaf')
 include test/template/branch_write_invariants.test_template
 
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND snapshot_branch_id <> branch_id),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag r JOIN meta.ducklake_branch b ON b.branch_id = r.branch_id
-        WHERE r.begin_snapshot <= b.parent_branch_snapshot)
-       + (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-          JOIN meta.ducklake_branch b ON b.branch_id = e.branch_id WHERE e.end_snapshot <= b.parent_branch_snapshot),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-        WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag r WHERE r.tag_name = e.tag_name
-                          AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))
+{stray_tag_rows}
 ----
 0	0	0
 
@@ -1389,14 +1277,7 @@ CALL ducklake_drop_tag('kid', 'start')
 include test/template/branch_write_invariants.test_template
 
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND snapshot_branch_id <> branch_id),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag r JOIN meta.ducklake_branch b ON b.branch_id = r.branch_id
-        WHERE r.begin_snapshot <= b.parent_branch_snapshot)
-       + (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-          JOIN meta.ducklake_branch b ON b.branch_id = e.branch_id WHERE e.end_snapshot <= b.parent_branch_snapshot),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-        WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag r WHERE r.tag_name = e.tag_name
-                          AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))
+{stray_tag_rows}
 ----
 0	0	0
 
@@ -1524,14 +1405,7 @@ CALL ducklake_create_tag('tmp', 'mark')
 include test/template/branch_write_invariants.test_template
 
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND snapshot_branch_id <> branch_id),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag r JOIN meta.ducklake_branch b ON b.branch_id = r.branch_id
-        WHERE r.begin_snapshot <= b.parent_branch_snapshot)
-       + (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-          JOIN meta.ducklake_branch b ON b.branch_id = e.branch_id WHERE e.end_snapshot <= b.parent_branch_snapshot),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-        WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag r WHERE r.tag_name = e.tag_name
-                          AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))
+{stray_tag_rows}
 ----
 0	0	0
 
@@ -1541,14 +1415,7 @@ CALL ducklake_drop_tag('tmp', 'first')
 include test/template/branch_write_invariants.test_template
 
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND snapshot_branch_id <> branch_id),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag r JOIN meta.ducklake_branch b ON b.branch_id = r.branch_id
-        WHERE r.begin_snapshot <= b.parent_branch_snapshot)
-       + (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-          JOIN meta.ducklake_branch b ON b.branch_id = e.branch_id WHERE e.end_snapshot <= b.parent_branch_snapshot),
-       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
-        WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag r WHERE r.tag_name = e.tag_name
-                          AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))
+{stray_tag_rows}
 ----
 0	0	0
 
