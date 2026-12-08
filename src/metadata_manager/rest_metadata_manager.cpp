@@ -1158,7 +1158,16 @@ void RESTMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tran
 	auto &requests = request.requests;
 	// deletes go first, as the catalog changes of the transaction can depend on them (e.g. SET NOT NULL)
 	AddDeletes(transaction_changes, requests);
+	auto &dropped_tables = transaction_changes.dropped_tables;
 	for (auto &catalog_request : catalog_requests) {
+		if (catalog_request->type == RESTAlterRequest::TYPE) {
+			auto &alter = catalog_request->Cast<RESTAlterRequest>();
+			if (alter.entry_id >= 0 &&
+			    dropped_tables.find(TableIndex(NumericCast<idx_t>(alter.entry_id))) != dropped_tables.end()) {
+				// the alters of a table that the transaction drops name no number
+				alter.next_column_id = optional_idx();
+			}
+		}
 		requests.push_back(std::move(catalog_request));
 	}
 	catalog_requests.clear();

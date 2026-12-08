@@ -667,13 +667,108 @@ SELECT * FROM number_statements()
 ----
 2	1	0	0
 
-# the rows of c and n stand where the branches moved them
+# an alter of a table the transaction drops names no number, a commit of main alters d between the ALTER and the DROP
+statement ok
+CREATE TABLE dl.d AS SELECT 1 AS k, 'x' AS v
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.d ADD COLUMN u INTEGER
+
+statement ok rest_db:rest_server_con
+ALTER TABLE rest_lake.d ADD COLUMN z INTEGER
+
+statement ok
+DROP TABLE dl.d
+
+statement ok
+COMMIT
+
+# the table is gone on the client and on the server
+statement error
+FROM dl.d
+----
+does not exist
+
+statement error rest_db:rest_server_con
+FROM rest_lake.d
+----
+does not exist
+
+# the same for a table the transaction replaces, a commit of main alters r in front of the CREATE OR REPLACE
+statement ok
+CREATE TABLE dl.r AS SELECT 1 AS k, 'x' AS v
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.r ADD COLUMN u INTEGER
+
+statement ok rest_db:rest_server_con
+ALTER TABLE rest_lake.r ADD COLUMN z INTEGER
+
+statement ok
+CREATE OR REPLACE TABLE dl.r AS SELECT 2 AS k
+
+statement ok
+COMMIT
+
+query I
+FROM dl.r
+----
+2
+
+query I rest_db:rest_server_con
+FROM rest_lake.r
+----
+2
+
+# the alters of a table the transaction renames name the number, dev3 moves the row of n in front of the RENAME
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.n ADD COLUMN t INTEGER
+
+statement ok rest_db:rest_server_con
+BEGIN;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) VALUES (13, NOW(), 13, 4, 12, 3);
+UPDATE __ducklake_metadata_rest_lake.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 7 THEN '8' ELSE 'Transaction conflict - another commit moved the column id counter of table 3' END AS BIGINT) WHERE table_id = 3;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column VALUES (7, 13, 3, 5, 'w', 'int32', NULL, NULL, true, NULL,
+    'literal', 'duckdb', 3);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_schema_versions VALUES (13, 13, 3, 3);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (13, 'altered_table:3', NULL, NULL, NULL, 3);
+COMMIT;
+
+statement ok
+ALTER TABLE dl.n RENAME TO n2
+
+statement error
+COMMIT
+----
+Transaction conflict - attempting to alter table with index "3" - but another transaction has altered it
+
+# nothing of the commit landed, n has its name and no column more
+query III
+SELECT * FROM dl.n
+----
+1	{'p': 1}	NULL
+
+# the rows stand where the branches and the commits of main moved them, the alters of d and r moved none
 query II rest_db:rest_server_con
 SELECT table_id, next_column_id FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter ORDER BY table_id
 ----
 1	13
 2	6
-3	7
+3	8
+4	4
+5	4
+6	2
 
 statement ok
 DETACH dl
