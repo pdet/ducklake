@@ -1711,8 +1711,8 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		return metadata_manager->CommittedInlinedDeletionTableExists(
 		    DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id));
 	};
-	context.list_inlined_tables = [&]() {
-		return metadata_manager->ListInlinedTables();
+	context.list_inlined_tables = [&](const vector<idx_t> &branch_ids) {
+		return metadata_manager->ListInlinedTables(branch_ids);
 	};
 	context.list_branch_files = [&](const vector<idx_t> &branch_ids) {
 		return metadata_manager->ListBranchFiles(branch_ids);

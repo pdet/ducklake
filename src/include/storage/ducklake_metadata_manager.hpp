@@ -399,8 +399,9 @@ public:
 	//! The versioned catalog kinds, the companion of a kind is ducklake_<kind>_visibility
 	static const vector<RowVisibilityKind> &RowVisibilityKinds();
 	static const RowVisibilityKind &RowKind(const string &kind);
-	//! Refuses a registered payload whose name carries another table, the readers take the table from the name
-	static void VerifyInlinedTableName(const Identifier &inlined_table_name, TableIndex table_id);
+	//! Refuses a payload whose name does not carry its registration, the registrar is the branch of the row, 0 for main
+	static void VerifyInlinedTableName(const Identifier &inlined_table_name, TableIndex table_id, idx_t registrar,
+	                                   optional_idx schema_version = optional_idx());
 	//! The kind of an inlined data table, whose shared companion names the versions by table id and row id
 	static RowVisibilityKind InlinedRowKind(const Identifier &inlined_table_name,
 	                                        const DuckLakeInlinedColNames &col_names);
@@ -708,8 +709,10 @@ public:
 	static unordered_set<string> ReadTableNames(QueryResult &result);
 	//! The statement that reads the registered inlined data tables
 	static string InlinedDataTablesQuery();
-	//! The inlined data tables and inlined deletion tables of the catalog, each sorted by name
-	DuckLakeInlinedTables ListInlinedTables();
+	//! The statement that reads the inlined data tables a branch registered
+	static string BranchInlinedDataTablesQuery(idx_t branch_id);
+	//! The inlined tables of the catalog and the inlined data tables each of the branches registered, sorted by name
+	DuckLakeInlinedTables ListInlinedTables(const vector<idx_t> &branch_ids);
 	//! The data files and delete files with an event of one of the branches and no event of another branch
 	DuckLakeBranchFiles ListBranchFiles(const vector<idx_t> &branch_ids);
 	//! The listing of the inlined deletion tables the transaction's snapshot shares
@@ -725,8 +728,8 @@ public:
 	virtual Identifier GetInlinedTableQueries(DuckLakeSnapshot commit_snapshot, const DuckLakeTableInfo &table,
 	                                          vector<string> &inlined_tables, string &inlined_table_queries);
 	static Identifier InlinedTableNameFor(idx_t table_id, idx_t schema_version);
-	//! The table id of an inlined data table named by InlinedTableNameFor, invalid for any other name
-	static optional_idx ParseInlinedTableName(const string &name, idx_t &schema_version);
+	//! The table id of an inlined data table, a branch ends the name with its id, invalid for any other name
+	static optional_idx ParseInlinedTableName(const string &name, idx_t &schema_version, optional_idx &branch_id);
 	static string InlinedTableDdlSql(const Identifier &table_name, const string &column_defs,
 	                                 const DuckLakeInlinedColNames &col_names, bool row_visibility);
 	DuckLakeInlinedColNames InlinedColNames() const;

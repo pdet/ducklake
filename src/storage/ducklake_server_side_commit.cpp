@@ -369,12 +369,28 @@ void DuckLakeServerSideCommit::ReadStagedInlinedData() {
 	}
 }
 
+//! Refuses a staged name that carries a branch part, the server commits on main
+static void VerifyStagedInlinedTableName(const Identifier &inlined_table_name) {
+	idx_t schema_version;
+	optional_idx branch_id;
+	auto table_id = DuckLakeMetadataManager::ParseInlinedTableName(inlined_table_name.GetIdentifierName(),
+	                                                               schema_version, branch_id);
+	if (table_id.IsValid()) {
+		// a staged name is checked as a registration of main for the table it carries
+		DuckLakeMetadataManager::VerifyInlinedTableName(inlined_table_name, TableIndex(table_id.GetIndex()), 0);
+	}
+}
+
 void DuckLakeServerSideCommit::ReadStagedInlinedDeletes() {
 	auto result = ScanStagedTable(DuckLakeStagedTableType::INLINED_DELETE);
 
 	map<pair<TableIndex, Identifier>, set<idx_t>> grouped;
 	for (auto &row : *result) {
-		grouped[{TableIndex(AsIdx(row, 0)), row.GetValue<Identifier>(1)}].insert(AsIdx(row, 2));
+		auto inlined_table_name = row.GetValue<Identifier>(1);
+		if (supports_row_visibility) {
+			VerifyStagedInlinedTableName(inlined_table_name);
+		}
+		grouped[{TableIndex(AsIdx(row, 0)), inlined_table_name}].insert(AsIdx(row, 2));
 	}
 	for (auto &entry : grouped) {
 		auto &key = entry.first;
@@ -449,6 +465,9 @@ void DuckLakeServerSideCommit::ReadStagedFlushedInlinedTables() {
 	for (auto &row : *result) {
 		FlushedInlinedTableInfo entry;
 		entry.inlined_table.table_name = row.GetValue<Identifier>(0);
+		if (supports_row_visibility) {
+			VerifyStagedInlinedTableName(entry.inlined_table.table_name);
+		}
 		entry.inlined_table.schema_version = AsIdx(row, 1);
 		entry.flush_snapshot_id = AsIdx(row, 2);
 		state->flushed_inlined_tables.push_back(std::move(entry));
@@ -618,7 +637,7 @@ vector<Identifier> DuckLakeServerSideCommit::LookupInlinedTableNames(TableIndex 
 	for (auto &row : *result) {
 		auto inlined_table_name = row.GetValue<Identifier>(0);
 		if (supports_row_visibility) {
-			DuckLakeMetadataManager::VerifyInlinedTableName(inlined_table_name, table_id);
+			DuckLakeMetadataManager::VerifyInlinedTableName(inlined_table_name, table_id, 0);
 		}
 		names.push_back(inlined_table_name);
 	}
@@ -638,7 +657,7 @@ const Identifier &DuckLakeServerSideCommit::ResolveInlinedTableName(TableIndex t
 	for (auto &row : *result) {
 		name = row.GetValue<Identifier>(0);
 		if (supports_row_visibility) {
-			DuckLakeMetadataManager::VerifyInlinedTableName(name, table_id);
+			DuckLakeMetadataManager::VerifyInlinedTableName(name, table_id, 0);
 		}
 	}
 	return inlined_table_name_cache.emplace(table_id.index, std::move(name)).first->second;
