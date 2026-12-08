@@ -4730,16 +4730,16 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 	bool has_inlined_table = !inlined_table_name.empty();
 
 	// a compaction ends data files without deleting their rows
-	string rewrite_end_filter;
-	string rewrite_end_condition;
+	string compaction_end_filter;
+	string compaction_end_condition;
 	auto compactions = GetTableCompactionSnapshots(table_id, start_snapshot, end_snapshot);
 	auto compaction_ends = compactions.rewrites;
 	compaction_ends.insert(compactions.merges.begin(), compactions.merges.end());
 	if (!compaction_ends.empty()) {
 		auto snapshot_list =
 		    StringUtil::Join(compaction_ends, ", ", [](idx_t snapshot_id) { return to_string(snapshot_id); });
-		rewrite_end_filter = StringUtil::Format(" AND end_snapshot NOT IN (%s)", snapshot_list);
-		rewrite_end_condition = StringUtil::Format(" OR data.end_snapshot IN (%s)", snapshot_list);
+		compaction_end_filter = StringUtil::Format(" AND end_snapshot NOT IN (%s)", snapshot_list);
+		compaction_end_condition = StringUtil::Format(" OR data.end_snapshot IN (%s)", snapshot_list);
 	}
 
 	// Build the query with optional CTE for inlined deletions
@@ -4847,7 +4847,7 @@ USING (data_file_id), (
 	                            select_list, delete_file_segments, segment_column, current_delete_files, segment_column,
 	                            table_id.index, start_snapshot.snapshot_id, segment_order, delete_id_order,
 	                            table_id.index, delete_file_in_range, select_list, file_delete_segments, table_id.index,
-	                            start_snapshot.snapshot_id, rewrite_end_filter, segment_column, table_id.index,
+	                            start_snapshot.snapshot_id, compaction_end_filter, segment_column, table_id.index,
 	                            segment_order, delete_id_order);
 	// the row group count only exists in the metadata of DuckLake 1.1
 	string row_group_count =
@@ -4886,7 +4886,7 @@ WHERE data.table_id = %d
 )",
 		                            GetDataFileSelectList("data"), insert_snapshot, null_file_cols, null_file_cols,
 		                            inlined_segments, table_id.index, table_id.index, start_snapshot.snapshot_id,
-		                            rewrite_end_condition);
+		                            compaction_end_condition);
 	}
 
 	query = StringUtil::Replace(query, "{DATA_FILES}", DataFiles(table_id));
@@ -5088,22 +5088,38 @@ unordered_set<idx_t> DuckLakeMetadataManager::GetFilesRewrittenBesideMerges(
 	if (snapshots.empty()) {
 		return unordered_set<idx_t>();
 	}
+	auto ends = StringUtil::Join(snapshots, ", ", [](idx_t snapshot_id) { return to_string(snapshot_id); });
+	// the merge of an older DuckLake removed its sources and left no merged file that begins at its snapshot
+	auto query = StringUtil::Format(R"(
+SELECT s.snapshot_id
+FROM {METADATA_CATALOG}.ducklake_snapshot s
+WHERE s.snapshot_id IN (%s) AND NOT EXISTS (
+	SELECT 1 FROM %s merged
+	WHERE merged.table_id = %d AND merged.begin_snapshot = s.snapshot_id
+	  AND merged.partial_max < merged.begin_snapshot)
+)",
+	                                ends, DataFiles(table_id), table_id.index);
+	auto result = Query(snapshot, query);
+	result->ThrowIfError("Failed to get the merges of older catalogs from DuckLake: ");
+	set<idx_t> older_merges;
+	for (auto &row : *result) {
+		older_merges.insert(row.GetValue<idx_t>(0));
+	}
 	// a rewrite takes files with deletions, a merge takes none of them
 	auto inlined_deletions = GetFileIdsWithInlinedDeletions(table_id, snapshot, false);
-	auto ends = StringUtil::Join(snapshots, ", ", [](idx_t snapshot_id) { return to_string(snapshot_id); });
-	auto query = StringUtil::Format(R"(
-SELECT DISTINCT data.data_file_id, del.data_file_id IS NOT NULL
+	query = StringUtil::Format(R"(
+SELECT DISTINCT data.data_file_id, data.end_snapshot, del.data_file_id IS NOT NULL
 FROM %s data
 LEFT JOIN %s del ON del.data_file_id = data.data_file_id
 WHERE data.table_id = %d AND data.end_snapshot IN (%s)
 )",
-	                                DataFiles(table_id), DeleteFiles(table_id), table_id.index, ends);
-	auto result = Query(snapshot, query);
+	                           DataFiles(table_id), DeleteFiles(table_id), table_id.index, ends);
+	result = Query(snapshot, query);
 	result->ThrowIfError("Failed to get the rewritten files of a compaction from DuckLake: ");
 	unordered_set<idx_t> files;
 	for (auto &row : *result) {
 		auto file_id = row.GetValue<idx_t>(0);
-		if (row.GetValue<bool>(1) || inlined_deletions.count(file_id)) {
+		if (older_merges.count(row.GetValue<idx_t>(1)) || row.GetValue<bool>(2) || inlined_deletions.count(file_id)) {
 			files.insert(file_id);
 		}
 	}

@@ -1,6 +1,6 @@
 # Needs meta. Gives the merged files of main the form of a catalog written before a merge ended its sources:
 # the merged file begins at its first row, the rows and events of its sources are gone.
-# One merge per table and snapshot.
+# One merge per table and snapshot. A file with a delete file of main is the source of a rewrite and stays.
 
 statement ok
 CREATE OR REPLACE TEMP TABLE merged_files AS
@@ -16,6 +16,8 @@ FROM merged_files m JOIN meta.ducklake_file_visibility e
     ON e.table_id = m.table_id AND e.branch_id = 0 AND e.is_delete = TRUE AND e.snapshot_id = m.merge_snapshot
 JOIN meta.ducklake_file_visibility b
     ON b.data_file_id = e.data_file_id AND b.branch_id = 0 AND b.is_delete = FALSE
+WHERE e.data_file_id NOT IN (SELECT d.data_file_id FROM meta.ducklake_delete_file d
+    JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) WHERE v.branch_id = 0)
 
 statement ok
 DELETE FROM meta.ducklake_file_visibility WHERE branch_id = 0 AND is_delete = FALSE AND data_file_id IN
