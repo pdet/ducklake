@@ -1012,8 +1012,8 @@ void RESTMetadataManager::OnEntryChanged(CatalogEntry &entry) {
 	}
 	auto &table = entry.Cast<DuckLakeTableEntry>();
 	auto &last_request = *catalog_requests.back();
-	if (last_request.type == RESTAlterRequest::TYPE && !IsTransactionLocal(table.GetTableId())) {
-		// the alter of a committed table names the number its new columns were numbered from
+	if (last_request.type == RESTAlterRequest::TYPE) {
+		// the alter names the number its table was numbered from, a table the transaction created has none
 		last_request.Cast<RESTAlterRequest>().next_column_id = transaction.NumberedFrom(table);
 	}
 	auto partition_data = table.GetPartitionData();
