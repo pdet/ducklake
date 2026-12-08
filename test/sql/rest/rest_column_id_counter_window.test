@@ -748,6 +748,10 @@ COMMIT;
 statement ok
 ALTER TABLE dl.n RENAME TO n2
 
+# the drop of another table leaves the alters of n their number
+statement ok
+DROP TABLE dl.i
+
 statement error
 COMMIT
 ----
