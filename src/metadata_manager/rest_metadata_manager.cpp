@@ -954,6 +954,7 @@ static bool IsSkippedAdd(CatalogEntry &entry, const AlterInfo &info) {
 }
 
 void RESTMetadataManager::OnAlterEntry(CatalogEntry &entry, const AlterInfo &info) {
+	recorded_alter = nullptr;
 	if (IsSkippedAdd(entry, info)) {
 		return;
 	}
@@ -963,6 +964,7 @@ void RESTMetadataManager::OnAlterEntry(CatalogEntry &entry, const AlterInfo &inf
 		DuckLakeTypes::CheckSupportedType(altered_type, transaction.GetCatalog().GetDuckLakeVersion());
 	}
 	auto &request = AddCommitRequest<RESTAlterRequest>();
+	recorded_alter = request;
 	if (entry.type == CatalogType::TABLE_ENTRY) {
 		request.entry_id = ToRequestId(entry.Cast<DuckLakeTableEntry>().GetTableId().index);
 	} else {
@@ -1025,6 +1027,17 @@ void RESTMetadataManager::OnEntryChanged(CatalogEntry &entry) {
 		last_request.Cast<RESTCreateTableRequest>().partition_id = partition_data->partition_id;
 	} else if (last_request.type == RESTAlterRequest::TYPE) {
 		last_request.Cast<RESTAlterRequest>().partition_id = partition_data->partition_id;
+	}
+}
+
+void RESTMetadataManager::OnEntryUnchanged(CatalogEntry &entry) {
+	if (!recorded_alter || entry.type != CatalogType::TABLE_ENTRY) {
+		return;
+	}
+	auto &table = entry.Cast<DuckLakeTableEntry>();
+	if (!IsTransactionLocal(table.GetTableId())) {
+		// an alter that changes no entry names the number its table was numbered from as well
+		recorded_alter->next_column_id = transaction.NumberedFrom(table);
 	}
 }
 

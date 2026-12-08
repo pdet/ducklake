@@ -576,13 +576,104 @@ SELECT k2, s.p FROM rest_lake.n
 ----
 1	1
 
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# an alter that changes no entry behind the alter that numbers, the add that is skipped leaves the alter of i alone
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.n ADD COLUMN q INTEGER
+
+statement ok
+ALTER TABLE dl.i RENAME COLUMN v TO v2
+
+statement ok
+ALTER TABLE dl.n ADD COLUMN IF NOT EXISTS q INTEGER
+
+statement ok
+ALTER TABLE dl.n DROP COLUMN IF EXISTS nope
+
+statement ok
+COMMIT
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the commit landed as the ALTER alone does, the server read the row of n at its replay and at its commit
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+2	1	2	1
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query III
+SELECT k2, s.p, q FROM dl.n
+----
+1	1	NULL
+
+query II rest_db:rest_server_con
+SELECT column_id, column_name FROM __ducklake_metadata_rest_lake.ducklake_column
+WHERE table_id = 3 AND branch_id = 0 AND column_id > 3
+----
+5	q
+
+query I
+SELECT v2 FROM dl.i ORDER BY k
+----
+x
+y
+
+# such an alter names no number behind a read that numbered nothing, dev3 moves the row of n behind that read
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.n ADD COLUMN IF NOT EXISTS s.p INTEGER
+
+statement ok rest_db:rest_server_con
+BEGIN;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) VALUES (12, NOW(), 12, 4, 12, 3);
+UPDATE __ducklake_metadata_rest_lake.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 6 THEN '7' ELSE 'Transaction conflict - another commit moved the column id counter of table 3' END AS BIGINT) WHERE table_id = 3;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column VALUES (6, 12, 3, 4, 'z', 'int32', NULL, NULL, true, NULL,
+    'literal', 'duckdb', 3);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_schema_versions VALUES (12, 12, 3, 3);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (12, 'altered_table:3', NULL, NULL, NULL, 3);
+COMMIT;
+
+statement ok
+ALTER TABLE dl.n DROP COLUMN IF EXISTS nope
+
+statement ok
+COMMIT
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the ALTER that found the field asked for the head and for one catalog, the server read no row for the commit
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+2	1	0	0
+
 # the rows of c and n stand where the branches moved them
 query II rest_db:rest_server_con
 SELECT table_id, next_column_id FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter ORDER BY table_id
 ----
 1	13
 2	6
-3	5
+3	7
 
 statement ok
 DETACH dl
