@@ -1,4 +1,4 @@
-# Two writers of a branch and a writer of main on the names of snapshot tags, the wrapper attaches dl with meta
+# Tag commits of a branch beside each other, beside main and behind its drop, the wrapper attaches dl with meta
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -307,3 +307,79 @@ SELECT count(*) FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_c
 WHERE c.snapshot_id IS NULL
 ----
 0
+
+# a writer of dev creates a tag in a transaction that stays open while main drops dev
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_tag('dev', 'late')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+# its commit ends with the text of a dropped branch
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was dropped.*
+
+# no tag row, no end and no snapshot of the dropped branch is left
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id = 1 OR snapshot_branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility WHERE branch_id = 1 OR row_branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+----
+0	0	0
+
+statement ok
+DETACH dev
+
+# a second branch dev tags its snapshot, a writer moves the tag in a transaction that stays open across its drop
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+CALL ducklake_create_tag('dev', 'own')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_replace_tag('dev', 'own')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was dropped.*
+
+# no tag row, no end and no snapshot of a branch is left
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 OR snapshot_branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility WHERE branch_id <> 0 OR row_branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0)
+----
+0	0	0
+
+# main lists and reads its tags as before the two drops
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl') ORDER BY tag_name
+----
+b	6	7
+back	10	11
+cross	9	10
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'cross')
+----
+[1, 2]

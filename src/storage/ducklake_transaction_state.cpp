@@ -489,6 +489,8 @@ void DuckLakeTransactionState::CheckTaggedSnapshotsExist(const DuckLakeCommitCon
 		auto target = make_pair(context.supports_v2_0_metadata ? tag.second.snapshot_branch_id : idx_t(0),
 		                        tag.second.snapshot_id);
 		if (existing.find(target) == existing.end()) {
+			// a branch whose snapshot is gone was dropped
+			context.verify_commit_chain();
 			throw TransactionException("Transaction conflict - attempting to create tag %s for snapshot %d"
 			                           " - but another transaction has expired the snapshot",
 			                           tag.first, tag.second.snapshot_id);
