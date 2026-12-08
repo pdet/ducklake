@@ -2158,6 +2158,12 @@ void DuckLakeTransaction::CheckSnapshotTagExpiry(const string &name, const Value
 	}
 }
 
+void DuckLakeTransaction::CheckSnapshotTagBranch(const DuckLakeSnapshotTagInfo &tag) const {
+	if (ducklake_catalog.OnBranch() && tag.snapshot_branch_id != ducklake_catalog.AttachedBranchId()) {
+		throw InvalidInputException("A snapshot tag written on a branch can only name a snapshot of that branch");
+	}
+}
+
 void DuckLakeTransaction::CreateSnapshotTag(const string &name, idx_t snapshot_id, const Value &expires_at) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	// the name of a tag that an expiry of this transaction drops stays taken until the commit, as on Quack
@@ -2171,6 +2177,7 @@ void DuckLakeTransaction::CreateSnapshotTag(const string &name, idx_t snapshot_i
 	tag.snapshot_id = snapshot_id;
 	tag.snapshot_branch_id = ducklake_catalog.AttachedChain().OwnerOf(snapshot_id);
 	tag.expires_at = expires_at;
+	CheckSnapshotTagBranch(tag);
 	state->new_snapshot_tags[name] = std::move(tag);
 }
 
@@ -2212,6 +2219,7 @@ DuckLakeSnapshotTagInfo DuckLakeTransaction::LiveSnapshotTag(const string &name)
 }
 
 void DuckLakeTransaction::ChangeSnapshotTag(const DuckLakeSnapshotTagInfo &tag, DuckLakeSnapshotTagInfo changed) {
+	CheckSnapshotTagBranch(changed);
 	if (tag.created_snapshot_id.IsValid()) {
 		// a new row also when nothing changes, so that the commit conflicts with every concurrent change of the tag
 		state->dropped_snapshot_tags[tag.name] = tag;
