@@ -828,7 +828,8 @@
         "test/sql/branches/branch_write_beside_main_read_committed_postgres.test",
         "test/sql/quack/branch_write_delete_fallback_date.test",
         "test/sql/branches/branch_drop_inlined_tables_postgres.test",
-        "test/sql/migration/postgres_branch_inlined_tables_concurrent_migration.test"
+        "test/sql/migration/postgres_branch_inlined_tables_concurrent_migration.test",
+        "test/sql/quack/server_side_commit_staged_branch_names.test"
       ]
     },
     {
