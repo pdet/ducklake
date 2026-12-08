@@ -964,7 +964,8 @@
         "test/sql/branches/branch_write_two_branches.test",
         "test/sql/branches/branch_write_concurrent_branches.test",
         "test/sql/branches/branch_write_main_maintenance_frame.test",
-        "test/sql/branches/branch_write_unknown_publication_files.test"
+        "test/sql/branches/branch_write_unknown_publication_files.test",
+        "test/sql/branches/branch_snapshot_tags_write.test"
       ]
     },
     {
