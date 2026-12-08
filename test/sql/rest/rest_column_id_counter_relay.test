@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_column_id_counter_relay.test
-# description: a server that relays a commit asks the first server for the next column id when it replays an ALTER
+# description: a relay asks the first server for the next column id of an ALTER and compares the number the alter names
 # group: [rest]
 
 require json
