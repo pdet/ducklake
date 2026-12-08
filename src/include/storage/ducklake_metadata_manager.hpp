@@ -892,6 +892,9 @@ public:
 	virtual void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots);
 	//! Deletes the metadata that only the deleted snapshots referenced, once the caller checked the catalog version
 	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots);
+	//! Takes out the merged files that a deletion of every row ended at a snapshot that stands
+	void KeepMergedFilesOfDeletions(vector<DuckLakeFileForCleanup> &files,
+	                                const map<idx_t, pair<idx_t, idx_t>> &merged_files);
 	//! Deletes the ends of a kind whose version row is gone
 	void DeleteOrphanRowEnds(const RowVisibilityKind &kind);
 	//! The statement that deletes those ends, a branch drop runs it in its commit batch

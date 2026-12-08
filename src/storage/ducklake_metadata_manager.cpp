@@ -9039,6 +9039,36 @@ static string CleanupFileIdList(const vector<DuckLakeFileForCleanup> &files) {
 	                        [](const DuckLakeFileForCleanup &file) { return to_string(file.id.index); });
 }
 
+void DuckLakeMetadataManager::KeepMergedFilesOfDeletions(vector<DuckLakeFileForCleanup> &files,
+                                                         const map<idx_t, pair<idx_t, idx_t>> &merged_files) {
+	set<idx_t> ends;
+	for (auto &entry : merged_files) {
+		ends.insert(entry.second.second);
+	}
+	if (ends.empty()) {
+		return;
+	}
+	// the change feed reads a file that a deletion ended as the deletion of its rows
+	auto snapshot_list = StringUtil::Join(ends, ", ", [](idx_t snapshot_id) { return to_string(snapshot_id); });
+	auto result = Query(StringUtil::Format("SELECT snapshot_id, changes_made FROM "
+	                                       "{METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id IN (%s)%s;",
+	                                       snapshot_list, MainSnapshotFilter()));
+	result->ThrowIfError("Failed to get the changes that ended merged files from DuckLake: ");
+	set<pair<idx_t, idx_t>> deletions;
+	for (auto &row : *result) {
+		auto changes = SnapshotChangeInformation::ParseChangesMade(row.GetValue<string>(1));
+		for (auto &table_id : changes.tables_deleted_from) {
+			deletions.insert(make_pair(table_id.index, row.GetValue<idx_t>(0)));
+		}
+	}
+	files.erase(std::remove_if(files.begin(), files.end(),
+	                           [&](const DuckLakeFileForCleanup &file) {
+		                           auto entry = merged_files.find(file.id.index);
+		                           return entry != merged_files.end() && deletions.count(entry->second) > 0;
+	                           }),
+	            files.end());
+}
+
 void DuckLakeMetadataManager::RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &cleaned_up_files) {
 	auto deleted_file_ids = CleanupFileIdList(cleaned_up_files);
 	auto result = Execute(StringUtil::Format(R"(
@@ -9134,7 +9164,6 @@ string DuckLakeMetadataManager::WriteCompactions(const vector<DuckLakeCompactedF
 		map<idx_t, vector<DataFileIndex>> ended_data_files;
 		map<idx_t, vector<DataFileIndex>> new_data_files;
 		for (auto &compaction : compactions) {
-			D_ASSERT(!compaction.path.empty());
 			auto last_snapshot = table_idx_last_snapshot[compaction.table_index.index];
 			if (compaction.delete_file_id.IsValid() && !compaction.delete_file_end_snapshot.IsValid()) {
 				ended_delete_files[last_snapshot].push_back(compaction.delete_file_id);
@@ -9162,7 +9191,6 @@ string DuckLakeMetadataManager::WriteCompactions(const vector<DuckLakeCompactedF
 	string batch_query;
 	for (idx_t i = 0; i < compactions.size(); ++i) {
 		auto &compaction = compactions[i];
-		D_ASSERT(!compaction.path.empty());
 		if (compaction.delete_file_id.IsValid() && !compaction.delete_file_end_snapshot.IsValid()) {
 			batch_query += StringUtil::Format(R"(
 				UPDATE {METADATA_CATALOG}.ducklake_delete_file SET end_snapshot = %llu
@@ -9193,7 +9221,8 @@ string DuckLakeMetadataManager::WriteCompactions(const vector<DuckLakeCompactedF
 
 //! Selects the files that the filter matches or whose range no remaining snapshot lies in
 static string UnusedFilesQuery(const string &file_source, const string &file_id_column, const string &filter,
-                               const string &visibility_guard, const string &snapshot_filter) {
+                               const string &visibility_guard, const string &snapshot_filter,
+                               bool merged_files = false) {
 	// only the first remaining snapshot of main at or after begin_snapshot matters
 	string unused =
 	    filter + "(f.end_snapshot IS NOT NULL AND (s.snapshot_id IS NULL OR s.snapshot_id >= f.end_snapshot))";
@@ -9205,12 +9234,14 @@ static string UnusedFilesQuery(const string &file_source, const string &file_id_
 	if (!snapshot_filter.empty()) {
 		snapshots = "(SELECT snapshot_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE TRUE" + snapshot_filter + ")";
 	}
+	// a file a merge wrote that the first remaining snapshot ended may hold a deletion of that snapshot
+	string merged_file = merged_files ? ", f.partial_max < f.begin_snapshot AND s.snapshot_id = f.end_snapshot" : "";
 	return StringUtil::Format(R"(
-SELECT f.%s, f.table_id, f.path, f.path_is_relative
+SELECT f.%s, f.table_id, f.path, f.path_is_relative, f.end_snapshot%s
 FROM %s f
 ASOF LEFT JOIN %s s ON f.begin_snapshot <= s.snapshot_id
 WHERE %s;)",
-	                          file_id_column, file_source, snapshots, unused);
+	                          file_id_column, merged_file, file_source, snapshots, unused);
 }
 
 //! Keeps the rows no branch references through the source, whose alias v carries the branch of the reference
@@ -9540,11 +9571,15 @@ AND NOT EXISTS (
 	}
 
 	vector<TableIndex> cleanup_tables;
+	set<idx_t> cleanup_table_ids;
 	for (auto &row : *result) {
 		cleanup_tables.push_back(TableIndex(row.GetValue<idx_t>(0)));
+		cleanup_table_ids.insert(row.GetValue<idx_t>(0));
 	}
 	auto deleted_table_ids = GenerateIDList(cleanup_tables);
 
+	// the files a merge wrote that the first remaining snapshot ended, with their table and that snapshot
+	map<idx_t, pair<idx_t, idx_t>> merged_files;
 	auto read_cleanup_files = [&](QueryResult &files) {
 		vector<DuckLakeFileForCleanup> cleanup_files;
 		vector<TableIndex> file_tables;
@@ -9554,6 +9589,11 @@ AND NOT EXISTS (
 			info.id = DataFileIndex(row.GetValue<idx_t>(0));
 			file_tables.push_back(TableIndex(row.GetValue<idx_t>(1)));
 			file_paths.push_back(ReadPath(row, 2));
+			auto table_id = file_tables.back().index;
+			if (files.ColumnCount() > 5 && !row.IsNull(5) && row.GetValue<bool>(5) &&
+			    !cleanup_table_ids.count(table_id)) {
+				merged_files[info.id.index] = make_pair(table_id, row.GetValue<idx_t>(4));
+			}
 			cleanup_files.push_back(std::move(info));
 		}
 		LoadTablePaths(file_tables);
@@ -9578,9 +9618,11 @@ AND NOT EXISTS (
 	}
 
 	auto file_events = WritesFileVisibilityEvents();
-	result = Query(UnusedFilesQuery(DataFiles(), "data_file_id", table_id_filter,
-	                                FileVisibilityGuard("ducklake_file_visibility", "data_file_id"), main_filter));
+	result =
+	    Query(UnusedFilesQuery(DataFiles(), "data_file_id", table_id_filter,
+	                           FileVisibilityGuard("ducklake_file_visibility", "data_file_id"), main_filter, true));
 	auto cleanup_files = read_cleanup_files(*result);
+	KeepMergedFilesOfDeletions(cleanup_files, merged_files);
 	auto deleted_file_ids = CleanupFileIdList(cleanup_files);
 	vector<string> tables_to_delete_from;
 	if (!cleanup_files.empty()) {
