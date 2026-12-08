@@ -216,6 +216,8 @@ FROM meta.ducklake_id_counter c JOIN meta.ducklake_table_stats s ON s.table_id =
 ----
 2	4	3	4
 
+include test/template/branch_lake_state.test_template
+
 statement ok
 CALL ducklake_create_tag('dev', 'row')
 
@@ -232,6 +234,16 @@ SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND
                           AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))
 ----
 0	0	0
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(DISTINCT branch_1), count(DISTINCT (main, id_counter, row_counters, table_stats, files)) FROM lake_state
+----
+2	1
+
+statement ok
+DELETE FROM lake_state
 
 # and behind it, the commit moved neither row
 query IIII
@@ -1021,6 +1033,8 @@ SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'soon')
 ----
 [1, 2, 3, 10, 11]
 
+include test/template/branch_lake_state.test_template
+
 statement ok
 CALL ducklake_drop_tag('dev', 'soon')
 
@@ -1037,6 +1051,16 @@ SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND
                           AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))
 ----
 0	0	0
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(DISTINCT branch_1), count(DISTINCT (main, id_counter, row_counters, table_stats, files)) FROM lake_state
+----
+2	1
+
+statement ok
+DELETE FROM lake_state
 
 statement error
 SELECT * FROM dev.t AT (VERSION => 'soon')
