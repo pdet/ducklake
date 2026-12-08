@@ -26,9 +26,6 @@ static DuckLakeCatalog &GetTagCatalog(ClientContext &context, TableFunctionBindI
 		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "snapshot tags");
 	}
 	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog, modification);
-	if (catalog.OnBranch()) {
-		catalog.ThrowUnsupportedOnBranch("snapshot tags");
-	}
 	return catalog;
 }
 
