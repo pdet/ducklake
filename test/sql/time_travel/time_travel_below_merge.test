@@ -1,0 +1,684 @@
+# name: test/sql/time_travel/time_travel_below_merge.test
+# description: a scan of main below a merge reads the merged file where the catalog proves its sources, with their rows
+# group: [time_travel]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TEMP TABLE reads (t VARCHAR, v BIGINT, i INTEGER[], row_ids BIGINT[], snapshots BIGINT[])
+
+# three files at the snapshots 2 to 4, a merge at 5, two more files at 6 and 7 and a merge over all at 8
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (11)
+
+statement ok
+INSERT INTO dl.t VALUES (2), (12)
+
+statement ok
+INSERT INTO dl.t VALUES (3), (13)
+
+query IIII
+SELECT count(DISTINCT filename), list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
+FROM dl.t AT (VERSION => 3)
+----
+2	[1, 11, 2, 12]	[0, 1, 2, 3]	[2, 2, 3, 3]
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+# the merge took three files of one snapshot each, a scan below it reads its merged file alone
+query II
+SELECT record_count, row_id_start FROM meta.ducklake_data_file WHERE partial_max IS NOT NULL ORDER BY data_file_id
+----
+6	0
+
+query IIII
+SELECT count(DISTINCT filename), list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
+FROM dl.t AT (VERSION => 2)
+----
+1	[1, 11]	[0, 1]	[2, 2]
+
+query IIII
+SELECT count(DISTINCT filename), list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
+FROM dl.t AT (VERSION => 3)
+----
+1	[1, 11, 2, 12]	[0, 1, 2, 3]	[2, 2, 3, 3]
+
+query IIII
+SELECT count(DISTINCT filename), list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
+FROM dl.t AT (VERSION => 4)
+----
+1	[1, 11, 2, 12, 3, 13]	[0, 1, 2, 3, 4, 5]	[2, 2, 3, 3, 4, 4]
+
+# the file a scan at 3 reads is the merged file the head reads
+query I
+SELECT count(*) FROM (SELECT DISTINCT filename FROM dl.t AT (VERSION => 3)) JOIN (SELECT DISTINCT filename FROM dl.t)
+    USING (filename)
+----
+1
+
+# a filter on the rows and a scan without an order
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.t AT (VERSION => 4) WHERE i > 10
+----
+1	[11, 12, 13]
+
+query I
+SELECT i FROM dl.t AT (VERSION => 3)
+----
+1
+11
+2
+12
+
+statement ok
+INSERT INTO dl.t VALUES (4), (14)
+
+statement ok
+INSERT INTO dl.t VALUES (5), (15)
+
+# the reads of the snapshots 5 to 7 between the two merges
+foreach v 5 6 7
+
+statement ok
+INSERT INTO reads SELECT 't', ${v}, list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
+FROM dl.t AT (VERSION => ${v})
+
+endloop
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+query II
+SELECT record_count, row_id_start FROM meta.ducklake_data_file WHERE partial_max IS NOT NULL ORDER BY data_file_id
+----
+6	0
+10	0
+
+# the second merge ended the first merged file, a scan below the first merge reads the sources again
+query IIII
+SELECT count(DISTINCT filename), list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
+FROM dl.t AT (VERSION => 2)
+----
+1	[1, 11]	[0, 1]	[2, 2]
+
+query IIII
+SELECT count(DISTINCT filename), list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
+FROM dl.t AT (VERSION => 3)
+----
+2	[1, 11, 2, 12]	[0, 1, 2, 3]	[2, 2, 3, 3]
+
+query IIII
+SELECT count(DISTINCT filename), list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
+FROM dl.t AT (VERSION => 4)
+----
+3	[1, 11, 2, 12, 3, 13]	[0, 1, 2, 3, 4, 5]	[2, 2, 3, 3, 4, 4]
+
+# the second merge took a merged file, a scan between the merges reads the files of its snapshot
+query III
+SELECT count(DISTINCT filename) FILTER (WHERE v = 5), count(DISTINCT filename) FILTER (WHERE v = 6),
+    count(DISTINCT filename) FILTER (WHERE v = 7)
+FROM (SELECT 5 AS v, filename FROM dl.t AT (VERSION => 5) UNION ALL SELECT 6, filename FROM dl.t AT (VERSION => 6)
+      UNION ALL SELECT 7, filename FROM dl.t AT (VERSION => 7))
+----
+1	2	3
+
+foreach v 5 6 7
+
+query I
+SELECT (list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)) =
+    (SELECT (i, row_ids, snapshots) FROM reads WHERE t = 't' AND v = ${v})
+FROM dl.t AT (VERSION => ${v})
+----
+true
+
+endloop
+
+# a delete and a rewrite behind the merge change no read below them
+statement ok
+DELETE FROM dl.t WHERE i = 12
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+query IIII
+SELECT count(DISTINCT filename), list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
+FROM dl.t AT (VERSION => 3)
+----
+2	[1, 11, 2, 12]	[0, 1, 2, 3]	[2, 2, 3, 3]
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM dl.t AT (VERSION => 8)
+----
+1	[1, 11, 2, 12, 3, 13, 4, 14, 5, 15]
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM dl.t AT (VERSION => 9)
+----
+1	[1, 11, 2, 3, 13, 4, 14, 5, 15]
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM dl.t
+----
+1	[1, 11, 2, 3, 13, 4, 14, 5, 15]
+
+# a table whose commits write two partitions each, its files are not adjacent and its merged files have no range
+statement ok
+CREATE TABLE dl.p (i INTEGER, k INTEGER)
+
+statement ok
+ALTER TABLE dl.p SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO dl.p VALUES (1, 0), (2, 1)
+
+statement ok
+INSERT INTO dl.p VALUES (3, 0), (4, 1)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'p')
+
+query I
+SELECT count(*) FROM meta.ducklake_data_file WHERE partial_max IS NOT NULL AND row_id_start IS NULL
+----
+2
+
+# a scan below that merge reads the sources
+query III
+SELECT count(DISTINCT filename), list(i ORDER BY i), list(snapshot_id ORDER BY i) FROM dl.p AT (VERSION => 14)
+----
+4	[1, 2, 3, 4]	[13, 13, 14, 14]
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.p AT (VERSION => 13)
+----
+2	[1, 2]
+
+# an UPDATE writes a file with a range of its own whose row keeps its id, the merge at 21 takes it with two files
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (1), (2), (3)
+
+statement ok
+UPDATE dl.u SET i = 20 WHERE i = 2
+
+statement ok
+INSERT INTO dl.u VALUES (4)
+
+statement ok
+INSERT INTO dl.u VALUES (5)
+
+foreach v 17 18 19 20
+
+statement ok
+INSERT INTO reads SELECT 'u', ${v}, list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
+FROM dl.u AT (VERSION => ${v})
+
+endloop
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'u')
+
+query IIII
+SELECT count(DISTINCT filename), list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
+FROM dl.u AT (VERSION => 18)
+----
+2	[1, 20, 3]	[0, 1, 2]	[17, 18, 17]
+
+# the first file has a delete file and is no source, the scan reads it beside the merged file
+foreach v 18 19 20
+
+query II
+SELECT count(DISTINCT filename), (list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)) =
+    (SELECT (i, row_ids, snapshots) FROM reads WHERE t = 'u' AND v = ${v})
+FROM dl.u AT (VERSION => ${v})
+----
+2	true
+
+endloop
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM dl.u AT (VERSION => 17)
+----
+1	[1, 2, 3]
+
+# a flushed file dates its rows, a scan below the merge at 28 that takes it reads the sources
+statement ok
+CREATE TABLE dl.w (i INTEGER) WITH (data_inlining_row_limit = 10)
+
+statement ok
+INSERT INTO dl.w VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.w VALUES (3)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'w')
+
+statement ok
+INSERT INTO dl.w SELECT range + 100 FROM range(20)
+
+statement ok
+INSERT INTO dl.w SELECT range + 200 FROM range(20)
+
+foreach v 23 24 25 26 27
+
+statement ok
+INSERT INTO reads SELECT 'w', ${v}, list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
+FROM dl.w AT (VERSION => ${v})
+
+endloop
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'w')
+
+query II
+SELECT record_count, row_id_start FROM meta.ducklake_data_file WHERE partial_max IS NOT NULL
+    AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'w') ORDER BY data_file_id DESC LIMIT 1
+----
+43	0
+
+foreach v 23 24 25 26 27
+
+query I
+SELECT (list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)) =
+    (SELECT (i, row_ids, snapshots) FROM reads WHERE t = 'w' AND v = ${v})
+FROM dl.w AT (VERSION => ${v})
+----
+true
+
+endloop
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM dl.w AT (VERSION => 25) WHERE i < 100
+----
+1	[1, 2, 3]
+
+# that file is the flushed file, not the merged file the head reads
+query I
+SELECT count(*) FROM (SELECT DISTINCT filename FROM dl.w AT (VERSION => 25)) JOIN (SELECT DISTINCT filename FROM dl.w)
+    USING (filename)
+----
+0
+
+# a file with a delete file lies right behind the range of the merged file and is read beside it
+statement ok
+CREATE TABLE dl.e (i INTEGER)
+
+statement ok
+INSERT INTO dl.e VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.e VALUES (3), (4)
+
+statement ok
+INSERT INTO dl.e VALUES (5), (6)
+
+statement ok
+DELETE FROM dl.e WHERE i = 6
+
+query TTII
+SELECT * FROM ducklake_merge_adjacent_files('dl', 'e')
+----
+main	e	2	1
+
+query III
+SELECT count(DISTINCT filename), list(i ORDER BY rowid), list(rowid ORDER BY rowid) FROM dl.e AT (VERSION => 32)
+----
+2	[1, 2, 3, 4, 5, 6]	[0, 1, 2, 3, 4, 5]
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM dl.e AT (VERSION => 33)
+----
+2	[1, 2, 3, 4, 5]
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM dl.e AT (VERSION => 31)
+----
+1	[1, 2, 3, 4]
+
+# an UPDATE whose row is inlined and flushed gives the flushed file the range of the file it updated
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+statement ok
+INSERT INTO dl.c VALUES (1)
+
+statement ok
+INSERT INTO dl.c VALUES (2)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'c')
+
+statement ok
+UPDATE dl.c SET i = 20 WHERE i = 2
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'c')
+
+query TTII
+SELECT * FROM ducklake_merge_adjacent_files('dl', 'c')
+----
+main	c	2	1
+
+# the merge took a file that dates its rows, a scan below reads the sources and not the merged file
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM dl.c AT (VERSION => 37)
+----
+2	[1, 2]
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT filename FROM dl.c AT (VERSION => 37)) JOIN (SELECT DISTINCT filename FROM dl.c)
+    USING (filename)
+----
+0
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM dl.c AT (VERSION => 39)
+----
+2	[1, 20]
+
+# a transaction that merges and rewrites one table ends files that are no sources of its merge
+statement ok
+CREATE TABLE dl.m (i INTEGER)
+
+statement ok
+INSERT INTO dl.m VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.m VALUES (3), (4)
+
+statement ok
+INSERT INTO dl.m VALUES (5), (6)
+
+statement ok
+DELETE FROM dl.m WHERE i = 6
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'm')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'm', delete_threshold => 0)
+
+statement ok
+COMMIT
+
+query III
+SELECT count(DISTINCT filename), list(i ORDER BY rowid), list(rowid ORDER BY rowid) FROM dl.m AT (VERSION => 44)
+----
+3	[1, 2, 3, 4, 5, 6]	[0, 1, 2, 3, 4, 5]
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM dl.m AT (VERSION => 45)
+----
+3	[1, 2, 3, 4, 5]
+
+# one call merges two tables in one snapshot, the files it ended in the other table are no sources of this one
+statement ok
+CREATE TABLE dl.a1 (i INTEGER)
+
+statement ok
+CREATE TABLE dl.a2 (i INTEGER)
+
+statement ok
+INSERT INTO dl.a1 VALUES (1)
+
+statement ok
+INSERT INTO dl.a2 VALUES (10)
+
+statement ok
+INSERT INTO dl.a1 VALUES (2)
+
+statement ok
+INSERT INTO dl.a2 VALUES (20)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+query IIII
+SELECT (SELECT count(DISTINCT filename) FROM dl.a1 AT (VERSION => 52)), (SELECT list(i ORDER BY rowid) FROM dl.a1 AT (VERSION => 52)),
+    (SELECT count(DISTINCT filename) FROM dl.a2 AT (VERSION => 52)), (SELECT list(i ORDER BY rowid) FROM dl.a2 AT (VERSION => 52))
+----
+1	[1, 2]	1	[10, 20]
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM dl.a1 AT (VERSION => 49)
+----
+1	[1]
+
+# two partitions written one commit at a time, their merged files have ranges that touch
+statement ok
+CREATE TABLE dl.q (i INTEGER, k INTEGER)
+
+statement ok
+ALTER TABLE dl.q SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO dl.q VALUES (1, 0)
+
+statement ok
+INSERT INTO dl.q VALUES (2, 0)
+
+statement ok
+INSERT INTO dl.q VALUES (3, 1)
+
+statement ok
+INSERT INTO dl.q VALUES (4, 1)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'q')
+
+query II
+SELECT row_id_start, record_count FROM meta.ducklake_data_file WHERE partial_max IS NOT NULL
+    AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'q') ORDER BY row_id_start
+----
+0	2
+2	2
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM dl.q AT (VERSION => 58)
+----
+2	[1, 2, 3]
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM dl.q AT (VERSION => 59)
+----
+2	[1, 2, 3, 4]
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM dl.q AT (VERSION => 57)
+----
+1	[1, 2]
+
+# an attach of a snapshot reads the merged files of that snapshot below them, a scan without AT lists as before
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pinned (METADATA_CATALOG 'meta', SNAPSHOT_VERSION 60)
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM pinned.q
+----
+2	[1, 2, 3, 4]
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM pinned.q AT (VERSION => 57)
+----
+1	[1, 2]
+
+statement ok
+DETACH pinned
+
+# an attach of a snapshot below the merge reads the sources
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pinned (METADATA_CATALOG 'meta', SNAPSHOT_VERSION 4)
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM pinned.t
+----
+3	[1, 11, 2, 12, 3, 13]
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM pinned.t AT (VERSION => 3)
+----
+2	[1, 11, 2, 12]
+
+statement ok
+DETACH pinned
+
+# the listing function names the files of the snapshot
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't', snapshot_version => 3)
+----
+2
+
+# three files at the snapshots 62 to 64 and a merge at 65
+statement ok
+CREATE TABLE dl.x (i INTEGER)
+
+statement ok
+INSERT INTO dl.x VALUES (1)
+
+statement ok
+INSERT INTO dl.x VALUES (2)
+
+statement ok
+INSERT INTO dl.x VALUES (3)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'x')
+
+# a transaction asks the catalog for the sources of a merged file once
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+statement ok
+BEGIN
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.x AT (VERSION => 63)
+----
+1	[1, 2]
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.x AT (VERSION => 62)
+----
+1	[1]
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%data.partial_max, changes.changes_made%'
+----
+1
+
+# three files of a table without a merged file at the snapshots 67 to 69
+statement ok
+CREATE TABLE dl.y (i INTEGER)
+
+statement ok
+INSERT INTO dl.y VALUES (1)
+
+statement ok
+INSERT INTO dl.y VALUES (2)
+
+statement ok
+INSERT INTO dl.y VALUES (3)
+
+# a listing asks for merged files above a version once per snapshot of main, not again at that version or a later one
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.y AT (VERSION => 67)
+----
+[1]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.y AT (VERSION => 68)
+----
+[1, 2]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.y AT (VERSION => 67)
+----
+[1]
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%data.partial_max < data.begin_snapshot%'
+    AND query LIKE '%WHERE data.table_id=' || (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'y') || ' AND%'
+----
+1
+
+# the merge at 70 moves the head of main, the next listing asks again and finds the merged file
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'y')
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.y AT (VERSION => 68)
+----
+1	[1, 2]
+
+# a filter that no row of the merged file passes hides it from no later scan
+query I
+SELECT count(*) FROM dl.y AT (VERSION => 68) WHERE i > 100
+----
+0
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.y AT (VERSION => 68)
+----
+1	[1, 2]
+
+# a version at the merge reads no later merged file, a version below it still reads this one
+statement ok
+INSERT INTO dl.y VALUES (4)
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.y AT (VERSION => 70)
+----
+1	[1, 2, 3]
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.y AT (VERSION => 68)
+----
+1	[1, 2]
+
+# an expiry of the merge and of snapshot 64 takes the third source of x, the two that stand no longer fill the range
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [64, 65])
+
+query IIII
+SELECT count(DISTINCT filename), list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
+FROM dl.x AT (VERSION => 63)
+----
+2	[1, 2]	[0, 1]	[62, 63]
+
+query I
+SELECT list(i ORDER BY rowid) FROM dl.x
+----
+[1, 2, 3]

@@ -13,6 +13,7 @@
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/mutex.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "common/index.hpp"
@@ -513,6 +514,17 @@ struct DuckLakeFileListEntry {
 	unordered_map<idx_t, DuckLakeFileColumnStats> column_min_max;
 	//! The rows of committed inlined data, when they are read before the file list
 	shared_ptr<DuckLakeCommittedInlinedRows> inlined_rows;
+};
+
+//! The merged files that the scans of a transaction read in place of their sources below a merge
+struct DuckLakeMergedFileChoices {
+	mutex lock;
+	//! The merged files the catalog was asked for the sources of
+	unordered_set<idx_t> asked;
+	//! The merged file that stands in for a source
+	unordered_map<idx_t, idx_t> merged_file_of_source;
+	//! Those merged files as they were first listed, with the highest snapshot of their rows
+	unordered_map<idx_t, pair<DuckLakeFileListEntry, idx_t>> merged_files;
 };
 
 //! An earlier delete file of the view, dating the rows an undated chosen file copied from it

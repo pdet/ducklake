@@ -651,7 +651,8 @@
         "test/sql/branches/branch_expire_dropped_rewrite_marker.test",
         "test/sql/branches/branch_expire_rewrite_marker.test",
         "test/sql/branches/branch_expire_rewrite_snapshot.test",
-        "test/sql/branches/branch_feed_expired_rewrite_snapshot.test"
+        "test/sql/branches/branch_feed_expired_rewrite_snapshot.test",
+        "test/sql/time_travel/time_travel_below_merge.test"
       ]
     },
     {
@@ -830,6 +831,7 @@
         "test/sql/retry/branch_shared_ids_recompute_row_counter_sqlite.test",
         "test/sql/branches/branchless_commit_texts_sqlite.test",
         "test/sql/branches/branch_create_beside_merge_read_committed_postgres.test",
+        "test/sql/time_travel/time_travel_below_merge_read_committed_postgres.test",
         "test/sql/branches/branch_drop_writer_read_committed_postgres.test",
         "test/sql/branches/branch_write_read_committed_postgres.test",
         "test/sql/branches/branch_write_read_committed_retry_postgres.test",
@@ -986,7 +988,8 @@
         "test/sql/branches/branch_write_expire_rewrite_snapshot.test",
         "test/sql/branches/branch_write_feed_rewrite_below_fork.test",
         "test/sql/branches/branch_write_rewrite_same_id.test",
-        "test/sql/branches/branch_write_rewrite_lookup_statements.test"
+        "test/sql/branches/branch_write_rewrite_lookup_statements.test",
+        "test/sql/branches/branch_time_travel_below_merge.test"
       ]
     },
     {
@@ -1047,6 +1050,12 @@
         "test/sql/branches/branch_stale_tag_same_transaction.test",
         "test/sql/branches/branch_statement_texts.test",
         "test/sql/retry/id_counter_conflict_branch_functions.test"
+      ]
+    },
+    {
+      "reason": "The REST server lists the files of a scan for its client and does not know the snapshot of the client transaction, so a scan below a merge reads the sources",
+      "paths": [
+        "test/sql/time_travel/time_travel_below_merge_open_transaction.test"
       ]
     }
   ]

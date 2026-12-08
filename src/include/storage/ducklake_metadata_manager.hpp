@@ -1158,7 +1158,8 @@ public:
 	string GetPathSeparator(const string &path);
 
 protected:
-	enum class FileListType : uint8_t { SCAN, EXTENDED };
+	//! SCAN_BELOW_MERGES also lists the files that later merges wrote with a row id range
+	enum class FileListType : uint8_t { SCAN, SCAN_BELOW_MERGES, EXTENDED };
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
 	virtual string GetLatestSnapshotQuery() const;
@@ -1177,6 +1178,20 @@ protected:
 	string OrderTermExpression(const DuckLakeFileListOrder &order);
 	//! Whether a file order of the listing renders as an ORDER BY on the statistics
 	bool OrdersByStats(const vector<DuckLakeFileListOrder> &file_order);
+	//! A file a later merge wrote, with the snapshot it began at, the row id range the catalog gave it and the
+	//! highest snapshot of its rows
+	struct MergedFile {
+		idx_t begin_snapshot;
+		idx_t first_row;
+		idx_t end_row;
+		idx_t partial_max;
+	};
+	//! The sources of each merged file, none where the catalog does not prove them
+	unordered_map<idx_t, vector<idx_t>> GetSourcesOfMergedFiles(TableIndex table_id,
+	                                                            const map<idx_t, MergedFile> &merged_files);
+	//! Puts a later merged file in the place of its sources in the listing of a scan, as the transaction chose before
+	void ReadMergedFiles(TableIndex table_id, DuckLakeSnapshot snapshot, vector<DuckLakeFileListEntry> &files,
+	                     const map<idx_t, MergedFile> &merged_files);
 	//! The snapshot placeholders of the query are replaced later, unless an override does it
 	virtual string GenerateFileListQuery(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                                     const FilterPushdownInfo *filter_info,
