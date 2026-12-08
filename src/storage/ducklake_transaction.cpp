@@ -923,9 +923,8 @@ void DuckLakeTransaction::Commit() {
 			GetConnection().Commit();
 			DropEmptySupersededInlinedTablesClientSide();
 		} else if (connection) {
-			if (ducklake_catalog.OnBranch() && metadata_manager->CommitsEachStatement() &&
-			    !state->tables_delete_attempted.empty()) {
-				// a delete that matched nothing sends no batch, its scan may have run after the branch ended
+			if (ducklake_catalog.OnBranch() && metadata_manager->CommitsEachStatement() && !IsReadOnly()) {
+				// a write statement that staged nothing sends no batch, its scan may have run after the branch ended
 				VerifyAttachedChain();
 			}
 			try {
