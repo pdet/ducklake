@@ -957,6 +957,8 @@ public:
 	//! Fails unless the row of the table holds the number the commit read
 	static string MoveColumnCounterSql(TableIndex table_id, const DuckLakeColumnCounterMove &move);
 	static string MissingColumnCounterRowText(TableIndex table_id);
+	//! The table that registers the inlined data tables of the branches
+	static string GetBranchInlinedTablesTableStatement(bool if_not_exists = false);
 	static string BranchesQuery();
 	static vector<DuckLakeBranchInfo> ReadBranches(QueryResult &result);
 	//! Every branch of the catalog
@@ -1103,6 +1105,13 @@ public:
 	V2_0ColumnIdCounter ProbeV2_0ColumnIdCounter();
 	//! Builds the column id counter table a catalog lacks from the column ids it holds, an interrupted step starts over
 	static string V2_0ColumnIdCounterSql(const V2_0ColumnIdCounter &column_id_counter);
+	//! Whether the catalog holds the table that registers the inlined data tables of the branches
+	struct V2_0BranchInlinedTables {
+		bool has_table = false;
+	};
+	V2_0BranchInlinedTables ProbeV2_0BranchInlinedTables();
+	//! Creates the registration table of the branches a catalog lacks, the one statement of the step
+	static string V2_0BranchInlinedTablesSql(const V2_0BranchInlinedTables &branch_inlined_tables);
 	//! The shape of the catalog against the steps of 2.0, one probe of the metadata schema
 	struct V2_0Layout {
 		V2_0SnapshotAdditions additions;
@@ -1112,6 +1121,7 @@ public:
 		V2_0InlinedCompanion inlined;
 		V2_0IdCounter id_counter;
 		V2_0ColumnIdCounter column_id_counter;
+		V2_0BranchInlinedTables branch_inlined_tables;
 	};
 	V2_0Layout ProbeV2_0Layout();
 	//! Refuses the names and columns the inlined step cannot take and the inlined rows it does not convert

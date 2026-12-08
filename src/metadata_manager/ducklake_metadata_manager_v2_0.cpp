@@ -21,6 +21,7 @@ string DuckLakeMetadataManagerV2_0<Base>::GetCreateTableStatements() {
 	result += DuckLakeMetadataManager::GetInlinedVisibilityTableStatement(
 	              DuckLakeMetadataManager::RowVisibilityTableName("inlined_data")) +
 	          "\n";
+	result += DuckLakeMetadataManager::GetBranchInlinedTablesTableStatement() + "\n";
 	return result;
 }
 

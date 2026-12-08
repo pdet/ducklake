@@ -15,6 +15,8 @@ SELECT md5(string_agg(r, chr(10) ORDER BY r)), md5(string_agg(r, chr(10) ORDER B
        md5(COALESCE(string_agg(r, chr(10) ORDER BY r) FILTER (WHERE starts_with(r, 'row_counter ')), ''))
 FROM (
 	SELECT branch_id AS b, 'branch ' || t::VARCHAR AS r FROM meta.ducklake_branch t
+	UNION ALL SELECT branch_id, 'branch_inlined_data_tables ' || t::VARCHAR
+		FROM meta.ducklake_branch_inlined_data_tables t
 	UNION ALL SELECT branch_id, 'column ' || t::VARCHAR FROM meta.ducklake_column t
 	UNION ALL SELECT 0, 'column_id_counter ' || t::VARCHAR FROM meta.ducklake_column_id_counter t
 	UNION ALL SELECT 0, 'column_mapping ' || t::VARCHAR FROM meta.ducklake_column_mapping t

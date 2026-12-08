@@ -1309,6 +1309,12 @@ string DuckLakeMetadataManager::MissingColumnCounterRowText(TableIndex table_id)
 	                          table_id.index);
 }
 
+string DuckLakeMetadataManager::GetBranchInlinedTablesTableStatement(bool if_not_exists) {
+	return StringUtil::Format("CREATE TABLE %s{METADATA_CATALOG}.ducklake_branch_inlined_data_tables(branch_id BIGINT, "
+	                          "begin_snapshot BIGINT, table_id BIGINT, table_name VARCHAR, schema_version BIGINT);",
+	                          if_not_exists ? "IF NOT EXISTS " : "");
+}
+
 string DuckLakeMetadataManager::BranchesQuery() {
 	return R"(
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot
@@ -1359,6 +1365,7 @@ vector<DuckLakeMetadataManager::BranchKeyedTable> DuckLakeMetadataManager::Branc
 	}
 	tables.push_back({RowVisibilityTableName("inlined_data"), {"branch_id", "row_branch_id"}});
 	tables.push_back({"ducklake_schema_versions", {"branch_id"}});
+	tables.push_back({"ducklake_branch_inlined_data_tables", {"branch_id"}});
 	tables.push_back({"ducklake_snapshot_changes", {"branch_id"}});
 	tables.push_back({"ducklake_snapshot", {"branch_id"}});
 	tables.push_back({"ducklake_branch", {"branch_id"}});
@@ -1528,6 +1535,7 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	migrate_query += V2_0LineageColumnsSql(layout.lineage);
 	migrate_query += V2_0IdCounterSql(layout.id_counter);
 	migrate_query += V2_0ColumnIdCounterSql(layout.column_id_counter);
+	migrate_query += V2_0BranchInlinedTablesSql(layout.branch_inlined_tables);
 	migrate_query += "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = '2.0-dev1' WHERE key = 'version';\n";
 	ExecuteMigration(migrate_query, false, from_version, "2.0-dev1");
 }
@@ -1857,6 +1865,19 @@ string DuckLakeMetadataManager::V2_0ColumnIdCounterSql(const V2_0ColumnIdCounter
 	const string alias = " AS next_column_id";
 	return PendingCounterTableSql(table_name, NextColumnIdsSql(alias, string()),
 	                              NextColumnIdsSql(alias, " WHERE " + EmptyPendingCounterTable(table_name)));
+}
+
+DuckLakeMetadataManager::V2_0BranchInlinedTables DuckLakeMetadataManager::ProbeV2_0BranchInlinedTables() {
+	V2_0BranchInlinedTables branch_inlined_tables;
+	branch_inlined_tables.has_table = HasMetadataColumn("ducklake_branch_inlined_data_tables", "branch_id");
+	return branch_inlined_tables;
+}
+
+string DuckLakeMetadataManager::V2_0BranchInlinedTablesSql(const V2_0BranchInlinedTables &branch_inlined_tables) {
+	if (branch_inlined_tables.has_table) {
+		return string();
+	}
+	return GetBranchInlinedTablesTableStatement(true) + "\n";
 }
 
 bool DuckLakeMetadataManager::V2_0InlinedPayload::Incomplete() const {
@@ -2234,6 +2255,7 @@ DuckLakeMetadataManager::V2_0Layout DuckLakeMetadataManager::ProbeV2_0Layout() {
 	layout.inlined = ProbeV2_0InlinedCompanion();
 	layout.id_counter = ProbeV2_0IdCounter();
 	layout.column_id_counter = ProbeV2_0ColumnIdCounter();
+	layout.branch_inlined_tables = ProbeV2_0BranchInlinedTables();
 	return layout;
 }
 
@@ -2253,6 +2275,7 @@ string DuckLakeMetadataManager::MissingV2_0Step() {
 	complete_layout.emplace_back(RowVisibilityTableName("inlined_data"), "branch_id");
 	complete_layout.emplace_back("ducklake_id_counter", "next_catalog_id");
 	complete_layout.emplace_back("ducklake_column_id_counter", "next_column_id");
+	complete_layout.emplace_back("ducklake_branch_inlined_data_tables", "branch_id");
 	if (!Query(ColumnProbeSql(complete_layout))->HasError()) {
 		return string();
 	}
@@ -2285,6 +2308,9 @@ string DuckLakeMetadataManager::MissingV2_0Step() {
 	}
 	if (!layout.column_id_counter.has_table) {
 		return "the column id counter";
+	}
+	if (!layout.branch_inlined_tables.has_table) {
+		return "the inlined data tables of the branches";
 	}
 	return string();
 }
