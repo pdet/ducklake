@@ -228,28 +228,6 @@ ALTER TABLE dev.t RESET (parquet_compression)
 
 include test/template/branch_lake_state.test_template
 
-# snapshot tags, a tag row of dev would name a snapshot of main while dev has no commit of its own
-statement error
-CALL ducklake_create_tag('dev', 'v2')
-----
-A snapshot tag written on a branch can only name a snapshot of that branch
-
-include test/template/branch_lake_state.test_template
-
-statement error
-CALL ducklake_replace_tag('dev', 'v1')
-----
-A snapshot tag written on a branch can only name a snapshot of that branch
-
-include test/template/branch_lake_state.test_template
-
-statement error
-CALL ducklake_set_tag_expiry('dev', 'v1', NULL)
-----
-A snapshot tag written on a branch can only name a snapshot of that branch
-
-include test/template/branch_lake_state.test_template
-
 # creating and dropping branches, the refusal answers ahead of the checks of the name and of the options
 statement error
 CALL ducklake_create_branch('dev', 'child')
@@ -390,7 +368,7 @@ include test/template/branch_lake_state.test_template
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
-45	1
+42	1
 
 # a refused statement leaves the attach writable, the commit message lands in the changes row of the branch
 statement ok

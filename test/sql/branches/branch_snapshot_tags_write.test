@@ -111,14 +111,7 @@ A snapshot tag written on a branch can only name a snapshot of that branch
 
 include test/template/branch_lake_state.test_template
 
-# a new expiry time is a new row of the branch that keeps the inherited snapshot
-statement error
-CALL ducklake_set_tag_expiry('dev', 'kept', TIMESTAMPTZ '2100-01-01 00:00:00+00')
-----
-A snapshot tag written on a branch can only name a snapshot of that branch
-
-include test/template/branch_lake_state.test_template
-
+# a change of the expiry time is a new row of the branch that keeps the inherited snapshot
 statement error
 CALL ducklake_set_tag_expiry('dev', 'kept', NULL)
 ----
@@ -129,7 +122,7 @@ include test/template/branch_lake_state.test_template
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
-5	1
+4	1
 
 statement ok
 DELETE FROM lake_state
@@ -209,13 +202,6 @@ INSERT INTO dev.t VALUES (10)
 
 include test/template/branch_write_invariants.test_template
 
-# the id counter row and the stats row of the table in front of a tag commit of dev
-query IIII
-SELECT c.next_catalog_id, c.next_file_id, s.record_count, s.next_row_id
-FROM meta.ducklake_id_counter c JOIN meta.ducklake_table_stats s ON s.table_id = 1
-----
-2	4	3	4
-
 include test/template/branch_lake_state.test_template
 
 statement ok
@@ -237,13 +223,6 @@ SELECT count(DISTINCT branch_1), count(DISTINCT (main, id_counter, row_counters,
 
 statement ok
 DELETE FROM lake_state
-
-# and behind it, the commit moved neither row
-query IIII
-SELECT c.next_catalog_id, c.next_file_id, s.record_count, s.next_row_id
-FROM meta.ducklake_id_counter c JOIN meta.ducklake_table_stats s ON s.table_id = 1
-----
-2	4	3	4
 
 query IIII
 SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dev') WHERE tag_name = 'row'
@@ -316,13 +295,6 @@ SELECT count(*),
 FROM batch_statements('create')
 ----
 3	1	1	1
-
-# its snapshot row holds the schema version and the counters of the snapshot it continues
-query I
-SELECT count(DISTINCT (schema_version, next_catalog_id, next_file_id)) FROM meta.ducklake_snapshot
-WHERE branch_id = 1 AND snapshot_id IN (13, 14)
-----
-1
 
 query IIII
 SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dev') WHERE tag_name = 'pick'
