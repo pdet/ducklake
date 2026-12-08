@@ -243,10 +243,10 @@ statement ok
 COMMIT
 
 statement ok
-SET VARIABLE both = (SELECT max(snapshot_id) FROM dl.snapshots())
+SET VARIABLE mixed = (SELECT max(snapshot_id) FROM dl.snapshots())
 
 query I
-SELECT count(*) FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('both') AND branch_id <> 0
+SELECT count(*) FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('mixed') AND branch_id <> 0
 ----
 1
 
@@ -257,17 +257,17 @@ SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', '
 
 # an expiry of that snapshot of main takes its two files, the snapshot of side with its number stands
 statement ok
-CALL ducklake_expire_snapshots('dl', versions => [getvariable('both')])
+CALL ducklake_expire_snapshots('dl', versions => [getvariable('mixed')])
 
 query II
 SELECT count(*) FILTER (WHERE branch_id = 0), count(*) FILTER (WHERE branch_id <> 0) FROM meta.ducklake_snapshot
-WHERE snapshot_id = getvariable('both')
+WHERE snapshot_id = getvariable('mixed')
 ----
 0	1
 
 query IIII
-SELECT snapshot_id - getvariable('both'), rowid, change_type, i FROM ducklake_table_changes('dl', 'main', 'u',
-    getvariable('both') - 5, getvariable('both') + 1) ORDER BY ALL
+SELECT snapshot_id - getvariable('mixed'), rowid, change_type, i FROM ducklake_table_changes('dl', 'main', 'u',
+    getvariable('mixed') - 5, getvariable('mixed') + 1) ORDER BY ALL
 ----
 -5	0	insert	1
 -4	1	insert	2
