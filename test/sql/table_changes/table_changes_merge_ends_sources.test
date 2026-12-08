@@ -192,7 +192,7 @@ SELECT snapshot_id - getvariable('before_both'), rowid, change_type, i FROM duck
 -1	3	insert	4
 0	2	delete	3
 
-# a deletion of every row ends the merged file: it stays while the snapshot of that deletion stands
+# a deletion of every row ends the merged file, which stays while the snapshot of that deletion stands
 statement ok
 CREATE TABLE dl.z (i INTEGER)
 

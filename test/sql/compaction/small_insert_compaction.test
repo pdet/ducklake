@@ -182,7 +182,7 @@ SELECT rowid, * FROM ducklake_table_insertions('ducklake', 'main', 'test', 0, ge
 statement ok
 CALL ducklake_expire_snapshots('ducklake', older_than => now())
 
-# test dry run - this just lists the files to be cleaned up
+# a dry run lists the files to be cleaned up
 query I
 SELECT COUNT(*) FROM ducklake_cleanup_old_files('ducklake', cleanup_all => true, dry_run => true);
 ----
