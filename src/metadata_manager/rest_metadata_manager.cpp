@@ -1011,12 +1011,16 @@ void RESTMetadataManager::OnEntryChanged(CatalogEntry &entry) {
 		return;
 	}
 	auto &table = entry.Cast<DuckLakeTableEntry>();
+	auto &last_request = *catalog_requests.back();
+	if (last_request.type == RESTAlterRequest::TYPE && !IsTransactionLocal(table.GetTableId())) {
+		// the alter of a committed table names the number its new columns were numbered from
+		last_request.Cast<RESTAlterRequest>().next_column_id = transaction.NumberedFrom(table);
+	}
 	auto partition_data = table.GetPartitionData();
 	if (!partition_data || !DuckLakeTransaction::IsTransactionLocal(partition_data->partition_id)) {
 		return;
 	}
 	// files written for the new partitioning refer to it by this id
-	auto &last_request = *catalog_requests.back();
 	if (last_request.type == RESTCreateTableRequest::TYPE) {
 		last_request.Cast<RESTCreateTableRequest>().partition_id = partition_data->partition_id;
 	} else if (last_request.type == RESTAlterRequest::TYPE) {

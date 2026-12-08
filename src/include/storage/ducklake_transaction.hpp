@@ -343,6 +343,8 @@ public:
 	idx_t GetLocalCatalogId();
 	//! The next column id of a table that existed before the transaction, read once and kept until it ends
 	idx_t ReadNextColumnId(TableIndex table_id);
+	//! The next column id that was read for the table when the entry ended above it, unset otherwise
+	optional_idx NumberedFrom(const DuckLakeTableEntry &table);
 	static bool IsTransactionLocal(idx_t id) {
 		return id >= DuckLakeConstants::TRANSACTION_LOCAL_ID_START;
 	}
