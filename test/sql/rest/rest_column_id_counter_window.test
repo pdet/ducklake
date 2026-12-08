@@ -579,7 +579,7 @@ SELECT k2, s.p FROM rest_lake.n
 statement ok rest_db:rest_server_con
 CALL truncate_duckdb_logs()
 
-# an alter that changes no entry lands behind the alter that numbers, a skipped add leaves that of i alone
+# an alter that changes no entry names no number and leaves the alter of another table as it was
 statement ok rest_db:rest_server_con
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
