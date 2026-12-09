@@ -101,9 +101,22 @@ SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)
 ----
 [1, 2, 3]
 
-# without them the sources of both merges go
+# without them the sources of the first merge go, those of the second stay while its snapshot stands
 statement ok
 CALL ducklake_expire_snapshots('dl', versions => [4, 6])
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_data_file),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+3	3
+
+# a later snapshot lets the second merge be expired, its sources go with it
+statement ok
+CREATE SCHEMA dl.later
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [7])
 
 query II
 SELECT (SELECT count(*) FROM meta.ducklake_data_file),
