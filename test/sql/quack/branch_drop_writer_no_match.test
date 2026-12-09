@@ -41,7 +41,7 @@ SELECT count(*) AS statements,
                         AND query LIKE '%ducklake_branch;%') AS branch_listings
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = lake
 
-# seven transactions of the branch attach read their head before the branch is dropped
+# eight transactions of the branch attach read their head before the branch is dropped
 statement ok con_delete
 BEGIN
 
@@ -78,6 +78,14 @@ statement ok con_check
 BEGIN
 
 query I con_check
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 10, 11]
+
+statement ok con_nothing
+BEGIN
+
+query I con_nothing
 SELECT list(i ORDER BY i) FROM dev.t
 ----
 [1, 2, 10, 11]
@@ -184,6 +192,17 @@ COMMIT
 ----
 <REGEX>:.*Failed to commit: The branch "dev" that DuckLake "dev" is attached at was dropped\s*
 
+# a merge whose one arm does nothing counts as a write statement, its commit is refused as well
+query I con_nothing
+MERGE INTO dev.t USING (SELECT 10 AS i) s ON t.i = s.i WHEN MATCHED THEN DO NOTHING
+----
+0
+
+statement error con_nothing
+COMMIT
+----
+<REGEX>:.*Failed to commit: The branch "dev" that DuckLake "dev" is attached at was dropped\s*
+
 # a transaction that only read commits
 statement ok con_reader
 COMMIT
@@ -257,6 +276,50 @@ CALL truncate_duckdb_logs()
 
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# an explain of a delete counts as a write statement and lists the branches at its commit as well
+statement ok
+EXPLAIN DELETE FROM late.t WHERE i = 99
+
+query I
+SELECT branch_listings FROM sent('late')
+----
+2
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a drop of a table that is not there registers no write and lists the branches at its head read alone
+statement ok
+DROP TABLE IF EXISTS late.nope
+
+query I
+SELECT branch_listings FROM sent('late')
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a delete that matches nothing and is rolled back lists them at its head read alone, a rollback sends nothing
+statement ok
+BEGIN
+
+query I
+DELETE FROM late.t WHERE i = 99
+----
+0
+
+statement ok
+ROLLBACK
+
+query I
+SELECT branch_listings FROM sent('late')
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
 
 # a read in autocommit and a transaction that only reads list the branches at their head read alone
 query I
