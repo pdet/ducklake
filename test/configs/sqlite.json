@@ -239,7 +239,8 @@
         "test/sql/retry/retry_main_beside_branch_delete_files.test",
         "test/sql/branches/branch_write_two_branches.test",
         "test/sql/branches/branch_write_main_maintenance_frame.test",
-        "test/sql/branches/branch_drop_inlined_tables_reader.test"
+        "test/sql/branches/branch_drop_inlined_tables_reader.test",
+        "test/sql/branches/branch_write_inlined_delete_conflict.test"
       ]
     }
   ]
