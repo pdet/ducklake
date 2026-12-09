@@ -251,7 +251,7 @@ public:
 	void CheckColumnCounters(const DuckLakeCommitContext &context) const;
 	void CheckForConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
 	                       DuckLakeSnapshot transaction_snapshot, const DuckLakeCommitContext &context) const;
-	//! Fails when a snapshot tagged by this transaction was expired meanwhile
+	//! Fails when a snapshot tagged by this transaction is gone, by an expiry or with the drop of its branch
 	void CheckTaggedSnapshotsExist(const DuckLakeCommitContext &context) const;
 	//! The pairs of branch and snapshot that still exist among the given ones
 	static set<pair<idx_t, idx_t>> ExistingSnapshots(const DuckLakeCommitContext &context,
