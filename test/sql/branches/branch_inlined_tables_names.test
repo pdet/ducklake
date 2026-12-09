@@ -81,7 +81,7 @@ SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
 2	1
 
-# and no row in the table of that name
+# and the table of that name with its two rows
 query III
 SELECT count(*), min(i), max(i) FROM meta.ducklake_inlined_data_1_1_7
 ----
