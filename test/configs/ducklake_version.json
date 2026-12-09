@@ -453,6 +453,7 @@
         "test/sql/branches/branch_merge_replay_refusals.test",
         "test/sql/branches/branch_merge_replay_version_texts.test",
         "test/sql/branches/branch_merge_resolve_arguments.test",
+        "test/sql/branches/branch_merge_resolve_both.test",
         "test/sql/branches/branch_merge_resolve_commit_answered_table.test",
         "test/sql/branches/branch_merge_resolve_commit_attempts.test",
         "test/sql/branches/branch_merge_resolve_commit_branch_moved.test",
