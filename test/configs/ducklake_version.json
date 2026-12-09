@@ -507,10 +507,12 @@
         "test/sql/branches/branch_write_unknown_publication_files.test",
         "test/sql/branches/branch_drop_inlined_tables.test",
         "test/sql/branches/branch_drop_inlined_tables_postgres.test",
+        "test/sql/branches/branch_drop_inlined_tables_reader.test",
         "test/sql/branches/branch_inlined_tables_binding.test",
         "test/sql/branches/branch_inlined_tables_names.test",
         "test/sql/branches/branch_inlined_tables_read.test",
         "test/sql/branches/branch_inlined_tables_second_attach.test",
+        "test/sql/branches/sqlite_wal_branch_drop_inlined_tables_reader.test",
         "test/sql/quack/branch_relist_counts_branch_files.test"
       ]
     }
