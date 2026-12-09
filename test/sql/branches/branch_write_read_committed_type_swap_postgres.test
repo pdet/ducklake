@@ -125,6 +125,24 @@ SELECT (SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST
 ----
 0	0
 
+# with the lake in Postgres attached again at the default level a delete that matches no row commits
+statement ok
+ATTACH OR REPLACE '{DUCKLAKE_CONNECTION} application_name=repeatable' AS meta_twin
+
+query T
+SELECT * FROM postgres_query('meta_twin', 'SELECT current_setting(''transaction_isolation'')')
+----
+repeatable read
+
+query I
+DELETE FROM dev.t WHERE i = 99
+----
+0
+
+# the lake in Postgres is attached under READ COMMITTED again
+statement ok
+ATTACH OR REPLACE '{DUCKLAKE_CONNECTION}' AS meta_twin (ISOLATION_LEVEL 'READ COMMITTED')
+
 # dev of the lake in Postgres gets a row of its own through an attach that reads at the default level
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
