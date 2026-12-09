@@ -1574,11 +1574,11 @@ void DuckLakeTransaction::FlushChanges() {
 	auto retry_config = DuckLakeRetryConfig::FromContext(*context.lock());
 	auto transaction_changes = GetTransactionChanges();
 	if (ducklake_catalog.OnBranch()) {
-		// a commit on a branch writes data files, delete files and file events alone
-		bool writes_files_alone = transaction_changes.OnlyWritesFiles() && GetFlushedInlinedTables().empty() &&
+		// a commit on a branch writes data files, delete files, file events and ends of inlined rows alone
+		bool data_changes_alone = transaction_changes.OnlyWritesData() && GetFlushedInlinedTables().empty() &&
 		                          GetFlushedInlinedFileDeletions().empty() && !HasNewNameMaps() &&
 		                          ConfigOptionLockSql().empty() && !ExpiresSnapshotsOnCommit();
-		if (!writes_files_alone) {
+		if (!data_changes_alone) {
 			// LCOV_EXCL_START
 			CleanupFiles();
 			ducklake_catalog.ThrowUnsupportedOnBranch("this change");

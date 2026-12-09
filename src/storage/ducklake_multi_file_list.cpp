@@ -637,6 +637,7 @@ vector<DuckLakeFileListExtendedEntry> DuckLakeMultiFileList::GetFilesExtended() 
 		file_entry.row_count = 0;
 		file_entry.row_id_start = 0;
 		file_entry.data_type = DuckLakeDataType::INLINED_DATA;
+		file_entry.registrar_branch_id = table.branch_id;
 		result.push_back(std::move(file_entry));
 	}
 	if (transaction_local_data) {

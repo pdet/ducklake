@@ -568,6 +568,8 @@ struct DuckLakeFileListExtendedEntry {
 	idx_t delete_count = 0;
 	MappingIndex mapping_id;
 	DuckLakeDataType data_type = DuckLakeDataType::DATA_FILE;
+	//! The branch that registered the inlined data table of the entry, 0 for main and for every other entry
+	idx_t registrar_branch_id = 0;
 };
 
 struct DuckLakeCompactionBaseFileData {

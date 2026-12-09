@@ -178,14 +178,14 @@ SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
 statement error
 DELETE FROM dev2.t WHERE i IN (1, 52)
 ----
-<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
+<REGEX>:.*it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
 
 include test/template/branch_lake_state.test_template
 
 statement error
 TRUNCATE dev2.t
 ----
-<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
+<REGEX>:.*it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
 
 include test/template/branch_lake_state.test_template
 
@@ -193,14 +193,14 @@ include test/template/branch_lake_state.test_template
 statement error
 UPDATE dev2.t SET i = 100 WHERE i = 2
 ----
-<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
+<REGEX>:.*it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
 
 include test/template/branch_lake_state.test_template
 
 statement error
 MERGE INTO dev2.t USING (SELECT 1 AS i) src ON t.i = src.i WHEN MATCHED THEN DELETE
 ----
-<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
+<REGEX>:.*it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
 
 include test/template/branch_lake_state.test_template
 
@@ -213,7 +213,7 @@ SELECT count(*), count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY ro
 statement error
 UPDATE dev2.t SET i = i + 1000 WHERE i IN (1, 53)
 ----
-<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
+<REGEX>:.*it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
 
 include test/template/branch_lake_state.test_template
 
@@ -307,7 +307,7 @@ include test/template/branch_lake_state.test_template
 statement error
 DELETE FROM dev3.c WHERE i = 1
 ----
-A DuckLake attached at a branch does not support deleting or updating inlined rows yet: flush them with
+A DuckLake attached at a branch does not support deleting or updating inlined rows it inherits yet: flush them with
 
 include test/template/branch_lake_state.test_template
 
@@ -318,7 +318,7 @@ CALL ducklake_flush_inlined_data('dl')
 statement error
 DELETE FROM dev3.c WHERE i = 1
 ----
-<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
+<REGEX>:.*it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
 
 include test/template/branch_lake_state.test_template
 
