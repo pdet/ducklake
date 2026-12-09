@@ -14,6 +14,10 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
+# a commit behind a commit of main is tried again, the default number of retries is set here
+statement ok
+SET ducklake_max_retry_count = 10
+
 # t, k, u and o have the ids 1 to 4
 statement ok
 CREATE TABLE dl.t (i INTEGER)

@@ -1250,9 +1250,9 @@ TransactionChangeInformation DuckLakeTransaction::GetTransactionChanges() const 
 	for (auto &branch : state->merged_branches) {
 		changes.merged_branches.insert(branch.name);
 	}
-	for (auto &call : state->merge_calls) {
+	for (const auto &call : state->merge_calls) {
 		// the snapshot of a merge records the tables its answers leave out
-		for (auto &answer : call.second.answers) {
+		for (const auto &answer : call.second.answers) {
 			if (answer.second == DuckLakeMergeAnswer::MAIN) {
 				changes.tables_resolved_main.insert(answer.first);
 			}
