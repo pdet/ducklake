@@ -248,6 +248,31 @@ FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id IN (2, 4)
 2	main	gone	dropped_table	21	1
 4	main	kept	deleted_from_table	16	3
 
+# main expires the snapshot before the drop: the dropped table has no name left, and its two rows ask for that
+# snapshot once
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [20])
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query ITTT
+SELECT table_id, schema_name, table_name, main_change FROM ducklake_merge_conflicts('dl', 'dev')
+WHERE table_id IN (2, 4)
+----
+2	NULL	NULL	inserted_into_table
+2	NULL	NULL	dropped_table
+4	main	kept	deleted_from_table
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'ducklake_snapshot\s+WHERE snapshot_id = 20 AND')
+----
+1
+
 # a rule for another change than an insert, a delete or a tried delete has a row per snapshot without a table:
 # a list of the branch written by hand
 statement ok
