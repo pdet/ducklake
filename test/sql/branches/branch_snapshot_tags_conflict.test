@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_snapshot_tags_conflict.test
-# description: two writers of a branch conflict on a snapshot tag name by the changes of their branch, not of main
+# description: tag commits of a branch conflict by its changes alone, one behind its drop ends with the dropped text
 # group: [branches]
 
 require ducklake
