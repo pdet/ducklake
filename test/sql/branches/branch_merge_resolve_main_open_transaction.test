@@ -65,7 +65,7 @@ ORDER BY snapshot_id
 ----
 5	inserted_into_table:1
 6	NULL
-7	merged_branch:"dev"
+7	merged_branch:"dev",resolved_main:1
 8	inserted_into_table:2
 
 query TT

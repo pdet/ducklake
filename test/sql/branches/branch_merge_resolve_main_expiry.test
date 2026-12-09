@@ -65,7 +65,7 @@ ORDER BY snapshot_id
 ----
 6	inserted_into_table:1
 7	NULL
-8	merged_branch:"dev"
+8	merged_branch:"dev",resolved_main:1
 
 # a commit of main behind the merge
 statement ok
@@ -88,7 +88,7 @@ query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id BETWEEN 7 AND 11 ORDER BY snapshot_id
 ----
 7	{}
-8	{branches_merged=[dev]}
+8	{branches_merged=[dev], tables_resolved_main=[1]}
 9	{tables_inserted_into=[2]}
 10	{tables_inserted_into=[2]}
 11	{branches_merged=[late]}

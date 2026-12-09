@@ -93,7 +93,7 @@ ORDER BY snapshot_id
 9	dropped_table:1
 10	NULL
 11	NULL
-12	merged_branch:"dev"
+12	merged_branch:"dev",resolved_main:1,resolved_main:2
 
 query TII
 SELECT (SELECT list(i ORDER BY i) FROM dl.u), (SELECT count(*) FROM ducklake_branches('dl')),
@@ -153,7 +153,7 @@ ORDER BY snapshot_id
 16	inserted_into_table:2
 17	NULL
 18	inserted_into_table:2
-19	merged_branch:"dev2"
+19	merged_branch:"dev2",resolved_main:3
 
 query TT
 SELECT (SELECT list(i ORDER BY i) FROM dl.u), (SELECT list(i ORDER BY i) FROM dl.w)
@@ -206,7 +206,7 @@ ORDER BY snapshot_id
 ----
 23	dropped_table:4
 24	NULL
-25	merged_branch:"dev3"
+25	merged_branch:"dev3",resolved_main:4
 
 statement ok
 DETACH dev3
@@ -251,7 +251,7 @@ ORDER BY snapshot_id
 27	NULL
 28	inserted_into_table:2
 29	NULL
-30	merged_branch:"dev4"
+30	merged_branch:"dev4",resolved_main:3
 
 query ITI
 SELECT (SELECT count(*) FROM dl.w), (SELECT list(i ORDER BY i) FROM dl.u),

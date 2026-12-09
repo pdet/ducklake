@@ -113,6 +113,13 @@ SELECT (SELECT position FROM batch
 ----
 true
 
+# the changes row of the merge snapshot records the table left out behind the name of the branch
+query I
+SELECT count(*) FROM batch WHERE statement LIKE 'INSERT INTO ducklake_snapshot_changes %' AND
+    statement LIKE '%''merged_branch:"dev",resolved_main:1''%'
+----
+1
+
 # no statement writes stats of the table that is left out, the table that lands gets its stats
 query II
 SELECT count(*) FILTER (WHERE regexp_matches(statement, 'table_id\s*=\s*1\b')),
@@ -164,6 +171,12 @@ SELECT count(*) FILTER (WHERE query LIKE '%merged_branch:"calm"%'),
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	0	1
+
+# its changes row holds the name of the branch and nothing behind it
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%''merged_branch:"calm"''%'
+----
+1
 
 statement ok
 DETACH dl

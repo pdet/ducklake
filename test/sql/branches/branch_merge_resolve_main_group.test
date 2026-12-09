@@ -178,7 +178,7 @@ ORDER BY snapshot_id
 ----
 8	NULL
 9	NULL
-10	merged_branch:"dev"
+10	merged_branch:"dev",resolved_main:1,resolved_main:2,resolved_main:3
 
 # the four data files of the branch are scheduled, the files of main keep their events
 query II

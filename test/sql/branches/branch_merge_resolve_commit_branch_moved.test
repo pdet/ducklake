@@ -102,7 +102,7 @@ ORDER BY snapshot_id
 6	NULL
 7	NULL
 8	inserted_into_table:2
-9	merged_branch:"dev"
+9	merged_branch:"dev",resolved_main:1
 
 query TTI
 SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u),
