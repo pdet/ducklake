@@ -87,6 +87,37 @@ DELETE FROM dev.t WHERE i = 3
 ----
 <REGEX>:.*COMMITTED yet: attach the branch with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to write it\n
 
+# a delete that matches no row stages nothing, its commit sends no batch and is refused as well
+statement error
+DELETE FROM dev.t WHERE i = 99
+----
+<REGEX>:.*Failed to commit: A DuckLake attached at a branch does not support writes while .* READ COMMITTED yet.*
+
+# in a transaction it returns its count and the commit is refused
+statement ok
+BEGIN
+
+query I
+DELETE FROM dev.t WHERE i = 99
+----
+0
+
+statement error
+COMMIT
+----
+<REGEX>:.*Failed to commit: A DuckLake attached at a branch does not support writes while .* READ COMMITTED yet.*
+
+# so are an update that matches no row and an insert of no row
+statement error
+UPDATE dev.t SET i = i + 100 WHERE i = 99
+----
+<REGEX>:.*Failed to commit: A DuckLake attached at a branch does not support writes while .* READ COMMITTED yet.*
+
+statement error
+INSERT INTO dev.t SELECT i FROM dev.t WHERE i = 99
+----
+<REGEX>:.*Failed to commit: A DuckLake attached at a branch does not support writes while .* READ COMMITTED yet.*
+
 # the refused commits left no file and no snapshot of dev in the lake in Postgres
 query II
 SELECT (SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
@@ -94,12 +125,84 @@ SELECT (SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST
 ----
 0	0
 
-# with the twin back as its metadata catalog dev commits again
+# dev of the lake in Postgres gets a row of its own through an attach that reads at the default level
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dl', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev_dl.t VALUES (100)
+
+statement ok
+DETACH dev_dl
+
+# a writer and a reader of dev read that row before the branch is dropped
+statement ok con_writer
+BEGIN
+
+query I con_writer
+SELECT list(i ORDER BY i) FILTER (WHERE i >= 10) FROM dev.t
+----
+[100]
+
+statement ok con_reader
+BEGIN
+
+query I con_reader
+SELECT list(i ORDER BY i) FILTER (WHERE i >= 10) FROM dev.t
+----
+[100]
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# behind the drop a scan reads main at the fork, so the delete of the row dev wrote matches nothing
+query I con_writer
+DELETE FROM dev.t WHERE i = 100
+----
+0
+
+query I con_reader
+SELECT list(i ORDER BY i) FILTER (WHERE i >= 10) FROM dev.t
+----
+NULL
+
+statement ok
+SET VARIABLE sent = (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev')
+
+# its commit is refused, the transaction that only read commits
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*Failed to commit: A DuckLake attached at a branch does not support writes while .* READ COMMITTED yet.*
+
+statement ok con_reader
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the delete read the catalog, neither commit sent a statement to it
+query TI
+SELECT getvariable('sent') > 0, count(*) - getvariable('sent')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+----
+true	0
+
+# with the twin back as its metadata catalog dev commits again, also a delete that matches no row
 statement ok
 ATTACH OR REPLACE '{DATA_PATH}/{BASE_TEST_NAME}_twin.db' AS meta_twin
 
 statement ok
 INSERT INTO dev.t VALUES (101)
+
+query I
+DELETE FROM dev.t WHERE i = 99
+----
+0
 
 query IT
 SELECT count(*), list(i ORDER BY i) FILTER (WHERE i >= 100) FROM dev.t

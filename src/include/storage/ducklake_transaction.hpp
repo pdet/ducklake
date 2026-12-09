@@ -444,6 +444,8 @@ public:
 
 private:
 	void FlushChanges();
+	//! Fails where the metadata catalog of an attach at a branch does not support its writes
+	void VerifyBranchWrites() const;
 	//! Lists the branch rows and fails when they no longer give the attached branch its chain, which sets check_failed
 	void VerifyAttachedChain(optional_ptr<bool> check_failed = nullptr);
 	void BeginMetadataTransaction();

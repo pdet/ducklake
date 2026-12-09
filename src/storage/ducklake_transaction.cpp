@@ -923,9 +923,12 @@ void DuckLakeTransaction::Commit() {
 			GetConnection().Commit();
 			DropEmptySupersededInlinedTablesClientSide();
 		} else if (connection) {
-			if (ducklake_catalog.OnBranch() && metadata_manager->CommitsEachStatement() && !IsReadOnly()) {
-				// a write statement that staged nothing sends no batch, its scan may have run after the branch ended
-				VerifyAttachedChain();
+			if (ducklake_catalog.OnBranch() && !IsReadOnly()) {
+				// a write statement that staged nothing sends no batch, so no commit attempt checks its branch
+				VerifyBranchWrites();
+				if (metadata_manager->CommitsEachStatement()) {
+					VerifyAttachedChain();
+				}
 			}
 			try {
 				connection->Commit();
@@ -1072,6 +1075,13 @@ void DuckLakeTransaction::ThrowUnsupportedBranchWrites() const {
 	ducklake_catalog.ThrowUnsupportedOnBranch(
 	    "writes while its metadata catalog reads at READ COMMITTED",
 	    "attach the branch with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to write it");
+}
+
+void DuckLakeTransaction::VerifyBranchWrites() const {
+	// the metadata catalog can be detached or attached again under the attach of the branch
+	if (!SupportsBranchWrites()) {
+		ThrowUnsupportedBranchWrites();
+	}
 }
 
 bool DuckLakeTransaction::HasNewNameMaps() const {
@@ -2007,10 +2017,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 	context.commit_chain = ducklake_catalog.AttachedChain();
 	if (ducklake_catalog.OnBranch()) {
 		context.verify_branch_writes = [&]() {
-			// the metadata catalog can be detached or attached again under the attach of the branch
-			if (!SupportsBranchWrites()) {
-				ThrowUnsupportedBranchWrites();
-			}
+			VerifyBranchWrites();
 		};
 		context.verify_commit_chain = [&]() {
 			VerifyAttachedChain(chain_check_failed);
