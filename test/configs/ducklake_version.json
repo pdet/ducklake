@@ -456,6 +456,7 @@
         "test/sql/branches/branch_merge_resolve_commit_branch_moved.test",
         "test/sql/branches/branch_merge_resolve_commit_new_table.test",
         "test/sql/branches/branch_merge_resolve_dry_run.test",
+        "test/sql/branches/branch_merge_resolve_dry_run_then_merge.test",
         "test/sql/branches/branch_merge_resolve_main.test",
         "test/sql/branches/branch_merge_resolve_main_dropped_altered.test",
         "test/sql/branches/branch_merge_resolve_main_expiry.test",
