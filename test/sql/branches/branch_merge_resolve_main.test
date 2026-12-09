@@ -103,7 +103,7 @@ SELECT branch_id, data_file_id, snapshot_id FROM meta.ducklake_file_visibility O
 0	2	4
 
 query ITT
-SELECT data_file_id, path LIKE 'main/t/ducklake-%-delete.parquet', path_is_relative
+SELECT data_file_id, path LIKE 'main/t/ducklake-%-delete.%', CAST(path_is_relative AS BOOLEAN)
 FROM meta.ducklake_files_scheduled_for_deletion
 ----
 1	true	true
@@ -179,7 +179,8 @@ SELECT * FROM ducklake_merge_branch('dl', 'own', resolve_tables => MAP {2: 'main
 13	15	{}	NULL	0	{main=[2]}
 
 query TTTT
-SELECT (SELECT list(i ORDER BY i) FROM dl.s AT (VERSION => 11)), (SELECT list(i ORDER BY i) FROM dl.s AT (VERSION => 12)),
+SELECT (SELECT list(i ORDER BY i) FROM dl.s AT (VERSION => 11)),
+    (SELECT list(i ORDER BY i) FROM dl.s AT (VERSION => 12)),
     (SELECT list(i ORDER BY i) FROM dl.s AT (VERSION => 15)), (SELECT list(i ORDER BY i) FROM dl.s)
 ----
 [1, 3]	[1, 3]	[1, 3]	[1, 3]

@@ -153,5 +153,39 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables
 ----
 Cannot merge branch "dev" yet, main has committed since snapshot 5, which the branch continues from, and snapshot 7 of the branch flushed inlined data or rewrote data files
 
+# the list written by hand is set back to what the branch wrote, the merge commits with every key of the group
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1,inserted_into_table:3'
+WHERE branch_id = 1 AND snapshot_id = 7
+
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main'})
+----
+6	8	{}	NULL	0	{main=[1, 2]}
+7	9	{}	NULL	0	{main=[1, 3]}
+
+# no transaction of the branch landed in half: main holds its order with the line it kept and nothing in stock
+query TTI
+SELECT (SELECT list(id ORDER BY id) FROM dl.orders), (SELECT list(amount ORDER BY amount) FROM dl.lines),
+    (SELECT count(*) FROM dl.stock)
+----
+[1]	[6]	0
+
+# both snapshots are replayed without a change
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id >= 8
+ORDER BY snapshot_id
+----
+8	NULL
+9	NULL
+10	merged_branch:"dev"
+
+# the four data files of the branch are scheduled, the files of main keep their events
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+    (SELECT count(*) FROM meta.ducklake_file_visibility)
+----
+4	2
+
 statement ok
 DETACH dl
