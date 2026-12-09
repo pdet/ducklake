@@ -1247,9 +1247,13 @@ DuckLakeIdCounter DuckLakeMetadataManager::ParseIdCounter(QueryResult &result) {
 		id_counter.next_file_id = row.GetValue<idx_t>(1);
 	}
 	if (row_count != 1 || !has_counters) {
-		throw InvalidInputException("Corrupt DuckLake - the id counter does not hold one row");
+		ThrowCorruptIdCounter();
 	}
 	return id_counter;
+}
+
+void DuckLakeMetadataManager::ThrowCorruptIdCounter() {
+	throw InvalidInputException("Corrupt DuckLake - the id counter does not hold one row");
 }
 
 //! The text the cast of a guarded counter fails with, the retry of a commit takes it for a conflict

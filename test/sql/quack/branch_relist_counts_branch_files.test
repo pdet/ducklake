@@ -77,3 +77,27 @@ SELECT i FROM dev.t ORDER BY i
 2
 3
 30
+
+# without the id counter row the scan ends with the text a commit has for that state
+statement ok
+SET VARIABLE next_catalog_id = (SELECT next_catalog_id FROM meta.ducklake_id_counter)
+
+statement ok
+DELETE FROM meta.ducklake_id_counter
+
+statement error
+SELECT i FROM dev.t ORDER BY i
+----
+Corrupt DuckLake - the id counter does not hold one row
+
+# with the row back the scan reads again
+statement ok
+INSERT INTO meta.ducklake_id_counter VALUES (getvariable('next_catalog_id'), 1001)
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+1
+2
+3
+30

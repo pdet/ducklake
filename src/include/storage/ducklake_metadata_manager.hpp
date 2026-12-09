@@ -952,6 +952,8 @@ public:
 	static string ReadIdCounterSql();
 	//! A table that does not hold one row with both counters is corrupt
 	static DuckLakeIdCounter ParseIdCounter(QueryResult &result);
+	//! Fails with the text of an id counter table that does not hold one row
+	[[noreturn]] static void ThrowCorruptIdCounter();
 	//! Fails unless the row holds the counters the commit read
 	static string MoveIdCounterSql(const DuckLakeIdCounter &read, const DuckLakeIdCounter &ended);
 	//! The table that holds the id of the next column of every table

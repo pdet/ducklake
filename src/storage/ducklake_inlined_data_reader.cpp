@@ -98,7 +98,12 @@ DuckLakeInlinedDataReader::ReadCommittedRows(DuckLakeFunctionInfo &read_info, co
 	result->rows = metadata_manager.TransformInlinedData(*query_result, types, table_name);
 	auto &rows = *result->rows->data;
 	if (rows.Count() > 0) {
-		auto file_id = rows.GetValue(types.size() - 1, 0).GetValue<idx_t>();
+		auto file_counter = rows.GetValue(types.size() - 1, 0);
+		if (file_counter.IsNull() && catalog.OnBranch()) {
+			// an id counter table without a row or without a file counter answers a branch NULL
+			DuckLakeMetadataManager::ThrowCorruptIdCounter();
+		}
+		auto file_id = file_counter.GetValue<idx_t>();
 		if (!next_file_id.IsValid() || file_id < next_file_id.GetIndex()) {
 			next_file_id = file_id;
 		}
