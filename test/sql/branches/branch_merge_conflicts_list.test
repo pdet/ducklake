@@ -220,7 +220,8 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
-# main renames b and n and drops the first: a table is named as main names it now, a dropped one as it was named last
+# main renames b and n, drops the first and deletes from the second again: a table is named as main names it now,
+# a dropped one as it was named last, and a row keeps the oldest commit of main that shows it
 statement ok
 ALTER TABLE dl.b RENAME TO gone
 
@@ -229,6 +230,9 @@ ALTER TABLE dl.n RENAME TO kept
 
 statement ok
 DROP TABLE dl.gone
+
+statement ok
+DELETE FROM dl.kept WHERE i = 3
 
 query ITTTI
 SELECT table_id, schema_name, table_name, main_change, main_snapshot FROM ducklake_merge_conflicts('dl', 'dev')
