@@ -1517,7 +1517,9 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	bool answered = !merge.answers.empty();
 	bool collect = merge.collect_conflicts || answered;
 	auto left_out = merge.LeftOutTables();
-	if (answered && (merge.snapshot_offset == 0 || merge.snapshots.empty())) {
+	// an attempt of a commit holds answers that its call checked against the same head of the branch
+	bool check_answers = answered && !merge.commit_attempt;
+	if (check_answers && (merge.snapshot_offset == 0 || merge.snapshots.empty())) {
 		// nothing conflicts, so no answer names a conflict
 		CheckMergeAnswers(merge, MergedTableChanges(), {});
 	}
@@ -1922,7 +1924,9 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		}
 	}
 	if (answered) {
-		CheckMergeAnswers(merge, table_changes, conflict_tables);
+		if (check_answers) {
+			CheckMergeAnswers(merge, table_changes, conflict_tables);
+		}
 		for (auto &snapshot : merge.snapshots) {
 			// the list of a snapshot as it is replayed, and the tables of it that are left out
 			snapshot.changes_made = SnapshotChangeInformation::WithoutRowChanges(snapshot.changes_made, left_out);
