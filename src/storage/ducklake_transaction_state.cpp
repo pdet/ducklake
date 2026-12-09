@@ -1755,7 +1755,20 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		}
 	}
 	map<idx_t, idx_t> other_inlined_files;
-	// the inlined deletions main made since the fork on the data files of a table, read once
+	// the inlined deletions each side made since the fork on the data files of a table, read once
+	set<TableIndex> own_inlined_tables;
+	auto read_own_inlined_files = [&](TableIndex table_id) {
+		if (!deletion_table_exists(table_id) || !own_inlined_tables.insert(table_id).second) {
+			return;
+		}
+		auto table = DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id);
+		auto own_inlined_rows = read(DuckLakeMetadataManager::MergedInlinedFileChangesQuery(table, source, fork),
+		                             "the inlined deletions of the branch");
+		for (auto &row : *own_inlined_rows) {
+			side_snapshot(source, row.GetValue<idx_t>(1))
+			    .files.emplace(DataFileIndex(row.GetValue<idx_t>(0)), table_id);
+		}
+	};
 	set<TableIndex> other_inlined_tables;
 	auto read_other_inlined_files = [&](TableIndex table_id) {
 		if (!deletion_table_exists(table_id) || !other_inlined_tables.insert(table_id).second) {
@@ -1770,16 +1783,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		}
 	};
 	for (auto &table_id : own_deleted_tables) {
-		if (!deletion_table_exists(table_id)) {
-			continue;
-		}
-		auto table = DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id);
-		auto own_inlined_rows = read(DuckLakeMetadataManager::MergedInlinedFileChangesQuery(table, source, fork),
-		                             "the inlined deletions of the branch");
-		for (auto &row : *own_inlined_rows) {
-			side_snapshot(source, row.GetValue<idx_t>(1))
-			    .files.emplace(DataFileIndex(row.GetValue<idx_t>(0)), table_id);
-		}
+		read_own_inlined_files(table_id);
 		if (all_others.tables_deleted_inlined.find(table_id) != all_others.tables_deleted_inlined.end()) {
 			read_other_inlined_files(table_id);
 		}
@@ -2002,9 +2006,10 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			                                 snapshot.snapshot_id));
 		}
 	}
-	// the test of the answer both for a table, on the rows of main whatever its lists say
+	// the test of the answer both for a table, on the rows of both sides whatever their lists say
 	auto both_obstacle = [&](TableIndex table_id) {
 		MergeBothObstacle obstacle;
+		read_own_inlined_files(table_id);
 		// the data files of the table that the branch deleted from or ended, each with its first snapshot
 		map<DataFileIndex, idx_t> files;
 		set<DataFileIndex> file_ids;

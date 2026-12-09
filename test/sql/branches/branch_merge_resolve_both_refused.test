@@ -340,5 +340,39 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev2', dry_run => true, resolve_table
 ----
 46	49	{tables_inserted_into=[3, 5]}	NULL	0	{both=[3, 5]}
 
+# the branch inserts into n and main deletes inlined from its data file: both is an answer, the branch deleted nothing
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev2')
+
+statement ok
+INSERT INTO dev2.n VALUES (20)
+
+statement ok
+DETACH dev2
+
+statement ok
+DELETE FROM dl.n WHERE i = 3
+
+query ITT
+SELECT table_id, main_change, answers FROM ducklake_merge_conflicts('dl', 'dev2') WHERE table_id = 6
+----
+6	inlined_delete	[main, both]
+
+# an inlined deletion of the branch on that data file, written by hand and named by no list: the test reads the rows
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_6 VALUES (5, 0, 47, 2)
+
+query ITT
+SELECT table_id, main_change, answers FROM ducklake_merge_conflicts('dl', 'dev2') WHERE table_id = 6
+----
+6	inlined_delete	[main]
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev2', dry_run => true,
+    resolve_tables => MAP {3: 'both', 5: 'both', 6: 'both'})
+----
+Cannot merge branch "dev2" yet, table 6 cannot take both: main holds an inlined deletion made since snapshot 45 on data file 5, which snapshot 47 of the branch deleted from
+
 statement ok
 DETACH dl
