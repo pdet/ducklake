@@ -1090,10 +1090,16 @@ string BothObstacleText(const MergeBothObstacle &obstacle, idx_t fork, bool ende
 	                          obstacle.source_snapshot);
 }
 
-//! Refuses a merge whose call gives both to a table that cannot take it, yet where a later merge may take it
+//! Refuses a merge with the answer both for a table that cannot take it, yet where a later merge may take it
 [[noreturn]] void ThrowCannotTakeBoth(const DuckLakeBranchMerge &merge, TableIndex table_id, const string &reason,
                                       bool yet) {
 	auto &name = merge.branch.name;
+	if (merge.commit_attempt) {
+		// the call took the answer, so a commit of main behind it keeps both from the table
+		throw TransactionException("Transaction conflict - attempting to merge branch \"%s\" with answers - but table "
+		                           "%d cannot take both any more: %s. Run the dry run again, in a new transaction",
+		                           name, table_id.index, reason);
+	}
 	if (yet) {
 		throw NotImplementedException("Cannot merge branch \"%s\" yet, table %d cannot take both: %s", name,
 		                              table_id.index, reason);
@@ -2033,31 +2039,32 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	if (answered) {
 		if (check_answers) {
 			CheckMergeAnswers(merge, table_changes, conflict_tables);
-			for (auto &table_id : passed) {
-				auto unpassed = unpassed_rules.find(table_id);
-				if (unpassed != unpassed_rules.end()) {
-					auto &rule = unpassed->second.second.get();
-					// a drop is final, a later merge may replay the rows of the branch into an altered table
-					ThrowCannotTakeBoth(
-					    merge, table_id,
-					    StringUtil::Format("snapshot %d of main %s", unpassed->second.first, rule.conflict_action),
-					    rule.other_tables != &SnapshotChangeInformation::dropped_tables);
-				}
-				auto obstacle = both_obstacle(table_id);
-				if (obstacle.kind == MergeBothObstacle::Kind::NONE) {
-					continue;
-				}
-				bool ended = false;
-				if (obstacle.kind == MergeBothObstacle::Kind::FILE_CHANGE) {
-					// the end events of main tell the end of the file from a delete file on it
-					auto ends =
-					    read(DuckLakeMetadataManager::EndedDataFilesQuery(target, fork), "the data files main ended");
-					for (auto &row : *ends) {
-						ended = ended || row.GetValue<idx_t>(0) == obstacle.data_file_id.index;
-					}
-				}
-				ThrowCannotTakeBoth(merge, table_id, BothObstacleText(obstacle, fork, ended), true);
+		}
+		// a table takes both in the call and in every attempt of its commit, main may have committed between them
+		for (auto &table_id : passed) {
+			auto unpassed = unpassed_rules.find(table_id);
+			if (unpassed != unpassed_rules.end()) {
+				auto &rule = unpassed->second.second.get();
+				// a drop is final, a later merge may replay the rows of the branch into an altered table
+				ThrowCannotTakeBoth(
+				    merge, table_id,
+				    StringUtil::Format("snapshot %d of main %s", unpassed->second.first, rule.conflict_action),
+				    rule.other_tables != &SnapshotChangeInformation::dropped_tables);
 			}
+			auto obstacle = both_obstacle(table_id);
+			if (obstacle.kind == MergeBothObstacle::Kind::NONE) {
+				continue;
+			}
+			bool ended = false;
+			if (obstacle.kind == MergeBothObstacle::Kind::FILE_CHANGE) {
+				// the end events of main tell the end of the file from a delete file on it
+				auto ends =
+				    read(DuckLakeMetadataManager::EndedDataFilesQuery(target, fork), "the data files main ended");
+				for (auto &row : *ends) {
+					ended = ended || row.GetValue<idx_t>(0) == obstacle.data_file_id.index;
+				}
+			}
+			ThrowCannotTakeBoth(merge, table_id, BothObstacleText(obstacle, fork, ended), true);
 		}
 		for (auto &snapshot : merge.snapshots) {
 			// the list of a snapshot as it is replayed, and the tables of it that have an answer
