@@ -156,6 +156,8 @@ static unique_ptr<FunctionData> MergeBranchBind(ClientContext &context, TableFun
 	return_types.emplace_back(LogicalType::VARCHAR);
 	names.emplace_back("rewritten_files");
 	return_types.emplace_back(LogicalType::BIGINT);
+	names.emplace_back("resolved");
+	return_types.emplace_back(LogicalType::MAP(LogicalType::VARCHAR, LogicalType::LIST(LogicalType::VARCHAR)));
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	// the commit conflicts with branch changes after the snapshot the merge was validated against
 	transaction.GetSnapshot();
@@ -177,6 +179,7 @@ static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_
 			row.push_back(DuckLakeSnapshotsFunction::ChangesMadeToValue(snapshot.changes_made));
 			row.push_back(snapshot.conflict.empty() ? Value(LogicalType::VARCHAR) : Value(snapshot.conflict));
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.rewritten_files)));
+			row.push_back(DuckLakeSnapshotsFunction::ResolvedTablesToValue(snapshot.resolved_main));
 			state.rows.push_back(std::move(row));
 		}
 	}

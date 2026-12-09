@@ -383,6 +383,8 @@ struct DuckLakeMergedSnapshot {
 	TableIndex conflict_table;
 	//! The files the snapshot added that the merge writes again, those that hold snapshot ids and those that name one
 	idx_t rewritten_files = 0;
+	//! The tables the snapshot changed that the answers of the call leave out of the merge
+	set<TableIndex> resolved_main;
 };
 
 //! The delete file of a merged branch on a data file, with what the target holds on that data file

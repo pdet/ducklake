@@ -1917,8 +1917,11 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	if (answered) {
 		CheckMergeAnswers(merge, table_changes, conflict_tables);
 		for (auto &snapshot : merge.snapshots) {
-			// the list of a snapshot as it is replayed
+			// the list of a snapshot as it is replayed, and the tables of it that are left out
 			snapshot.changes_made = SnapshotChangeInformation::WithoutRowChanges(snapshot.changes_made, left_out);
+			auto &changed = table_changes.tables.at(snapshot.source_snapshot);
+			std::set_intersection(changed.begin(), changed.end(), left_out.begin(), left_out.end(),
+			                      std::inserter(snapshot.resolved_main, snapshot.resolved_main.end()));
 		}
 		return;
 	}

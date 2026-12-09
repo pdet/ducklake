@@ -108,12 +108,11 @@ CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {})
 attempting to merge branch "dev" - but its snapshot 4 meets snapshot 5 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
 
 # main for t takes the conflict of the first snapshot, the words are read without their case
-query IITT
-SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
-    resolve_tables => MAP {1: 'MAIN'})
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'MAIN'})
 ----
-4	6	{}	NULL
-5	7	{tables_inserted_into=[2]}	NULL
+4	6	{}	NULL	0	{main=[1]}
+5	7	{tables_inserted_into=[2]}	NULL	0	{}
 
 # a key names a table with a conflict: u meets nothing and no table has the id 7
 statement error

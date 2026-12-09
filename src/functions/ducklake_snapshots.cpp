@@ -169,6 +169,14 @@ Value DuckLakeSnapshotsFunction::ChangesMadeToValue(const string &changes_made) 
 	                  std::move(change_values));
 }
 
+Value DuckLakeSnapshotsFunction::ResolvedTablesToValue(const set<TableIndex> &main_tables) {
+	vector<Value> answers;
+	vector<Value> tables;
+	PushIDChangeList(answers, tables, main_tables, "main");
+	return Value::MAP(LogicalType::VARCHAR, LogicalType::LIST(LogicalType::VARCHAR), std::move(answers),
+	                  std::move(tables));
+}
+
 vector<Value> DuckLakeSnapshotsFunction::GetSnapshotValues(const DuckLakeSnapshotInfo &snapshot) {
 	vector<Value> row_values;
 	row_values.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.id)));
