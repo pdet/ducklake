@@ -2371,11 +2371,17 @@ DuckLakeBranchMerge DuckLakeTransaction::PlanMerge(const string &name, bool coll
 	return merge;
 }
 
-vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &name, bool dry_run, bool changes_made) {
+vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &name, bool dry_run, bool changes_made,
+                                                                const map<TableIndex, DuckLakeMergeAnswer> &answers) {
 	// an attach at a snapshot name takes the tag lock to resolve the name
 	auto target_head = GetSnapshot();
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	auto merge = PlanMerge(name, false, target_head);
+	if (!answers.empty()) {
+		throw NotImplementedException("Cannot merge branch \"%s\" yet, a merge with answers is not built: call it "
+		                              "without resolve_tables",
+		                              merge.branch.name);
+	}
 	auto &snapshots = merge.snapshots;
 	if (dry_run) {
 		return snapshots;

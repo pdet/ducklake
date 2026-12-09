@@ -91,9 +91,39 @@ struct DuckLakeMergeBranchData : public TableFunctionData {
 	DuckLakeCatalog &catalog;
 	string name;
 	bool dry_run = false;
+	//! The answers of the resolve_tables option by table
+	map<TableIndex, DuckLakeMergeAnswer> answers;
 	//! Whether the transaction held another change when the statement was bound
 	bool changes_made = false;
 };
+
+//! The answers a call of a merge gives by table id, each table once
+static map<TableIndex, DuckLakeMergeAnswer> BindMergeAnswers(const TableFunctionBindInput &input) {
+	map<TableIndex, DuckLakeMergeAnswer> answers;
+	Value option;
+	if (!DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "resolve_tables", "map", option)) {
+		return answers;
+	}
+	for (auto &entry : MapValue::GetChildren(option)) {
+		auto &key_value = StructValue::GetChildren(entry);
+		auto &table_id = key_value[0];
+		auto &answer = key_value[1];
+		bool taken = false;
+		if (!table_id.IsNull() && !answer.IsNull() && table_id.GetValue<int64_t>() >= 0) {
+			TableIndex table(NumericCast<idx_t>(table_id.GetValue<int64_t>()));
+			auto &word = StringValue::Get(answer);
+			if (StringUtil::CIEquals(word, "main")) {
+				taken = answers.emplace(table, DuckLakeMergeAnswer::MAIN).second;
+			} else if (StringUtil::CIEquals(word, "both")) {
+				taken = answers.emplace(table, DuckLakeMergeAnswer::BOTH).second;
+			}
+		}
+		if (!taken) {
+			throw BinderException("The resolve_tables option must map table ids to 'main' or 'both', each table once");
+		}
+	}
+	return answers;
+}
 
 //! What a merge of a branch and the list of its conflicts bind alike: an attach of main and the name of the branch
 static unique_ptr<DuckLakeMergeBranchData> BindMergedBranch(ClientContext &context, TableFunctionBindInput &input) {
@@ -110,6 +140,7 @@ static unique_ptr<FunctionData> MergeBranchBind(ClientContext &context, TableFun
 	auto result = BindMergedBranch(context, input);
 	auto &catalog = result->catalog;
 	result->dry_run = DuckLakeTableFunctionUtil::GetBooleanOption(input, "dry_run", false);
+	result->answers = BindMergeAnswers(input);
 	if (!result->dry_run) {
 		// a dry run only reads its plan
 		DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog,
@@ -139,7 +170,7 @@ static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_
 	if (!state.executed) {
 		state.executed = true;
 		auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
-		for (auto &snapshot : transaction.MergeBranch(data.name, data.dry_run, data.changes_made)) {
+		for (auto &snapshot : transaction.MergeBranch(data.name, data.dry_run, data.changes_made, data.answers)) {
 			vector<Value> row;
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.source_snapshot)));
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.snapshot)));
@@ -336,8 +367,10 @@ DuckLakeMergeBranchFunction::DuckLakeMergeBranchFunction()
                         .AddPositionalOnly("catalog", LogicalType::VARCHAR)
                         .AddPositionalOnly("branch_name", LogicalType::VARCHAR),
                     MergeBranchExecute, MergeBranchBind, DuckLakeRunOnceState::Init) {
-	GetSignature().WithTypedKwargs("options",
-	                               [&](TypedKwargs &options) { options.Add("dry_run", LogicalType::BOOLEAN); });
+	GetSignature().WithTypedKwargs("options", [&](TypedKwargs &options) {
+		options.Add("dry_run", LogicalType::BOOLEAN)
+		    .Add("resolve_tables", LogicalType::MAP(LogicalType::BIGINT, LogicalType::VARCHAR));
+	});
 }
 
 DuckLakeMergeConflictsFunction::DuckLakeMergeConflictsFunction()

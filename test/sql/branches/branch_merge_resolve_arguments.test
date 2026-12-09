@@ -1,0 +1,111 @@
+# name: test/sql/branches/branch_merge_resolve_arguments.test
+# description: the resolve_tables option of a merge maps table ids to the answers main and both
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables t and u have the ids 1 and 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# the creation is snapshot 4 of main, the branch continues from 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (9)
+
+statement ok
+INSERT INTO dev.u VALUES (9)
+
+statement ok
+DETACH dev
+
+# main deletes from t, which the first snapshot of the branch inserted into
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+4	6	snapshot 5 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
+5	7	NULL
+
+# an answer is one of two words
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'theirs'})
+----
+The resolve_tables option must map table ids to 'main' or 'both', each table once
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: NULL})
+----
+The resolve_tables option must map table ids to 'main' or 'both', each table once
+
+# a key is the id of a table
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {-1: 'main'})
+----
+The resolve_tables option must map table ids to 'main' or 'both', each table once
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {'t': 'main'})
+----
+Could not convert string 't' to INT64
+
+# a map holds no key twice and no NULL key
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 1: 'both'})
+----
+Map keys must be unique
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {NULL: 'main'})
+----
+Map keys can not be NULL
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => NULL)
+----
+The resolve_tables option must be a non-null map.
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'theirs'})
+----
+The resolve_tables option must map table ids to 'main' or 'both', each table once
+
+# an empty map answers nothing: the rows of a dry run and the refusal of a merge are those of a call without it
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {})
+----
+4	6	snapshot 5 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
+5	7	NULL
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {})
+----
+attempting to merge branch "dev" - but its snapshot 4 meets snapshot 5 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
+
+statement ok
+DETACH dl

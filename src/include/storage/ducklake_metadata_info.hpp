@@ -438,6 +438,9 @@ struct DuckLakeMergedDataFile {
 	DuckLakeDataFile rewritten {};
 };
 
+//! How a call of a merge answers the conflicts of a table: main leaves out what the branch did to it, both keeps it
+enum class DuckLakeMergeAnswer : uint8_t { MAIN, BOTH };
+
 //! What a conflict of a merge is about: a table, a data file, or neither of them
 enum class DuckLakeMergeConflictUnit : uint8_t { TABLE, DATA_FILE, OTHER };
 

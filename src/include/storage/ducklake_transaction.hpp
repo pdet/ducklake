@@ -371,7 +371,8 @@ public:
 	//! Drops the branch of the name unless it is main or another branch continues from it
 	void DropBranch(const string &name);
 	//! The snapshots a merge of the branch gives main, the commit of the transaction merges unless it is a dry run
-	vector<DuckLakeMergedSnapshot> MergeBranch(const string &name, bool dry_run, bool changes_made);
+	vector<DuckLakeMergedSnapshot> MergeBranch(const string &name, bool dry_run, bool changes_made,
+	                                           const map<TableIndex, DuckLakeMergeAnswer> &answers);
 	//! The plan of a merge of the branch with every conflict it meets on main, nothing is merged
 	DuckLakeBranchMerge MergeConflicts(const string &name);
 	//! Whether the transaction changed or is to change anything besides the branches it merges
