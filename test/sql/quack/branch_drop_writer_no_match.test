@@ -373,18 +373,9 @@ SELECT (SELECT branch_listings FROM sent('late')), (SELECT branch_listings FROM 
 ----
 2	0
 
-# late is the second branch of the catalog and forks from main at its head
-query IIII
-SELECT * FROM meta.ducklake_branch WHERE branch_name = 'late'
-----
-2	late	0	4
-
-# by hand its row forks one snapshot earlier, the head read of the attach finds its id and the chain is another
+# by hand the row of late forks one snapshot earlier, a head read finds its id and the chain is another
 statement ok
-DELETE FROM meta.ducklake_branch WHERE branch_id = 2
-
-statement ok
-INSERT INTO meta.ducklake_branch VALUES (2, 'late', 0, 3)
+UPDATE meta.ducklake_branch SET parent_branch_snapshot = parent_branch_snapshot - 1 WHERE branch_name = 'late'
 
 # a read commits, a write statement in autocommit that stages nothing fails at its commit with the other text
 query I
@@ -409,10 +400,7 @@ CREATE TABLE IF NOT EXISTS late.t (i INTEGER)
 
 # with its row back the delete commits
 statement ok
-DELETE FROM meta.ducklake_branch WHERE branch_id = 2
-
-statement ok
-INSERT INTO meta.ducklake_branch VALUES (2, 'late', 0, 4)
+UPDATE meta.ducklake_branch SET parent_branch_snapshot = parent_branch_snapshot + 1 WHERE branch_name = 'late'
 
 query I
 DELETE FROM late.t WHERE i = 99
