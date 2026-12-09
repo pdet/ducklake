@@ -76,6 +76,12 @@ WHERE query LIKE '%SELECT DISTINCT t.table_id%' OR query LIKE '%ASOF LEFT JOIN%'
 ----
 0
 
+# the rewrites that keep a file are not read either, no read of unused files asks for them
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%rewrite_delete:%'
+----
+0
+
 # the expiry commits a snapshot of its own
 query I
 SELECT snapshot_id FROM dl.snapshots() ORDER BY snapshot_id
@@ -130,6 +136,12 @@ SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%ASOF LEFT JOIN (SELECT snapshot_id FROM %ducklake_snapshot WHERE TRUE AND branch_id = 0) s%'
 ----
 2
+
+# the rewrites that keep a file are read once for both
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%rewrite_delete:%'
+----
+1
 
 # the end sweeps of the table and column kinds run, their companions held ends at the probe
 query I

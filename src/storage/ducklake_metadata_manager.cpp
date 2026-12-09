@@ -9478,7 +9478,11 @@ AND NOT EXISTS (
 	if (!deleted_table_ids.empty()) {
 		table_id_filter = StringUtil::Format("f.table_id IN (%s) OR ", deleted_table_ids);
 	}
-	auto rewritten_files_filter = RewrittenFilesFilter();
+	// the rewrites that keep a file are read only for a read of unused files
+	string rewritten_files_filter;
+	if (!row_visibility || companions.file_deletes || companions.delete_file_deletes || !deleted_table_ids.empty()) {
+		rewritten_files_filter = RewrittenFilesFilter();
+	}
 
 	auto file_events = WritesFileVisibilityEvents();
 	vector<DuckLakeFileForCleanup> cleanup_files;
@@ -9517,10 +9521,9 @@ WHERE data_file_id IN (%s);
 	vector<DuckLakeFileForCleanup> cleanup_deletes;
 	if (!row_visibility || companions.delete_file_deletes || !deleted_table_ids.empty() || !deleted_file_ids.empty()) {
 		// a delete file goes with its table or its data file or once a delete event of main ended it
-		result = Query(UnusedFilesQuery(DeleteFiles(), "delete_file_id", table_id_filter + file_id_filter,
-		                                rewritten_files_filter,
-		                                FileVisibilityGuard("ducklake_delete_file_visibility", "delete_file_id"),
-		                                main_filter));
+		result = Query(
+		    UnusedFilesQuery(DeleteFiles(), "delete_file_id", table_id_filter + file_id_filter, rewritten_files_filter,
+		                     FileVisibilityGuard("ducklake_delete_file_visibility", "delete_file_id"), main_filter));
 		cleanup_deletes = read_cleanup_files(*result);
 	}
 	if (!cleanup_deletes.empty()) {
