@@ -360,10 +360,12 @@ SELECT count(*) > 0, count(*) FILTER (WHERE query LIKE '%inlined_data_tables%') 
 ----
 true	0
 
-# the row of dev is an insert of its snapshot 6
+# the feed lists the rows dev inherits at their snapshot of main and its own row at its snapshot 6
 query IIII
-SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('t', 5, 6)
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('t', 4, 6) ORDER BY snapshot_id, rowid
 ----
+4	0	insert	1
+4	1	insert	2
 6	3	insert	40
 
 # t is empty at the snapshot that creates it, at every later version dev reads the rows born at or below it
