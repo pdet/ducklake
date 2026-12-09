@@ -238,8 +238,15 @@ static void MergeConflictsExecute(ClientContext &context, TableFunctionInput &da
 		state.merged = true;
 		auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
 		auto merge = transaction.MergeConflicts(data.name);
+		// the rows of a table share one lookup of its names
+		map<TableIndex, optional_ptr<CatalogEntry>> tables;
 		for (auto &conflict : merge.conflicts) {
-			auto table = FindConflictTable(transaction, merge, conflict.table_id);
+			auto named = tables.find(conflict.table_id);
+			if (named == tables.end()) {
+				auto found = FindConflictTable(transaction, merge, conflict.table_id);
+				named = tables.emplace(conflict.table_id, found).first;
+			}
+			auto table = named->second;
 			vector<Value> row;
 			row.emplace_back(MergeConflictUnitName(conflict.unit));
 			row.push_back(BigintOrNull(conflict.table_id));
