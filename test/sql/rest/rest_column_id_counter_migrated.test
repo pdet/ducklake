@@ -97,10 +97,11 @@ statement ok rest_db:rest_server_con
 CALL disable_logging()
 
 # the client holds the version it read at its ATTACH, it asked for no catalog and numbered from the number it was sent
+# the first head read behind the row of dev takes two statements, the newest snapshot id is not of main
 query IIII rest_db:rest_server_con
 SELECT * FROM number_statements()
 ----
-1	0	2	1
+2	0	2	1
 
 statement ok rest_db:rest_server_con
 CALL truncate_duckdb_logs()

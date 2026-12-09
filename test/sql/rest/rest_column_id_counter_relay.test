@@ -79,10 +79,11 @@ statement ok rest_db:rest_server_con
 CALL disable_logging()
 
 # the relay asked the first server for the head when its replay began and once with its catalog for the number
+# the first head read behind the row of dev takes two statements, the newest snapshot id is not of main
 query IIII rest_db:rest_server_con
 SELECT * FROM number_statements()
 ----
-2	1	2	1
+3	1	2	1
 
 # the statistic the relay adds for the new column of the file stands under the number the first server gave it
 query II rest_db:rest_server_con
