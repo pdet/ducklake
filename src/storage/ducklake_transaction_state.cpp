@@ -1010,6 +1010,22 @@ set<TableIndex> SnapshotTables(const MergeSideSnapshot &snapshot, const Transact
 	return tables;
 }
 
+//! Whether a snapshot of a merged branch changed a view, a schema or a macro
+bool ChangesOtherEntries(const MergeSideSnapshot &snapshot) {
+	auto &changes = snapshot.changes;
+	for (auto &schema : changes.created_tables) {
+		for (auto &entry : schema.second) {
+			if (entry.second == "view") {
+				return true;
+			}
+		}
+	}
+	return !changes.created_schemas.empty() || !changes.dropped_schemas.empty() ||
+	       !changes.created_scalar_macros.empty() || !changes.created_table_macros.empty() ||
+	       !changes.dropped_scalar_macros.empty() || !changes.dropped_table_macros.empty() ||
+	       !changes.altered_views.empty() || !changes.dropped_views.empty() || !snapshot.renamed_views.empty();
+}
+
 //! What the snapshots of a merged branch changed by table, kept for the answers of the conflicts
 struct MergedTableChanges {
 	//! The snapshots that changed a table and the tables a snapshot changed
@@ -1032,6 +1048,10 @@ struct MergedTableChanges {
 			if (changed.insert(file.second).second) {
 				others.insert(file.second);
 			}
+		}
+		if (ChangesOtherEntries(snapshot)) {
+			// a view, a schema or a macro of the snapshot would land without the rows of its tables
+			others = changed;
 		}
 		for (auto &table_id : changed) {
 			snapshots[table_id].insert(snapshot.snapshot_id);

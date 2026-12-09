@@ -362,5 +362,24 @@ SELECT table_id, data_file_id, answers FROM ducklake_merge_conflicts('dl', 'dev'
 ----
 4	3	[]
 
+# nor for the tables of a snapshot that changed a view, a schema or a macro: lists written by hand
+query IT
+SELECT count(*), answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 1 GROUP BY ALL
+----
+4	[main]
+
+foreach change created_schema:"s" dropped_schema:77 created_view:"main"."v" altered_view:77 dropped_view:77 created_scalar_macro:"main"."m" created_table_macro:"main"."m" dropped_scalar_macro:77 dropped_table_macro:77
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1,{change}'
+WHERE branch_id = 1 AND snapshot_id = 20
+
+query IT
+SELECT count(*), answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 1 GROUP BY ALL
+----
+4	[]
+
+endloop
+
 statement ok
 DETACH dl
