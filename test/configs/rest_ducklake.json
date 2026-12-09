@@ -1075,6 +1075,7 @@
         "test/sql/branches/branch_merge_resolve_main_open_transaction.test",
         "test/sql/branches/branch_merge_resolve_main_shared_file.test",
         "test/sql/branches/branch_merge_resolve_main_stats.test",
+        "test/sql/branches/branch_merge_resolve_record.test",
         "test/sql/branches/branch_merge_resolve_statements.test",
         "test/sql/branches/branch_merge_schema_changes.test",
         "test/sql/branches/branch_merge_statements.test",
