@@ -244,7 +244,7 @@ vector<TableConflict> CollectTableConflicts(const TransactionChangeInformation &
 	return conflicts;
 }
 
-//! The changes of a commit without the tables the three arrays are checked for
+//! The changes of a commit without the three sets a merge lists by table, its inlined inserts stay
 TransactionChangeInformation WithoutTableRules(TransactionChangeInformation changes) {
 	changes.tables_inserted_into.clear();
 	changes.tables_deleted_from.clear();
@@ -1505,15 +1505,19 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		merge.conflicts.push_back(std::move(kept));
 	};
 	bool conflicts = false;
+	// what is kept of a snapshot: each rule for a table once, and the first conflict of its other changes
+	set<pair<TableIndex, idx_t>> kept_table_rules;
+	TransactionChangeInformation rest;
 	for (idx_t i = 0; i < own.size(); i++) {
 		auto &snapshot = own[i];
 		auto &conflict = merge.snapshots[i].conflict;
 		idx_t conflict_snapshot = DConstants::INVALID_INDEX;
 		auto changes = MergedSnapshotChanges(snapshot);
-		// what is kept of a snapshot: each rule for a table once, and the first conflict of its other changes
-		set<pair<TableIndex, idx_t>> kept_table_rules;
-		auto rest = merge.collect_conflicts ? WithoutTableRules(changes) : TransactionChangeInformation();
 		bool rest_kept = false;
+		if (merge.collect_conflicts) {
+			kept_table_rules.clear();
+			rest = WithoutTableRules(changes);
+		}
 		for (auto &other : others) {
 			DuckLakeConflictChecks checks;
 			checks.schemas = [&]() {
@@ -1594,13 +1598,12 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				conflict_action = "deleted from it";
 				other_snapshot = other_inlined_file->second;
 			}
-			auto rule = ConflictText(file, "delete from file", conflict_action.c_str());
 			if (merge.collect_conflicts) {
 				DuckLakeMergeConflict kept;
 				kept.unit = DuckLakeMergeConflictUnit::DATA_FILE;
 				kept.table_id = table_id;
 				kept.data_file_id = file;
-				kept.rule = rule;
+				kept.rule = ConflictText(file, "delete from file", conflict_action.c_str());
 				keep_conflict(std::move(kept), snapshot.snapshot_id, other_snapshot);
 			}
 			if (other_snapshot >= conflict_snapshot) {
@@ -1608,7 +1611,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				continue;
 			}
 			conflict_snapshot = other_snapshot;
-			conflict = describe(other_snapshot, rule);
+			conflict = describe(other_snapshot, ConflictText(file, "delete from file", conflict_action.c_str()));
 		}
 		conflicts = conflicts || !conflict.empty();
 	}
