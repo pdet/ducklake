@@ -92,6 +92,8 @@ struct DuckLakeColumnInfo {
 struct DuckLakeInlinedTableInfo {
 	Identifier table_name;
 	idx_t schema_version;
+	//! The branch that registered the table, 0 for main
+	idx_t branch_id = 0;
 };
 
 //! The schema versions of the creation and the last schema change of a table

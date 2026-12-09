@@ -496,6 +496,10 @@ OpenFileInfo DuckLakeMultiFileList::GetFile(idx_t i) const {
 			extended_info->options["schema_version"] =
 			    Value::BIGINT(NumericCast<int64_t>(inlined_data_table.schema_version));
 		}
+		if (inlined_data_table.branch_id != 0) {
+			// the reader binds a table a branch registered through the version rows of the chain
+			extended_info->options["registrar_branch"] = Value::UBIGINT(inlined_data_table.branch_id);
+		}
 	} else {
 		extended_info->options["file_size"] = Value::UBIGINT(file.file_size_bytes);
 		if (file.footer_size.IsValid()) {
@@ -714,7 +718,7 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 			// an invalid schema version reads the inlined data in the schema of the table at the snapshot
 			auto schema_version =
 			    table.schema_version == DConstants::INVALID_INDEX ? optional_idx() : optional_idx(table.schema_version);
-			if (!DuckLakeMultiFileReader::GetInlinedTableColumns(read_info, schema_version, columns)) {
+			if (!DuckLakeMultiFileReader::GetInlinedTableColumns(read_info, schema_version, table.branch_id, columns)) {
 				continue;
 			}
 			if (scan_field_ids) {
