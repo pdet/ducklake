@@ -26,6 +26,97 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 
 include test/template/time_travel_below_merge_open_transaction.test_template
 
+# two transactions at the snapshot of a merge, a later merge ends its merged file
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+statement ok
+INSERT INTO dl.u VALUES (2)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.u
+----
+2
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT count(*) FROM dl.u
+----
+2
+
+statement ok
+INSERT INTO dl.u VALUES (3)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+# the first one expires that snapshot, its view holds no merged file below it
+statement ok con1
+CALL ducklake_expire_snapshots('dl', versions => [11, 12])
+
+query II con1
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.u AT (VERSION => 10)
+----
+2	[1, 2]
+
+query II con1
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.u AT (VERSION => 9)
+----
+1	[1]
+
+statement ok con1
+ROLLBACK
+
+# the second one reads the merged file, the view of the first one was remembered for nobody
+query II con2
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.u AT (VERSION => 9)
+----
+1	[1]
+
+# an expiry of its own inside the statement takes the merged file from the catalog between two listings of the scan
+statement ok con2
+CREATE TEMP TABLE expired_versions (snapshot_id BIGINT)
+
+query II con2
+WITH expired AS MATERIALIZED (
+    INSERT INTO expired_versions
+    SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [11, 12])
+    RETURNING snapshot_id
+)
+SELECT i, rowid FROM dl.u AT (VERSION => 10) ORDER BY i LIMIT 1
+----
+1	0
+
+query I con2
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM expired_versions
+----
+[11, 12]
+
+# the transaction keeps the merged file it chose and reads it with the bound of each version
+query II con2
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.u AT (VERSION => 10)
+----
+1	[1, 2]
+
+query II con2
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.u AT (VERSION => 9)
+----
+1	[1]
+
+statement ok con2
+ROLLBACK
+
 statement ok
 DETACH dl
 

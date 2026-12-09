@@ -4483,7 +4483,10 @@ WHERE data.table_id=%d AND %s
 	                            select_list, DataFileSource(file_events, chain, metadata_table_prefix, table_id.index),
 	                            stats_join_list, delete_files, table_id.index, file_range);
 
-	if (!filter_result.where_conditions.empty()) {
+	if (!filter_result.where_conditions.empty() && file_list_type == FileListType::SCAN_BELOW_MERGES) {
+		// a merged file is listed whatever its statistics, it stands in only for sources the filter keeps
+		query += "\nAND (data.begin_snapshot > {SNAPSHOT_ID} OR (" + filter_result.where_conditions + "))";
+	} else if (!filter_result.where_conditions.empty()) {
 		query += "\nAND " + filter_result.where_conditions;
 	}
 	return query + order_by_clause;
@@ -4543,10 +4546,13 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 	}
 
 	// a scan with an AT clause below the snapshot of its transaction
-	auto below_merges =
-	    !include_local_changes && !catalog.OnBranch() && snapshot.snapshot_id < transaction.GetSnapshot().snapshot_id;
+	auto transaction_snapshot = transaction.GetSnapshot().snapshot_id;
+	auto below_transaction =
+	    !include_local_changes && !catalog.OnBranch() && snapshot.snapshot_id < transaction_snapshot;
+	auto list_merged_files =
+	    below_transaction && catalog.MayReadMergedFiles(table_id, transaction_snapshot, snapshot.snapshot_id);
 	auto query = GenerateFileListQuery(table, snapshot, filter_info, file_order, runtime_filter_stats_columns,
-	                                   below_merges ? FileListType::SCAN_BELOW_MERGES : FileListType::SCAN);
+	                                   list_merged_files ? FileListType::SCAN_BELOW_MERGES : FileListType::SCAN);
 	auto result = Query(snapshot, query);
 	result->ThrowIfError("Failed to get data file list from DuckLake: ");
 
@@ -4577,13 +4583,14 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 			column_stats.has_contains_nan = TryReadValue(row, col_idx++, column_stats.contains_nan);
 			file_entry.column_min_max.emplace(column_field_index, std::move(column_stats));
 		}
-		if (below_merges) {
+		if (list_merged_files) {
 			auto record_count = OptIdx(row, col_idx++);
 			auto begin_snapshot = file_entry.snapshot_id.GetIndex();
 			if (begin_snapshot > snapshot.snapshot_id && record_count.IsValid()) {
 				auto first_row = file_entry.row_id_start.GetIndex();
 				merged_files.emplace(file_entry.file_id.index,
-				                     MergedFile {begin_snapshot, first_row, first_row + record_count.GetIndex()});
+				                     MergedFile {begin_snapshot, first_row, first_row + record_count.GetIndex(),
+				                                 partial_max.GetIndex()});
 			}
 		}
 		optional_idx begin_segment;
@@ -4621,7 +4628,11 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 	if (WritesFileVisibilityEvents() && !OrdersByStats(file_order)) {
 		RestoreFileIdOrder(files);
 	}
-	if (below_merges) {
+	if (list_merged_files && merged_files.empty() && !transaction.ExpiredSnapshotsInMetadataTransaction()) {
+		// an expiry of the transaction can hide a merged file that its rollback restores
+		catalog.CacheNoMergedFiles(table_id, transaction_snapshot, snapshot.snapshot_id);
+	}
+	if (below_transaction) {
 		ReadMergedFiles(table_id, snapshot, files, merged_files);
 	}
 	return files;
@@ -4640,7 +4651,8 @@ DuckLakeMetadataManager::GetSourcesOfMergedFiles(TableIndex table_id, const map<
 	auto snapshot_list =
 	    StringUtil::Join(merge_snapshots, ", ", [](idx_t snapshot_id) { return to_string(snapshot_id); });
 	auto result = Query(StringUtil::Format(R"(
-SELECT data.end_snapshot, data.data_file_id, data.row_id_start, data.record_count, data.partial_max, changes.changes_made
+SELECT data.end_snapshot, data.data_file_id, data.row_id_start, data.record_count,
+       data.partial_max, changes.changes_made
 FROM %s data
 JOIN {METADATA_CATALOG}.ducklake_snapshot_changes changes ON changes.snapshot_id = data.end_snapshot%s
 WHERE data.table_id = %d AND data.end_snapshot IN (%s))",
@@ -4704,29 +4716,39 @@ WHERE data.table_id = %d AND data.end_snapshot IN (%s))",
 void DuckLakeMetadataManager::ReadMergedFiles(TableIndex table_id, DuckLakeSnapshot snapshot,
                                               vector<DuckLakeFileListEntry> &files,
                                               const map<idx_t, MergedFile> &merged_files) {
-	// late materialization joins two listings of a scan by file name, so every listing takes the same proof
+	// late materialization joins two listings of a scan by file name, so a transaction keeps what it chose
 	auto &choices = transaction.MergedFileChoices();
-	unordered_map<idx_t, idx_t> merged_file_of_source;
-	{
-		lock_guard<mutex> guard(choices.lock);
-		map<idx_t, MergedFile> unproven;
-		for (auto &entry : merged_files) {
-			if (!choices.sources.count(entry.first)) {
-				unproven.insert(entry);
-			}
-		}
-		for (auto &entry : GetSourcesOfMergedFiles(table_id, unproven)) {
-			choices.sources.insert(entry);
-		}
-		for (auto &entry : merged_files) {
-			for (auto &source : choices.sources[entry.first]) {
-				merged_file_of_source.emplace(source, entry.first);
+	lock_guard<mutex> guard(choices.lock);
+	if (merged_files.empty() && choices.merged_file_of_source.empty()) {
+		return;
+	}
+	// where this listing returned the merged files
+	unordered_map<idx_t, idx_t> positions;
+	if (!merged_files.empty()) {
+		for (idx_t i = 0; i < files.size(); i++) {
+			if (merged_files.count(files[i].file_id.index)) {
+				positions.emplace(files[i].file_id.index, i);
 			}
 		}
 	}
-	unordered_map<idx_t, idx_t> positions;
-	for (idx_t i = 0; i < files.size(); i++) {
-		positions.emplace(files[i].file_id.index, i);
+	map<idx_t, MergedFile> unproven;
+	for (auto &entry : merged_files) {
+		if (!choices.asked.count(entry.first)) {
+			unproven.insert(entry);
+		}
+	}
+	for (auto &entry : GetSourcesOfMergedFiles(table_id, unproven)) {
+		choices.asked.insert(entry.first);
+		if (entry.second.empty()) {
+			continue;
+		}
+		for (auto &source : entry.second) {
+			choices.merged_file_of_source.emplace(source, entry.first);
+		}
+		// kept without the bound of this version
+		auto merged_file = files[positions[entry.first]];
+		merged_file.snapshot_filter_max = optional_idx();
+		choices.merged_files.emplace(entry.first, make_pair(std::move(merged_file), unproven[entry.first].partial_max));
 	}
 	unordered_set<idx_t> listed;
 	vector<DuckLakeFileListEntry> result;
@@ -4735,12 +4757,22 @@ void DuckLakeMetadataManager::ReadMergedFiles(TableIndex table_id, DuckLakeSnaps
 		if (file.snapshot_id.GetIndex() > snapshot.snapshot_id) {
 			continue;
 		}
-		auto merged_file = merged_file_of_source.find(file.file_id.index);
-		if (merged_file == merged_file_of_source.end()) {
+		auto merged_file = choices.merged_file_of_source.find(file.file_id.index);
+		if (merged_file == choices.merged_file_of_source.end()) {
 			result.push_back(std::move(file));
-		} else if (listed.insert(merged_file->second).second) {
-			// the merged file takes the place of the first of its sources
-			result.push_back(std::move(files[positions[merged_file->second]]));
+			continue;
+		}
+		if (!listed.insert(merged_file->second).second) {
+			continue;
+		}
+		// the merged file takes the place of the first of its sources, also once the catalog no longer lists it
+		auto position = positions.find(merged_file->second);
+		if (position != positions.end()) {
+			result.push_back(std::move(files[position->second]));
+		} else {
+			auto &kept = choices.merged_files.at(merged_file->second);
+			result.push_back(kept.first);
+			SetSnapshotFilter(snapshot.snapshot_id, kept.second, result.back());
 		}
 	}
 	files = std::move(result);

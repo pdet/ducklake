@@ -501,6 +501,10 @@ public:
 
 	//! Check if an inlined deletion table is known to exist or not exist for the given table and snapshot
 	InlinedDeletionCacheResult CheckInlinedDeletionTableCache(TableIndex table_id, DuckLakeSnapshot snapshot);
+	//! Whether a scan of the table at the version may list merged files that a transaction at the snapshot reads
+	bool MayReadMergedFiles(TableIndex table_id, idx_t transaction_snapshot, idx_t version);
+	//! Cache that such a scan listed none
+	void CacheNoMergedFiles(TableIndex table_id, idx_t transaction_snapshot, idx_t version);
 	//! Cache the result of an inlined deletion table existence check
 	void CacheInlinedDeletionTableResult(TableIndex table_id, DuckLakeSnapshot snapshot, bool exists);
 	//! The compaction snapshots of the table in the range, unless the snapshot changes were not read up to its end
@@ -627,6 +631,9 @@ private:
 	//! Table IDs where the inlined deletion table is known to NOT exist, with the snapshot_id at which we checked
 	//! Valid as long as current snapshot.snapshot_id <= cached snapshot_id
 	unordered_map<idx_t, idx_t> inlined_deletion_not_exists;
+	//! Per table a snapshot of main and a version, a scan at that version or above lists no merged file it reads
+	mutex merged_file_cache_lock;
+	unordered_map<idx_t, pair<idx_t, idx_t>> versions_without_merged_files;
 	//! The compaction snapshots of each table, read from the snapshot changes of committed snapshots
 	mutex compaction_snapshots_lock;
 	optional_idx compaction_snapshots_read_until;

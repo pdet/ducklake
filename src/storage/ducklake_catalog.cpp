@@ -1619,6 +1619,18 @@ void DuckLakeCatalog::CacheInlinedDeletionTableResult(TableIndex table_id, DuckL
 	}
 }
 
+bool DuckLakeCatalog::MayReadMergedFiles(TableIndex table_id, idx_t transaction_snapshot, idx_t version) {
+	lock_guard<mutex> guard(merged_file_cache_lock);
+	auto entry = versions_without_merged_files.find(table_id.index);
+	return entry == versions_without_merged_files.end() || entry->second.first != transaction_snapshot ||
+	       entry->second.second > version;
+}
+
+void DuckLakeCatalog::CacheNoMergedFiles(TableIndex table_id, idx_t transaction_snapshot, idx_t version) {
+	lock_guard<mutex> guard(merged_file_cache_lock);
+	versions_without_merged_files[table_id.index] = make_pair(transaction_snapshot, version);
+}
+
 bool DuckLakeCatalog::TryGetCompactionSnapshots(TableIndex table_id, idx_t start_snapshot, idx_t end_snapshot,
                                                 set<idx_t> &result) {
 	lock_guard<mutex> guard(compaction_snapshots_lock);

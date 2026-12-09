@@ -592,7 +592,83 @@ SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%d
 ----
 1
 
-# an expiry of snapshot 64 takes the third source, the two that stand no longer fill the range and are read themselves
+# three files of a table without a merged file at the snapshots 67 to 69
+statement ok
+CREATE TABLE dl.y (i INTEGER)
+
+statement ok
+INSERT INTO dl.y VALUES (1)
+
+statement ok
+INSERT INTO dl.y VALUES (2)
+
+statement ok
+INSERT INTO dl.y VALUES (3)
+
+# a listing asks for merged files above a version once per snapshot of main, not again at that version or a later one
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.y AT (VERSION => 67)
+----
+[1]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.y AT (VERSION => 68)
+----
+[1, 2]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.y AT (VERSION => 67)
+----
+[1]
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%data.partial_max < data.begin_snapshot%'
+    AND query LIKE '%WHERE data.table_id=' || (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'y') || ' AND%'
+----
+1
+
+# the merge at 70 moves the head of main, the next listing asks again and finds the merged file
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'y')
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.y AT (VERSION => 68)
+----
+1	[1, 2]
+
+# a filter that no row of the merged file passes hides it from no later scan
+query I
+SELECT count(*) FROM dl.y AT (VERSION => 68) WHERE i > 100
+----
+0
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.y AT (VERSION => 68)
+----
+1	[1, 2]
+
+# a version at the merge reads no later merged file, a version below it still reads this one
+statement ok
+INSERT INTO dl.y VALUES (4)
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.y AT (VERSION => 70)
+----
+1	[1, 2, 3]
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.y AT (VERSION => 68)
+----
+1	[1, 2]
+
+# an expiry of snapshot 64 takes the third source of x, the two that stand no longer fill the range and are read
 statement ok
 CALL ducklake_expire_snapshots('dl', versions => [64])
 
