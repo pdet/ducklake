@@ -164,11 +164,6 @@ struct DuckLakeVariantStatsInfo {
 	DuckLakeColumnStatsInfo field_stats;
 };
 
-struct DuckLakeFilePartitionInfo {
-	idx_t partition_column_idx;
-	Value partition_value;
-};
-
 struct DuckLakeFileInfo {
 	DataFileIndex id;
 	TableIndex table_id;
@@ -184,7 +179,7 @@ struct DuckLakeFileInfo {
 	string encryption_key;
 	MappingIndex mapping_id;
 	map<FieldIndex, DuckLakeColumnStats> column_stats;
-	vector<DuckLakeFilePartitionInfo> partition_values;
+	vector<DuckLakeFilePartition> partition_values;
 	//! The ends of other branches on the rows of a flushed file
 	vector<DuckLakeRehomedDeletion> rehomed_deletions;
 };
