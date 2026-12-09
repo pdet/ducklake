@@ -670,10 +670,17 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
 		result->ThrowIfError("Failed to read the newest snapshot of a merged branch from DuckLake: ");
 		auto merge = DuckLakeMetadataManager::ReadBranchMerge(
 		    *DuckLakeBranchChain::FindBranch(branches, merged.branch_id), *result);
-		auto answers = merge_answers.find(merged.branch_id);
-		if (answers != merge_answers.end()) {
+		auto call = merge_calls.find(merged.branch_id);
+		if (call != merge_calls.end()) {
+			if (merge.head != call->second.head) {
+				throw TransactionException(
+				    "Transaction conflict - attempting to merge branch \"%s\" with answers - but "
+				    "the branch has committed since the call, its newest snapshot was %d and is "
+				    "%d. Run the dry run again, in a new transaction",
+				    merge.branch.name, call->second.head, merge.head);
+			}
 			// every attempt plans with the answers the call applied
-			merge.answers = answers->second;
+			merge.answers = call->second.answers;
 		}
 		PlanBranchMerge(merge, target_head, context.list_inlined_tables, context.conflict_query_executor);
 		ThrowMergeConflict(merge);

@@ -986,7 +986,7 @@ void DuckLakeTransaction::Rollback() {
 	state->new_branches.clear();
 	state->dropped_branches.clear();
 	state->merged_branches.clear();
-	state->merge_answers.clear();
+	state->merge_calls.clear();
 	pending_name_map_cache_invalidations.clear();
 	SetRequiresNewInlinedTable(false);
 	ClearSchemaCachePins();
@@ -2392,7 +2392,10 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 	}
 	if (!answers.empty()) {
 		// every commit attempt plans the merge again with the answers that passed the checks of the call
-		state->merge_answers[merge.branch.branch_id] = answers;
+		auto &call = state->merge_calls[merge.branch.branch_id];
+		call.answers = answers;
+		// a commit of the branch behind the call holds changes that no answer of the call saw
+		call.head = merge.head;
 	}
 	state->merged_branches.push_back(merge.branch);
 	return snapshots;

@@ -494,8 +494,8 @@ public:
 	vector<DuckLakeBranchInfo> dropped_branches;
 	//! The committed branches this transaction merges into main
 	vector<DuckLakeBranchInfo> merged_branches;
-	//! The answers the call of a merge applied, by the id of its branch
-	map<idx_t, map<TableIndex, DuckLakeMergeAnswer>> merge_answers;
+	//! What the call of a merge with answers kept, by the id of its branch
+	map<idx_t, DuckLakeMergeCall> merge_calls;
 	//! What the commit attempt read of the branches it merges
 	vector<DuckLakeBranchMerge> branch_merges;
 	//! The lineage of every branch the commit attempt merges, by the id of the branch
