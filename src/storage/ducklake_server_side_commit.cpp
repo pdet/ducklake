@@ -675,7 +675,7 @@ string DuckLakeServerSideCommit::BuildInlinedDataInserts(const vector<DuckLakeIn
 	return batch;
 }
 
-//! Refuses a staged name that no inlined data table of main has, the server commits on main
+//! Refuses a staged name that is not named like an inlined data table of main, by its form alone, and looks nothing up
 static void VerifyStagedInlinedTableName(const Identifier &inlined_table_name) {
 	// a staged name is checked as a registration of main for the table it carries
 	TableIndex table_id(DuckLakeMetadataManager::InlinedTableId(inlined_table_name));
