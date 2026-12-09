@@ -385,6 +385,8 @@ struct DuckLakeMergedSnapshot {
 	idx_t rewritten_files = 0;
 	//! The tables the snapshot changed that the answers of the call leave out of the merge
 	set<TableIndex> resolved_main;
+	//! The tables the snapshot changed whose rules on rows the answers of the call pass
+	set<TableIndex> resolved_both;
 };
 
 //! The delete file of a merged branch on a data file, with what the target holds on that data file
@@ -515,15 +517,20 @@ struct DuckLakeBranchMerge {
 	//! for a merge with answers
 	map<TableIndex, idx_t> dropped_tables;
 
-	//! The tables the answers of the call leave out of the merge, those that take main
-	set<TableIndex> LeftOutTables() const {
+	//! The tables the call gives one answer
+	set<TableIndex> TablesWithAnswer(DuckLakeMergeAnswer given) const {
 		set<TableIndex> tables;
 		for (const auto &answer : answers) {
-			if (answer.second == DuckLakeMergeAnswer::MAIN) {
+			if (answer.second == given) {
 				tables.insert(answer.first);
 			}
 		}
 		return tables;
+	}
+
+	//! The tables the answers of the call leave out of the merge, those that take main
+	set<TableIndex> LeftOutTables() const {
+		return TablesWithAnswer(DuckLakeMergeAnswer::MAIN);
 	}
 };
 

@@ -130,16 +130,23 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables
 ----
 Cannot merge branch "dev", resolve_tables names table 7, which has no conflict in this merge
 
-# both is not built yet, which is said before a key without a conflict
-statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
+# both for t passes the conflict and leaves the insert of the branch in its snapshot
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'Both'})
 ----
-Cannot merge branch "dev" yet, the answer 'both' is not built: table 1 takes 'main' or no answer
+4	6	{tables_inserted_into=[1]}	NULL	0	{both=[1]}
+5	7	{tables_inserted_into=[2]}	NULL	0	{}
+
+# a key both names a table with a conflict of its own
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 7: 'both'})
+----
+Cannot merge branch "dev", resolve_tables names table 7, which has no conflict in this merge
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 7: 'Both'})
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 2: 'both'})
 ----
-Cannot merge branch "dev" yet, the answer 'both' is not built: table 7 takes 'main' or no answer
+Cannot merge branch "dev", resolve_tables names table 2, which has no conflict in this merge
 
 # a merge makes the checks of its dry run
 statement error
@@ -221,7 +228,7 @@ Cannot merge branch "calm", resolve_tables names table 1, which has no conflict 
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'calm', dry_run => true, resolve_tables => MAP {1: 'both'})
 ----
-Cannot merge branch "calm" yet, the answer 'both' is not built: table 1 takes 'main' or no answer
+Cannot merge branch "calm", resolve_tables names table 1, which has no conflict in this merge
 
 # nor has a branch without a snapshot that continues from the head of main, a row written by hand
 statement ok

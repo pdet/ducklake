@@ -1071,6 +1071,37 @@ struct MergeBothObstacle {
 	idx_t source_snapshot = 0;
 };
 
+//! What main holds on such a data file, as a refusal of the answer both words it
+string BothObstacleText(const MergeBothObstacle &obstacle, idx_t fork, bool ended) {
+	auto file_id = obstacle.data_file_id.index;
+	string held;
+	switch (obstacle.kind) {
+	case MergeBothObstacle::Kind::FILE_CHANGE:
+		held = ended ? StringUtil::Format("the end of data file %d since snapshot %d", file_id, fork)
+		             : StringUtil::Format("a delete file written since snapshot %d on data file %d", fork, file_id);
+		break;
+	case MergeBothObstacle::Kind::INLINED_DELETION:
+		held = StringUtil::Format("an inlined deletion made since snapshot %d on data file %d", fork, file_id);
+		break;
+	default:
+		held = StringUtil::Format("no row of data file %d any more", file_id);
+	}
+	return StringUtil::Format("main holds %s, which snapshot %d of the branch deleted from", held,
+	                          obstacle.source_snapshot);
+}
+
+//! Refuses a merge whose call gives both to a table that cannot take it, yet where a later merge may take it
+[[noreturn]] void ThrowCannotTakeBoth(const DuckLakeBranchMerge &merge, TableIndex table_id, const string &reason,
+                                      bool yet) {
+	auto &name = merge.branch.name;
+	if (yet) {
+		throw NotImplementedException("Cannot merge branch \"%s\" yet, table %d cannot take both: %s", name,
+		                              table_id.index, reason);
+	}
+	throw InvalidInputException("Cannot merge branch \"%s\", table %d cannot take both: %s", name, table_id.index,
+	                            reason);
+}
+
 //! What the snapshots of a merged branch changed by table, kept for the answers of the conflicts
 struct MergedTableChanges {
 	//! The snapshots that changed a table and the tables a snapshot changed
@@ -1216,16 +1247,13 @@ void CheckMergeAnswers(const DuckLakeBranchMerge &merge, const MergedTableChange
 		}
 	}
 	for (auto &answer : merge.answers) {
-		if (answer.second == DuckLakeMergeAnswer::BOTH) {
-			throw NotImplementedException("Cannot merge branch \"%s\" yet, the answer 'both' is not built: table %d "
-			                              "takes 'main' or no answer",
-			                              name, answer.first.index);
-		}
-	}
-	for (auto &answer : merge.answers) {
-		bool conflicts = false;
-		for (auto &table_id : TablesInSameSnapshots(answer.first, changes)) {
-			conflicts = conflicts || (takes_main(table_id) && conflict_tables.find(table_id) != conflict_tables.end());
+		// both names a table by a conflict of its own, main can name one by a conflict of its group
+		bool conflicts = conflict_tables.find(answer.first) != conflict_tables.end();
+		if (answer.second == DuckLakeMergeAnswer::MAIN) {
+			for (auto &table_id : TablesInSameSnapshots(answer.first, changes)) {
+				conflicts =
+				    conflicts || (takes_main(table_id) && conflict_tables.find(table_id) != conflict_tables.end());
+			}
 		}
 		if (!conflicts) {
 			throw InvalidInputException("Cannot merge branch \"%s\", resolve_tables names table %d, which has no "
@@ -1235,7 +1263,7 @@ void CheckMergeAnswers(const DuckLakeBranchMerge &merge, const MergedTableChange
 	}
 	for (auto &answer : merge.answers) {
 		auto snapshots = changes.snapshots.find(answer.first);
-		if (snapshots == changes.snapshots.end()) {
+		if (answer.second != DuckLakeMergeAnswer::MAIN || snapshots == changes.snapshots.end()) {
 			continue;
 		}
 		for (auto &snapshot_id : snapshots->second) {
@@ -1538,6 +1566,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	bool answered = !merge.answers.empty();
 	bool collect = merge.collect_conflicts || answered;
 	auto left_out = merge.LeftOutTables();
+	// the rows of a table that takes both are replayed, the rules that set them against rows of main are passed
+	auto passed = merge.TablesWithAnswer(DuckLakeMergeAnswer::BOTH);
 	// an attempt of a commit holds answers that its call checked against the same head of the branch
 	bool check_answers = answered && !merge.commit_attempt;
 	if (check_answers && (merge.snapshot_offset == 0 || merge.snapshots.empty())) {
@@ -1801,10 +1831,14 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	set<pair<TableIndex, idx_t>> kept_table_rules;
 	TransactionChangeInformation rest;
 	MergedTableChanges table_changes;
-	// a snapshot as the answers leave it, a conflict of a table that takes main is none of it
+	// a snapshot without the rows of the tables with an answer, whose rules on rows are none of its conflicts
 	TransactionChangeInformation replayed;
 	vector<TableConflict> table_conflicts;
 	set<TableIndex> conflict_tables;
+	set<TableIndex> answered_tables = left_out;
+	answered_tables.insert(passed.begin(), passed.end());
+	// the first commit of main that dropped or altered a table with the answer both, no answer both passes it
+	map<TableIndex, pair<idx_t, reference<const TableRule>>> unpassed_rules;
 	for (idx_t i = 0; i < own.size(); i++) {
 		auto &snapshot = own[i];
 		auto &conflict = merge.snapshots[i].conflict;
@@ -1818,7 +1852,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			table_changes.AddSnapshot(snapshot, changes, rest);
 		}
 		if (answered) {
-			replayed = WithoutRowChanges(changes, left_out);
+			replayed = WithoutRowChanges(changes, answered_tables);
 		}
 		auto &checked = answered ? replayed : changes;
 		for (auto &other : others) {
@@ -1843,6 +1877,9 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				for (const auto &found : table_conflicts) {
 					if (answered) {
 						conflict_tables.insert(found.table_id);
+					}
+					if (!found.rule.get().other_rows && passed.find(found.table_id) != passed.end()) {
+						unpassed_rules.emplace(found.table_id, make_pair(other.snapshot_id, found.rule));
 					}
 					if (merge.collect_conflicts && kept_table_rules.emplace(found.table_id, found.rule_order).second) {
 						keep_conflict(TableMergeConflict(found), snapshot.snapshot_id, other.snapshot_id);
@@ -1919,8 +1956,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			}
 			if (answered) {
 				conflict_tables.insert(table_id);
-				if (left_out.find(table_id) != left_out.end()) {
-					// the answer of its table takes the conflict of a data file
+				if (answered_tables.find(table_id) != answered_tables.end()) {
+					// main takes the conflict of a data file with its table, both is refused by its test below
 					continue;
 				}
 			}
@@ -1996,13 +2033,40 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	if (answered) {
 		if (check_answers) {
 			CheckMergeAnswers(merge, table_changes, conflict_tables);
+			for (auto &table_id : passed) {
+				auto unpassed = unpassed_rules.find(table_id);
+				if (unpassed != unpassed_rules.end()) {
+					auto &rule = unpassed->second.second.get();
+					// a drop is final, a later merge may replay the rows of the branch into an altered table
+					ThrowCannotTakeBoth(
+					    merge, table_id,
+					    StringUtil::Format("snapshot %d of main %s", unpassed->second.first, rule.conflict_action),
+					    rule.other_tables != &SnapshotChangeInformation::dropped_tables);
+				}
+				auto obstacle = both_obstacle(table_id);
+				if (obstacle.kind == MergeBothObstacle::Kind::NONE) {
+					continue;
+				}
+				bool ended = false;
+				if (obstacle.kind == MergeBothObstacle::Kind::FILE_CHANGE) {
+					// the end events of main tell the end of the file from a delete file on it
+					auto ends =
+					    read(DuckLakeMetadataManager::EndedDataFilesQuery(target, fork), "the data files main ended");
+					for (auto &row : *ends) {
+						ended = ended || row.GetValue<idx_t>(0) == obstacle.data_file_id.index;
+					}
+				}
+				ThrowCannotTakeBoth(merge, table_id, BothObstacleText(obstacle, fork, ended), true);
+			}
 		}
 		for (auto &snapshot : merge.snapshots) {
-			// the list of a snapshot as it is replayed, and the tables of it that are left out
+			// the list of a snapshot as it is replayed, and the tables of it that have an answer
 			snapshot.changes_made = SnapshotChangeInformation::WithoutRowChanges(snapshot.changes_made, left_out);
 			const auto &changed = table_changes.tables.at(snapshot.source_snapshot);
 			std::set_intersection(changed.begin(), changed.end(), left_out.begin(), left_out.end(),
 			                      std::inserter(snapshot.resolved_main, snapshot.resolved_main.end()));
+			std::set_intersection(changed.begin(), changed.end(), passed.begin(), passed.end(),
+			                      std::inserter(snapshot.resolved_both, snapshot.resolved_both.end()));
 		}
 		return;
 	}

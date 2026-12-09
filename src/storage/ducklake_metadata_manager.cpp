@@ -1855,11 +1855,16 @@ FROM {METADATA_CATALOG}.ducklake_delete_file_visibility event
 JOIN {METADATA_CATALOG}.ducklake_delete_file file ON file.delete_file_id = event.delete_file_id
 WHERE event.branch_id = %llu AND event.is_delete = FALSE AND file.partial_max > event.snapshot_id
   AND file.partial_max > %llu
-UNION ALL
+UNION ALL)",
+	                          branch_id, after_snapshot, next_file_id, after_snapshot, branch_id, after_snapshot) +
+	       EndedDataFilesQuery(branch_id, after_snapshot);
+}
+
+string DuckLakeMetadataManager::EndedDataFilesQuery(idx_t branch_id, idx_t after_snapshot) {
+	return StringUtil::Format(R"(
 SELECT data_file_id, snapshot_id, table_id
 FROM {METADATA_CATALOG}.ducklake_file_visibility
 WHERE branch_id = %llu AND is_delete = TRUE AND snapshot_id > %llu;)",
-	                          branch_id, after_snapshot, next_file_id, after_snapshot, branch_id, after_snapshot,
 	                          branch_id, after_snapshot);
 }
 
