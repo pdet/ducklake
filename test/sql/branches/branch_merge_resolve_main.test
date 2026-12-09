@@ -264,5 +264,60 @@ SELECT rowid, i FROM dl.s ORDER BY rowid
 2	3
 6	7
 
+# a snapshot that inserted into k, table 4, and tried to delete from it beside an insert of main
+statement ok
+CREATE TABLE dl.k (i INTEGER)
+
+statement ok
+INSERT INTO dl.k VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'try')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS try (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'try')
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM try.k WHERE i = 9
+
+statement ok
+INSERT INTO try.k VALUES (9)
+
+statement ok
+COMMIT
+
+statement ok
+DETACH try
+
+statement ok
+INSERT INTO dl.k VALUES (5)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'try', dry_run => true)
+----
+20	22	snapshot 21 of main - attempting to delete from table with index "4" - but another transaction has inserted into it
+
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'try', resolve_tables => MAP {4: 'main'})
+----
+20	22	{}	NULL	0	{main=[4]}
+
+# the copied list loses the insert and the attempted delete, the list of the branch keeps both
+query IT
+SELECT branch_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE (branch_id = 0 AND snapshot_id = 22) OR (branch_id = 3 AND snapshot_id = 20) ORDER BY branch_id
+----
+0	NULL
+3	inserted_into_table:4,delete_attempted_on_table:4
+
+query T
+SELECT list(i ORDER BY i) FROM dl.k
+----
+[1, 5]
+
 statement ok
 DETACH dl
