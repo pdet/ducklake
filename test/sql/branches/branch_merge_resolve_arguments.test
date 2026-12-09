@@ -177,6 +177,12 @@ SELECT * FROM ducklake_merge_branch('dev', 'dev', dry_run => true, resolve_table
 ----
 A DuckLake attached at a branch does not support merging branches yet: merge branches on an attach of main
 
+# a word that is no answer is refused before the attach is looked at
+statement error
+SELECT * FROM ducklake_merge_branch('dev', 'dev', dry_run => true, resolve_tables => MAP {1: 'theirs'})
+----
+The resolve_tables option must map table ids to 'main' or 'both', each table once
+
 statement ok
 DETACH dev
 

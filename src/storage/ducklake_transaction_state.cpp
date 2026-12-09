@@ -1155,8 +1155,7 @@ TableIndex ConflictTable(const vector<TableConflict> &conflicts, const string &r
 	return TableIndex();
 }
 
-//! Fails unless the answers of a call fit its plan: a table that takes main can take it and takes it with its group,
-//! and every key names a table that conflicts or one in the same snapshots as such a table with the answer main
+//! Fails unless every answer of a call fits its plan, the refusals come in the order a call names them
 void CheckMergeAnswers(const DuckLakeBranchMerge &merge, const MergedTableChanges &changes,
                        const set<TableIndex> &conflict_tables) {
 	auto &name = merge.branch.name;
@@ -1505,7 +1504,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	bool answered = !merge.answers.empty();
 	bool collect = merge.collect_conflicts || answered;
 	set<TableIndex> left_out;
-	for (auto &answer : merge.answers) {
+	for (const auto &answer : merge.answers) {
 		if (answer.second == DuckLakeMergeAnswer::MAIN) {
 			left_out.insert(answer.first);
 		}
@@ -1798,7 +1797,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			if (collect) {
 				// commits of main come oldest first, so a rule is kept with the first commit that shows it
 				table_conflicts = CollectTableConflicts(changes, other.changes);
-				for (auto &found : table_conflicts) {
+				for (const auto &found : table_conflicts) {
 					if (answered) {
 						conflict_tables.insert(found.table_id);
 					}
@@ -1919,7 +1918,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		for (auto &snapshot : merge.snapshots) {
 			// the list of a snapshot as it is replayed, and the tables of it that are left out
 			snapshot.changes_made = SnapshotChangeInformation::WithoutRowChanges(snapshot.changes_made, left_out);
-			auto &changed = table_changes.tables.at(snapshot.source_snapshot);
+			const auto &changed = table_changes.tables.at(snapshot.source_snapshot);
 			std::set_intersection(changed.begin(), changed.end(), left_out.begin(), left_out.end(),
 			                      std::inserter(snapshot.resolved_main, snapshot.resolved_main.end()));
 		}

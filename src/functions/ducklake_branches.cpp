@@ -137,10 +137,12 @@ static unique_ptr<DuckLakeMergeBranchData> BindMergedBranch(ClientContext &conte
 
 static unique_ptr<FunctionData> MergeBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                 vector<LogicalType> &return_types, vector<Identifier> &names) {
+	// the words of the answers are checked before the lake is looked at
+	auto answers = BindMergeAnswers(input);
 	auto result = BindMergedBranch(context, input);
 	auto &catalog = result->catalog;
 	result->dry_run = DuckLakeTableFunctionUtil::GetBooleanOption(input, "dry_run", false);
-	result->answers = BindMergeAnswers(input);
+	result->answers = std::move(answers);
 	if (!result->dry_run) {
 		// a dry run only reads its plan
 		DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog,
