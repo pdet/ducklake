@@ -462,8 +462,17 @@ struct DuckLakeMergeConflict {
 	//! The first snapshot of the branch and the oldest commit of the target that show the conflict
 	idx_t first_source_snapshot = 0;
 	idx_t main_snapshot = 0;
-	//! How many snapshots of the branch show it
+	//! The snapshots of the branch that show it, oldest first, and how many they are
+	vector<idx_t> source_snapshots;
 	idx_t snapshots = 0;
+	//! The answers the table can take by this conflict
+	vector<string> answers;
+	//! The other tables in the same snapshots of the branch, directly or through other tables
+	vector<TableIndex> tables_in_same_snapshots;
+	//! What main leaves out for all these tables: the snapshots that changed them and the files the branch added
+	idx_t left_out_snapshots = 0;
+	idx_t left_out_data_files = 0;
+	idx_t left_out_delete_files = 0;
 };
 
 //! A branch that a commit merges into the branch it continues from

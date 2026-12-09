@@ -183,22 +183,28 @@ main_change	VARCHAR
 first_source_snapshot	BIGINT
 main_snapshot	BIGINT
 snapshots	BIGINT
+answers	VARCHAR[]
+tables_in_same_snapshots	BIGINT[]
+left_out_snapshots	BIGINT
+left_out_data_files	BIGINT
+left_out_delete_files	BIGINT
 
 # the list has a row per table or data file and rule: three for snapshot 13, one for the three inserts into n,
-# four for k that the two changes tell apart, and one for each data file of f
-query TITTITTTIII
+# four for k that the two changes tell apart, and one for each data file of f; the last five columns are those of
+# the table: a, b and c share snapshot 13, n and k snapshot 15
+query TITTITTTIIITTIII
 SELECT * FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-table	1	main	a	NULL	attempting to insert into table with index "1" - but another transaction has altered it	inserted_into_table	altered_table	13	14	1
-data file	3	main	c	1	attempting to delete from file with index "1" - but another transaction has deleted from it	NULL	NULL	13	14	1
-table	2	main	b	NULL	attempting to delete from table with index "2" - but another transaction has inserted into it	deleted_from_table	inserted_into_table	13	15	1
-table	4	main	n	NULL	attempting to insert into table with index "4" - but another transaction has deleted from it	inserted_into_table	deleted_from_table	14	16	3
-table	5	main	k	NULL	attempting to delete from table with index "5" - but another transaction has inserted into it	delete_attempted_on_table	inserted_into_table	15	17	1
-table	5	main	k	NULL	attempting to delete from table with index "5" - but another transaction has inserted into it	delete_attempted_on_table	inlined_insert	15	17	1
-table	5	main	k	NULL	attempting to delete from table with index "5" - but another transaction has inserted into it	deleted_from_table	inserted_into_table	17	17	1
-table	5	main	k	NULL	attempting to delete from table with index "5" - but another transaction has inserted into it	deleted_from_table	inlined_insert	17	17	1
-data file	6	main	f	4	attempting to delete from file with index "4" - but another transaction has deleted from it	NULL	NULL	18	18	1
-data file	6	main	f	5	attempting to delete from file with index "5" - but another transaction has deleted from it	NULL	NULL	18	18	1
+table	1	main	a	NULL	attempting to insert into table with index "1" - but another transaction has altered it	inserted_into_table	altered_table	13	14	1	[main]	[2, 3]	1	1	2
+data file	3	main	c	1	attempting to delete from file with index "1" - but another transaction has deleted from it	NULL	NULL	13	14	1	[main]	[1, 2]	1	1	2
+table	2	main	b	NULL	attempting to delete from table with index "2" - but another transaction has inserted into it	deleted_from_table	inserted_into_table	13	15	1	[main]	[1, 3]	1	1	2
+table	4	main	n	NULL	attempting to insert into table with index "4" - but another transaction has deleted from it	inserted_into_table	deleted_from_table	14	16	3	[main]	[5]	4	3	1
+table	5	main	k	NULL	attempting to delete from table with index "5" - but another transaction has inserted into it	delete_attempted_on_table	inserted_into_table	15	17	1	[main]	[4]	4	3	1
+table	5	main	k	NULL	attempting to delete from table with index "5" - but another transaction has inserted into it	delete_attempted_on_table	inlined_insert	15	17	1	[main]	[4]	4	3	1
+table	5	main	k	NULL	attempting to delete from table with index "5" - but another transaction has inserted into it	deleted_from_table	inserted_into_table	17	17	1	[main]	[4]	4	3	1
+table	5	main	k	NULL	attempting to delete from table with index "5" - but another transaction has inserted into it	deleted_from_table	inlined_insert	17	17	1	[main]	[4]	4	3	1
+data file	6	main	f	4	attempting to delete from file with index "4" - but another transaction has deleted from it	NULL	NULL	18	18	1	[main]	[]	1	0	2
+data file	6	main	f	5	attempting to delete from file with index "5" - but another transaction has deleted from it	NULL	NULL	18	18	1	[main]	[]	1	0	2
 
 # a read only attach of main reads the list
 statement ok
@@ -248,12 +254,12 @@ statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:6,altered_table:1'
 WHERE branch_id = 1 AND snapshot_id = 18
 
-query TITTITTTIII
+query TITTITTTIIITTIII
 SELECT * FROM ducklake_merge_conflicts('dl', 'dev') WHERE first_source_snapshot = 18
 ----
-other	NULL	NULL	NULL	NULL	attempting to alter table with index "1" - but another transaction has altered it	NULL	NULL	18	14	1
-data file	6	main	f	4	attempting to delete from file with index "4" - but another transaction has deleted from it	NULL	NULL	18	18	1
-data file	6	main	f	5	attempting to delete from file with index "5" - but another transaction has deleted from it	NULL	NULL	18	18	1
+other	NULL	NULL	NULL	NULL	attempting to alter table with index "1" - but another transaction has altered it	NULL	NULL	18	14	1	[]	NULL	NULL	NULL	NULL
+data file	6	main	f	4	attempting to delete from file with index "4" - but another transaction has deleted from it	NULL	NULL	18	18	1	[]	[1, 2, 3]	2	1	4
+data file	6	main	f	5	attempting to delete from file with index "5" - but another transaction has deleted from it	NULL	NULL	18	18	1	[]	[1, 2, 3]	2	1	4
 
 # a snapshot of the branch that flushed inlined data, by hand: the dry run and the merge name the conflicts as before
 statement ok

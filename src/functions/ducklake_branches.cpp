@@ -183,6 +183,11 @@ static unique_ptr<FunctionData> MergeConflictsBind(ClientContext &context, Table
 	add_column("first_source_snapshot", LogicalType::BIGINT);
 	add_column("main_snapshot", LogicalType::BIGINT);
 	add_column("snapshots", LogicalType::BIGINT);
+	add_column("answers", LogicalType::LIST(LogicalType::VARCHAR));
+	add_column("tables_in_same_snapshots", LogicalType::LIST(LogicalType::BIGINT));
+	add_column("left_out_snapshots", LogicalType::BIGINT);
+	add_column("left_out_data_files", LogicalType::BIGINT);
+	add_column("left_out_delete_files", LogicalType::BIGINT);
 	// the conflicts are those of a merge at the snapshot the transaction reads
 	DuckLakeTransaction::Get(context, result->catalog).GetSnapshot();
 	return std::move(result);
@@ -258,7 +263,27 @@ static void MergeConflictsExecute(ClientContext &context, TableFunctionInput &da
 			row.push_back(VarcharOrNull(conflict.main_change));
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(conflict.first_source_snapshot)));
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(conflict.main_snapshot)));
+			D_ASSERT(conflict.snapshots == conflict.source_snapshots.size());
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(conflict.snapshots)));
+			vector<Value> answers;
+			for (auto &answer : conflict.answers) {
+				answers.emplace_back(answer);
+			}
+			row.push_back(Value::LIST(LogicalType::VARCHAR, std::move(answers)));
+			if (conflict.unit == DuckLakeMergeConflictUnit::OTHER) {
+				// no table is left out by a conflict without one
+				row.emplace_back(LogicalType::LIST(LogicalType::BIGINT));
+				row.insert(row.end(), 3, Value(LogicalType::BIGINT));
+			} else {
+				vector<Value> tables;
+				for (auto &table_id : conflict.tables_in_same_snapshots) {
+					tables.push_back(Value::BIGINT(NumericCast<int64_t>(table_id.index)));
+				}
+				row.push_back(Value::LIST(LogicalType::BIGINT, std::move(tables)));
+				row.push_back(Value::BIGINT(NumericCast<int64_t>(conflict.left_out_snapshots)));
+				row.push_back(Value::BIGINT(NumericCast<int64_t>(conflict.left_out_data_files)));
+				row.push_back(Value::BIGINT(NumericCast<int64_t>(conflict.left_out_delete_files)));
+			}
 			state.rows.push_back(std::move(row));
 		}
 	}
