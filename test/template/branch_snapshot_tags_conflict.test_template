@@ -319,6 +319,22 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tmp (DATA_PATH '{DATA_PATH}/{BASE_TES
 statement ok
 INSERT INTO tmp.t VALUES (12)
 
+# tmp tags its snapshot, drops that tag and drops the tag b it inherits, so it holds a tag row and two ends
+statement ok
+CALL ducklake_create_tag('tmp', 'first')
+
+statement ok
+CALL ducklake_drop_tag('tmp', 'first')
+
+statement ok
+CALL ducklake_drop_tag('tmp', 'b')
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id > 1 OR snapshot_branch_id > 1),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility WHERE branch_id > 1 OR row_branch_id > 1)
+----
+1	2
+
 statement ok con1
 BEGIN
 
