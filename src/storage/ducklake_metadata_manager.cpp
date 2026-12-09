@@ -1925,6 +1925,15 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 	}
 	return result;
 }
+
+string DuckLakeMetadataManager::LeaveOutBranchTablesSql(idx_t branch_id, const set<TableIndex> &tables) {
+	string result;
+	for (auto &event_table : {"ducklake_file_visibility", "ducklake_delete_file_visibility"}) {
+		result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND table_id IN (%s);\n",
+		                             event_table, branch_id, GenerateIDList(tables));
+	}
+	return result;
+}
 bool DuckLakeMetadataManager::HasBranches() {
 	if (!transaction.GetCatalog().SupportsBranching()) {
 		// the branch table only exists from 2.0 on, the probe would abort the metadata transaction

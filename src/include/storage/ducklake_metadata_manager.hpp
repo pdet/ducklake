@@ -1047,6 +1047,8 @@ public:
 	static string MoveBranchSnapshotsSql(const DuckLakeBranchMerge &merge);
 	//! The statements that give it the other rows of the merged branch, the changes rows as copies
 	static string MoveBranchRowsSql(const DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables);
+	//! The statements that delete the file events of a branch for the tables a merge leaves out
+	static string LeaveOutBranchTablesSql(idx_t branch_id, const set<TableIndex> &tables);
 	//! Whether the catalog holds any branch besides main, false before 2.0
 	bool HasBranches();
 	//! The resolved chain of every branch other than main

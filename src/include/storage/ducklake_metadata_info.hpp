@@ -501,6 +501,17 @@ struct DuckLakeBranchMerge {
 	vector<DuckLakeMergeConflict> conflicts;
 	//! The tables the target dropped since the fork, each with the commit that dropped it, kept with the conflicts
 	map<TableIndex, idx_t> dropped_tables;
+
+	//! The tables the answers of the call leave out of the merge, those that take main
+	set<TableIndex> LeftOutTables() const {
+		set<TableIndex> tables;
+		for (const auto &answer : answers) {
+			if (answer.second == DuckLakeMergeAnswer::MAIN) {
+				tables.insert(answer.first);
+			}
+		}
+		return tables;
+	}
 };
 
 struct DuckLakeSnapshotTagInfo {

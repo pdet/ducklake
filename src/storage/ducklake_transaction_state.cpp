@@ -1503,12 +1503,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	// a call with answers collects every conflict as the list does, the tables that take main are left out
 	bool answered = !merge.answers.empty();
 	bool collect = merge.collect_conflicts || answered;
-	set<TableIndex> left_out;
-	for (const auto &answer : merge.answers) {
-		if (answer.second == DuckLakeMergeAnswer::MAIN) {
-			left_out.insert(answer.first);
-		}
-	}
+	auto left_out = merge.LeftOutTables();
 	if (answered && (merge.snapshot_offset == 0 || merge.snapshots.empty())) {
 		// nothing conflicts, so no answer names a conflict
 		CheckMergeAnswers(merge, MergedTableChanges(), {});
@@ -2025,7 +2020,11 @@ string DuckLakeTransactionState::WriteDroppedBranchFiles(const DuckLakeCommitCon
 		branch_ids.push_back(branch.branch_id);
 	}
 	// every attempt lists again, a commit of a dropped branch since the last listing takes the key of the drop
-	auto files = context.list_branch_files(branch_ids);
+	return DropBranchFilesSql(context.list_branch_files(branch_ids), context);
+}
+
+string DuckLakeTransactionState::DropBranchFilesSql(const DuckLakeBranchFiles &files,
+                                                    const DuckLakeCommitContext &context) const {
 	set<TableIndex> tables;
 	for (auto &file : files.data_files) {
 		tables.insert(file.table_id);
@@ -2048,6 +2047,24 @@ string DuckLakeTransactionState::WriteDroppedBranchFiles(const DuckLakeCommitCon
 	};
 	return DuckLakeMetadataManager::DropBranchFiles(files, resolved_paths(files.data_files),
 	                                                resolved_paths(files.delete_files));
+}
+
+string DuckLakeTransactionState::LeftOutTablesSql(const DuckLakeBranchMerge &merge,
+                                                  const DuckLakeCommitContext &context) const {
+	auto left_out = merge.LeftOutTables();
+	if (left_out.empty()) {
+		return string();
+	}
+	// the files the branch added to these tables go as the files of a dropped branch go
+	auto files = context.list_branch_files({merge.branch.branch_id});
+	auto of_other_table = [&](const DuckLakeBranchFile &file) {
+		return left_out.find(file.table_id) == left_out.end();
+	};
+	for (auto listed : {&files.data_files, &files.delete_files}) {
+		listed->erase(std::remove_if(listed->begin(), listed->end(), of_other_table), listed->end());
+	}
+	return DuckLakeMetadataManager::LeaveOutBranchTablesSql(merge.branch.branch_id, left_out) +
+	       DropBranchFilesSql(files, context);
 }
 
 namespace {
@@ -3376,7 +3393,9 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 			}
 		}
 	}
-	auto result = MergedDataFilesSql(merge, context, commit_state);
+	// what the branch wrote for the tables that take main goes before anything of the branch moves
+	auto result = LeftOutTablesSql(merge, context);
+	result += MergedDataFilesSql(merge, context, commit_state);
 	// the delete files and the stats name the branch, so they come before its other rows move
 	result += MergedDeleteFilesSql(merge, context, commit_state);
 	result += MergedStatsSql(merge, stats, context, commit_state);

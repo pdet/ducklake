@@ -293,6 +293,10 @@ public:
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
 	//! The statements that remove the files only the dropped branches name, for a drop of a branch that committed
 	string WriteDroppedBranchFiles(const DuckLakeCommitContext &context) const;
+	//! The statements that delete the rows of the listed files and schedule each under its path in the data path
+	string DropBranchFilesSql(const DuckLakeBranchFiles &files, const DuckLakeCommitContext &context) const;
+	//! The statements that take what a merged branch wrote for the tables that take main out of the catalog
+	string LeftOutTablesSql(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context) const;
 	//! The next snapshot key of every branch this commit drops, by the id of the branch, and whether one committed
 	map<idx_t, idx_t> DroppedBranchKeys(const DuckLakeCommitContext &context,
 	                                    const vector<DuckLakeBranchInfo> &branches, bool &holds_snapshot) const;
