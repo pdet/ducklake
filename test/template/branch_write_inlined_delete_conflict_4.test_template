@@ -1,7 +1,10 @@
 # The two writers of dev once more with no retry, needs the parts in front of it
 
-statement ok
-SET ducklake_max_retry_count = 0
+statement ok con1
+SET SESSION ducklake_max_retry_count = 0
+
+statement ok con2
+SET SESSION ducklake_max_retry_count = 0
 
 # both writers delete the row 45, a conflict is no retry and the later commit fails with the same text
 statement ok con1

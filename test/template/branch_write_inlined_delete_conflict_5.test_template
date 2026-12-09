@@ -8,6 +8,16 @@ FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
 ----
 1	1	1	1	1	2
 
+# the flush and the delete commit with no retry, on the connection that holds one open and on the one beside it
+statement ok con_main
+SET SESSION ducklake_max_retry_count = 0
+
+statement ok con_dev
+SET SESSION ducklake_max_retry_count = 0
+
+statement ok
+SET SESSION ducklake_max_retry_count = 0
+
 # main inlines two rows, its transaction flushes them and stays open while dev deletes an own row and commits
 statement ok
 INSERT INTO dl.t VALUES (7), (8)
@@ -120,7 +130,7 @@ DELETE FROM dev.t WHERE i = 48
 endloop
 
 statement ok
-RESET ducklake_max_retry_count
+RESET SESSION ducklake_max_retry_count
 
 # dev ended each of its eight rows once, its table holds them as its first commit wrote them
 query TT
