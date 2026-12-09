@@ -1,0 +1,77 @@
+# name: test/sql/branches/branch_merge_resolve_main_open_transaction.test
+# description: a transaction of main that began before a merge with the answer main commits behind it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t and u have the ids 1 and 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# the creation is snapshot 4 of main, dev continues from 3 and deletes from t as its snapshot 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+DELETE FROM dev.t WHERE i >= 2
+
+statement ok
+DETACH dev
+
+# main inserts into t as its snapshot 5
+statement ok
+INSERT INTO dl.t VALUES (9)
+
+# a transaction of main begins at snapshot 5 and inserts into u
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.u VALUES (50)
+
+# the merge leaves t out: the list it copies for snapshot 6 is emptied
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+4	6	{}	NULL	0	{main=[1]}
+
+# the commit reads the lists of the snapshots behind its own, the emptied one among them
+statement ok con1
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 4
+ORDER BY snapshot_id
+----
+5	inserted_into_table:1
+6	NULL
+7	merged_branch:"dev"
+8	inserted_into_table:2
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[1, 2, 3, 9]	[50]
+
+statement ok
+DETACH dl
