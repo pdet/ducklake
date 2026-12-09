@@ -301,7 +301,7 @@ SELECT branch_listings FROM sent('late')
 statement ok
 CALL truncate_duckdb_logs()
 
-# a delete that matches nothing and is rolled back lists them at its head read alone, a rollback sends nothing
+# a delete that matches nothing and is rolled back lists the branches at its head read alone, a rollback sends nothing
 statement ok
 BEGIN
 
@@ -311,12 +311,15 @@ DELETE FROM late.t WHERE i = 99
 0
 
 statement ok
+SET VARIABLE sent_before_rollback = (SELECT statements FROM sent('late'))
+
+statement ok
 ROLLBACK
 
-query I
-SELECT branch_listings FROM sent('late')
+query II
+SELECT statements - getvariable('sent_before_rollback'), branch_listings FROM sent('late')
 ----
-1
+0	1
 
 statement ok
 CALL truncate_duckdb_logs()
