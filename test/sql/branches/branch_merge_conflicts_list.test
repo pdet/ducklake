@@ -221,7 +221,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
 # main renames b and n, drops the first and deletes from the second again: a table is named as main names it now,
-# a dropped one as it was named last, and a row keeps the oldest commit of main that shows it
+# a dropped one as it was named last, and a row keeps the oldest commit of main that shows it and counts a snapshot once
 statement ok
 ALTER TABLE dl.b RENAME TO gone
 
@@ -234,13 +234,13 @@ DROP TABLE dl.gone
 statement ok
 DELETE FROM dl.kept WHERE i = 3
 
-query ITTTI
-SELECT table_id, schema_name, table_name, main_change, main_snapshot FROM ducklake_merge_conflicts('dl', 'dev')
-WHERE table_id IN (2, 4)
+query ITTTII
+SELECT table_id, schema_name, table_name, main_change, main_snapshot, snapshots
+FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id IN (2, 4)
 ----
-2	main	gone	inserted_into_table	15
-2	main	gone	dropped_table	21
-4	main	kept	deleted_from_table	16
+2	main	gone	inserted_into_table	15	1
+2	main	gone	dropped_table	21	1
+4	main	kept	deleted_from_table	16	3
 
 # a rule for another change than an insert, a delete or a tried delete has a row per snapshot without a table:
 # a list of the branch written by hand
