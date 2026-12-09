@@ -971,6 +971,7 @@
         "test/sql/branches/branch_inlined_tables_binding.test",
         "test/sql/branches/branch_inlined_tables_names.test",
         "test/sql/branches/branch_inlined_tables_read.test",
+        "test/sql/branches/branch_inlined_tables_second_attach.test",
         "test/sql/migration/v20_branch_inlined_tables_migration.test"
       ]
     },
