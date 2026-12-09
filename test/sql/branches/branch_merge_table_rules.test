@@ -233,5 +233,26 @@ SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run
 40	snapshot 41 of main - attempting to insert into table with index "13" - but another transaction has altered it
 41	snapshot 42 of main - attempting to delete from table with index "14" - but another transaction has altered it
 
+# a drop goes before an alter and a delete of a file before an inlined delete: lists of main written by hand
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'dropped_table:2,altered_table:2'
+WHERE branch_id = 0 AND snapshot_id = 31
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:3,inlined_delete:3'
+WHERE branch_id = 0 AND snapshot_id = 32
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'dropped_table:6,altered_table:6'
+WHERE branch_id = 0 AND snapshot_id = 35
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+WHERE source_snapshot IN (30, 31, 34)
+----
+30	snapshot 31 of main - attempting to insert into table with index "2" - but another transaction has dropped it
+31	snapshot 32 of main - attempting to insert into table with index "3" - but another transaction has deleted from it
+34	snapshot 35 of main - attempting to delete from table with index "6" - but another transaction has dropped it
+
 statement ok
 DETACH dl
