@@ -1834,6 +1834,8 @@ string DuckLakeMetadataManager::MergedInlinedFileChangesQuery(const Identifier &
 	                          deletion_table, branch_id, after_snapshot);
 }
 
+static string SQLStringOrNull(const string &str);
+
 //! The assignment that moves a snapshot column of a merged branch, a snapshot the two branches share stays
 static string MovedSnapshotColumn(const string &column, const DuckLakeBranchMerge &merge) {
 	if (merge.snapshot_offset == 0) {
@@ -1916,12 +1918,14 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 		// a snapshot the branch expired is named by the id it would have on the target
 		auto changes_made =
 		    SnapshotChangeInformation::MoveExpiredSnapshots(snapshot.changes_made, fork, merge.snapshot_offset);
-		if (changes_made == snapshot.changes_made) {
+		// the copy of a snapshot still names the tables the merge leaves out
+		if (changes_made == snapshot.changes_made && snapshot.resolved_main.empty()) {
 			continue;
 		}
+		// a list without an entry is NULL, an empty text breaks the list a commit reads of several snapshots
 		result += StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_snapshot_changes SET changes_made = %s WHERE "
 		                             "branch_id = %llu AND snapshot_id = %llu;\n",
-		                             SQLString(changes_made), target, snapshot.snapshot);
+		                             SQLStringOrNull(changes_made), target, snapshot.snapshot);
 	}
 	return result;
 }
