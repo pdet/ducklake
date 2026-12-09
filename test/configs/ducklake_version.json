@@ -513,7 +513,8 @@
         "test/sql/branches/branch_inlined_tables_read.test",
         "test/sql/branches/branch_inlined_tables_second_attach.test",
         "test/sql/branches/sqlite_wal_branch_drop_inlined_tables_reader.test",
-        "test/sql/quack/branch_relist_counts_branch_files.test"
+        "test/sql/quack/branch_relist_counts_branch_files.test",
+        "test/sql/quack/quack_main_beside_branch_tables.test"
       ]
     }
   ]
