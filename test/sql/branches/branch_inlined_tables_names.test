@@ -112,6 +112,31 @@ SELECT count(*), min(i), max(i) FROM meta.ducklake_inlined_data_1_1_7
 ----
 2	1	2
 
+# an added column passes, an insert of a data file behind it is refused at its commit
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+include test/template/branch_lake_state.test_template
+
+statement error
+INSERT INTO dl.t SELECT range, range FROM range(3000, 3300)
+----
+inlined data table ducklake_inlined_data_1_1_7 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only
+
+include test/template/branch_lake_state.test_template
+
+# the refused insert left the catalog and the data path as the added column left them
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+5	2
+
+# and the table of that name with its two rows
+query III
+SELECT count(*), min(i), max(i) FROM meta.ducklake_inlined_data_1_1_7
+----
+2	1	2
+
 statement ok
 DETACH dl
 
@@ -126,7 +151,7 @@ statement ok
 ALTER TABLE meta.ducklake_inlined_data_1_1_7 RENAME TO ducklake_inlined_data_1_1
 
 statement ok
-UPDATE meta.ducklake_inlined_data_tables SET table_name='ducklake_inlined_data_1_1' WHERE table_id=1
+UPDATE meta.ducklake_inlined_data_tables SET table_name='ducklake_inlined_data_1_1' WHERE schema_version=1
 
 statement ok
 DETACH meta
@@ -135,7 +160,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 100)
 
 statement ok
-INSERT INTO dl.t VALUES (3)
+INSERT INTO dl.t VALUES (3, 3)
 
 query I
 SELECT list(i ORDER BY i) FROM dl.t WHERE i < 10
