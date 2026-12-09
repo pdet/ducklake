@@ -316,7 +316,6 @@ static void MergeConflictsExecute(ClientContext &context, TableFunctionInput &da
 static unique_ptr<FunctionData> BranchesBind(ClientContext &context, TableFunctionBindInput &input,
                                              vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
-	RefuseRemoteCatalog(context, catalog);
 	auto result = make_uniq<MetadataBindData>();
 	names.emplace_back("branch_id");
 	return_types.emplace_back(LogicalType::BIGINT);
