@@ -107,5 +107,122 @@ CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {})
 ----
 attempting to merge branch "dev" - but its snapshot 4 meets snapshot 5 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
 
+# main for t takes the conflict of the first snapshot, the words are read without their case
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'MAIN'})
+----
+4	6	{}	NULL
+5	7	{tables_inserted_into=[2]}	NULL
+
+# a key names a table with a conflict: u meets nothing and no table has the id 7
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {2: 'main'})
+----
+Cannot merge branch "dev", resolve_tables names table 2, which has no conflict in this merge
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'main'})
+----
+Cannot merge branch "dev", resolve_tables names table 2, which has no conflict in this merge
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {7: 'main'})
+----
+Cannot merge branch "dev", resolve_tables names table 7, which has no conflict in this merge
+
+# both is not built yet, which is said before a key without a conflict
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
+----
+Cannot merge branch "dev" yet, the answer 'both' is not built: table 1 takes 'main' or no answer
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 7: 'Both'})
+----
+Cannot merge branch "dev" yet, the answer 'both' is not built: table 7 takes 'main' or no answer
+
+# a merge makes the checks of its dry run, and with answers that all pass it is not built yet
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {2: 'main'})
+----
+Cannot merge branch "dev", resolve_tables names table 2, which has no conflict in this merge
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+Cannot merge branch "dev" yet, a merge with answers is not built: call it as a dry run or without resolve_tables
+
+# another change in the transaction of the merge is refused with or without answers
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+Cannot merge branch "dev", a branch is merged in a transaction of its own
+
+statement ok
+ROLLBACK
+
+# a branch is merged on an attach of main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement error
+SELECT * FROM ducklake_merge_branch('dev', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+----
+A DuckLake attached at a branch does not support merging branches yet: merge branches on an attach of main
+
+statement ok
+DETACH dev
+
+# a branch that meets no commit of main but its own creation has no conflict a key could name
+statement ok
+CALL ducklake_create_branch('dl', 'calm')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS calm (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'calm')
+
+statement ok
+INSERT INTO calm.t VALUES (10)
+
+statement ok
+DETACH calm
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'calm', dry_run => true)
+----
+6	7	NULL
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'calm', dry_run => true, resolve_tables => MAP {1: 'main'})
+----
+Cannot merge branch "calm", resolve_tables names table 1, which has no conflict in this merge
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'calm', dry_run => true, resolve_tables => MAP {1: 'both'})
+----
+Cannot merge branch "calm" yet, the answer 'both' is not built: table 1 takes 'main' or no answer
+
+# nor has a branch without a snapshot that continues from the head of main, a row written by hand
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (9, 'quiet', 0, 6)
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'quiet', dry_run => true)
+----
+0
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'quiet', dry_run => true, resolve_tables => MAP {1: 'main'})
+----
+Cannot merge branch "quiet", resolve_tables names table 1, which has no conflict in this merge
+
 statement ok
 DETACH dl

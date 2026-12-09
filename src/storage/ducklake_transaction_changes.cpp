@@ -255,4 +255,25 @@ string SnapshotChangeInformation::MoveExpiredSnapshots(const string &changes_mad
 	}
 	return result;
 }
+
+string SnapshotChangeInformation::WithoutRowChanges(const string &changes_made, const set<TableIndex> &tables) {
+	string result;
+	idx_t pos = 0;
+	while (pos < changes_made.size()) {
+		auto start = pos;
+		auto entry = ParseChangeEntry(changes_made, pos);
+		bool row_change = entry.change_type == ChangeType::INSERTED_INTO_TABLE ||
+		                  entry.change_type == ChangeType::DELETED_FROM_TABLE ||
+		                  entry.change_type == ChangeType::DELETE_ATTEMPTED_ON_TABLE;
+		if (!row_change || tables.find(TableIndex(StringUtil::ToUnsigned(entry.change_value))) == tables.end()) {
+			if (!result.empty()) {
+				result += ",";
+			}
+			result += changes_made.substr(start, pos - start);
+		}
+		// the separator of the next entry
+		pos++;
+	}
+	return result;
+}
 } // namespace duckdb

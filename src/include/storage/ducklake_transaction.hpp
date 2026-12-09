@@ -472,7 +472,8 @@ private:
 	//! The snapshot of a name under which this transaction changed a tag or a branch, unset when it changed neither
 	optional_idx ResolveChangedSnapshotName(const string &name);
 	//! The plan of a merge of the branch at the snapshot its caller read before taking the tag lock
-	DuckLakeBranchMerge PlanMerge(const string &name, bool collect_conflicts, const DuckLakeSnapshot &target_head);
+	DuckLakeBranchMerge PlanMerge(const string &name, bool collect_conflicts, const DuckLakeSnapshot &target_head,
+	                              const map<TableIndex, DuckLakeMergeAnswer> &answers);
 	//! Fails when the expiry of this transaction removes the snapshot, the action names what was to be done with it
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements

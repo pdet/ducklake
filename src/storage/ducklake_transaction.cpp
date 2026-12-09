@@ -2324,7 +2324,8 @@ void DuckLakeTransaction::DropBranch(const string &name) {
 }
 
 DuckLakeBranchMerge DuckLakeTransaction::PlanMerge(const string &name, bool collect_conflicts,
-                                                   const DuckLakeSnapshot &target_head) {
+                                                   const DuckLakeSnapshot &target_head,
+                                                   const map<TableIndex, DuckLakeMergeAnswer> &answers) {
 	if (StringUtil::CIEquals(name, "main")) {
 		throw InvalidInputException("The main branch cannot be merged");
 	}
@@ -2365,6 +2366,7 @@ DuckLakeBranchMerge DuckLakeTransaction::PlanMerge(const string &name, bool coll
 		                            committed->name, target_head.snapshot_id, newest_snapshot_id);
 	}
 	merge.collect_conflicts = collect_conflicts;
+	merge.answers = answers;
 	DuckLakeTransactionState::PlanBranchMerge(
 	    merge, target_head, [&]() { return GetMetadataManager().ListInlinedTables(); },
 	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
@@ -2376,12 +2378,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 	// an attach at a snapshot name takes the tag lock to resolve the name
 	auto target_head = GetSnapshot();
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	auto merge = PlanMerge(name, false, target_head);
-	if (!answers.empty()) {
-		throw NotImplementedException("Cannot merge branch \"%s\" yet, a merge with answers is not built: call it "
-		                              "without resolve_tables",
-		                              merge.branch.name);
-	}
+	auto merge = PlanMerge(name, false, target_head, answers);
 	auto &snapshots = merge.snapshots;
 	if (dry_run) {
 		return snapshots;
@@ -2392,6 +2389,11 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 		throw InvalidInputException("Cannot merge branch \"%s\", a branch is merged in a transaction of its own",
 		                            merge.branch.name);
 	}
+	if (!answers.empty()) {
+		throw NotImplementedException("Cannot merge branch \"%s\" yet, a merge with answers is not built: call it "
+		                              "as a dry run or without resolve_tables",
+		                              merge.branch.name);
+	}
 	state->merged_branches.push_back(merge.branch);
 	return snapshots;
 }
@@ -2400,7 +2402,7 @@ DuckLakeBranchMerge DuckLakeTransaction::MergeConflicts(const string &name) {
 	// an attach at a snapshot name takes the tag lock to resolve the name
 	auto target_head = GetSnapshot();
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	return PlanMerge(name, true, target_head);
+	return PlanMerge(name, true, target_head, {});
 }
 
 vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {

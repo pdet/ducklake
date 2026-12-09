@@ -379,6 +379,8 @@ struct DuckLakeMergedSnapshot {
 	string changes_made;
 	//! The first commit of the target since the fork that the snapshot cannot follow, empty without one
 	string conflict;
+	//! The table that conflict stands on without an answer, unset for a rule that no answer of a call reaches
+	TableIndex conflict_table;
 	//! The files the snapshot added that the merge writes again, those that hold snapshot ids and those that name one
 	idx_t rewritten_files = 0;
 };
@@ -489,6 +491,8 @@ struct DuckLakeBranchMerge {
 	vector<DuckLakeMergedDeleteFile> delete_files;
 	//! The data files of the branch that hold snapshot ids
 	vector<DuckLakeMergedDataFile> data_files;
+	//! The answers of the call by table: the plan leaves out the tables that take main and matches the conflicts
+	map<TableIndex, DuckLakeMergeAnswer> answers;
 	//! Whether the plan keeps every conflict of the merge, not only the first of each snapshot
 	bool collect_conflicts = false;
 	//! The conflicts the plan kept, in the order they are listed
