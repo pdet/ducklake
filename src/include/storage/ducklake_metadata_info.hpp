@@ -469,6 +469,8 @@ struct DuckLakeMergeConflict {
 	//! The changes of the branch and of the target that a rule for a table joins, as the change lists spell them
 	string branch_change;
 	string main_change;
+	//! Whether a rule for a table sets rows the branch changed against rows the target changed
+	bool row_rule = false;
 	//! The first snapshot of the branch and the oldest commit of the target that show the conflict
 	idx_t first_source_snapshot = 0;
 	idx_t main_snapshot = 0;

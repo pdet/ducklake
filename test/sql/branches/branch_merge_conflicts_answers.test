@@ -165,14 +165,16 @@ ORDER BY snapshot_id
 32	altered_table:2
 33	dropped_table:2
 
-# every rule a branch attach can meet takes main, and each table stands alone in its snapshots
+# every rule a branch attach can meet takes main, and each table stands alone in its snapshots; both is an answer
+# of a rule that sets rows against rows where main holds nothing since the fork on a data file the branch deleted
+# from: the branch deleted from no file of ins and att, and main deleted from data file 1 of del
 query TIITTTIITTIII
 SELECT unit, table_id, data_file_id, branch_change, main_change, regexp_extract(rule, 'has (.*)', 1), main_snapshot,
     snapshots, answers, tables_in_same_snapshots, left_out_snapshots, left_out_data_files, left_out_delete_files
 FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-table	1	NULL	inserted_into_table	deleted_from_table	deleted from it	21	1	[main]	[]	1	1	0
-table	1	NULL	inserted_into_table	inlined_delete	deleted inlined data from it	26	1	[main]	[]	1	1	0
+table	1	NULL	inserted_into_table	deleted_from_table	deleted from it	21	1	[main, both]	[]	1	1	0
+table	1	NULL	inserted_into_table	inlined_delete	deleted inlined data from it	26	1	[main, both]	[]	1	1	0
 table	1	NULL	inserted_into_table	altered_table	altered it	30	1	[main]	[]	1	1	0
 table	1	NULL	inserted_into_table	dropped_table	dropped it	31	1	[main]	[]	1	1	0
 table	2	NULL	deleted_from_table	inserted_into_table	inserted into it	22	1	[main]	[]	1	0	1
@@ -180,8 +182,8 @@ data file	2	1	NULL	NULL	deleted from it	23	1	[main]	[]	1	0	1
 table	2	NULL	deleted_from_table	inlined_insert	inserted into it	27	1	[main]	[]	1	0	1
 table	2	NULL	deleted_from_table	altered_table	altered it	32	1	[main]	[]	1	0	1
 table	2	NULL	deleted_from_table	dropped_table	dropped it	33	1	[main]	[]	1	0	1
-table	3	NULL	delete_attempted_on_table	inserted_into_table	inserted into it	24	1	[main]	[]	1	1	0
-table	3	NULL	delete_attempted_on_table	inlined_insert	inserted into it	28	1	[main]	[]	1	1	0
+table	3	NULL	delete_attempted_on_table	inserted_into_table	inserted into it	24	1	[main, both]	[]	1	1	0
+table	3	NULL	delete_attempted_on_table	inlined_insert	inserted into it	28	1	[main, both]	[]	1	1	0
 data file	4	3	NULL	NULL	deleted from it	29	1	[main]	[]	1	0	1
 data file	5	4	NULL	NULL	compacted it	25	2	[main]	[]	2	0	1
 
@@ -241,7 +243,7 @@ SELECT table_id, table_name, main_change, answers, tables_in_same_snapshots, lef
     left_out_delete_files
 FROM ducklake_merge_conflicts('dl', 'dev') WHERE first_source_snapshot = 26
 ----
-7	lines	deleted_from_table	[main]	[6]	1	2	0
+7	lines	deleted_from_table	[main, both]	[6]	1	2	0
 
 # a later transaction writes orders and stock: stock goes with lines through orders
 statement ok
@@ -261,7 +263,7 @@ SELECT table_id, table_name, main_change, answers, tables_in_same_snapshots, lef
     left_out_delete_files
 FROM ducklake_merge_conflicts('dl', 'dev') WHERE first_source_snapshot = 26
 ----
-7	lines	deleted_from_table	[main]	[6, 8]	2	4	0
+7	lines	deleted_from_table	[main, both]	[6, 8]	2	4	0
 
 # snapshots of the branch on their own writes: an insert into t, a delete of one of its rows, a count of t into o,
 # an update of the other row; main deletes from t
@@ -295,13 +297,13 @@ ORDER BY snapshot_id
 31	inserted_into_table:9,deleted_from_table:9
 
 # two snapshots show the rule, main leaves out the three that changed t with their two data files and the delete
-# file; o shares no snapshot with t and stays
+# file; o shares no snapshot with t and stays; the branch deleted from its own data files alone, so both is an answer
 query ITTIIITTIII
 SELECT table_id, table_name, main_change, first_source_snapshot, main_snapshot, snapshots, answers,
     tables_in_same_snapshots, left_out_snapshots, left_out_data_files, left_out_delete_files
 FROM ducklake_merge_conflicts('dl', 'dev') WHERE first_source_snapshot >= 28
 ----
-9	t	deleted_from_table	28	35	2	[main]	[]	3	2	1
+9	t	deleted_from_table	28	35	2	[main, both]	[]	3	2	1
 
 # an inlined insert of a branch, a list written by hand, takes no answer: a row for each snapshot, without a table
 statement ok
@@ -325,13 +327,15 @@ UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:2,{
 WHERE branch_id = 1 AND snapshot_id = 21
 
 query IT
-SELECT count(*), answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 2 GROUP BY ALL
+SELECT count(*), list_contains(answers, 'main') FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 2
+GROUP BY ALL
 ----
-5	[]
+5	false
 
 endloop
 
-# nor for a table in the same snapshots as such a table: stock, which goes with lines through orders
+# nor for a table in the same snapshots as such a table: stock, which goes with lines through orders; both leaves
+# nothing out and stays an answer
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',altered_table:8'
 WHERE branch_id = 1 AND snapshot_id = 27
@@ -339,7 +343,7 @@ WHERE branch_id = 1 AND snapshot_id = 27
 query ITT
 SELECT table_id, answers, tables_in_same_snapshots FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 7
 ----
-7	[]	[6, 8]
+7	[both]	[6, 8]
 
 # nor for a table that a snapshot names by a file alone: its list, written by hand, names o
 statement ok
@@ -364,9 +368,10 @@ SELECT table_id, data_file_id, answers FROM ducklake_merge_conflicts('dl', 'dev'
 
 # nor for the tables of a snapshot that changed a view, a schema or a macro: lists written by hand
 query IT
-SELECT count(*), answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 1 GROUP BY ALL
+SELECT count(*), list_contains(answers, 'main') FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 1
+GROUP BY ALL
 ----
-4	[main]
+4	true
 
 foreach change created_schema:"s" dropped_schema:77 created_view:"main"."v" altered_view:77 dropped_view:77 created_scalar_macro:"main"."m" created_table_macro:"main"."m" dropped_scalar_macro:77 dropped_table_macro:77
 
@@ -375,9 +380,10 @@ UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1,
 WHERE branch_id = 1 AND snapshot_id = 20
 
 query IT
-SELECT count(*), answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 1 GROUP BY ALL
+SELECT count(*), list_contains(answers, 'main') FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 1
+GROUP BY ALL
 ----
-4	[]
+4	false
 
 endloop
 

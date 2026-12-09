@@ -89,7 +89,7 @@ DELETE FROM dl.t WHERE i = 1
 query IITT
 SELECT table_id, first_source_snapshot, answers, tables_in_same_snapshots FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-1	14	[main]	[2]
+1	14	[main, both]	[2]
 
 statement ok con1
 BEGIN

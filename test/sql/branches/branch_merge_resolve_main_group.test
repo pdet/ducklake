@@ -63,7 +63,7 @@ SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('
 query ITT
 SELECT table_id, answers, tables_in_same_snapshots FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-2	[main]	[1]
+2	[main, both]	[1]
 
 # main for the lines alone would land the order without its lines
 statement error
