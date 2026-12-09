@@ -156,6 +156,7 @@ Value DuckLakeSnapshotsFunction::ChangesMadeToValue(const string &changes_made) 
 	PushNameChangeList(change_keys, change_values, other_changes.created_branches, "branches_created");
 	PushNameChangeList(change_keys, change_values, other_changes.dropped_branches, "branches_dropped");
 	PushNameChangeList(change_keys, change_values, other_changes.merged_branches, "branches_merged");
+	PushIDChangeList(change_keys, change_values, other_changes.tables_resolved_main, "tables_resolved_main");
 	if (!other_changes.expired_snapshots.empty()) {
 		vector<Value> expired;
 		for (auto &snapshot_id : other_changes.expired_snapshots) {
