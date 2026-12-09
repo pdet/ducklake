@@ -443,6 +443,29 @@ struct DuckLakeMergedDataFile {
 	DuckLakeDataFile rewritten {};
 };
 
+//! What a conflict of a merge is about: a table, a data file, or neither of them
+enum class DuckLakeMergeConflictUnit : uint8_t { TABLE, DATA_FILE, OTHER };
+
+//! A rule that sets snapshots of a merged branch against commits of the target, one per unit and rule
+struct DuckLakeMergeConflict {
+	DuckLakeMergeConflictUnit unit = DuckLakeMergeConflictUnit::OTHER;
+	//! The table of the rule or of the data file, and the data file
+	TableIndex table_id;
+	DataFileIndex data_file_id;
+	//! The text of the rule as the conflict of a snapshot names it
+	string rule;
+	//! The place of a rule for a table among those rules, in the order a commit checks them
+	idx_t rule_order = 0;
+	//! The changes of the branch and of the target that a rule for a table joins, as the change lists spell them
+	string branch_change;
+	string main_change;
+	//! The first snapshot of the branch and the oldest commit of the target that show the conflict
+	idx_t first_source_snapshot = 0;
+	idx_t main_snapshot = 0;
+	//! How many snapshots of the branch show it
+	idx_t snapshots = 0;
+};
+
 //! A branch that a commit merges into the branch it continues from
 struct DuckLakeBranchMerge {
 	DuckLakeBranchInfo branch;
@@ -459,6 +482,12 @@ struct DuckLakeBranchMerge {
 	vector<DuckLakeMergedDeleteFile> delete_files;
 	//! The data files of the branch that hold snapshot ids
 	vector<DuckLakeMergedDataFile> data_files;
+	//! Whether the plan keeps every conflict of the merge, not only the first of each snapshot
+	bool collect_conflicts = false;
+	//! The conflicts the plan kept, in the order they are listed
+	vector<DuckLakeMergeConflict> conflicts;
+	//! The tables the target dropped since the fork, each with the commit that dropped it, kept with the conflicts
+	map<TableIndex, idx_t> dropped_tables;
 };
 
 struct DuckLakeSnapshotTagInfo {

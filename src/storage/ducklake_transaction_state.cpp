@@ -25,6 +25,7 @@
 #include <chrono>
 #include <cmath>
 #include <thread>
+#include <tuple>
 
 namespace duckdb {
 
@@ -155,11 +156,16 @@ bool DuckLakeTransactionState::InlinedTableFlushed(const Identifier &table_name)
 
 namespace {
 
+//! The text of a rule: what a commit attempted on an entry and what another transaction did to it
+template <class T>
+string ConflictText(T index, const char *action, const char *conflict_action) {
+	return StringUtil::Format("attempting to %s with index \"%d\" - but another transaction has %s", action,
+	                          index.index, conflict_action);
+}
+
 template <class T>
 [[noreturn]] void ThrowConflict(T index, const char *action, const char *conflict_action) {
-	throw TransactionException("Transaction conflict - attempting to %s with index \"%d\""
-	                           " - but another transaction has %s",
-	                           action, index.index, conflict_action);
+	throw TransactionException("Transaction conflict - %s", ConflictText(index, action, conflict_action));
 }
 
 template <class T, class MAP>
@@ -174,26 +180,77 @@ struct TableRule {
 	set<TableIndex> SnapshotChangeInformation::*other_tables;
 	const char *action;
 	const char *conflict_action;
+	//! The change of the others as a change list spells it
+	const char *other_change;
 };
 
 //! The rules for a table the commit inserted into, in the order they are checked
 constexpr TableRule INSERT_RULES[] = {
-    {&SnapshotChangeInformation::dropped_tables, "insert into table", "dropped it"},
-    {&SnapshotChangeInformation::altered_tables, "insert into table", "altered it"},
-    {&SnapshotChangeInformation::tables_deleted_from, "insert into table", "deleted from it"},
-    {&SnapshotChangeInformation::tables_deleted_inlined, "insert into table", "deleted inlined data from it"}};
+    {&SnapshotChangeInformation::dropped_tables, "insert into table", "dropped it", "dropped_table"},
+    {&SnapshotChangeInformation::altered_tables, "insert into table", "altered it", "altered_table"},
+    {&SnapshotChangeInformation::tables_deleted_from, "insert into table", "deleted from it", "deleted_from_table"},
+    {&SnapshotChangeInformation::tables_deleted_inlined, "insert into table", "deleted inlined data from it",
+     "inlined_delete"}};
 
 //! The rules for a table the commit deleted from
 constexpr TableRule DELETE_RULES[] = {
-    {&SnapshotChangeInformation::dropped_tables, "delete from table", "dropped it"},
-    {&SnapshotChangeInformation::altered_tables, "delete from table", "altered it"},
-    {&SnapshotChangeInformation::inserted_tables, "delete from table", "inserted into it"},
-    {&SnapshotChangeInformation::tables_inserted_inlined, "delete from table", "inserted into it"}};
+    {&SnapshotChangeInformation::dropped_tables, "delete from table", "dropped it", "dropped_table"},
+    {&SnapshotChangeInformation::altered_tables, "delete from table", "altered it", "altered_table"},
+    {&SnapshotChangeInformation::inserted_tables, "delete from table", "inserted into it", "inserted_into_table"},
+    {&SnapshotChangeInformation::tables_inserted_inlined, "delete from table", "inserted into it", "inlined_insert"}};
 
 //! The rules for a table the commit tried to delete from
 constexpr TableRule DELETE_ATTEMPT_RULES[] = {
-    {&SnapshotChangeInformation::inserted_tables, "delete from table", "inserted into it"},
-    {&SnapshotChangeInformation::tables_inserted_inlined, "delete from table", "inserted into it"}};
+    {&SnapshotChangeInformation::inserted_tables, "delete from table", "inserted into it", "inserted_into_table"},
+    {&SnapshotChangeInformation::tables_inserted_inlined, "delete from table", "inserted into it", "inlined_insert"}};
+
+//! A rule that holds for a table a commit changed
+struct TableConflict {
+	TableIndex table_id;
+	reference<const TableRule> rule;
+	//! The place of the rule among the rules of the three arrays
+	idx_t rule_order;
+	//! The change of the commit as a change list spells it
+	const char *change;
+};
+
+//! Adds the rules of an array that hold for the tables a commit changed in one way
+template <idx_t RULE_COUNT>
+void CollectTableConflicts(const set<TableIndex> &tables, const char *change, const TableRule (&rules)[RULE_COUNT],
+                           const SnapshotChangeInformation &other_changes, idx_t &rule_order,
+                           vector<TableConflict> &conflicts) {
+	for (auto &rule : rules) {
+		auto &other_tables = other_changes.*rule.other_tables;
+		for (auto &table_id : tables) {
+			if (other_tables.find(table_id) != other_tables.end()) {
+				conflicts.push_back(TableConflict {table_id, rule, rule_order, change});
+			}
+		}
+		rule_order++;
+	}
+}
+
+//! Every rule of the three arrays that holds between what a commit and what others changed, none is thrown
+vector<TableConflict> CollectTableConflicts(const TransactionChangeInformation &changes,
+                                            const SnapshotChangeInformation &other_changes) {
+	vector<TableConflict> conflicts;
+	idx_t rule_order = 0;
+	CollectTableConflicts(changes.tables_inserted_into, "inserted_into_table", INSERT_RULES, other_changes, rule_order,
+	                      conflicts);
+	CollectTableConflicts(changes.tables_deleted_from, "deleted_from_table", DELETE_RULES, other_changes, rule_order,
+	                      conflicts);
+	CollectTableConflicts(changes.tables_delete_attempted, "delete_attempted_on_table", DELETE_ATTEMPT_RULES,
+	                      other_changes, rule_order, conflicts);
+	return conflicts;
+}
+
+//! The changes of a commit without the tables the three arrays are checked for
+TransactionChangeInformation WithoutTableRules(TransactionChangeInformation changes) {
+	changes.tables_inserted_into.clear();
+	changes.tables_deleted_from.clear();
+	changes.tables_delete_attempted.clear();
+	return changes;
+}
 
 [[noreturn]] void ThrowNameConflict(const string &name, const char *action, const char *conflict_action) {
 	throw TransactionException("Transaction conflict - attempting to %s with name %s"
@@ -893,6 +950,52 @@ TransactionChangeInformation MergedSnapshotChanges(const MergeSideSnapshot &snap
 	return result;
 }
 
+//! A rule that holds for a table a snapshot of a merged branch changed, as a conflict of the merge
+DuckLakeMergeConflict TableMergeConflict(const TableConflict &found) {
+	auto &rule = found.rule.get();
+	DuckLakeMergeConflict conflict;
+	conflict.unit = DuckLakeMergeConflictUnit::TABLE;
+	conflict.table_id = found.table_id;
+	conflict.rule = ConflictText(found.table_id, rule.action, rule.conflict_action);
+	conflict.rule_order = found.rule_order;
+	conflict.branch_change = found.change;
+	conflict.main_change = rule.other_change;
+	return conflict;
+}
+
+//! The unit and the rule of a conflict
+auto UnitAndRule(const DuckLakeMergeConflict &conflict) {
+	return std::tie(conflict.unit, conflict.table_id, conflict.data_file_id, conflict.rule_order, conflict.rule);
+}
+
+//! Leaves one conflict per unit and rule: its first snapshot, its oldest commit and how many snapshots show it
+void GroupMergeConflicts(vector<DuckLakeMergeConflict> &conflicts) {
+	// the snapshots that show a rule on a unit stand together, oldest first
+	std::stable_sort(conflicts.begin(), conflicts.end(),
+	                 [](const DuckLakeMergeConflict &left, const DuckLakeMergeConflict &right) {
+		                 return UnitAndRule(left) < UnitAndRule(right);
+	                 });
+	vector<DuckLakeMergeConflict> rows;
+	for (auto &conflict : conflicts) {
+		// a conflict without a unit stays the row of its snapshot
+		if (conflict.unit == DuckLakeMergeConflictUnit::OTHER || rows.empty() ||
+		    UnitAndRule(rows.back()) != UnitAndRule(conflict)) {
+			rows.push_back(std::move(conflict));
+			continue;
+		}
+		auto &row = rows.back();
+		row.main_snapshot = MinValue(row.main_snapshot, conflict.main_snapshot);
+		row.snapshots++;
+	}
+	std::sort(rows.begin(), rows.end(), [](const DuckLakeMergeConflict &left, const DuckLakeMergeConflict &right) {
+		return std::tie(left.first_source_snapshot, left.main_snapshot, left.unit, left.table_id, left.data_file_id,
+		                left.rule_order, left.rule) < std::tie(right.first_source_snapshot, right.main_snapshot,
+		                                                       right.unit, right.table_id, right.data_file_id,
+		                                                       right.rule_order, right.rule);
+	});
+	conflicts = std::move(rows);
+}
+
 //! The path key of every schema of the catalog by its id
 map<SchemaIndex, string> ReadSchemaKeys(QueryResult &result) {
 	map<SchemaIndex, pair<string, optional_idx>> schemas;
@@ -1383,13 +1486,23 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		auto schema_rows = read(DuckLakeMetadataManager::SchemaPathsQuery(), "the schemas");
 		schema_keys = ReadSchemaKeys(*schema_rows);
 	}
-	auto describe = [&](idx_t other_snapshot, const ErrorData &error) {
+	// the text of a rule a commit raised, without the words every conflict of a commit begins with
+	auto rule_text = [&](const ErrorData &error) {
 		auto message = error.RawMessage();
 		string prefix = "Transaction conflict - ";
 		if (StringUtil::StartsWith(message, prefix)) {
 			message = message.substr(prefix.size());
 		}
-		return StringUtil::Format("snapshot %d of main - %s", other_snapshot, message);
+		return message;
+	};
+	auto describe = [&](idx_t other_snapshot, const string &rule) {
+		return StringUtil::Format("snapshot %d of main - %s", other_snapshot, rule);
+	};
+	auto keep_conflict = [&](DuckLakeMergeConflict kept, idx_t source_snapshot, idx_t other_snapshot) {
+		kept.first_source_snapshot = source_snapshot;
+		kept.main_snapshot = other_snapshot;
+		kept.snapshots = 1;
+		merge.conflicts.push_back(std::move(kept));
 	};
 	bool conflicts = false;
 	for (idx_t i = 0; i < own.size(); i++) {
@@ -1397,6 +1510,10 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		auto &conflict = merge.snapshots[i].conflict;
 		idx_t conflict_snapshot = DConstants::INVALID_INDEX;
 		auto changes = MergedSnapshotChanges(snapshot);
+		// what is kept of a snapshot: each rule for a table once, and the first conflict of its other changes
+		set<pair<TableIndex, idx_t>> kept_table_rules;
+		auto rest = merge.collect_conflicts ? WithoutTableRules(changes) : TransactionChangeInformation();
+		bool rest_kept = false;
 		for (auto &other : others) {
 			DuckLakeConflictChecks checks;
 			checks.schemas = [&]() {
@@ -1413,12 +1530,36 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			checks.tables_deleted_inlined_rows = snapshot.tables_deleted_inlined_rows;
 			// a branch merges files it added itself, which lie above every branch main created since the fork
 			checks.branches_read_merged_files = false;
+			if (merge.collect_conflicts) {
+				// commits of main come oldest first, so a rule is kept with the first commit that shows it
+				for (auto &found : CollectTableConflicts(changes, other.changes)) {
+					if (kept_table_rules.emplace(found.table_id, found.rule_order).second) {
+						keep_conflict(TableMergeConflict(found), snapshot.snapshot_id, other.snapshot_id);
+					}
+				}
+			}
+			if (merge.collect_conflicts && !rest_kept) {
+				try {
+					CheckChangeConflicts(rest, other.changes, checks);
+				} catch (TransactionException &ex) {
+					DuckLakeMergeConflict kept;
+					kept.rule = rule_text(ErrorData(ex));
+					keep_conflict(std::move(kept), snapshot.snapshot_id, other.snapshot_id);
+					rest_kept = true;
+				}
+			}
+			if (!conflict.empty()) {
+				// the walk goes on only to keep the conflicts with the later commits
+				continue;
+			}
 			try {
 				CheckChangeConflicts(changes, other.changes, checks);
 			} catch (TransactionException &ex) {
-				conflict = describe(other.snapshot_id, ErrorData(ex));
+				conflict = describe(other.snapshot_id, rule_text(ErrorData(ex)));
 				conflict_snapshot = other.snapshot_id;
-				break;
+				if (!merge.collect_conflicts) {
+					break;
+				}
 			}
 		}
 		// the files meet everything main committed since the fork, as the files of a commit do
@@ -1453,18 +1594,32 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				conflict_action = "deleted from it";
 				other_snapshot = other_inlined_file->second;
 			}
+			auto rule = ConflictText(file, "delete from file", conflict_action.c_str());
+			if (merge.collect_conflicts) {
+				DuckLakeMergeConflict kept;
+				kept.unit = DuckLakeMergeConflictUnit::DATA_FILE;
+				kept.table_id = table_id;
+				kept.data_file_id = file;
+				kept.rule = rule;
+				keep_conflict(std::move(kept), snapshot.snapshot_id, other_snapshot);
+			}
 			if (other_snapshot >= conflict_snapshot) {
 				// an older commit of main is the one the snapshot meets first
 				continue;
 			}
 			conflict_snapshot = other_snapshot;
-			conflict = StringUtil::Format("snapshot %d of main - attempting to delete from file with index \"%d\" - "
-			                              "but another transaction has %s",
-			                              other_snapshot, file.index, conflict_action);
+			conflict = describe(other_snapshot, rule);
 		}
 		conflicts = conflicts || !conflict.empty();
 	}
-	if (conflicts) {
+	if (merge.collect_conflicts) {
+		GroupMergeConflicts(merge.conflicts);
+		for (auto &other : others) {
+			for (auto &table_id : other.changes.dropped_tables) {
+				merge.dropped_tables.emplace(table_id, other.snapshot_id);
+			}
+		}
+	} else if (conflicts) {
 		return;
 	}
 	for (auto &snapshot : own) {

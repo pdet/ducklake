@@ -2361,8 +2361,7 @@ void DuckLakeTransaction::DropBranch(const string &name) {
 	state->dropped_branches.push_back(*committed);
 }
 
-vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &name, bool dry_run, bool changes_made) {
-	lock_guard<mutex> guard(snapshot_tag_lock);
+DuckLakeBranchMerge DuckLakeTransaction::PlanMerge(const string &name, bool collect_conflicts) {
 	if (StringUtil::CIEquals(name, "main")) {
 		throw InvalidInputException("The main branch cannot be merged");
 	}
@@ -2395,9 +2394,16 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 	if (GetMetadataManager().BranchHoldsInlinedRows(committed->branch_id)) {
 		throw NotImplementedException("Cannot merge branch \"%s\" yet, it holds inlined rows", committed->name);
 	}
+	merge.collect_conflicts = collect_conflicts;
 	DuckLakeTransactionState::PlanBranchMerge(
 	    merge, GetSnapshot(), [&]() { return GetMetadataManager().ListInlinedTables(); },
 	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
+	return merge;
+}
+
+vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &name, bool dry_run, bool changes_made) {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	auto merge = PlanMerge(name, false);
 	auto &snapshots = merge.snapshots;
 	if (dry_run) {
 		return snapshots;
@@ -2406,10 +2412,15 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 	// what the functions beside the merge in its statement change is left to the commit
 	if (!state->merged_branches.empty() || changes_made) {
 		throw InvalidInputException("Cannot merge branch \"%s\", a branch is merged in a transaction of its own",
-		                            committed->name);
+		                            merge.branch.name);
 	}
-	state->merged_branches.push_back(*committed);
+	state->merged_branches.push_back(merge.branch);
 	return snapshots;
+}
+
+DuckLakeBranchMerge DuckLakeTransaction::MergeConflicts(const string &name) {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	return PlanMerge(name, true);
 }
 
 vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {

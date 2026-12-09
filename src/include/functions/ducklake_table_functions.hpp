@@ -194,6 +194,11 @@ public:
 	DuckLakeMergeBranchFunction();
 };
 
+class DuckLakeMergeConflictsFunction : public TableFunction {
+public:
+	DuckLakeMergeConflictsFunction();
+};
+
 class DuckLakeBranchesFunction : public DuckLakeBaseMetadataFunction {
 public:
 	DuckLakeBranchesFunction();

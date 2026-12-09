@@ -1,4 +1,5 @@
 #include "functions/ducklake_table_functions.hpp"
+#include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "common/ducklake_version.hpp"
@@ -100,14 +101,20 @@ struct DuckLakeMergeBranchState : public GlobalTableFunctionState {
 	vector<vector<Value>> rows;
 };
 
-static unique_ptr<FunctionData> MergeBranchBind(ClientContext &context, TableFunctionBindInput &input,
-                                                vector<LogicalType> &return_types, vector<Identifier> &names) {
+//! What a merge of a branch and the list of its conflicts bind alike: an attach of main and the name of the branch
+static unique_ptr<DuckLakeMergeBranchData> BindMergedBranch(ClientContext &context, TableFunctionBindInput &input) {
 	auto &catalog = GetBranchCatalog(context, input);
 	if (catalog.OnBranch()) {
 		catalog.ThrowUnsupportedOnBranch("merging branches", "merge branches on an attach of main");
 	}
-	auto result = make_uniq<DuckLakeMergeBranchData>(
-	    catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
+	return make_uniq<DuckLakeMergeBranchData>(catalog,
+	                                          DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
+}
+
+static unique_ptr<FunctionData> MergeBranchBind(ClientContext &context, TableFunctionBindInput &input,
+                                                vector<LogicalType> &return_types, vector<Identifier> &names) {
+	auto result = BindMergedBranch(context, input);
+	auto &catalog = result->catalog;
 	Value dry_run;
 	if (DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "dry_run", "boolean", dry_run)) {
 		result->dry_run = BooleanValue::Get(dry_run);
@@ -152,6 +159,99 @@ static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_
 			row.push_back(DuckLakeSnapshotsFunction::ChangesMadeToValue(snapshot.changes_made));
 			row.push_back(snapshot.conflict.empty() ? Value(LogicalType::VARCHAR) : Value(snapshot.conflict));
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.rewritten_files)));
+			state.rows.push_back(std::move(row));
+		}
+	}
+	DuckLakeBaseMetadataFunction::ScanRows(state.rows, state.offset, output);
+}
+
+static unique_ptr<FunctionData> MergeConflictsBind(ClientContext &context, TableFunctionBindInput &input,
+                                                   vector<LogicalType> &return_types, vector<Identifier> &names) {
+	auto result = BindMergedBranch(context, input);
+	auto add_column = [&](const char *name, const LogicalType &type) {
+		names.emplace_back(name);
+		return_types.push_back(type);
+	};
+	add_column("unit", LogicalType::VARCHAR);
+	add_column("table_id", LogicalType::BIGINT);
+	add_column("schema_name", LogicalType::VARCHAR);
+	add_column("table_name", LogicalType::VARCHAR);
+	add_column("data_file_id", LogicalType::BIGINT);
+	add_column("rule", LogicalType::VARCHAR);
+	add_column("branch_change", LogicalType::VARCHAR);
+	add_column("main_change", LogicalType::VARCHAR);
+	add_column("first_source_snapshot", LogicalType::BIGINT);
+	add_column("main_snapshot", LogicalType::BIGINT);
+	add_column("snapshots", LogicalType::BIGINT);
+	// the conflicts are those of a merge at the snapshot the transaction reads
+	DuckLakeTransaction::Get(context, result->catalog).GetSnapshot();
+	return std::move(result);
+}
+
+static const char *MergeConflictUnitName(DuckLakeMergeConflictUnit unit) {
+	switch (unit) {
+	case DuckLakeMergeConflictUnit::TABLE:
+		return "table";
+	case DuckLakeMergeConflictUnit::DATA_FILE:
+		return "data file";
+	default:
+		return "other";
+	}
+}
+
+//! The table as main names it at the snapshot of the transaction, or named it last before the commit that dropped it
+static optional_ptr<CatalogEntry> FindConflictTable(DuckLakeTransaction &transaction, const DuckLakeBranchMerge &merge,
+                                                    TableIndex table_id) {
+	if (!table_id.IsValid()) {
+		return nullptr;
+	}
+	auto &catalog = transaction.GetCatalog();
+	auto entry = catalog.GetEntryById(transaction, transaction.GetSnapshot(), table_id);
+	auto dropped = merge.dropped_tables.find(table_id);
+	if (entry || dropped == merge.dropped_tables.end()) {
+		return entry;
+	}
+	BoundAtClause before_drop("version", Value::BIGINT(NumericCast<int64_t>(dropped->second - 1)));
+	DuckLakeSnapshot named_last;
+	try {
+		named_last = transaction.GetSnapshot(&before_drop);
+	} catch (InvalidInputException &) {
+		// main expired the snapshot before the drop
+		return nullptr;
+	}
+	return catalog.GetEntryById(transaction, named_last, table_id);
+}
+
+template <class T>
+static Value BigintOrNull(T index) {
+	return index.IsValid() ? Value::BIGINT(NumericCast<int64_t>(index.index)) : Value(LogicalType::BIGINT);
+}
+
+static Value VarcharOrNull(const string &text) {
+	return text.empty() ? Value(LogicalType::VARCHAR) : Value(text);
+}
+
+static void MergeConflictsExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	auto &data = data_p.bind_data->Cast<DuckLakeMergeBranchData>();
+	auto &state = data_p.global_state->Cast<DuckLakeMergeBranchState>();
+	if (!state.merged) {
+		state.merged = true;
+		auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
+		auto merge = transaction.MergeConflicts(data.name);
+		for (auto &conflict : merge.conflicts) {
+			auto table = FindConflictTable(transaction, merge, conflict.table_id);
+			vector<Value> row;
+			row.emplace_back(MergeConflictUnitName(conflict.unit));
+			row.push_back(BigintOrNull(conflict.table_id));
+			row.push_back(table ? Value(table->ParentSchema().GetSchemaName()) : Value(LogicalType::VARCHAR));
+			row.push_back(table ? Value(table->name) : Value(LogicalType::VARCHAR));
+			row.push_back(BigintOrNull(conflict.data_file_id));
+			row.emplace_back(conflict.rule);
+			row.push_back(VarcharOrNull(conflict.branch_change));
+			row.push_back(VarcharOrNull(conflict.main_change));
+			row.push_back(Value::BIGINT(NumericCast<int64_t>(conflict.first_source_snapshot)));
+			row.push_back(Value::BIGINT(NumericCast<int64_t>(conflict.main_snapshot)));
+			row.push_back(Value::BIGINT(NumericCast<int64_t>(conflict.snapshots)));
 			state.rows.push_back(std::move(row));
 		}
 	}
@@ -219,6 +319,14 @@ DuckLakeMergeBranchFunction::DuckLakeMergeBranchFunction()
                     MergeBranchExecute, MergeBranchBind, MergeBranchInit) {
 	GetSignature().WithTypedKwargs("options",
 	                               [&](TypedKwargs &options) { options.Add("dry_run", LogicalType::BOOLEAN); });
+}
+
+DuckLakeMergeConflictsFunction::DuckLakeMergeConflictsFunction()
+    : TableFunction("ducklake_merge_conflicts",
+                    FunctionSignature()
+                        .AddPositionalOnly("catalog", LogicalType::VARCHAR)
+                        .AddPositionalOnly("branch_name", LogicalType::VARCHAR),
+                    MergeConflictsExecute, MergeConflictsBind, MergeBranchInit) {
 }
 
 DuckLakeBranchesFunction::DuckLakeBranchesFunction() : DuckLakeBaseMetadataFunction("ducklake_branches", BranchesBind) {

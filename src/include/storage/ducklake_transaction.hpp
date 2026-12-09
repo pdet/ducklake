@@ -378,6 +378,8 @@ public:
 	void DropBranch(const string &name);
 	//! The snapshots a merge of the branch gives main, the commit of the transaction merges unless it is a dry run
 	vector<DuckLakeMergedSnapshot> MergeBranch(const string &name, bool dry_run, bool changes_made);
+	//! The plan of a merge of the branch with every conflict it meets on main, nothing is merged
+	DuckLakeBranchMerge MergeConflicts(const string &name);
 	//! Whether the transaction changed or is to change anything besides the branches it merges
 	bool ChangesMadeBesidesMerges() const;
 	//! The committed branches this transaction has not dropped, ordered by id, then the branches it creates
@@ -480,6 +482,8 @@ private:
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTagsInternal(bool with_snapshot_time = true);
 	//! The snapshot of a name under which this transaction changed a tag or a branch, unset when it changed neither
 	optional_idx ResolveChangedSnapshotName(const string &name);
+	//! The plan of a merge of the branch on main, after what a merge refuses whole; the caller holds the tag lock
+	DuckLakeBranchMerge PlanMerge(const string &name, bool collect_conflicts);
 	//! Fails when the expiry of this transaction removes the snapshot, the action names what was to be done with it
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
