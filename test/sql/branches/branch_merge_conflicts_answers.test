@@ -165,8 +165,7 @@ ORDER BY snapshot_id
 32	altered_table:2
 33	dropped_table:2
 
-# every rule a branch attach can meet takes main, a data file as its table: each table stands alone in its
-# snapshots, and main leaves out the snapshots that changed it with the data files and the delete files they added
+# every rule a branch attach can meet takes main, and each table stands alone in its snapshots
 query TIITTTIITTIII
 SELECT unit, table_id, data_file_id, branch_change, main_change, regexp_extract(rule, 'has (.*)', 1), main_snapshot,
     snapshots, answers, tables_in_same_snapshots, left_out_snapshots, left_out_data_files, left_out_delete_files
@@ -186,8 +185,7 @@ table	3	NULL	delete_attempted_on_table	inlined_insert	inserted into it	28	1	[mai
 data file	4	3	NULL	NULL	deleted from it	29	1	[main]	[]	1	0	1
 data file	5	4	NULL	NULL	compacted it	25	2	[main]	[]	2	0	1
 
-# a dry run and a merge, which is refused here, do not read the data file events of the branch, the list reads
-# them once
+# only the list reads the data file events of the branch, once
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
@@ -342,6 +340,18 @@ query ITT
 SELECT table_id, answers, tables_in_same_snapshots FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 7
 ----
 7	[]	[6, 8]
+
+# nor for a table that a snapshot names by a file alone: its list, written by hand, names o
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:10'
+WHERE branch_id = 1 AND snapshot_id = 24
+
+query IITTIII
+SELECT table_id, data_file_id, answers, tables_in_same_snapshots, left_out_snapshots, left_out_data_files,
+    left_out_delete_files
+FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 5
+----
+5	4	[]	[10]	3	1	1
 
 # nor for a table the branch wrote a table row for, as a create and a rename do
 statement ok

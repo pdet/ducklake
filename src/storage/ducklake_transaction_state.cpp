@@ -1026,10 +1026,16 @@ struct MergedTableChanges {
 	                 const TransactionChangeInformation &rest) {
 		auto &changed = tables[snapshot.snapshot_id];
 		changed = SnapshotTables(snapshot, changes);
+		auto others = SnapshotTables(snapshot, rest);
+		for (auto &file : snapshot.files) {
+			// a table that only a file of the snapshot names has no entry that says what was done to it
+			if (changed.insert(file.second).second) {
+				others.insert(file.second);
+			}
+		}
 		for (auto &table_id : changed) {
 			snapshots[table_id].insert(snapshot.snapshot_id);
 		}
-		auto others = SnapshotTables(snapshot, rest);
 		other_changes.insert(others.begin(), others.end());
 	}
 };
@@ -1718,18 +1724,6 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				merge.dropped_tables.emplace(table_id, other.snapshot_id);
 			}
 		}
-		// the files the branch added are counted by their add events, no file is read
-		auto file_events =
-		    read(DuckLakeMetadataManager::MergedDataFilesQuery(source), "the data file events of the branch");
-		for (auto &row : *file_events) {
-			if (!row.GetValue<bool>(2)) {
-				table_changes.data_files[TableIndex(row.GetValue<idx_t>(0))]++;
-			}
-		}
-		for (auto &file : merge.delete_files) {
-			table_changes.delete_files[file.table_id]++;
-		}
-		AnswerMergeConflicts(merge.conflicts, table_changes);
 	} else if (conflicts) {
 		return;
 	}
@@ -1743,6 +1737,25 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			                                 snapshot.snapshot_id));
 		}
 	}
+	// only a conflict with a table has answers, a plan that lists nothing keeps none
+	bool table_conflict =
+	    std::any_of(merge.conflicts.begin(), merge.conflicts.end(),
+	                [](const DuckLakeMergeConflict &kept) { return kept.unit != DuckLakeMergeConflictUnit::OTHER; });
+	if (!table_conflict) {
+		return;
+	}
+	// the files the branch added are counted by their add events, no file is read
+	auto file_events =
+	    read(DuckLakeMetadataManager::MergedDataFilesQuery(source), "the data file events of the branch");
+	for (auto &row : *file_events) {
+		if (!row.GetValue<bool>(2)) {
+			table_changes.data_files[TableIndex(row.GetValue<idx_t>(0))]++;
+		}
+	}
+	for (auto &file : merge.delete_files) {
+		table_changes.delete_files[file.table_id]++;
+	}
+	AnswerMergeConflicts(merge.conflicts, table_changes);
 }
 
 void DuckLakeTransactionState::ThrowMergeConflict(const DuckLakeBranchMerge &merge) {

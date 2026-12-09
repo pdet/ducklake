@@ -108,8 +108,21 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 18	deleted_from_table:6
 
 # main has committed the creation of the branch alone: no snapshot meets a conflict and the list is empty
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 query I
 SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+statement ok
+CALL disable_logging()
+
+# a list without a row for a table does not read the data file events of the branch
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%SELECT event.table_id, event.data_file_id, event.is_delete%'
 ----
 0
 
@@ -189,9 +202,7 @@ left_out_snapshots	BIGINT
 left_out_data_files	BIGINT
 left_out_delete_files	BIGINT
 
-# the list has a row per table or data file and rule: three for snapshot 13, one for the three inserts into n,
-# four for k that the two changes tell apart, and one for each data file of f; the last five columns are those of
-# the table: a, b and c share snapshot 13, n and k snapshot 15
+# one row per table or data file and rule, the last five columns are those of the table
 query TITTITTTIIITTIII
 SELECT * FROM ducklake_merge_conflicts('dl', 'dev')
 ----
