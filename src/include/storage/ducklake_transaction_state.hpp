@@ -340,6 +340,9 @@ public:
 	//! The table stats of main take in the data files the merged branch added and ended
 	string MergedStatsSql(const DuckLakeBranchMerge &merge, optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
 	                      const DuckLakeCommitContext &context, DuckLakeCommitState &commit_state);
+	//! The column stats rows an empty table lacks that a merge leaves out and whose stats row a branch wrote
+	string LeftOutStatsSql(TableIndex table_id, optional_ptr<DuckLakeStats> dl_stats,
+	                       const DuckLakeCommitContext &context);
 	//! The ids of the snapshots the tags point at, as a SQL list
 	static string TaggedSnapshotIdList(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &tags);
 	void CheckFileConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
@@ -497,6 +500,8 @@ public:
 	map<idx_t, DuckLakeBranchChain> merged_chains;
 	//! The tables whose stats the merges of the commit attempt changed
 	set<TableIndex> merged_stats_tables;
+	//! The tables a merge of the commit attempt left out and wrote column stats rows for
+	set<TableIndex> left_out_stats_tables;
 	//! The files the commit attempt wrote for the merged branches, which a retry or CleanupFiles removes
 	vector<string> merged_files;
 	//! Guards the list against the listing of written files by another transaction

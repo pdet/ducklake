@@ -3256,8 +3256,13 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 		altered_tables.insert(snapshot_changes.altered_tables.begin(), snapshot_changes.altered_tables.end());
 	}
 	auto table_ids = altered_tables;
+	auto left_out = merge.LeftOutTables();
 	for (auto &row : *events) {
 		TableIndex table_id(row.GetValue<idx_t>(0));
+		if (left_out.find(table_id) != left_out.end()) {
+			// main keeps the stats of a table whose changes of the branch the merge leaves out
+			continue;
+		}
 		DataFileIndex file_id(row.GetValue<idx_t>(1));
 		table_ids.insert(table_id);
 		if (row.GetValue<bool>(2)) {
@@ -3373,8 +3378,39 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 		// the live files decide the size and the record count once the batch moved the events of the branch
 		refreshed_table_sizes.insert(table_id);
 	}
+	for (auto &table_id : left_out) {
+		result += LeftOutStatsSql(table_id, dl_stats.get(), context);
+	}
 	merged_stats_tables = std::move(changed_tables);
 	return result;
+}
+
+string DuckLakeTransactionState::LeftOutStatsSql(TableIndex table_id, optional_ptr<DuckLakeStats> dl_stats,
+                                                 const DuckLakeCommitContext &context) {
+	shared_ptr<DuckLakeTableStats> current_stats_pin;
+	auto current_stats = GetCurrentTableStats(table_id, dl_stats, context, current_stats_pin);
+	if (!current_stats || current_stats->record_count_unknown || current_stats->record_count > 0) {
+		// the first insert writes the rows of a table without a stats row, a table with rows keeps what it has
+		return string();
+	}
+	// an insert of main updates the column stats rows it finds, the stats row of the branch came without any
+	DuckLakeNewGlobalStats new_globals;
+	auto &column_stats = new_globals.stats.column_stats;
+	for (auto &column : context.get_table_column_schema(table_id)) {
+		auto &type = column.column_type;
+		bool has_children = type.id() == LogicalTypeId::STRUCT || type.id() == LogicalTypeId::LIST ||
+		                    type.id() == LogicalTypeId::MAP || type.id() == LogicalTypeId::ARRAY;
+		if (has_children || current_stats->column_stats.find(column.field_index) != current_stats->column_stats.end()) {
+			continue;
+		}
+		column_stats.emplace(column.field_index, DuckLakeColumnStats::FromConstant(type, Value(type), 0));
+	}
+	if (column_stats.empty()) {
+		return string();
+	}
+	left_out_stats_tables.insert(table_id);
+	return DuckLakeMetadataManager::InsertTableColumnStatsSql(
+	    DuckLakeTransaction::ConvertNewGlobalStats(table_id, new_globals), context.SupportsV1_1Metadata());
 }
 
 string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &merge,
@@ -4340,6 +4376,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	added_field_stats.clear();
 	refreshed_table_sizes.clear();
 	merged_stats_tables.clear();
+	left_out_stats_tables.clear();
 	set<TableIndex> refreshed_record_counts;
 	auto &commit_snapshot = commit_state.commit_snapshot;
 
@@ -5344,6 +5381,9 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		context.invalidate_table_stats_cache(commit_snapshot.next_file_id, entry.first);
 	}
 	for (auto &table_id : merged_stats_tables) {
+		context.invalidate_table_stats_cache(commit_snapshot.next_file_id, table_id);
+	}
+	for (auto &table_id : left_out_stats_tables) {
 		context.invalidate_table_stats_cache(commit_snapshot.next_file_id, table_id);
 	}
 	// a compaction without new files keeps the next file id of the cached stats
