@@ -254,5 +254,16 @@ WHERE source_snapshot IN (30, 31, 34)
 31	snapshot 32 of main - attempting to insert into table with index "3" - but another transaction has deleted from it
 34	snapshot 35 of main - attempting to delete from table with index "6" - but another transaction has dropped it
 
+# an attempted delete meets no drop and no alter of main: a list of the branch written by hand
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made =
+    'inserted_into_table:9,delete_attempted_on_table:5,delete_attempted_on_table:6,delete_attempted_on_table:9'
+WHERE branch_id = 1 AND snapshot_id = 37
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true) WHERE source_snapshot = 37
+----
+37	snapshot 38 of main - attempting to delete from table with index "9" - but another transaction has inserted into it
+
 statement ok
 DETACH dl
