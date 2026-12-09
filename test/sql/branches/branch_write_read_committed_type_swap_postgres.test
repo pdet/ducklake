@@ -140,18 +140,18 @@ DETACH dev_dl
 statement ok con_writer
 BEGIN
 
-query I con_writer
-SELECT list(i ORDER BY i) FILTER (WHERE i >= 10) FROM dev.t
+query IT con_writer
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i >= 100) FROM dev.t
 ----
-[100]
+11	[100]
 
 statement ok con_reader
 BEGIN
 
-query I con_reader
-SELECT list(i ORDER BY i) FILTER (WHERE i >= 10) FROM dev.t
+query IT con_reader
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i >= 100) FROM dev.t
 ----
-[100]
+11	[100]
 
 statement ok
 CALL ducklake_drop_branch('dl', 'dev')
@@ -165,10 +165,10 @@ DELETE FROM dev.t WHERE i = 100
 ----
 0
 
-query I con_reader
-SELECT list(i ORDER BY i) FILTER (WHERE i >= 10) FROM dev.t
+query IT con_reader
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i >= 100) FROM dev.t
 ----
-NULL
+10	NULL
 
 statement ok
 SET VARIABLE sent = (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev')
