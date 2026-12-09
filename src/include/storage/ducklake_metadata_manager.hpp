@@ -954,7 +954,7 @@ public:
 	[[noreturn]] static void ThrowCorruptIdCounter();
 	//! The prefix of every conflict error, which the guards of the counters embed in the cast that fails
 	static const char *TransactionConflictPrefix();
-	//! The conflict text of a guarded counter in the error of its failed cast, empty when the error holds none
+	//! The conflict text of a guarded counter where an error quotes it whole or holds it as a line, empty otherwise
 	static string EmbeddedCounterConflict(const string &message);
 	//! Fails unless the row holds the counters the commit read
 	static string MoveIdCounterSql(const DuckLakeIdCounter &read, const DuckLakeIdCounter &ended);
