@@ -681,6 +681,7 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
 			}
 			// every attempt plans with the answers the call applied
 			merge.answers = call->second.answers;
+			merge.commit_attempt = true;
 		}
 		PlanBranchMerge(merge, target_head, context.list_inlined_tables, context.conflict_query_executor);
 		ThrowMergeConflict(merge);
@@ -1957,9 +1958,17 @@ void DuckLakeTransactionState::ThrowMergeConflict(const DuckLakeBranchMerge &mer
 		if (snapshot.conflict.empty()) {
 			continue;
 		}
+		string tail;
+		if (merge.commit_attempt) {
+			// the call left no conflict without an answer, so this one came behind it
+			if (snapshot.conflict_table.IsValid()) {
+				tail = StringUtil::Format(". Table %d had no conflict at the call", snapshot.conflict_table.index);
+			}
+			tail += ". Run the dry run again, in a new transaction";
+		}
 		throw TransactionException("Transaction conflict - attempting to merge branch \"%s\" - but its snapshot %d "
-		                           "meets %s",
-		                           merge.branch.name, snapshot.source_snapshot, snapshot.conflict);
+		                           "meets %s%s",
+		                           merge.branch.name, snapshot.source_snapshot, snapshot.conflict, tail);
 	}
 }
 

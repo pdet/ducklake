@@ -503,6 +503,8 @@ struct DuckLakeBranchMerge {
 	vector<DuckLakeMergedDataFile> data_files;
 	//! The answers of the call by table: the plan leaves out the tables that take main and matches the conflicts
 	map<TableIndex, DuckLakeMergeAnswer> answers;
+	//! Whether a commit attempt plans the merge with the answers its call applied
+	bool commit_attempt = false;
 	//! Whether the plan keeps every conflict of the merge, not only the first of each snapshot
 	bool collect_conflicts = false;
 	//! The conflicts the plan kept, in the order they are listed
