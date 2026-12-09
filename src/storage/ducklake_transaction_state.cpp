@@ -1905,13 +1905,16 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	}
 	if (merge.collect_conflicts) {
 		GroupMergeConflicts(merge.conflicts);
+	} else if (conflicts && !answered) {
+		return;
+	}
+	if (collect) {
+		// the list names a dropped table by its last name, a merge with answers writes no stats row for one
 		for (auto &other : others) {
 			for (auto &table_id : other.changes.dropped_tables) {
 				merge.dropped_tables.emplace(table_id, other.snapshot_id);
 			}
 		}
-	} else if (conflicts && !answered) {
-		return;
 	}
 	for (auto &snapshot : own) {
 		auto &changes = snapshot.changes;
@@ -3404,6 +3407,10 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 		refreshed_table_sizes.insert(table_id);
 	}
 	for (auto &table_id : left_out) {
+		if (merge.dropped_tables.find(table_id) != merge.dropped_tables.end()) {
+			// a table main dropped since the fork takes no insert that would look for the rows
+			continue;
+		}
 		result += LeftOutStatsSql(table_id, dl_stats.get(), context);
 	}
 	merged_stats_tables = std::move(changed_tables);

@@ -509,7 +509,8 @@ struct DuckLakeBranchMerge {
 	bool collect_conflicts = false;
 	//! The conflicts the plan kept, in the order they are listed
 	vector<DuckLakeMergeConflict> conflicts;
-	//! The tables the target dropped since the fork, each with the commit that dropped it, kept with the conflicts
+	//! The tables the target dropped since the fork, each with the commit that dropped it, kept for the list and
+	//! for a merge with answers
 	map<TableIndex, idx_t> dropped_tables;
 
 	//! The tables the answers of the call leave out of the merge, those that take main
