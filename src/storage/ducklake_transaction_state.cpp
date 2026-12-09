@@ -1358,10 +1358,10 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			other_inlined_files[row.GetValue<idx_t>(0)] = row.GetValue<idx_t>(1);
 		}
 	}
-	// whether main deleted from or compacted a table the branch deleted from
-	bool deleted_by_others = false;
+	// only a compaction of main removes the row of a data file the branch deleted from
+	bool ignored_deleted = false;
 	bool compacted_by_others = false;
-	GetOtherFileChanges(own_deleted_tables, all_others, deleted_by_others, compacted_by_others);
+	GetOtherFileChanges(own_deleted_tables, all_others, ignored_deleted, compacted_by_others);
 	set<DataFileIndex> own_files;
 	for (auto &snapshot : own) {
 		for (auto &file : snapshot.files) {

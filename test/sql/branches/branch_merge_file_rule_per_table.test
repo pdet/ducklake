@@ -241,5 +241,90 @@ SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 20)),
 ----
 [2, 3, 5, 6]	[3, 5, 6]	[3, 6]	23
 
+# a fourth table v inlines as u does: its rows are inlined at 25, main deletes one of them at 26
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'v')
+
+statement ok
+INSERT INTO dl.v VALUES (1), (2), (3)
+
+statement ok
+DELETE FROM dl.v WHERE i = 1
+
+# a second data file of w at 27 and a delete file on it at 28, two more rows of u are inlined at 29
+statement ok
+INSERT INTO dl.w VALUES (7), (8), (9)
+
+statement ok
+DELETE FROM dl.w WHERE i = 7
+
+statement ok
+INSERT INTO dl.u VALUES (9), (10)
+
+# the creation is snapshot 30, behind it main deletes an inlined row of u, rewrites the second file of w and flushes v
+statement ok
+CALL ducklake_create_branch('dl', 'beside')
+
+statement ok
+DELETE FROM dl.u WHERE i = 9
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'w', delete_threshold => 0)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'v')
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 30
+ORDER BY snapshot_id
+----
+31	inlined_delete:2
+32	rewrite_delete:3
+33	inline_flush:4
+
+# one commit of the fourth branch deletes from the flushed file of v, from a file of u and from the first file of w
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS beside (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'beside')
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM beside.v WHERE i = 2
+
+statement ok
+DELETE FROM beside.u WHERE i = 3
+
+statement ok
+DELETE FROM beside.w WHERE i = 2
+
+statement ok
+COMMIT
+
+statement ok
+DETACH beside
+
+# an inlined deletion of main in u and a rewrite of another file of w do not count for the file of v
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'beside')
+----
+30	34	NULL
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.v AT (VERSION => 25)),
+    (SELECT list(i ORDER BY i) FROM dl.v AT (VERSION => 33)), (SELECT list(i ORDER BY i) FROM dl.v),
+    (SELECT id FROM dl.current_snapshot())
+----
+[1, 2, 3]	[2, 3]	[3]	35
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.u), (SELECT list(i ORDER BY i) FROM dl.w)
+----
+[4, 5, 10]	[3, 8, 9]
+
 statement ok
 DETACH dl
