@@ -854,11 +854,8 @@ struct MergeSideSnapshot {
 	//! The tables in which a column lost its NULL values and those whose inlined rows were ended
 	set<TableIndex> tables_set_not_null;
 	set<TableIndex> tables_deleted_inlined_rows;
-	//! The data files that were deleted from or ended
-	set<DataFileIndex> files;
-	//! Whether the other side deleted from or compacted a table this snapshot deleted from
-	bool deleted_by_others = false;
-	bool compacted_by_others = false;
+	//! The data files that were deleted from or ended, each with its table
+	map<DataFileIndex, TableIndex> files;
 };
 
 //! The snapshot of a side that a row with the given snapshot counts for, the list is ordered by id
@@ -1319,7 +1316,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	auto own_file_rows = read(DuckLakeMetadataManager::MergedFileChangesQuery(source, fork, 0),
 	                          "the data files the branch deleted from");
 	for (auto &row : *own_file_rows) {
-		side_snapshot(source, row.GetValue<idx_t>(1)).files.insert(DataFileIndex(row.GetValue<idx_t>(0)));
+		side_snapshot(source, row.GetValue<idx_t>(1))
+		    .files.emplace(DataFileIndex(row.GetValue<idx_t>(0)), TableIndex(row.GetValue<idx_t>(2)));
 	}
 	map<idx_t, idx_t> other_files;
 	auto other_file_rows = read(DuckLakeMetadataManager::MergedFileChangesQuery(target, fork, fork_next_file_id),
@@ -1341,7 +1339,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		auto own_inlined_rows = read(DuckLakeMetadataManager::MergedInlinedFileChangesQuery(table, source, fork),
 		                             "the inlined deletions of the branch");
 		for (auto &row : *own_inlined_rows) {
-			side_snapshot(source, row.GetValue<idx_t>(1)).files.insert(DataFileIndex(row.GetValue<idx_t>(0)));
+			side_snapshot(source, row.GetValue<idx_t>(1))
+			    .files.emplace(DataFileIndex(row.GetValue<idx_t>(0)), table_id);
 		}
 		if (all_others.tables_deleted_inlined.find(table_id) == all_others.tables_deleted_inlined.end()) {
 			continue;
@@ -1353,20 +1352,15 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			other_inlined_files[row.GetValue<idx_t>(0)] = row.GetValue<idx_t>(1);
 		}
 	}
+	// whether main deleted from or compacted a table the branch deleted from
+	bool deleted_by_others = false;
 	bool compacted_by_others = false;
+	GetOtherFileChanges(own_deleted_tables, all_others, deleted_by_others, compacted_by_others);
 	set<DataFileIndex> own_files;
 	for (auto &snapshot : own) {
-		// a file of the snapshot that main holds as well belongs to a table the snapshot deleted from
-		auto tables = snapshot.changes.tables_deleted_from;
-		tables.insert(snapshot.changes.tables_deleted_inlined.begin(), snapshot.changes.tables_deleted_inlined.end());
-		GetOtherFileChanges(tables, all_others, snapshot.deleted_by_others, snapshot.compacted_by_others);
-		for (auto &table_id : tables) {
-			// a flush writes the deletions of inlined rows to a delete file without listing a delete
-			snapshot.deleted_by_others |=
-			    all_others.tables_deleted_inlined.find(table_id) != all_others.tables_deleted_inlined.end();
+		for (auto &file : snapshot.files) {
+			own_files.insert(file.first);
 		}
-		compacted_by_others |= snapshot.compacted_by_others;
-		own_files.insert(snapshot.files.begin(), snapshot.files.end());
 	}
 	set<DataFileIndex> compacted_files;
 	if (compacted_by_others && !own_files.empty()) {
@@ -1422,13 +1416,21 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			}
 		}
 		// the files meet everything main committed since the fork, as the files of a commit do
-		for (auto &file : snapshot.files) {
+		for (auto &entry : snapshot.files) {
+			auto &file = entry.first;
+			auto &table_id = entry.second;
 			auto other_file = other_files.find(file.index);
 			auto other_inlined_file = other_inlined_files.find(file.index);
+			// a row of main on the file counts where main lists a deletion or a compaction of the table of the file
+			bool deleted = false;
+			bool compacted = false;
+			GetOtherFileChanges({table_id}, all_others, deleted, compacted);
+			// a flush writes the deletions of inlined rows to a delete file without listing a delete
+			deleted |= all_others.tables_deleted_inlined.find(table_id) != all_others.tables_deleted_inlined.end();
 			string conflict_action;
 			idx_t other_snapshot = target_head.snapshot_id;
-			if (other_file != other_files.end() && (snapshot.deleted_by_others || snapshot.compacted_by_others)) {
-				conflict_action = snapshot.deleted_by_others ? "deleted from it" : "compacted it";
+			if (other_file != other_files.end() && (deleted || compacted)) {
+				conflict_action = deleted ? "deleted from it" : "compacted it";
 				other_snapshot = other_file->second;
 			} else if (compacted_files.find(file) != compacted_files.end()) {
 				conflict_action = "compacted it";

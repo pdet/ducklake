@@ -1022,7 +1022,7 @@ public:
 	static string MergedInlinedRowEndsQuery(idx_t branch_id);
 	//! The statement that reads every schema with its name and the schema it lies in
 	static string SchemaPathsQuery();
-	//! The statement that reads the data files a branch deleted from or ended, each with the snapshots that date it
+	//! The statement that reads the data files a branch deleted from or ended, each with its table and dating snapshots
 	static string MergedFileChangesQuery(idx_t branch_id, idx_t after_snapshot, idx_t next_file_id);
 	//! The statement that reads the data files with inlined deletions of a branch above a snapshot, newest first
 	static string MergedInlinedFileChangesQuery(const Identifier &deletion_table, idx_t branch_id,
