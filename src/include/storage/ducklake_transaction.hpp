@@ -330,19 +330,13 @@ public:
 	void SetFilesOwnedByClient();
 	bool FilesOwnedByClient() const;
 	//! What is known about the publication of the commit, also after it failed
-	DuckLakeCommitOutcome GetCommitOutcome() const {
-		return commit_outcome;
-	}
+	DuckLakeCommitOutcome GetCommitOutcome() const;
 	//! Whether the commit wrote its changes to the metadata, also if it failed after that
 	bool IsPublished() const {
-		return commit_outcome == DuckLakeCommitOutcome::PUBLISHED;
+		return GetCommitOutcome() == DuckLakeCommitOutcome::PUBLISHED;
 	}
 	//! Moves the outcome of the commit to what an attempt reports, never back: PUBLISHED is final
-	void ReportCommitOutcome(DuckLakeCommitOutcome reported) {
-		if (reported > commit_outcome) {
-			commit_outcome = reported;
-		}
-	}
+	void ReportCommitOutcome(DuckLakeCommitOutcome reported);
 	bool SchemaChangesMade() const;
 	idx_t GetLocalCatalogId();
 	//! The next column id of a table that existed before the transaction, read once and kept until it ends
@@ -423,12 +417,6 @@ public:
 	//! The committed view, or a copy of it with its own binding once this transaction changed the schema
 	DuckLakeViewEntry &GetTransactionView(DuckLakeViewEntry &view);
 
-protected:
-	void SetMetadataManager(unique_ptr<DuckLakeMetadataManager> metadata_manager) {
-		this->metadata_manager = std::move(metadata_manager);
-	}
-
-public:
 	void RunCommitLoop(DuckLakeSnapshot transaction_snapshot, const TransactionChangeInformation &transaction_changes,
 	                   const DuckLakeRetryConfig &retry_config);
 	//! Applies a commit that the server made, the next file id of the committed snapshot is the key of its stats
@@ -483,7 +471,7 @@ private:
 	//! The snapshot of a name under which this transaction changed a tag or a branch, unset when it changed neither
 	optional_idx ResolveChangedSnapshotName(const string &name);
 	//! The plan of a merge of the branch on main, after what a merge refuses whole; the caller holds the tag lock
-	DuckLakeBranchMerge PlanMerge(const string &name, bool collect_conflicts);
+	DuckLakeBranchMerge PlanMerge(const string &name, bool collect_conflicts, const DuckLakeSnapshot &target_head);
 	//! Fails when the expiry of this transaction removes the snapshot, the action names what was to be done with it
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
@@ -594,9 +582,6 @@ private:
 	unordered_map<const DuckLakeViewEntry *, unique_ptr<DuckLakeViewEntry>> transaction_views;
 	//! Copies of an earlier catalog version, kept alive for the references to them
 	vector<unique_ptr<DuckLakeViewEntry>> outdated_transaction_views;
-
-private:
-	DuckLakeCommitOutcome commit_outcome = DuckLakeCommitOutcome::NOT_PUBLISHED;
 };
 
 } // namespace duckdb
