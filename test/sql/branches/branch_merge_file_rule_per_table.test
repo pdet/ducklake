@@ -93,12 +93,11 @@ COMMIT
 statement ok
 DETACH apart
 
-# the first commit of the second branch deletes from the first file of t and from the file of w that main rewrote,
-# its second commit from the flushed file of u and again from the first file of t
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shared (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'shared')
 
+# the first commit of the second branch deletes from the first file of t and from the file of w that main rewrote
 statement ok
 BEGIN
 
@@ -111,6 +110,7 @@ DELETE FROM shared.w WHERE i = 2
 statement ok
 COMMIT
 
+# its second commit deletes from the flushed file of u and again from the first file of t
 statement ok
 BEGIN
 
@@ -174,6 +174,72 @@ SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 13)),
     (SELECT id FROM dl.current_snapshot())
 ----
 [1, 2, 3, 4, 5, 6]	[2, 3, 4, 5, 6]	[2, 3, 5, 6]	16
+
+# three more rows of u are inlined at 17, main deletes one of them at 18
+statement ok
+INSERT INTO dl.u VALUES (6), (7), (8)
+
+statement ok
+DELETE FROM dl.u WHERE i = 7
+
+# the creation is snapshot 19, behind it main flushes u at 20 and deletes again from the first file of t at 21
+statement ok
+CALL ducklake_create_branch('dl', 'ended')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'u')
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+# one commit of the third branch deletes every row the new file of u still holds and a row of the second file of t
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ended (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'ended')
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM ended.u WHERE i > 5
+
+statement ok
+DELETE FROM ended.t WHERE i = 5
+
+statement ok
+COMMIT
+
+statement ok
+DETACH ended
+
+# the branch ended the file of u and wrote a delete file on the file of t
+query TT
+SELECT (SELECT list(table_id ORDER BY table_id) FROM meta.ducklake_file_visibility
+        WHERE branch_id = 3 AND is_delete::BOOLEAN),
+    (SELECT list(table_id ORDER BY table_id) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 3)
+----
+[2]	[1]
+
+# the file of u that main only flushed meets nothing: the branch merges and its snapshot lands at 22
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'ended')
+----
+19	22	NULL
+
+# main reads its own rows at the versions before the merge
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.u AT (VERSION => 17)),
+    (SELECT list(i ORDER BY i) FROM dl.u AT (VERSION => 18)), (SELECT list(i ORDER BY i) FROM dl.u AT (VERSION => 21)),
+    (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[3, 4, 5, 6, 7, 8]	[3, 4, 5, 6, 8]	[3, 4, 5, 6, 8]	[3, 4, 5]
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 20)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 21)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 22)),
+    (SELECT id FROM dl.current_snapshot())
+----
+[2, 3, 5, 6]	[3, 5, 6]	[3, 6]	23
 
 statement ok
 DETACH dl

@@ -1125,13 +1125,19 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 
 } // namespace
 
+//! Whether other transactions deleted from or compacted the table
+static void GetOtherFileChanges(TableIndex table_id, const SnapshotChangeInformation &other_changes, bool &deleted,
+                                bool &compacted) {
+	deleted |= other_changes.tables_deleted_from.find(table_id) != other_changes.tables_deleted_from.end();
+	compacted |= other_changes.tables_merge_adjacent.find(table_id) != other_changes.tables_merge_adjacent.end() ||
+	             other_changes.tables_rewrite_delete.find(table_id) != other_changes.tables_rewrite_delete.end();
+}
+
 //! Whether other transactions deleted from or compacted one of the tables
 static void GetOtherFileChanges(const set<TableIndex> &tables, const SnapshotChangeInformation &other_changes,
                                 bool &deleted, bool &compacted) {
 	for (auto &table_id : tables) {
-		deleted |= other_changes.tables_deleted_from.find(table_id) != other_changes.tables_deleted_from.end();
-		compacted |= other_changes.tables_merge_adjacent.find(table_id) != other_changes.tables_merge_adjacent.end() ||
-		             other_changes.tables_rewrite_delete.find(table_id) != other_changes.tables_rewrite_delete.end();
+		GetOtherFileChanges(table_id, other_changes, deleted, compacted);
 	}
 }
 
@@ -1424,7 +1430,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			// a row of main on the file counts where main lists a deletion or a compaction of the table of the file
 			bool deleted = false;
 			bool compacted = false;
-			GetOtherFileChanges({table_id}, all_others, deleted, compacted);
+			GetOtherFileChanges(table_id, all_others, deleted, compacted);
 			// a flush writes the deletions of inlined rows to a delete file without listing a delete
 			deleted |= all_others.tables_deleted_inlined.find(table_id) != all_others.tables_deleted_inlined.end();
 			string conflict_action;
