@@ -573,12 +573,18 @@ MERGE INTO dev.t USING (SELECT unnest([45, 90]) AS i) src ON t.i = src.i WHEN MA
 statement ok
 COMMIT
 
-# the own row keeps its row id in its new version, the row of the transaction takes a row id at the commit
-query II
-SELECT rowid, i FROM dev.t WHERE i > 1000 ORDER BY rowid
+# the own row keeps its row id in its new version, the row of the transaction takes one of the two the commit numbered
+query III
+SELECT i, rowid = 8, rowid IN (17, 18) FROM dev.t WHERE i > 1000 ORDER BY i
 ----
-8	1045
-17	1090
+1045	true	false
+1090	false	true
+
+# the commit numbered the row of each of its two data files
+query I
+SELECT next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+19
 
 # the version the merge ended stands in the table of dev, its end names the branch
 query IIII
