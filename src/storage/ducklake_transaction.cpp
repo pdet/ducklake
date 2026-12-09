@@ -1251,11 +1251,11 @@ TransactionChangeInformation DuckLakeTransaction::GetTransactionChanges() const 
 		changes.merged_branches.insert(branch.name);
 	}
 	for (const auto &call : state->merge_calls) {
-		// the snapshot of a merge records the tables its answers leave out
+		// the snapshot of a merge records the tables of its answers, by answer
 		for (const auto &answer : call.second.answers) {
-			if (answer.second == DuckLakeMergeAnswer::MAIN) {
-				changes.tables_resolved_main.insert(answer.first);
-			}
+			auto &resolved = answer.second == DuckLakeMergeAnswer::MAIN ? changes.tables_resolved_main
+			                                                            : changes.tables_resolved_both;
+			resolved.insert(answer.first);
 		}
 	}
 	return changes;

@@ -2329,6 +2329,7 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 		changes_made.push_back("merged_branch:" + SQLQuotedIdentifier::ToString(name));
 	}
 	AddChangeInfo(commit_state, changes_made, changes.tables_resolved_main, "resolved_main");
+	AddChangeInfo(commit_state, changes_made, changes.tables_resolved_both, "resolved_both");
 	for (auto &snapshot_id : changes.expired_snapshots) {
 		changes_made.push_back("expired_snapshot:" + to_string(snapshot_id));
 	}
