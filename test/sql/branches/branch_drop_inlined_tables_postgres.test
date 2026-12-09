@@ -46,7 +46,7 @@ FROM meta.branch_drop_inlined_tables.ducklake_id_counter c, meta.branch_drop_inl
 ----
 2	1	3
 
-# no writer inlines on a branch yet, the first commit of held is a batch by hand in the order of a commit
+# the first commit of held is a batch by hand in the order of a commit
 statement ok
 CALL postgres_execute('pg', 'INSERT INTO branch_drop_inlined_tables.ducklake_snapshot
     (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
