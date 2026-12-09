@@ -212,6 +212,9 @@ struct DuckLakeCommitContext {
 	//! Fails when the branch of the commit changed since it was attached
 	std::function<void()> verify_commit_chain = []() {
 	};
+	//! Fails for an inlined data table name the commit must not write to, a server checks what its client staged
+	std::function<void(const Identifier &)> verify_inlined_table_name = [](const Identifier &) {
+	};
 	//! Column names of the inlined data tables under this catalog version.
 	DuckLakeInlinedColNames InlinedColNames() const {
 		return DuckLakeInlinedColNames(supports_v1_1_metadata, supports_row_visibility);

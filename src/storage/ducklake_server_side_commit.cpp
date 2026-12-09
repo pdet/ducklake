@@ -369,28 +369,12 @@ void DuckLakeServerSideCommit::ReadStagedInlinedData() {
 	}
 }
 
-//! Refuses a staged name that carries a branch part, the server commits on main
-static void VerifyStagedInlinedTableName(const Identifier &inlined_table_name) {
-	idx_t schema_version;
-	optional_idx branch_id;
-	auto table_id = DuckLakeMetadataManager::ParseInlinedTableName(inlined_table_name.GetIdentifierName(),
-	                                                               schema_version, branch_id);
-	if (table_id.IsValid()) {
-		// a staged name is checked as a registration of main for the table it carries
-		DuckLakeMetadataManager::VerifyInlinedTableName(inlined_table_name, TableIndex(table_id.GetIndex()), 0);
-	}
-}
-
 void DuckLakeServerSideCommit::ReadStagedInlinedDeletes() {
 	auto result = ScanStagedTable(DuckLakeStagedTableType::INLINED_DELETE);
 
 	map<pair<TableIndex, Identifier>, set<idx_t>> grouped;
 	for (auto &row : *result) {
-		auto inlined_table_name = row.GetValue<Identifier>(1);
-		if (supports_row_visibility) {
-			VerifyStagedInlinedTableName(inlined_table_name);
-		}
-		grouped[{TableIndex(AsIdx(row, 0)), inlined_table_name}].insert(AsIdx(row, 2));
+		grouped[{TableIndex(AsIdx(row, 0)), row.GetValue<Identifier>(1)}].insert(AsIdx(row, 2));
 	}
 	for (auto &entry : grouped) {
 		auto &key = entry.first;
@@ -465,9 +449,6 @@ void DuckLakeServerSideCommit::ReadStagedFlushedInlinedTables() {
 	for (auto &row : *result) {
 		FlushedInlinedTableInfo entry;
 		entry.inlined_table.table_name = row.GetValue<Identifier>(0);
-		if (supports_row_visibility) {
-			VerifyStagedInlinedTableName(entry.inlined_table.table_name);
-		}
 		entry.inlined_table.schema_version = AsIdx(row, 1);
 		entry.flush_snapshot_id = AsIdx(row, 2);
 		state->flushed_inlined_tables.push_back(std::move(entry));
@@ -694,6 +675,13 @@ string DuckLakeServerSideCommit::BuildInlinedDataInserts(const vector<DuckLakeIn
 	return batch;
 }
 
+//! Refuses a staged name that no inlined data table of main has, the server commits on main
+static void VerifyStagedInlinedTableName(const Identifier &inlined_table_name) {
+	// a staged name is checked as a registration of main for the table it carries
+	TableIndex table_id(DuckLakeMetadataManager::InlinedTableId(inlined_table_name));
+	DuckLakeMetadataManager::VerifyInlinedTableName(inlined_table_name, table_id, 0);
+}
+
 DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_snapshot_id,
                                                              idx_t &committed_schema_version) {
 	DuckLakeCommitContext ctx;
@@ -775,6 +763,9 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 	ctx.get_inlined_table_names = [this](TableIndex table_id) {
 		return LookupInlinedTableNames(table_id);
 	};
+	if (supports_row_visibility) {
+		ctx.verify_inlined_table_name = VerifyStagedInlinedTableName;
+	}
 	ctx.inlined_file_deletion_table_exists = [this](TableIndex table_id) {
 		return InlinedFileDeletionTableExists(table_id);
 	};

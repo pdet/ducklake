@@ -402,6 +402,8 @@ public:
 	//! Refuses a payload whose name does not carry its registration, the registrar is the branch of the row, 0 for main
 	static void VerifyInlinedTableName(const Identifier &inlined_table_name, TableIndex table_id, idx_t registrar,
 	                                   optional_idx schema_version = optional_idx());
+	//! The table id of an inlined data table, named ducklake_inlined_data_<table id>_<schema version>[_<branch id>]
+	static idx_t InlinedTableId(const Identifier &inlined_table_name);
 	//! The kind of an inlined data table, whose shared companion names the versions by table id and row id
 	static RowVisibilityKind InlinedRowKind(const Identifier &inlined_table_name,
 	                                        const DuckLakeInlinedColNames &col_names);

@@ -475,8 +475,7 @@ const DuckLakeMetadataManager::RowVisibilityKind &DuckLakeMetadataManager::RowKi
 	                            inlined_table_name.GetIdentifierName());
 }
 
-//! The table id of an inlined data table, named ducklake_inlined_data_<table id>_<schema version>[_<branch id>]
-static idx_t InlinedTableId(const Identifier &inlined_table_name) {
+idx_t DuckLakeMetadataManager::InlinedTableId(const Identifier &inlined_table_name) {
 	idx_t schema_version;
 	optional_idx branch_id;
 	auto table_id = DuckLakeMetadataManager::ParseInlinedTableName(inlined_table_name.GetIdentifierName(),

@@ -66,7 +66,7 @@ TRUNCATE ducklake_staged_name_map;
 TRUNCATE ducklake_staged_name_map_entry;
 ')
 
-# a staged inlined delete that names the table of a branch is refused where the server reads it
+# a staged inlined delete that names the table of a branch fails the commit, the pattern holds the whole message
 statement error
 CALL quack_query_by_name('__ducklake_metadata_lake', '
 INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
@@ -75,9 +75,9 @@ INSERT INTO ducklake_staged_inlined_delete VALUES (1, ''ducklake_inlined_data_1_
 INSERT INTO ducklake_staged_tables_deleted_from VALUES (1);
 SELECT * FROM ducklake_commit(''main'', 1)')
 ----
-inlined data table ducklake_inlined_data_1_1_7 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only
+<REGEX>:Invalid Input Error: Failed to commit DuckLake transaction\.\ninlined data table ducklake_inlined_data_1_1_7 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only\n
 
-# so is a staged flush of that table
+# so does a staged flush of that table
 statement error
 CALL quack_query_by_name('__ducklake_metadata_lake', '
 TRUNCATE ducklake_staged_commit;
@@ -88,9 +88,22 @@ FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
 INSERT INTO ducklake_staged_flushed_inlined VALUES (''ducklake_inlined_data_1_1_7'', 1, 2);
 SELECT * FROM ducklake_commit(''main'', 1)')
 ----
-inlined data table ducklake_inlined_data_1_1_7 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only
+<REGEX>:Invalid Input Error: Failed to commit DuckLake transaction\.\ninlined data table ducklake_inlined_data_1_1_7 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only\n
 
-# neither commit left a snapshot or an end, the two tables hold their rows
+# two staged flushes fail the commit with the first of their names, a third part 0 ahead of a branch part
+statement error
+CALL quack_query_by_name('__ducklake_metadata_lake', '
+TRUNCATE ducklake_staged_commit;
+TRUNCATE ducklake_staged_flushed_inlined;
+INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
+FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
+INSERT INTO ducklake_staged_flushed_inlined VALUES (''ducklake_inlined_data_1_1_0'', 1, 2);
+INSERT INTO ducklake_staged_flushed_inlined VALUES (''ducklake_inlined_data_1_1_7'', 1, 2);
+SELECT * FROM ducklake_commit(''main'', 1)')
+----
+<REGEX>:Invalid Input Error: Failed to commit DuckLake transaction\.\ninlined data table ducklake_inlined_data_1_1_0 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only\n
+
+# no commit left a snapshot or an end, the two tables hold their rows
 query IIII
 CALL quack_query_by_name('__ducklake_metadata_lake', '
 SELECT (SELECT max(snapshot_id) FROM main.ducklake_snapshot),
