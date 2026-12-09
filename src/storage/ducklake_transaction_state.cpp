@@ -670,6 +670,11 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
 		result->ThrowIfError("Failed to read the newest snapshot of a merged branch from DuckLake: ");
 		auto merge = DuckLakeMetadataManager::ReadBranchMerge(
 		    *DuckLakeBranchChain::FindBranch(branches, merged.branch_id), *result);
+		auto answers = merge_answers.find(merged.branch_id);
+		if (answers != merge_answers.end()) {
+			// every attempt plans with the answers the call applied
+			merge.answers = answers->second;
+		}
 		PlanBranchMerge(merge, target_head, context.list_inlined_tables, context.conflict_query_executor);
 		ThrowMergeConflict(merge);
 		merges.push_back(std::move(merge));

@@ -986,6 +986,7 @@ void DuckLakeTransaction::Rollback() {
 	state->new_branches.clear();
 	state->dropped_branches.clear();
 	state->merged_branches.clear();
+	state->merge_answers.clear();
 	pending_name_map_cache_invalidations.clear();
 	SetRequiresNewInlinedTable(false);
 	ClearSchemaCachePins();
@@ -2390,9 +2391,8 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 		                            merge.branch.name);
 	}
 	if (!answers.empty()) {
-		throw NotImplementedException("Cannot merge branch \"%s\" yet, a merge with answers is not built: call it "
-		                              "as a dry run or without resolve_tables",
-		                              merge.branch.name);
+		// every commit attempt plans the merge again with the answers that passed the checks of the call
+		state->merge_answers[merge.branch.branch_id] = answers;
 	}
 	state->merged_branches.push_back(merge.branch);
 	return snapshots;

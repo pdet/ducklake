@@ -141,16 +141,24 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables
 ----
 Cannot merge branch "dev" yet, the answer 'both' is not built: table 7 takes 'main' or no answer
 
-# a merge makes the checks of its dry run, and with answers that all pass it is not built yet
+# a merge makes the checks of its dry run
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {2: 'main'})
 ----
 Cannot merge branch "dev", resolve_tables names table 2, which has no conflict in this merge
 
-statement error
-CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+# with answers that all pass it returns the rows of its dry run, a rollback leaves the branch
+statement ok
+BEGIN
+
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
-Cannot merge branch "dev" yet, a merge with answers is not built: call it as a dry run or without resolve_tables
+4	6	{}	NULL	0	{main=[1]}
+5	7	{tables_inserted_into=[2]}	NULL	0	{}
+
+statement ok
+ROLLBACK
 
 # another change in the transaction of the merge is refused with or without answers
 statement ok
