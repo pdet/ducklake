@@ -2391,8 +2391,10 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 }
 
 DuckLakeBranchMerge DuckLakeTransaction::MergeConflicts(const string &name) {
+	// an attach at a snapshot name takes the tag lock to resolve the name
+	auto target_head = GetSnapshot();
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	return PlanMerge(name, true, GetSnapshot());
+	return PlanMerge(name, true, target_head);
 }
 
 vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
