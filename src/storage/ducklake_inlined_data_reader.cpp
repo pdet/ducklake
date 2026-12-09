@@ -82,7 +82,11 @@ DuckLakeInlinedDataReader::ReadCommittedRows(DuckLakeFunctionInfo &read_info, co
 		result->columns.push_back(std::move(column));
 		types.push_back(std::move(type));
 	}
-	if (transaction->GetCatalog().SupportsBranching()) {
+	auto &catalog = transaction->GetCatalog();
+	if (catalog.OnBranch()) {
+		// a branch reads the id counter row, a file any lineage writes since the read takes its id at or above it
+		result->columns.push_back("(SELECT next_file_id FROM {METADATA_CATALOG}.ducklake_id_counter)");
+	} else if (catalog.SupportsBranching()) {
 		// a flush of main since the read takes its file id from the id counter row, at or above this counter
 		result->columns.push_back(
 		    "(SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = 0)");

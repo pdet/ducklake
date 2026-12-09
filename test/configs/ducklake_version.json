@@ -507,7 +507,8 @@
         "test/sql/branches/branch_write_unknown_publication_files.test",
         "test/sql/branches/branch_drop_inlined_tables.test",
         "test/sql/branches/branch_drop_inlined_tables_postgres.test",
-        "test/sql/branches/branch_inlined_tables_read.test"
+        "test/sql/branches/branch_inlined_tables_read.test",
+        "test/sql/quack/branch_relist_counts_branch_files.test"
       ]
     }
   ]
