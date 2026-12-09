@@ -169,6 +169,32 @@ void ConflictCheck(T index, const MAP &conflict_map, const char *action, const c
 	}
 }
 
+//! A rule of a commit: a change it made to a table conflicts with a change others made to that table
+struct TableRule {
+	set<TableIndex> SnapshotChangeInformation::*other_tables;
+	const char *action;
+	const char *conflict_action;
+};
+
+//! The rules for a table the commit inserted into, in the order they are checked
+constexpr TableRule INSERT_RULES[] = {
+    {&SnapshotChangeInformation::dropped_tables, "insert into table", "dropped it"},
+    {&SnapshotChangeInformation::altered_tables, "insert into table", "altered it"},
+    {&SnapshotChangeInformation::tables_deleted_from, "insert into table", "deleted from it"},
+    {&SnapshotChangeInformation::tables_deleted_inlined, "insert into table", "deleted inlined data from it"}};
+
+//! The rules for a table the commit deleted from
+constexpr TableRule DELETE_RULES[] = {
+    {&SnapshotChangeInformation::dropped_tables, "delete from table", "dropped it"},
+    {&SnapshotChangeInformation::altered_tables, "delete from table", "altered it"},
+    {&SnapshotChangeInformation::inserted_tables, "delete from table", "inserted into it"},
+    {&SnapshotChangeInformation::tables_inserted_inlined, "delete from table", "inserted into it"}};
+
+//! The rules for a table the commit tried to delete from
+constexpr TableRule DELETE_ATTEMPT_RULES[] = {
+    {&SnapshotChangeInformation::inserted_tables, "delete from table", "inserted into it"},
+    {&SnapshotChangeInformation::tables_inserted_inlined, "delete from table", "inserted into it"}};
+
 [[noreturn]] void ThrowNameConflict(const string &name, const char *action, const char *conflict_action) {
 	throw TransactionException("Transaction conflict - attempting to %s with name %s"
 	                           " - but another transaction has %s",
@@ -353,29 +379,25 @@ void DuckLakeTransactionState::CheckChangeConflicts(const TransactionChangeInfor
 	}
 	checks.schemas();
 	for (auto &table_id : changes.tables_inserted_into) {
-		ConflictCheck(table_id, other_changes.dropped_tables, "insert into table", "dropped it");
-		ConflictCheck(table_id, other_changes.altered_tables, "insert into table", "altered it");
-		ConflictCheck(table_id, other_changes.tables_deleted_from, "insert into table", "deleted from it");
-		ConflictCheck(table_id, other_changes.tables_deleted_inlined, "insert into table",
-		              "deleted inlined data from it");
+		for (auto &rule : INSERT_RULES) {
+			ConflictCheck(table_id, other_changes.*rule.other_tables, rule.action, rule.conflict_action);
+		}
 	}
 	for (auto &table_id : changes.tables_inserted_inlined) {
-		ConflictCheck(table_id, other_changes.dropped_tables, "insert into table", "dropped it");
-		ConflictCheck(table_id, other_changes.altered_tables, "insert into table", "altered it");
-		ConflictCheck(table_id, other_changes.tables_deleted_from, "insert into table", "deleted from it");
-		ConflictCheck(table_id, other_changes.tables_deleted_inlined, "insert into table",
-		              "deleted inlined data from it");
+		for (auto &rule : INSERT_RULES) {
+			ConflictCheck(table_id, other_changes.*rule.other_tables, rule.action, rule.conflict_action);
+		}
 	}
 	for (auto &table_id : changes.tables_deleted_from) {
-		ConflictCheck(table_id, other_changes.dropped_tables, "delete from table", "dropped it");
-		ConflictCheck(table_id, other_changes.altered_tables, "delete from table", "altered it");
-		ConflictCheck(table_id, other_changes.inserted_tables, "delete from table", "inserted into it");
-		ConflictCheck(table_id, other_changes.tables_inserted_inlined, "delete from table", "inserted into it");
+		for (auto &rule : DELETE_RULES) {
+			ConflictCheck(table_id, other_changes.*rule.other_tables, rule.action, rule.conflict_action);
+		}
 	}
 	// a delete that matched no rows must still conflict with concurrent inserts to the same table
 	for (auto &table_id : changes.tables_delete_attempted) {
-		ConflictCheck(table_id, other_changes.inserted_tables, "delete from table", "inserted into it");
-		ConflictCheck(table_id, other_changes.tables_inserted_inlined, "delete from table", "inserted into it");
+		for (auto &rule : DELETE_ATTEMPT_RULES) {
+			ConflictCheck(table_id, other_changes.*rule.other_tables, rule.action, rule.conflict_action);
+		}
 	}
 	checks.files();
 	for (auto &table_id : changes.tables_deleted_inlined) {
