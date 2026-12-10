@@ -1154,7 +1154,11 @@
         "test/sql/branches/branch_merge_reset.test",
         "test/sql/branches/branch_merge_reset_concurrent.test",
         "test/sql/branches/branch_merge_reset_nested.test",
-        "test/sql/branches/branch_merge_reset_sweep.test"
+        "test/sql/branches/branch_merge_reset_sweep.test",
+        "test/sql/branches/branch_merge_resolve_reset.test",
+        "test/sql/branches/branch_merge_resolve_reset_concurrent.test",
+        "test/sql/branches/branch_merge_resolve_stats_ended_file.test",
+        "test/sql/branches/branch_merge_resolve_stats_expired_inlined.test"
       ]
     }
   ]
