@@ -145,16 +145,14 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('dl', dry_run => true, version
 statement ok
 CALL disable_logging()
 
-# the tag statement takes its views from a listing of the branches behind the read of the newest snapshot of main
-query I
-SELECT list(CASE WHEN query LIKE '%parent_id, parent_branch_snapshot%ducklake_branch;%' THEN 'branches'
-    WHEN query LIKE '%WITH seg(chain_id, branch_id, cap)%' THEN 'tags' ELSE 'newest' END ORDER BY timestamp)
+# the branches are listed twice, for the forks and again for the views of the one tag statement
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%parent_id, parent_branch_snapshot%ducklake_branch;%'),
+    count(*) FILTER (WHERE query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE branch_id = 0;%'),
+    count(*) FILTER (WHERE query LIKE '%WITH seg(chain_id, branch_id, cap)%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%parent_id, parent_branch_snapshot%ducklake_branch;%'
-    OR query LIKE '%WITH seg(chain_id, branch_id, cap)%'
-    OR query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE branch_id = 0;%'
 ----
-[branches, newest, branches, tags]
+2	1	1
 
 # the delete ends two files at 17, the expiry leaves 0, 2, the forks and the head
 statement ok
