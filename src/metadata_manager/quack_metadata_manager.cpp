@@ -117,6 +117,12 @@ static bool RequiresClientSideCommit(DuckLakeTransaction &transaction) {
 	       transaction.GetCatalog().OnBranch();
 }
 
+//! Whether the message starts with one of the texts a rejecting answer of ducklake_commit starts with
+static bool IsCommitRejection(const string &message) {
+	return StringUtil::StartsWith(message, "Failed to commit DuckLake transaction.") ||
+	       StringUtil::StartsWith(message, "Server-side ducklake_commit");
+}
+
 //! Whether the commit writes inlined file deletions, which create the deletion table of a table on first use
 static bool HasNewInlinedFileDeletes(DuckLakeTransaction &transaction) {
 	for (auto &entry : transaction.GetLocalChanges().Changes()) {
@@ -159,10 +165,19 @@ void QuackMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tra
 	if (!result) {
 		throw IOException("Failed to invoke server-side ducklake_commit: empty result");
 	}
-	if (result->HasError() && DuckLakeTransactionState::CommitMayHaveBeenPublished(result->GetErrorObject())) {
-		// LCOV_EXCL_START: the server did not answer, or its checkpoint failed after it committed
-		flush_transaction.ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
-		// LCOV_EXCL_STOP
+	if (result->HasError()) {
+		auto &error = result->GetErrorObject();
+		if (DuckLakeTransactionState::CommitMayHaveBeenPublished(error)) {
+			// the server did not answer, or its checkpoint failed after it committed
+			flush_transaction.ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
+		} else if (!IsCommitRejection(error.RawMessage())) {
+			// a commit that was sent and that the commit function did not reject may have been published
+			flush_transaction.ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
+			// an internal error keeps its type and its text
+			if (error.Type() != ExceptionType::INTERNAL) {
+				result->SetError(ErrorOfCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN, error));
+			}
+		}
 	}
 	result->ThrowIfError("Failed to invoke server-side ducklake_commit: ");
 	// the server answered: the commit is published, also if applying its answer fails
