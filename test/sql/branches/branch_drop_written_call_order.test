@@ -20,7 +20,7 @@ CREATE TABLE dl.t (i INTEGER)
 statement ok
 INSERT INTO dl.t VALUES (1), (2), (3)
 
-# the function gives one the id 1 and two the id 2, both continue from snapshot 2 of main
+# the function gives one the id 1 and two the id 2, one continues from snapshot 2 of main and two from snapshot 3
 statement ok
 CALL ducklake_create_branch('dl', 'one')
 
