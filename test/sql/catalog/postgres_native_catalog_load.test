@@ -70,6 +70,25 @@ statement ok
 CREATE MACRO dl.two() AS TABLE SELECT 2 AS v
 
 statement ok
+CREATE MACRO dl.cat(a, b, c) AS a || b || c
+
+statement ok
+DETACH dl
+
+# the server stores the parameter rows in reverse, they have no order of their own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TEMP TABLE macro_parameters AS SELECT * FROM meta.ducklake_macro_parameters
+
+statement ok
+DELETE FROM meta.ducklake_macro_parameters
+
+statement ok
+INSERT INTO meta.ducklake_macro_parameters SELECT * FROM macro_parameters ORDER BY column_id DESC
+
+statement ok
 DETACH dl
 
 statement ok
@@ -87,7 +106,7 @@ t2	NULL
 statement ok
 CALL disable_logging()
 
-# the load ran six statements on the server with three list aggregates as json, the column rows stay with the scanner
+# the server ran six statements of the load, three of them with list aggregates as json, the scanner the column rows
 query II
 SELECT count(DISTINCT query) FILTER (query LIKE '%json_agg(%'), count(DISTINCT query) FILTER (query LIKE '%LIST({%') FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
@@ -136,6 +155,12 @@ query I
 SELECT * FROM dl.two()
 ----
 2
+
+# the parameters of a macro come back in their declared order
+query I
+SELECT dl.cat('x', 'y', 'z')
+----
+xyz
 
 # the partition spec and the sort keys of t2 are loaded, a new file goes into its partition directory in sorted order
 statement ok
