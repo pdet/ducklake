@@ -108,3 +108,82 @@ SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM direct.t
 
 statement ok
 CALL quack_query_by_name('meta', 'DROP MACRO TABLE ducklake_commit')
+
+# a schema of the server holds a catalog version that the commit function does not know
+statement ok
+CALL quack_query_by_name('meta', 'CREATE SCHEMA newer; CREATE TABLE newer.ducklake_metadata AS
+SELECT ''version'' AS key, ''9.9'' AS value')
+
+# a table macro with the name of the commit function calls it for that schema
+statement ok
+CALL quack_query_by_name('meta', 'CREATE TEMP MACRO ducklake_commit(metadata_schema, schema_version,
+    max_retry_count := 10, retry_wait_ms := 100, retry_backoff := 1.5, files_owned_by_client := false) AS TABLE
+SELECT * FROM system.main.ducklake_commit(''newer'', schema_version, max_retry_count => max_retry_count,
+    retry_wait_ms => retry_wait_ms, retry_backoff => retry_backoff, files_owned_by_client => files_owned_by_client)')
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/**'))
+
+# the commit function rejects the commit of the REST client in front of its commit loop
+statement error
+INSERT INTO dl.t VALUES (3)
+----
+Unsupported ducklake_version '9.9'
+
+# the client removed its file
+query I
+SELECT count(*) - getvariable('files') FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+statement ok
+DELETE FROM outcomes
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the same two group commits, the REST server holds them back until both wait
+statement ok
+SET ducklake_debug_rest_commit_hold = 2
+
+concurrentloop i 0 2
+
+statement ok
+SET VARIABLE body = (SELECT body FROM bodies WHERE member = {i})
+
+statement ok
+INSERT INTO outcomes SELECT status, response->>'$.error.type', response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/group-commit', getvariable('body'))
+
+endloop
+
+statement ok
+SET ducklake_debug_rest_commit_hold = 0
+
+statement ok
+CALL disable_logging()
+
+# both commits get a transaction error without the sentence of an unknown publication
+query ITI
+SELECT status, error_type, len(string_split(message, 'It is unknown whether the transaction was committed')) - 1 FROM outcomes
+----
+409	TransactionContext	0
+409	TransactionContext	0
+
+# the commit function was called for the group and again for each of its commits alone
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_commit(%'
+----
+3
+
+statement ok
+CALL quack_query_by_name('meta', 'DROP MACRO TABLE ducklake_commit; DROP SCHEMA newer CASCADE')
+
+# nothing of the rejected commits is in the lake
+foreach lake direct dl
+
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM {lake}.t
+----
+[1, 2, 10, 11]	true
+
+endloop
