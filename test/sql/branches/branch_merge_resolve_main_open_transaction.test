@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_resolve_main_open_transaction.test
-# description: a transaction of main that began before a merge with the answer main commits behind it
+# description: a transaction of main open across a merge with answers commits or conflicts by the lists the merge wrote
 # group: [branches]
 
 require ducklake
@@ -72,6 +72,114 @@ query TT
 SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
 ----
 [1, 2, 3, 9]	[50]
+
+# dev2 continues from 8 and deletes from t as its snapshot 9, main inserts into t as its snapshot 10
+statement ok
+CALL ducklake_create_branch('dl', 'dev2')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev2')
+
+statement ok
+DELETE FROM dev2.t WHERE i = 3
+
+statement ok
+DETACH dev2
+
+statement ok
+INSERT INTO dl.t VALUES (10)
+
+# a transaction of main reads t at snapshot 10
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.t
+----
+5
+
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev2', resolve_tables => MAP {1: 'main'})
+----
+9	11	{}	NULL	0	{main=[1]}
+
+# behind the merge it still reads snapshot 10, deletes from t and inserts into it
+query I con1
+SELECT id FROM dl.current_snapshot()
+----
+10
+
+statement ok con1
+DELETE FROM dl.t WHERE i = 9
+
+statement ok con1
+INSERT INTO dl.t VALUES (60)
+
+# its commit reads the record of table 1 and no change of that table
+statement ok con1
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
+ORDER BY snapshot_id
+----
+11	NULL
+12	merged_branch:"dev2",resolved_main:1
+13	inserted_into_table:1,deleted_from_table:1
+
+# dev3 continues from 13 and deletes from t as its snapshot 14, main inserts into t as its snapshot 15
+statement ok
+CALL ducklake_create_branch('dl', 'dev3')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev3 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev3')
+
+statement ok
+DELETE FROM dev3.t WHERE i = 1
+
+statement ok
+DETACH dev3
+
+statement ok
+INSERT INTO dl.t VALUES (11)
+
+# a transaction of main reads t at snapshot 15
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.t
+----
+6
+
+# a merge with both replays the delete of the branch
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev3', resolve_tables => MAP {1: 'both'})
+----
+14	16	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
+
+# behind the merge it inserts into t: its commit meets the list of the replayed snapshot as it meets a delete of main
+statement ok con1
+INSERT INTO dl.t VALUES (70)
+
+statement error con1
+COMMIT
+----
+attempting to insert into table with index "1" - but another transaction has deleted from it
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 15
+ORDER BY snapshot_id
+----
+16	deleted_from_table:1
+17	merged_branch:"dev3",resolved_both:1
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[2, 3, 10, 11, 60]	[50]
 
 statement ok
 DETACH dl
