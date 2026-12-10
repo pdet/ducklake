@@ -175,6 +175,12 @@ high	10	11
 low	4	5
 mv	4	7
 
+# behind its commits the new row still cannot tag snapshot 8, a snapshot of the row without a name
+statement error
+CALL ducklake_create_tag('dev', 'again', version => 8)
+----
+A snapshot tag written on a branch can only name a snapshot of that branch
+
 # it moves a tag of the old row to a snapshot of its own and can then set its expiry time, its snapshots 13 and 14
 statement ok
 CALL ducklake_replace_tag('dev', 'mv', version => 10)
