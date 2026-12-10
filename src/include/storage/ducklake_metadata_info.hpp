@@ -372,6 +372,12 @@ struct DuckLakeBranchInfo {
 	optional_idx parent_branch_snapshot;
 };
 
+//! A committed branch as a rename read it, and the name it takes
+struct DuckLakeBranchRename {
+	DuckLakeBranchInfo branch;
+	string new_name;
+};
+
 //! The inlined tables a branch drop clears
 struct DuckLakeInlinedTables {
 	vector<Identifier> payloads;

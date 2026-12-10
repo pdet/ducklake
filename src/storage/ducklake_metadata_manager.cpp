@@ -1439,6 +1439,16 @@ vector<DuckLakeBranchInfo> DuckLakeMetadataManager::ReadBranches(QueryResult &re
 	return branches;
 }
 
+string DuckLakeMetadataManager::WriteBranchRenames(const vector<DuckLakeBranchRename> &renamed) {
+	string result;
+	for (auto &rename : renamed) {
+		result += StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_branch SET branch_name = %s "
+		                             "WHERE branch_id = %llu;\n",
+		                             SQLString(rename.new_name), rename.branch.branch_id);
+	}
+	return result;
+}
+
 vector<DuckLakeBranchInfo> DuckLakeMetadataManager::LoadBranches() {
 	auto result = Query(BranchesQuery());
 	result->ThrowIfError("Failed to get branches from DuckLake: ");

@@ -1079,7 +1079,8 @@ bool DuckLakeTransaction::HasNewNameMaps() const {
 bool DuckLakeTransaction::ChangesMadeBesidesExpiry() const {
 	return state->SchemaChangesMade() || state->local_changes.HasChanges() || !state->dropped_files.empty() ||
 	       HasNewNameMaps() || !state->new_snapshot_tags.empty() || !state->dropped_snapshot_tags.empty() ||
-	       !state->new_branches.empty() || !state->dropped_branches.empty() || metadata_manager->HasPendingChanges();
+	       !state->new_branches.empty() || !state->renamed_branches.empty() || !state->dropped_branches.empty() ||
+	       metadata_manager->HasPendingChanges();
 }
 
 bool DuckLakeTransaction::ExpiresSnapshotsOnCommit() const {
@@ -1233,6 +1234,9 @@ TransactionChangeInformation DuckLakeTransaction::GetTransactionChanges() const 
 	}
 	for (auto &branch : state->new_branches) {
 		changes.created_branches.insert(branch.name);
+	}
+	for (auto &rename : state->renamed_branches) {
+		changes.renamed_branches.emplace_back(rename.branch.name, rename.new_name);
 	}
 	for (auto &branch : state->dropped_branches) {
 		changes.dropped_branches.insert(branch.name);
@@ -2246,6 +2250,32 @@ void DuckLakeTransaction::QueueNewBranch(const string &name, idx_t parent_id, id
 	branch.parent_id = parent_id;
 	branch.parent_branch_snapshot = parent_branch_snapshot;
 	state->new_branches.push_back(std::move(branch));
+}
+
+void DuckLakeTransaction::RefuseBesideBranchRename(const char *action, const string &name,
+                                                   bool other_branch_change) const {
+	if (other_branch_change || !state->renamed_branches.empty()) {
+		throw InvalidInputException("Cannot %s branch \"%s\", a rename is the only branch change of its transaction",
+		                            action, name);
+	}
+}
+
+void DuckLakeTransaction::RenameBranch(const string &name, const string &new_name) {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	RefuseBesideBranchRename("rename", name, !state->new_branches.empty() || !state->dropped_branches.empty());
+	vector<DuckLakeBranchInfo> branches;
+	auto &committed = LoadCommittedBranch(name, "renamed", branches);
+	if (StringUtil::CIEquals(new_name, "main")) {
+		throw InvalidInputException("A branch cannot be named \"main\"");
+	}
+	if (DuckLakeBranchChain::FindBranch(branches, new_name, {committed})) {
+		throw InvalidInputException("A branch with the name \"%s\" already exists", new_name);
+	}
+	if (committed.name == new_name) {
+		// the branch holds this spelling, nothing is renamed
+		return;
+	}
+	state->renamed_branches.push_back({committed, new_name});
 }
 
 const DuckLakeBranchInfo &DuckLakeTransaction::LoadCommittedBranch(const string &name, const char *change,

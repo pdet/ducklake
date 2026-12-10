@@ -49,6 +49,8 @@ struct TransactionChangeInformation {
 	case_insensitive_set_t dropped_snapshot_tags;
 	//! The branches created and dropped, by name
 	case_insensitive_set_t created_branches;
+	//! The branches renamed, each with its old and its new name
+	vector<pair<string, string>> renamed_branches;
 	case_insensitive_set_t dropped_branches;
 	//! The snapshots the commit expires, read in each commit attempt
 	set<idx_t> expired_snapshots;
@@ -56,7 +58,7 @@ struct TransactionChangeInformation {
 	//! Whether the commit changes catalog-wide names, which every commit attempt validates
 	bool HasRefChanges() const {
 		return !created_snapshot_tags.empty() || !dropped_snapshot_tags.empty() || !created_branches.empty() ||
-		       !dropped_branches.empty();
+		       !renamed_branches.empty() || !dropped_branches.empty();
 	}
 
 	//! Whether the commit changes no schema, table, view, macro or catalog-wide name

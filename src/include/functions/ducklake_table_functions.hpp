@@ -205,6 +205,11 @@ public:
 	DuckLakeCreateBranchFunction();
 };
 
+class DuckLakeRenameBranchFunction : public TableFunction {
+public:
+	DuckLakeRenameBranchFunction();
+};
+
 class DuckLakeDropBranchFunction : public TableFunction {
 public:
 	DuckLakeDropBranchFunction();

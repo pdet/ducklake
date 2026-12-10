@@ -793,6 +793,10 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 	for (auto &name : changes.created_branches) {
 		changes_made.push_back("created_branch:" + SQLQuotedIdentifier::ToString(name));
 	}
+	for (auto &rename : changes.renamed_branches) {
+		changes_made.push_back("renamed_branch:" +
+		                       DuckLakeUtil::ToQuotedList({Identifier(rename.first), Identifier(rename.second)}, '.'));
+	}
 	for (auto &name : changes.dropped_branches) {
 		changes_made.push_back("dropped_branch:" + SQLQuotedIdentifier::ToString(name));
 	}
@@ -2864,6 +2868,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		batch_queries += DuckLakeMetadataManager::DropSchemas(dropped_schema_ids, context.SupportsRowVisibility());
 	}
 	batch_queries += DuckLakeMetadataManager::WriteSnapshotTagChanges(new_snapshot_tags, dropped_snapshot_tags);
+	batch_queries += DuckLakeMetadataManager::WriteBranchRenames(renamed_branches);
 	DuckLakeInlinedTables inlined_tables;
 	if (!deleted_branches.empty()) {
 		// every attempt lists again, a commit since the last listing can have created an inlined table

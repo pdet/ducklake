@@ -428,6 +428,8 @@ public:
 	case_insensitive_map_t<DuckLakeSnapshotTagInfo> dropped_snapshot_tags;
 	//! The committed snapshot tags past their expiry time that an expiry in the statements of this transaction drops
 	case_insensitive_map_t<DuckLakeSnapshotTagInfo> expired_snapshot_tags;
+	//! The committed branches this transaction renames, each with its new name
+	vector<DuckLakeBranchRename> renamed_branches;
 	//! The branches this transaction creates in the order of their creation, each without an id until the commit
 	vector<DuckLakeBranchInfo> new_branches;
 	//! The committed branches this transaction drops or resets

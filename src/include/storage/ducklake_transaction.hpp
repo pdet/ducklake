@@ -370,6 +370,8 @@ public:
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags();
 	//! Creates a branch that continues from the snapshot of the attached branch
 	void CreateBranch(const string &name, idx_t parent_branch_snapshot);
+	//! Renames the committed branch of the name unless it is main or another branch holds the new name
+	void RenameBranch(const string &name, const string &new_name);
 	//! Drops the branch of the name unless it is main, a named branch continues from it or this transaction reset it
 	void DropBranch(const string &name);
 	//! Moves the name of a branch to a new branch at the snapshot of the AT clause in its lineage, at the expected head
@@ -470,9 +472,11 @@ private:
 	optional_idx ResolveChangedSnapshotName(const string &name);
 	//! Fails when the expiry of this transaction removes the snapshot, the action names what was to be done with it
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
+	//! Refuses a branch call beside a rename of its transaction, or a rename beside another branch change
+	void RefuseBesideBranchRename(const char *action, const string &name, bool other_branch_change = false) const;
 	//! Queues a branch that continues from the snapshot of its parent
 	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot);
-	//! Loads the branches and returns the committed one a drop or a reset names, fails for main and an unknown name
+	//! Loads the branches and returns the committed one a drop, reset or rename names, fails for main and unknown names
 	const DuckLakeBranchInfo &LoadCommittedBranch(const string &name, const char *change,
 	                                              vector<DuckLakeBranchInfo> &branches);
 	//! Reads the head and the target of a listed branch over its chain and queues its reset, or refuses it

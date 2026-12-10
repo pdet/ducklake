@@ -1,0 +1,218 @@
+# name: test/sql/branches/branch_rename_gates.test
+# description: where a rename of a branch is refused when it is bound, each gate answers ahead of the names
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# a catalog before 2.0 holds no branch to rename
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v11.db' AS old (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_v11_files',
+    DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE old.t AS SELECT 42 AS i
+
+statement error
+CALL ducklake_rename_branch('old', 'dev', 'feature')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+CALL ducklake_rename_branch('old', NULL, NULL)
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement ok
+DETACH old
+
+# the version answers ahead of the mode of the attach
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v11.db' AS old (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_v11_files',
+    READ_ONLY)
+
+statement error
+CALL ducklake_rename_branch('old', 'dev', 'feature')
+----
+DuckLake 1.1 does not support branches
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+DETACH dl
+
+# a read only attach at a branch renames none, the attached branch or another
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', READ_ONLY)
+
+statement error
+CALL ducklake_rename_branch('dev', 'dev', 'feature')
+----
+Cannot write to "dev", which is attached in read-only mode
+
+statement error
+CALL ducklake_rename_branch('dev', NULL, NULL)
+----
+Cannot write to "dev", which is attached in read-only mode
+
+statement ok
+DETACH dev
+
+# nor does a read only attach of main or an attach at a snapshot
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ro (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', READ_ONLY)
+
+statement error
+CALL ducklake_rename_branch('ro', 'dev', 'feature')
+----
+Cannot write to "ro", which is attached in read-only mode
+
+statement error
+CALL ducklake_rename_branch('ro', NULL, NULL)
+----
+Cannot write to "ro", which is attached in read-only mode
+
+statement ok
+DETACH ro
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 1)
+
+statement error
+CALL ducklake_rename_branch('at_one', 'dev', 'feature')
+----
+Cannot write to "at_one", which is attached in read-only mode
+
+statement error
+CALL ducklake_rename_branch('at_one', NULL, NULL)
+----
+Cannot write to "at_one", which is attached in read-only mode
+
+statement ok
+DETACH at_one
+
+# an attach at a branch that writes renames none either, a branch is renamed on an attach of main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement error
+CALL ducklake_rename_branch('dev', 'dev', 'feature')
+----
+A DuckLake attached at a branch does not support renaming branches yet: rename a branch on an attach of main
+
+statement error
+CALL ducklake_rename_branch('dev', NULL, NULL)
+----
+A DuckLake attached at a branch does not support renaming branches yet: rename a branch on an attach of main
+
+# also in a transaction that cannot write
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_rename_branch('dev', 'dev', 'feature')
+----
+A DuckLake attached at a branch does not support renaming branches yet: rename a branch on an attach of main
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+# on the writable attach of main the two names are checked in their order, each says which argument it is
+statement error
+CALL ducklake_rename_branch('dl', NULL, 'feature')
+----
+Branch name cannot be NULL or empty
+
+statement error
+CALL ducklake_rename_branch('dl', '', 'feature')
+----
+Branch name cannot be NULL or empty
+
+statement error
+CALL ducklake_rename_branch('dl', NULL, NULL)
+----
+Branch name cannot be NULL or empty
+
+statement error
+CALL ducklake_rename_branch('dl', 'dev', NULL)
+----
+New branch name cannot be NULL or empty
+
+statement error
+CALL ducklake_rename_branch('dl', 'dev', '')
+----
+New branch name cannot be NULL or empty
+
+# a text that reads as a snapshot id is refused as the new name alone, as the old name it is looked up like any text
+statement error
+CALL ducklake_rename_branch('dl', 'dev', '42')
+----
+A branch cannot be named like a snapshot id, got "42"
+
+statement error
+CALL ducklake_rename_branch('dl', '42', 'feature')
+----
+A branch with the name "42" does not exist
+
+# the names are checked when the call is bound, ahead of the transaction that cannot write
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_rename_branch('dl', 'dev', NULL)
+----
+New branch name cannot be NULL or empty
+
+statement ok
+ROLLBACK
+
+# a read only transaction on the writable attach renames no branch
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+# no refused call renamed the branch or wrote a snapshot
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	dev	0	1
+
+query I
+SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')
+----
+2

@@ -976,6 +976,8 @@ public:
 	static string MissingColumnCounterRowText(TableIndex table_id);
 	static string BranchesQuery();
 	static vector<DuckLakeBranchInfo> ReadBranches(QueryResult &result);
+	//! The statements that give the branches a commit renames their new names
+	static string WriteBranchRenames(const vector<DuckLakeBranchRename> &renamed);
 	//! Every branch of the catalog
 	virtual vector<DuckLakeBranchInfo> LoadBranches();
 	//! Fails for an attach whose branch was reset or dropped, allow_missing passes a dropped branch whose row is gone

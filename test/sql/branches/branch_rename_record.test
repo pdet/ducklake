@@ -151,3 +151,28 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 8
 ----
 8	{branches_renamed=[c -> d]}
 9	{tables_inserted_into=[1]}
+
+# the function writes the record as the rows by hand hold it, the old name as its row stored it and both names quoted
+statement ok
+CALL ducklake_create_branch('dl', 'A')
+
+statement ok
+CALL ducklake_rename_branch('dl', 'a', 'a "q", b.c -> d')
+
+statement ok
+CALL ducklake_rename_branch('dl', 'A "Q", B.C -> D', 'e.f')
+
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id >= 11 AND branch_id = 0
+ORDER BY snapshot_id
+----
+11	renamed_branch:"A"."a ""q"", b.c -> d"
+12	renamed_branch:"a ""q"", b.c -> d"."e.f"
+
+# the listing reads both names of each record back whole
+query II
+SELECT snapshot_id, changes['branches_renamed'][1] FROM ducklake_snapshots('dl') WHERE snapshot_id >= 11
+ORDER BY snapshot_id
+----
+11	A -> a "q", b.c -> d
+12	a "q", b.c -> d -> e.f

@@ -1,0 +1,425 @@
+# name: test/sql/branches/branch_rename.test
+# description: renaming a branch, what the commit writes and which names are refused
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev continues from snapshot 2, main commits once more behind the fork
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# the function returns no rows in one column, describing it renames nothing
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_rename_branch('dl', 'dev', 'described'))
+----
+Success	BOOLEAN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+# the row keeps its id, its parent and its fork under the new name
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	feature	0	2
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	feature	0	2
+
+# the rename is snapshot 5 of main, its changes row holds the old and the new name
+query IIIII
+SELECT changes_made, author, commit_message, commit_extra_info, branch_id FROM meta.ducklake_snapshot_changes
+WHERE snapshot_id = 5
+----
+renamed_branch:"dev"."feature"	NULL	NULL	NULL	0
+
+# the snapshot copies the schema version and the two counters of the head, a rename takes no id
+query IIIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id, branch_id FROM meta.ducklake_snapshot
+WHERE snapshot_id >= 4 ORDER BY snapshot_id
+----
+4	1	2	2	0
+5	1	2	2	0
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	2
+
+# no row of the branch is written, it holds no snapshot and no changes row
+query II
+SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+    (SELECT COUNT(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1)
+----
+0	0
+
+query I
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 5
+----
+{branches_renamed=[dev -> feature]}
+
+# the new name reads what the row reads in any case, the old name names nothing
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'feature')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'FEATURE'))
+----
+[1]	[1]
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 'dev')
+----
+No snapshot tag with the name "dev" exists, nor does a branch
+
+# another case of its name, the old name is found in any case and recorded as the row stored it
+statement ok
+CALL ducklake_rename_branch('dl', 'FEATURE', 'Feature')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	Feature	0	2
+
+query I
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 6 AND branch_id = 0
+----
+renamed_branch:"feature"."Feature"
+
+query I
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 6
+----
+{branches_renamed=[feature -> Feature]}
+
+# the spelling the row holds answers and writes nothing
+statement ok
+CALL ducklake_rename_branch('dl', 'feature', 'Feature')
+
+query III
+SELECT (SELECT MAX(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT COUNT(*) FROM meta.ducklake_snapshot_changes),
+    (SELECT branch_name FROM meta.ducklake_branch WHERE branch_id = 1)
+----
+6	7	Feature
+
+# the old name is free at once, its new branch takes the next id
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	Feature	0	2
+2	dev	0	6
+
+# the name of a live tag is taken as a creation takes it
+statement ok
+CALL ducklake_create_tag('dl', 'v1', version => 2)
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'v1')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	Feature	0	2
+2	v1	0	6
+
+# the same spelling left no snapshot, older snapshots keep the names of their commit
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id IN (3, 5, 6, 7, 8, 9) ORDER BY snapshot_id
+----
+3	{branches_created=[dev]}
+5	{branches_renamed=[dev -> feature]}
+6	{branches_renamed=[feature -> Feature]}
+7	{branches_created=[dev]}
+8	{tags_created=[v1]}
+9	{branches_renamed=[dev -> v1]}
+
+query I
+SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')
+----
+9
+
+# on main the name reads the tag, an attach at the name reads the branch
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'v1')
+----
+[1]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_v1 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'v1')
+
+query I
+SELECT list(i ORDER BY i) FROM at_v1.t
+----
+[1, 2]
+
+statement ok
+DETACH at_v1
+
+# main is not renamed, in any case, and its name is refused ahead of the new name
+statement error
+CALL ducklake_rename_branch('dl', 'main', 'trunk')
+----
+The main branch cannot be renamed
+
+statement error
+CALL ducklake_rename_branch('dl', 'MAIN', 'trunk')
+----
+The main branch cannot be renamed
+
+statement error
+CALL ducklake_rename_branch('dl', 'main', 'main')
+----
+The main branch cannot be renamed
+
+# a name that no branch has is refused ahead of the new name, the old name of a renamed branch is such a name
+statement error
+CALL ducklake_rename_branch('dl', 'nope', 'other')
+----
+A branch with the name "nope" does not exist
+
+statement error
+CALL ducklake_rename_branch('dl', 'dev', 'other')
+----
+A branch with the name "dev" does not exist
+
+statement error
+CALL ducklake_rename_branch('dl', 'nope', 'main')
+----
+A branch with the name "nope" does not exist
+
+statement error
+CALL ducklake_rename_branch('dl', 'nope', 'Feature')
+----
+A branch with the name "nope" does not exist
+
+# no branch is named main, the word is refused ahead of the rows that hold a name
+statement error
+CALL ducklake_rename_branch('dl', 'Feature', 'main')
+----
+A branch cannot be named "main"
+
+statement error
+CALL ducklake_rename_branch('dl', 'Feature', 'MAIN')
+----
+A branch cannot be named "main"
+
+# a name another branch holds is taken in any case
+statement error
+CALL ducklake_rename_branch('dl', 'Feature', 'v1')
+----
+A branch with the name "v1" already exists
+
+statement error
+CALL ducklake_rename_branch('dl', 'v1', 'FEATURE')
+----
+A branch with the name "FEATURE" already exists
+
+# the row of main under another name is not renamed, and it holds its name against a rename
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (0, 'trunk', NULL, NULL)
+
+statement error
+CALL ducklake_rename_branch('dl', 'trunk', 'other')
+----
+The main branch cannot be renamed
+
+statement error
+CALL ducklake_rename_branch('dl', 'Feature', 'Trunk')
+----
+A branch with the name "Trunk" already exists
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (0, 'main', NULL, NULL)
+
+# a rename is refused beside another branch change of its transaction ahead of every check of a name
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'pending')
+
+statement error
+CALL ducklake_rename_branch('dl', 'main', 'main')
+----
+Cannot rename branch "main", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'v1')
+
+statement error
+CALL ducklake_rename_branch('dl', 'nope', 'Feature')
+----
+Cannot rename branch "nope", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'Feature', 'other')
+
+statement error
+CALL ducklake_rename_branch('dl', 'v1', 'main')
+----
+Cannot rename branch "v1", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+# the refused calls and the rolled back transactions wrote nothing
+query II
+SELECT (SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')),
+    (SELECT list(branch_name ORDER BY branch_id) FROM meta.ducklake_branch)
+----
+9	[main, Feature, v1]
+
+# a name with blanks, quotes, a comma, a dot, a line break, an arrow and a placeholder is stored and recorded as typed
+statement ok
+CALL ducklake_rename_branch('dl', 'Feature', 'o''k "q", c.d -> e' || chr(10) || ' {SNAPSHOT_ID}')
+
+query I
+SELECT branch_name = 'o''k "q", c.d -> e' || chr(10) || ' {SNAPSHOT_ID}' FROM meta.ducklake_branch WHERE branch_id = 1
+----
+true
+
+query I
+SELECT changes_made = 'renamed_branch:"Feature"."o''k ""q"", c.d -> e' || chr(10) || ' {SNAPSHOT_ID}"'
+FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 10 AND branch_id = 0
+----
+true
+
+query I
+SELECT changes['branches_renamed'][1] = 'Feature -> o''k "q", c.d -> e' || chr(10) || ' {SNAPSHOT_ID}'
+FROM ducklake_snapshots('dl') WHERE snapshot_id = 10
+----
+true
+
+# the name is found as typed in another case, and the branch takes its first name back
+statement ok
+CALL ducklake_rename_branch('dl', 'O''K "Q", C.D -> E' || chr(10) || ' {snapshot_id}', 'dev')
+
+query I
+SELECT changes_made = 'renamed_branch:"o''k ""q"", c.d -> e' || chr(10) || ' {SNAPSHOT_ID}"."dev"'
+FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 11 AND branch_id = 0
+----
+true
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	v1	0	6
+
+# a prepared rename binds again when it is executed, its second execution finds the old name gone
+statement ok
+PREPARE rename_prepared AS SELECT * FROM ducklake_rename_branch('dl', 'dev', 'prepared')
+
+statement ok
+EXECUTE rename_prepared
+
+statement error
+EXECUTE rename_prepared
+----
+A branch with the name "dev" does not exist
+
+# the function returns no row
+query I
+SELECT COUNT(*) FROM ducklake_rename_branch('dl', 'prepared', 'counted')
+----
+0
+
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 12 ORDER BY snapshot_id
+----
+12	{branches_renamed=[dev -> prepared]}
+13	{branches_renamed=[prepared -> counted]}
+
+# a branch that continues from the renamed one keeps the id of its parent and reads on, the row is written by hand
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (60, 'child', 1, 2)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'child')
+----
+[1]
+
+statement ok
+CALL ducklake_rename_branch('dl', 'counted', 'parent')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0
+----
+1	parent	0	2
+2	v1	0	6
+60	child	1	2
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'child')
+----
+[1]
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 60
+
+# a drop finds the branch by its new name and records that name
+statement error
+CALL ducklake_drop_branch('dl', 'counted')
+----
+A branch with the name "counted" does not exist
+
+statement ok
+CALL ducklake_drop_branch('dl', 'parent')
+
+query I
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 15 AND branch_id = 0
+----
+dropped_branch:"parent"
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+2	v1
