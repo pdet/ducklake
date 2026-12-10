@@ -647,7 +647,8 @@
         "test/sql/branches/branch_expire_dropped_rewrite_marker.test",
         "test/sql/branches/branch_expire_rewrite_marker.test",
         "test/sql/branches/branch_expire_rewrite_snapshot.test",
-        "test/sql/branches/branch_feed_expired_rewrite_snapshot.test"
+        "test/sql/branches/branch_feed_expired_rewrite_snapshot.test",
+        "test/sql/branches/branch_expire_file_without_begin.test"
       ]
     },
     {
@@ -860,7 +861,6 @@
         "test/sql/branches/branch_drop_written.test",
         "test/sql/branches/branch_drop_written_hand_rows.test",
         "test/sql/branches/branch_expire_dry_run.test",
-        "test/sql/branches/branch_expire_file_without_begin.test",
         "test/sql/branches/branch_expire_many_branch_rows.test",
         "test/sql/branches/branch_expire_pending_fork_views.test",
         "test/sql/branches/branch_expire_inlined_end_only.test",
