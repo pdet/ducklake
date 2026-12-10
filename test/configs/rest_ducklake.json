@@ -1002,7 +1002,8 @@
         "test/sql/branches/branch_write_rewrite_lookup_statements.test",
         "test/sql/branches/branch_snapshot_tags_conflict.test",
         "test/sql/branches/branch_snapshot_tags_write.test",
-        "test/sql/branches/branch_snapshot_tags_reset.test"
+        "test/sql/branches/branch_snapshot_tags_reset.test",
+        "test/sql/branches/branch_snapshot_tags_reset_child.test"
       ]
     },
     {
