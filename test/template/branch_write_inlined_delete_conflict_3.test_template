@@ -58,7 +58,7 @@ SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapsho
        (SELECT list((row_id, end_snapshot) ORDER BY row_id) FROM meta.ducklake_inlined_data_visibility
         WHERE branch_id = 1 AND row_branch_id = 1 AND table_id = 1)
 ----
-[3, 4, 5, 6]	[(3, 4), (4, 5), (5, 6)]
+[5, 6, 7, 8, 9]	[(3, 7), (4, 8), (5, 9)]
 
 query I
 SELECT list(i ORDER BY i) FROM dev.t
@@ -70,24 +70,20 @@ SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 2, 3]
 
-# main inlines two rows behind the fork for the flush of the other order
-statement ok
-INSERT INTO dl.t VALUES (5), (6)
-
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# the transaction of dev deletes an own row and stays open, main flushes, then the delete commits
+# the transaction of dev deletes an own row of u and stays open, main flushes the rows dev inherits, then it commits
 statement ok con_dev
 BEGIN
 
 query I con_dev
-DELETE FROM dev.t WHERE i = 44
+DELETE FROM dev.u WHERE i = 51
 ----
 1
 
 query I
-SELECT rows_flushed FROM ducklake_flush_inlined_data('dl', table_name => 't')
+SELECT rows_flushed FROM ducklake_flush_inlined_data('dl', table_name => 'u')
 ----
 2
 
@@ -123,20 +119,43 @@ SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapsho
        (SELECT list((row_id, end_snapshot) ORDER BY row_id) FROM meta.ducklake_inlined_data_visibility
         WHERE branch_id = 1 AND row_branch_id = 1 AND table_id = 1)
 ----
-[3, 4, 5, 6, 7]	[(3, 4), (4, 5), (5, 6), (6, 7)]
+[5, 6, 7, 8, 9, 10]	[(3, 7), (4, 8), (5, 9)]
+
+# the end of the row of u names the version of dev in its table for u
+query IIIIII
+SELECT table_id, row_id, row_branch_id, row_snapshot, branch_id, end_snapshot
+FROM meta.ducklake_inlined_data_visibility WHERE table_id = 2
+----
+2	2	1	6	1	10
 
 query II
-SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id = 1 AND _ducklake_begin_snapshot = 3)
+SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id = 1 AND _ducklake_begin_snapshot = 5)
 FROM meta."{dev_table}"
 ----
 8	8
 
+query II
+SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id = 1 AND _ducklake_begin_snapshot = 6)
+FROM meta."{dev_u}"
+----
+2	2
+
 query I
 SELECT list(i ORDER BY i) FROM dev.t
 ----
-[1, 2, 3, 45, 46, 47, 48]
+[1, 2, 3, 44, 45, 46, 47, 48]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.u
+----
+[1, 2, 52]
 
 query I
 SELECT list(i ORDER BY i) FROM dl.t
 ----
-[1, 2, 3, 5, 6]
+[1, 2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.u
+----
+[1, 2]

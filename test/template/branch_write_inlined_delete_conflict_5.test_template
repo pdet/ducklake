@@ -58,7 +58,7 @@ query II
 SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
        (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - getvariable('files_before')
 ----
-7	0
+8	0
 
 onlyif catalog=sqlite
 query I
@@ -73,13 +73,13 @@ SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapsho
        (SELECT list((row_id, end_snapshot) ORDER BY row_id) FROM meta.ducklake_inlined_data_visibility
         WHERE branch_id = 1 AND row_branch_id = 1 AND table_id = 1)
 ----
-[3, 4, 5, 6, 7, 8, 9, 10]	[(3, 4), (4, 5), (5, 6), (6, 7), (7, 8), (8, 9), (9, 10)]
+[5, 6, 7, 8, 9, 10, 11, 12, 13]	[(3, 7), (4, 8), (5, 9), (7, 11), (8, 12), (9, 13)]
 
 query II
 SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
        (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - getvariable('files_before')
 ----
-8	1
+9	1
 
 # main inlines two rows, the transaction of dev deletes an own row and stays open while main flushes them
 statement ok
@@ -119,7 +119,7 @@ SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapsho
        (SELECT list((row_id, end_snapshot) ORDER BY row_id) FROM meta.ducklake_inlined_data_visibility
         WHERE branch_id = 1 AND row_branch_id = 1 AND table_id = 1)
 ----
-[3, 4, 5, 6, 7, 8, 9, 10]	[(3, 4), (4, 5), (5, 6), (6, 7), (7, 8), (8, 9), (9, 10)]
+[5, 6, 7, 8, 9, 10, 11, 12, 13]	[(3, 7), (4, 8), (5, 9), (7, 11), (8, 12), (9, 13)]
 
 onlyif catalog=sqlite
 query I
@@ -132,28 +132,40 @@ endloop
 statement ok
 RESET SESSION ducklake_max_retry_count
 
-# dev ended each of its eight rows once, its table holds them as its first commit wrote them
+# dev ended seven of its rows of t and one of u once each, its tables hold the rows as its commits by hand wrote them
 query TT
 SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
        (SELECT list((row_id, end_snapshot) ORDER BY row_id) FROM meta.ducklake_inlined_data_visibility
         WHERE branch_id = 1 AND row_branch_id = 1 AND table_id = 1)
 ----
-[3, 4, 5, 6, 7, 8, 9, 10, 11]	[(3, 4), (4, 5), (5, 6), (6, 7), (7, 8), (8, 9), (9, 10), (10, 11)]
+[5, 6, 7, 8, 9, 10, 11, 12, 13, 14]	[(3, 7), (4, 8), (5, 9), (7, 11), (8, 12), (9, 13), (10, 14)]
+
+query IIIIII
+SELECT table_id, row_id, row_branch_id, row_snapshot, branch_id, end_snapshot
+FROM meta.ducklake_inlined_data_visibility WHERE table_id = 2
+----
+2	2	1	6	1	10
 
 query IIII
-SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id = 1 AND _ducklake_begin_snapshot = 3),
+SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id = 1 AND _ducklake_begin_snapshot = 5),
        (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE row_branch_id <> branch_id),
        (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 0)
 FROM meta."{dev_table}"
 ----
 8	8	0	0
 
-# the changes of dev are its inlined insert by hand and its eight ends, the commits that failed left none
+query II
+SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id = 1 AND _ducklake_begin_snapshot = 6)
+FROM meta."{dev_u}"
+----
+2	2
+
+# the changes of dev are its two inlined inserts by hand and its eight ends, the commits that failed left none
 query IT
 SELECT count(*), list(DISTINCT changes_made ORDER BY changes_made)
 FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
 ----
-9	['inlined_delete:1', 'inlined_insert:1']
+10	['inlined_delete:1', 'inlined_delete:2', 'inlined_insert:1', 'inlined_insert:2']
 
 # no snapshot of either lineage is without its changes row
 query I
@@ -162,71 +174,107 @@ WHERE c.snapshot_id IS NULL
 ----
 0
 
-# an end takes no id, the id counter row and the row counter of t moved by the four flushes and the inserts of main
-query III
-SELECT c.next_catalog_id, c.next_file_id, s.next_row_id
-FROM meta.ducklake_id_counter c, meta.ducklake_table_stats s WHERE s.table_id = 1
+# an end takes no id, the four flushes and the inserts of main moved the id counter row and the row counter of t alone
+query IIII
+SELECT c.next_catalog_id, c.next_file_id, s.table_id, s.next_row_id
+FROM meta.ducklake_id_counter c, meta.ducklake_table_stats s ORDER BY s.table_id
 ----
-2	9	17
+3	10	1	15
+3	10	2	4
 
-# the reads of dev and of main at each of their versions
+# the reads of dev and of main at each of their versions from the fork on, of t and of u
 statement ok
 CREATE TEMP TABLE reads (read VARCHAR, version BIGINT, value VARCHAR)
 
-loop v 2 12
+loop v 4 15
 
 statement ok
 INSERT INTO reads SELECT 'dev at', {v}, list(i ORDER BY i)::VARCHAR FROM dev.t AT (VERSION => {v})
 
+statement ok
+INSERT INTO reads SELECT 'dev u at', {v}, list(i ORDER BY i)::VARCHAR FROM dev.u AT (VERSION => {v})
+
 endloop
 
-loop v 2 11
+loop v 4 12
 
 statement ok
 INSERT INTO reads SELECT 'dl at', {v}, list(i ORDER BY i)::VARCHAR FROM dl.t AT (VERSION => {v})
+
+statement ok
+INSERT INTO reads SELECT 'dl u at', {v}, list(i ORDER BY i)::VARCHAR FROM dl.u AT (VERSION => {v})
 
 endloop
 
 query TIT
 SELECT read, version, value FROM reads ORDER BY read, version
 ----
-dev at	2	[1, 2, 3]
-dev at	3	[1, 2, 3, 41, 42, 43, 44, 45, 46, 47, 48]
-dev at	4	[1, 2, 3, 42, 43, 44, 45, 46, 47, 48]
-dev at	5	[1, 2, 3, 43, 44, 45, 46, 47, 48]
-dev at	6	[1, 2, 3, 44, 45, 46, 47, 48]
-dev at	7	[1, 2, 3, 45, 46, 47, 48]
-dev at	8	[1, 2, 3, 46, 47, 48]
-dev at	9	[1, 2, 3, 47, 48]
-dev at	10	[1, 2, 3, 48]
-dev at	11	[1, 2, 3]
-dl at	2	[1, 2, 3]
-dl at	3	[1, 2, 3]
+dev at	4	[1, 2, 3]
+dev at	5	[1, 2, 3, 41, 42, 43, 44, 45, 46, 47, 48]
+dev at	6	[1, 2, 3, 41, 42, 43, 44, 45, 46, 47, 48]
+dev at	7	[1, 2, 3, 42, 43, 44, 45, 46, 47, 48]
+dev at	8	[1, 2, 3, 43, 44, 45, 46, 47, 48]
+dev at	9	[1, 2, 3, 44, 45, 46, 47, 48]
+dev at	10	[1, 2, 3, 44, 45, 46, 47, 48]
+dev at	11	[1, 2, 3, 44, 46, 47, 48]
+dev at	12	[1, 2, 3, 44, 47, 48]
+dev at	13	[1, 2, 3, 44, 48]
+dev at	14	[1, 2, 3, 44]
+dev u at	4	[1, 2]
+dev u at	5	[1, 2]
+dev u at	6	[1, 2, 51, 52]
+dev u at	7	[1, 2, 51, 52]
+dev u at	8	[1, 2, 51, 52]
+dev u at	9	[1, 2, 51, 52]
+dev u at	10	[1, 2, 52]
+dev u at	11	[1, 2, 52]
+dev u at	12	[1, 2, 52]
+dev u at	13	[1, 2, 52]
+dev u at	14	[1, 2, 52]
 dl at	4	[1, 2, 3]
-dl at	5	[1, 2, 3, 5, 6]
-dl at	6	[1, 2, 3, 5, 6]
-dl at	7	[1, 2, 3, 5, 6, 7, 8]
-dl at	8	[1, 2, 3, 5, 6, 7, 8]
-dl at	9	[1, 2, 3, 5, 6, 7, 8, 9, 10]
-dl at	10	[1, 2, 3, 5, 6, 7, 8, 9, 10]
+dl at	5	[1, 2, 3]
+dl at	6	[1, 2, 3]
+dl at	7	[1, 2, 3]
+dl at	8	[1, 2, 3, 7, 8]
+dl at	9	[1, 2, 3, 7, 8]
+dl at	10	[1, 2, 3, 7, 8, 9, 10]
+dl at	11	[1, 2, 3, 7, 8, 9, 10]
+dl u at	4	[1, 2]
+dl u at	5	[1, 2]
+dl u at	6	[1, 2]
+dl u at	7	[1, 2]
+dl u at	8	[1, 2]
+dl u at	9	[1, 2]
+dl u at	10	[1, 2]
+dl u at	11	[1, 2]
 
 query IT
-SELECT snapshot_id, list(i ORDER BY i) FROM dev.table_changes('t', 4, 11) WHERE change_type = 'delete'
+SELECT snapshot_id, list(i ORDER BY i) FROM dev.table_changes('t', 7, 14) WHERE change_type = 'delete'
 GROUP BY ALL ORDER BY ALL
 ----
-4	[41]
-5	[42]
-6	[43]
-7	[44]
-8	[45]
-9	[46]
-10	[47]
-11	[48]
+7	[41]
+8	[42]
+9	[43]
+11	[45]
+12	[46]
+13	[47]
+14	[48]
+
+query IT
+SELECT snapshot_id, list(i ORDER BY i) FROM dev.table_changes('u', 7, 14) WHERE change_type = 'delete'
+GROUP BY ALL ORDER BY ALL
+----
+10	[51]
 
 foreach lake dl dev
 
 query I
 SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
+----
+true
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.u
 ----
 true
 
