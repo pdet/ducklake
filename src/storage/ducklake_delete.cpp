@@ -368,7 +368,7 @@ SinkResultType DuckLakeDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 				}
 				auto file_path = file_name.GetValue().GetString();
 				auto &catalog = table.catalog.Cast<DuckLakeCatalog>();
-				// an inlined row of a table the branch did not register fails the statement before it writes a file
+				// an inlined row the branch inherits fails the statement before it writes a delete file
 				if (catalog.OnBranch()) {
 					auto file_info = delete_map->GetExtendedFileInfo(file_path);
 					if (file_info.data_type == DuckLakeDataType::INLINED_DATA &&
