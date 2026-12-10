@@ -14,7 +14,7 @@ require-env DUCKLAKE_CONNECTION
 
 test-env DATA_PATH {TEST_DIR}
 
-# a rule for the errors of a DuckDB metadata catalog finds the text of the refusal and retries its commit
+# a rule for the errors of a DuckDB metadata catalog retries a commit and adds a hint, it finds the text of the refusal
 statement ok
 CALL ducklake_register_metadata_profile('duckdb', '{"commit_errors": [
     {"pattern": "does not support writes", "retryable": true, "hint": "a hint of the rule"}]}')
@@ -45,7 +45,7 @@ CALL ducklake_create_branch('{lake}', 'dev')
 
 endloop
 
-# dev attaches the twin and takes the profile of a DuckDB catalog with its rule
+# dev attaches the twin, a catalog of the type the rule names
 statement ok
 ATTACH 'ducklake:{DATA_PATH}/{BASE_TEST_NAME}_twin.db' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta_twin', METADATA_SCHEMA 'public', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
