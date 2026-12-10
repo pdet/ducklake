@@ -62,12 +62,25 @@ SELECT * FROM meta.ducklake_branch ORDER BY branch_id
 1	NULL	0	3
 2	dev	1	4
 
-query IIII
-SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file),
-    (SELECT count(*) FROM meta.ducklake_delete_file_visibility),
-    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+query I
+SELECT count(*) FROM meta.ducklake_data_file
 ----
-2	3	3	6
+2
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+3
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file_visibility
+----
+3
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+6
 
 statement ok
 CALL ducklake_expire_snapshots('dl', older_than => now())
@@ -134,9 +147,27 @@ CALL ducklake_expire_snapshots('dl', older_than => now())
 statement ok
 CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
 
-query IIIII
-SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file),
-    (SELECT count(*) FROM meta.ducklake_file_visibility), (SELECT count(*) FROM meta.ducklake_delete_file_visibility),
-    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+query I
+SELECT count(*) FROM meta.ducklake_data_file
 ----
-0	0	0	0	0
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file_visibility
+----
+0
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0

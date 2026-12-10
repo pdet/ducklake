@@ -27,10 +27,15 @@ DELETE FROM dl.t WHERE i = 1
 statement ok
 DELETE FROM dl.t
 
-query II
-SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file)
+query I
+SELECT count(*) FROM meta.ducklake_data_file
 ----
-1	1
+1
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+1
 
 # dev continues from the head of main, where the table is empty
 statement ok
@@ -43,12 +48,25 @@ statement ok
 CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
 
 # the data file is gone and its delete file with it, the row, the event and the file
-query IIII
-SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file),
-    (SELECT count(*) FROM meta.ducklake_delete_file_visibility),
-    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+query I
+SELECT count(*) FROM meta.ducklake_data_file
 ----
-0	0	0	0
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file_visibility
+----
+0
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
 
 statement ok
 DETACH dl
