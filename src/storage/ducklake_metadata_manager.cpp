@@ -9972,7 +9972,7 @@ DELETE FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility
 WHERE table_id = %d AND row_branch_id = 0
   AND (branch_id, row_id, row_snapshot) IN (SELECT branch_id, row_id, row_snapshot FROM ends);
 )",
-				                          values, InlinedTableId(table_name));
+				                          values, table_id);
 			});
 		}
 		string later_ends;
