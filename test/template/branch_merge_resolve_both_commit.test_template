@@ -104,11 +104,16 @@ SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME
 0	0
 
 # main and the branch stay as they were
-query IIIT
+query IIT
 SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl')),
-    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion), (SELECT list(i ORDER BY i) FROM dl.t)
+    (SELECT list(i ORDER BY i) FROM dl.t)
 ----
-14	2	0	[1, 2, 3, 9]
+14	2	[1, 2, 3, 9]
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
 
 # u takes main from here on; main deletes from the data file of t behind the next call, which the branch deleted from
 statement ok con1
@@ -150,11 +155,15 @@ COMMIT
 ----
 attempting to merge branch "dev" with answers - but table 3 cannot take both any more: snapshot 16 of main dropped it. Run the dry run again, in a new transaction
 
-query III
-SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl')),
-    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl'))
 ----
-16	2	0
+16	2
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
 
 # the branch commits behind the next call: a merge with both is refused as one with main is, the call saw none of it
 statement ok con1
@@ -277,9 +286,12 @@ ORDER BY snapshot_id
 30	merged_branch:"dev2",resolved_both:1
 
 # the delete file of the branch was written for the snapshot it landed at, that of main on the other data file stands
+statement ok
+CREATE OR REPLACE TEMP TABLE delete_events AS SELECT * FROM meta.ducklake_delete_file_visibility
+
 query III
 SELECT file.data_file_id > 0, file.delete_count, file.partial_max
-FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+FROM meta.ducklake_delete_file file JOIN delete_events event USING (delete_file_id)
 WHERE event.branch_id = 0 AND file.table_id = 1 ORDER BY file.data_file_id
 ----
 false	2	29

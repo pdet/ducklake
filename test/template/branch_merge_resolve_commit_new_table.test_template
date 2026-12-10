@@ -57,11 +57,15 @@ COMMIT
 ----
 attempting to merge branch "dev" - but its snapshot 7 meets snapshot 8 of main - attempting to insert into table with index "2" - but another transaction has deleted from it. Table 2 had no conflict at the call. Run the dry run again, in a new transaction
 
-query III
-SELECT (SELECT count(*) FROM ducklake_branches('dl')), (SELECT id FROM dl.current_snapshot()),
-    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+query II
+SELECT (SELECT count(*) FROM ducklake_branches('dl')), (SELECT id FROM dl.current_snapshot())
 ----
-2	8	0
+2	8
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
 
 # main drops t behind a call that answers both tables: the conflict of t turns into another rule and keeps its answer
 statement ok con1
@@ -95,11 +99,15 @@ ORDER BY snapshot_id
 11	NULL
 12	merged_branch:"dev",resolved_main:1,resolved_main:2
 
-query TII
-SELECT (SELECT list(i ORDER BY i) FROM dl.u), (SELECT count(*) FROM ducklake_branches('dl')),
-    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+query TI
+SELECT (SELECT list(i ORDER BY i) FROM dl.u), (SELECT count(*) FROM ducklake_branches('dl'))
 ----
-[2]	1	2
+[2]	1
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+2
 
 statement ok
 DETACH dev

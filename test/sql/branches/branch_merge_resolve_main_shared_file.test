@@ -78,18 +78,25 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main
 4	6	{}	NULL	0	{main=[1]}
 
 # the delete file of main keeps its row, its event and its positions, the one of the branch is gone
-query II
-SELECT (SELECT count(*) FROM meta.ducklake_delete_file),
-    (SELECT count(*) FROM (SELECT * FROM meta.ducklake_delete_file EXCEPT SELECT * FROM delete_file_before))
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
 ----
-1	0
+1
 
-query II
-SELECT (SELECT count(*) FROM meta.ducklake_delete_file_visibility),
-    (SELECT count(*) FROM (SELECT * FROM meta.ducklake_delete_file_visibility
-        EXCEPT SELECT * FROM delete_events_before))
+query I
+SELECT count(*) FROM (SELECT * FROM meta.ducklake_delete_file EXCEPT SELECT * FROM delete_file_before)
 ----
-1	0
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file_visibility
+----
+1
+
+query I
+SELECT count(*) FROM (SELECT * FROM meta.ducklake_delete_file_visibility EXCEPT SELECT * FROM delete_events_before)
+----
+0
 
 query T
 SELECT list(pos ORDER BY pos) FROM read_parquet(getvariable('main_delete_file'))

@@ -108,12 +108,16 @@ SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME
 0	0
 
 # main and the branch stay as they were, the one file scheduled is the first delete file of the branch
-query IIITT
+query IITT
 SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl')),
-    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion), (SELECT list(i ORDER BY i) FROM dl.k),
-    (SELECT list(i ORDER BY i) FROM dev.k)
+    (SELECT list(i ORDER BY i) FROM dl.k), (SELECT list(i ORDER BY i) FROM dev.k)
 ----
-9	2	1	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]	[0, 3, 4, 5, 6, 7, 8, 9]
+9	2	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]	[0, 3, 4, 5, 6, 7, 8, 9]
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+1
 
 # a call in a new transaction sees the five snapshots of the branch
 statement ok con1
@@ -166,11 +170,16 @@ SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME
 ----
 0	0
 
-query IIIT
+query IIT
 SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl')),
-    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion), (SELECT list(i ORDER BY i) FROM dl.k)
+    (SELECT list(i ORDER BY i) FROM dl.k)
 ----
-10	2	1	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+10	2	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+1
 
 # with an answer for u as well the call resolves both tables
 statement ok con1
@@ -245,12 +254,16 @@ SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME
 1	0
 
 # it holds the deletions of k with the snapshots they landed at
-query TTTI
+query TTT
 SELECT (SELECT list(i ORDER BY i) FROM dl.k AT (VERSION => 13)),
-    (SELECT list(i ORDER BY i) FROM dl.k AT (VERSION => 14)), (SELECT list(i ORDER BY i) FROM dl.k AT (VERSION => 15)),
-    (SELECT partial_max FROM meta.ducklake_delete_file WHERE partial_max IS NOT NULL)
+    (SELECT list(i ORDER BY i) FROM dl.k AT (VERSION => 14)), (SELECT list(i ORDER BY i) FROM dl.k AT (VERSION => 15))
 ----
-[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]	[0, 2, 3, 4, 5, 6, 7, 8, 9]	[0, 3, 4, 5, 6, 7, 8, 9]	15
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]	[0, 2, 3, 4, 5, 6, 7, 8, 9]	[0, 3, 4, 5, 6, 7, 8, 9]
+
+query I
+SELECT partial_max FROM meta.ducklake_delete_file WHERE partial_max IS NOT NULL
+----
+15
 
 query TTTI
 SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u),

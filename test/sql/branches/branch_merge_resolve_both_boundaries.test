@@ -93,9 +93,12 @@ INSERT INTO dl.{name} VALUES (9)
 endloop
 
 # the delete file of e has an add event above the fork, that of m the last id below its next file id, that of n that id
+statement ok
+CREATE OR REPLACE TEMP TABLE delete_events AS SELECT * FROM meta.ducklake_delete_file_visibility
+
 query IIII
 SELECT file.delete_file_id, file.data_file_id, event.snapshot_id, file.partial_max
-FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+FROM meta.ducklake_delete_file file JOIN delete_events event USING (delete_file_id)
 WHERE event.branch_id = 0 ORDER BY file.delete_file_id
 ----
 3	2	12	NULL

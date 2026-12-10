@@ -132,11 +132,15 @@ SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/
 ----
 0
 
-query II
-SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
-    (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
 ----
-0	0
+0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
 
 # main reads what it read before the merge and the row of the branch in u, at every snapshot the merge gave it
 query TTTT

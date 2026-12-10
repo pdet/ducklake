@@ -108,26 +108,36 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev',
 16	22	{}	NULL	0	{main=[5]}
 
 # no event of the branch landed: a dropped table has no file that begins behind its drop
-query II
-SELECT (SELECT count(*) FROM (SELECT * FROM meta.ducklake_file_visibility EXCEPT SELECT * FROM file_events_before)),
-    (SELECT count(*) FROM (SELECT * FROM file_events_before EXCEPT SELECT * FROM meta.ducklake_file_visibility))
+query I
+SELECT count(*) FROM (SELECT * FROM meta.ducklake_file_visibility EXCEPT SELECT * FROM file_events_before)
 ----
-0	0
+0
 
-query II
-SELECT (SELECT count(*) FROM (SELECT * FROM meta.ducklake_delete_file_visibility
-        EXCEPT SELECT * FROM delete_events_before)),
-    (SELECT count(*) FROM (SELECT * FROM delete_events_before
-        EXCEPT SELECT * FROM meta.ducklake_delete_file_visibility))
+query I
+SELECT count(*) FROM (SELECT * FROM file_events_before EXCEPT SELECT * FROM meta.ducklake_file_visibility)
 ----
-0	0
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM meta.ducklake_delete_file_visibility EXCEPT SELECT * FROM delete_events_before)
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM delete_events_before EXCEPT SELECT * FROM meta.ducklake_delete_file_visibility)
+----
+0
 
 # no stats of the branch landed
-query II
-SELECT (SELECT count(*) FROM (SELECT * FROM meta.ducklake_table_stats EXCEPT SELECT * FROM stats_before)),
-    (SELECT count(*) FROM (SELECT * FROM meta.ducklake_table_column_stats EXCEPT SELECT * FROM column_stats_before))
+query I
+SELECT count(*) FROM (SELECT * FROM meta.ducklake_table_stats EXCEPT SELECT * FROM stats_before)
 ----
-0	0
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM meta.ducklake_table_column_stats EXCEPT SELECT * FROM column_stats_before)
+----
+0
 
 # the two data files and the three delete files of the branch are scheduled
 query T

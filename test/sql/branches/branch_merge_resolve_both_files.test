@@ -88,9 +88,12 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both
 8	11	{tables_deleted_from=[2]}	NULL	0	{both=[2]}
 
 # main holds one delete file on the data file of k, under the add event of the delete file it held at the fork
+statement ok
+CREATE OR REPLACE TEMP TABLE delete_events AS SELECT * FROM meta.ducklake_delete_file_visibility
+
 query IIIII
 SELECT file.delete_file_id, file.data_file_id, file.delete_count, file.partial_max, event.snapshot_id
-FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+FROM meta.ducklake_delete_file file JOIN delete_events event USING (delete_file_id)
 WHERE event.branch_id = 0
 ----
 7	0	3	10	5

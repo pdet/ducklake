@@ -213,12 +213,16 @@ statement ok
 DETACH ended
 
 # the branch ended the file of u and wrote a delete file on the file of t
-query TT
-SELECT (SELECT list(table_id ORDER BY table_id) FROM meta.ducklake_file_visibility
-        WHERE branch_id = 3 AND is_delete::BOOLEAN),
-    (SELECT list(table_id ORDER BY table_id) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 3)
+query T
+SELECT list(table_id ORDER BY table_id) FROM meta.ducklake_file_visibility
+WHERE branch_id = 3 AND is_delete::BOOLEAN
 ----
-[2]	[1]
+[2]
+
+query T
+SELECT list(table_id ORDER BY table_id) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 3
+----
+[1]
 
 # the file of u that main only flushed meets nothing: the branch merges and its snapshot lands at 22
 query IIT

@@ -181,11 +181,15 @@ ORDER BY snapshot_id
 10	merged_branch:"dev",resolved_main:1,resolved_main:2,resolved_main:3
 
 # the four data files of the branch are scheduled, the files of main keep their events
-query II
-SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
-    (SELECT count(*) FROM meta.ducklake_file_visibility)
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
 ----
-4	2
+4
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility
+----
+2
 
 statement ok
 DETACH dl

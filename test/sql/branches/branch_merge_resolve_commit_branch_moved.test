@@ -63,11 +63,16 @@ SELECT branch_id, branch_name FROM ducklake_branches('dl') ORDER BY branch_id
 0	main
 1	dev
 
-query ITTI
+query ITT
 SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t),
-    (SELECT list(i ORDER BY i) FROM dev.t), (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+    (SELECT list(i ORDER BY i) FROM dev.t)
 ----
-5	[2, 3]	[1, 2, 3, 10, 11]	0
+5	[2, 3]	[1, 2, 3, 10, 11]
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
 
 # a commit of the branch to a table without an answer refuses the commit as well
 statement ok con1
@@ -104,11 +109,15 @@ ORDER BY snapshot_id
 8	inserted_into_table:2
 9	merged_branch:"dev",resolved_main:1
 
-query TTI
-SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u),
-    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
 ----
-[2, 3]	[7]	2
+[2, 3]	[7]
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+2
 
 statement ok
 DETACH dev
