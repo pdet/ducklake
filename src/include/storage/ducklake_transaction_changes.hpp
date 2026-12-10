@@ -68,11 +68,10 @@ struct TransactionChangeInformation {
 		       !HasRefChanges();
 	}
 
-	//! Whether the commit only adds data files, ends them or deletes rows of files and inlined rows
+	//! Whether the commit only adds data files or inlined rows, ends them or deletes rows of files and inlined rows
 	bool OnlyWritesData() const {
-		return IsDataOnly() && tables_set_not_null.empty() && tables_inserted_inlined.empty() &&
-		       tables_flushed_inlined.empty() && tables_merge_adjacent.empty() && tables_rewrite_delete.empty() &&
-		       expired_snapshots.empty();
+		return IsDataOnly() && tables_set_not_null.empty() && tables_flushed_inlined.empty() &&
+		       tables_merge_adjacent.empty() && tables_rewrite_delete.empty() && expired_snapshots.empty();
 	}
 
 	//! The tables whose data or schema the transaction changes

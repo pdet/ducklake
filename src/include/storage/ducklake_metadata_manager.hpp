@@ -677,7 +677,7 @@ public:
 	//! Creates the INSERT INTO {METADATA_CATALOG}.<inlined_table_name> VALUES (...) batch.
 	static string FormatInlinedDataInsert(const Identifier &inlined_table_name, idx_t row_id_start,
 	                                      bool has_preserved_row_ids, const vector<int64_t> *row_ids,
-	                                      const vector<string> &cells_per_row, bool row_visibility);
+	                                      const vector<string> &cells_per_row, bool row_visibility, idx_t branch_id);
 	//! Static deterministic name of the per-table inlined deletion table.
 	static Identifier InlinedFileDeletionTableName(TableIndex table_id);
 	//! Pure SQL builder for inlined file deletions (CREATE TABLE IF NOT EXISTS + INSERT). Sets
@@ -727,14 +727,17 @@ public:
 	static string DropInlinedTableSql(idx_t table_id, idx_t schema_version, const Identifier &table_name);
 	virtual Identifier GetInlinedTableQueries(DuckLakeSnapshot commit_snapshot, const DuckLakeTableInfo &table,
 	                                          vector<string> &inlined_tables, string &inlined_table_queries);
-	static Identifier InlinedTableNameFor(idx_t table_id, idx_t schema_version);
+	//! The name of an inlined data table, a branch other than main ends it with its id
+	static Identifier InlinedTableNameFor(idx_t table_id, idx_t schema_version, idx_t branch_id = 0);
 	//! The table id of an inlined data table, a branch ends the name with its id, invalid for any other name
 	static optional_idx ParseInlinedTableName(const string &name, idx_t &schema_version, optional_idx &branch_id);
 	static string InlinedTableDdlSql(const Identifier &table_name, const string &column_defs,
 	                                 const DuckLakeInlinedColNames &col_names, bool row_visibility);
 	DuckLakeInlinedColNames InlinedColNames() const;
-	static string InlinedTableRegistrationTuple(idx_t table_id, const Identifier &table_name, idx_t schema_version);
-	static string LatestInlinedTableQuery(idx_t table_id);
+	static string InlinedTableRegistrationTuple(idx_t table_id, const Identifier &table_name, idx_t schema_version,
+	                                            idx_t branch_id);
+	//! The registration of the newest inlined data table the branch registered for the table, main is branch 0
+	static string LatestInlinedTableQuery(idx_t table_id, idx_t branch_id = 0);
 	static string DropDataFiles(const set<DataFileIndex> &dropped_files, bool file_events,
 	                            const DuckLakeBranchChain &chain);
 	//! The deletes recorded against the given data files of the table at the snapshot

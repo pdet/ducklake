@@ -1395,7 +1395,7 @@ idx_t DuckLakeCatalog::ConfiguredInliningRowLimit(ClientContext &context, const 
 }
 
 idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const {
-	// an attach at a branch writes rows and deletions to files
+	// an attach at a branch writes the deletions of rows of files to delete files
 	if (OnBranch()) {
 		return 0;
 	}
@@ -1421,13 +1421,8 @@ idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, const Identifier
 	if (limit == 0) {
 		return 0;
 	}
-	string obstacle;
-	if (OnBranch()) {
-		obstacle = "the DuckLake is attached at a branch";
-	} else {
-		auto &transaction = DuckLakeTransaction::Get(context, *this);
-		obstacle = transaction.GetMetadataManager().GetInliningObstacle(columns);
-	}
+	auto &transaction = DuckLakeTransaction::Get(context, *this);
+	auto obstacle = transaction.GetMetadataManager().GetInliningObstacle(columns);
 	if (!obstacle.empty()) {
 		DUCKDB_LOG_WARNING(context,
 		                   "DuckLake writes the rows of table %s to files instead of inlining them, because %s",
