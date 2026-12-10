@@ -1001,6 +1001,7 @@
         "test/sql/branches/branch_write_inlined_delete.test",
         "test/sql/branches/branch_write_inlined_delete_conflict.test",
         "test/sql/branches/branch_write_inlined_insert.test",
+        "test/sql/branches/branch_write_inlined_maintenance_frame.test",
         "test/sql/branches/branch_write_inlined_retry.test",
         "test/sql/branches/branch_write_inlined_statements.test",
         "test/sql/branches/branch_write_inlined_tables.test",

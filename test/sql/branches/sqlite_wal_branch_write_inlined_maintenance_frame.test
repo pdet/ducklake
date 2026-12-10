@@ -1,0 +1,37 @@
+# name: test/sql/branches/sqlite_wal_branch_write_inlined_maintenance_frame.test
+# description: on a SQLite catalog in WAL mode an inlined commit of a branch lands beside a maintenance call of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, a commit of this test that meets the lock is sent again and lands
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the catalog file keeps the journal mode of the attach that creates it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 10)
+
+# a table is counted by its name in the listing of the catalog file
+statement ok
+SET VARIABLE table_count_begin =
+    $t$SELECT count(*) FROM duckdb_tables() WHERE database_name = 'meta' AND table_name = '$t$
+
+statement ok
+SET VARIABLE table_count_end = $t$'$t$
+
+set variable table_count_begin <variable:table_count_begin>
+
+set variable table_count_end <variable:table_count_end>
+
+include test/template/branch_write_inlined_maintenance_frame.test_template
+
+include test/template/branch_write_invariants.test_template
