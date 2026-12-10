@@ -85,6 +85,13 @@ CALL ducklake_delete_orphaned_files('{lake}', cleanup_all => true, dry_run => tr
 
 endloop
 
+# a dropped table with a file gives the cleanup of the expiry ends to read, without ends it reads no rewrite marker
+statement ok
+CREATE TABLE dl.gone AS SELECT range AS j FROM range(100)
+
+statement ok
+DROP TABLE dl.gone
+
 statement ok
 CALL ducklake_expire_snapshots('dl', versions => [1])
 
