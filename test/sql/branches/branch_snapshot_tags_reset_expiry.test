@@ -234,7 +234,92 @@ SELECT list(i ORDER BY i) FROM eve.t AT (VERSION => 'early')
 ----
 [1, 2, 3, 40, 42]
 
+# late names snapshot 18 of main, fay continues from snapshot 19
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+CALL ducklake_create_tag('dl', 'late', version => 18)
+
+statement ok
+CALL ducklake_create_branch('dl', 'fay')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fay (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'fay', DATA_INLINING_ROW_LIMIT 0)
+
+# fay holds the snapshots 20 to 22 and moves the tag to its snapshot 20 at 21
+statement ok
+INSERT INTO fay.t VALUES (50)
+
+statement ok
+CALL ducklake_replace_tag('fay', 'late')
+
+statement ok
+INSERT INTO fay.t VALUES (51)
+
+query III
+SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('fay')
+----
+late	20	false
+
+# main drops the tag, no lineage reads the row of main any more and the expiry removes the snapshot it named
+statement ok
+CALL ducklake_drop_tag('dl', 'late')
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [18])
+----
+[18]
+
+statement ok
+DETACH fay
+
+# main resets fay to its snapshot 20, below its move of the tag
+statement ok
+CALL ducklake_reset_branch('dl', 'fay', version => 20)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fay (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'fay', DATA_INLINING_ROW_LIMIT 0)
+
+# the name lists the row of main again, the snapshot it names is gone and a read by it ends
+query III
+SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('fay')
+----
+late	18	true
+
+statement error
+SELECT list(i ORDER BY i) FROM fay.t AT (VERSION => 'late')
+----
+No snapshot found at version late
+
+# a drop of the tag is the first commit of the new row, the name lists no tag and is free
+statement ok
+CALL ducklake_drop_tag('fay', 'late')
+
+query I
+SELECT count(*) FROM ducklake_tags('fay')
+----
+0
+
+statement ok
+CALL ducklake_create_tag('fay', 'late')
+
+query III
+SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('fay')
+----
+late	21	false
+
+query I
+SELECT list(i ORDER BY i) FROM fay.t AT (VERSION => 'late')
+----
+[1, 2, 3, 4, 50]
+
 include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH fay
 
 statement ok
 DETACH eve
