@@ -187,3 +187,27 @@ SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM {lake}.t
 [1, 2, 10, 11]	true
 
 endloop
+
+# a table macro with the name of the commit function reads a file that does not exist, an IO error in DuckDB
+statement ok
+CALL quack_query_by_name('meta', 'CREATE TEMP MACRO ducklake_commit(metadata_schema, schema_version,
+    max_retry_count := 10, retry_wait_ms := 100, retry_backoff := 1.5, files_owned_by_client := false) AS TABLE
+SELECT * FROM read_csv(''{TEST_DIR}/{BASE_TEST_NAME}_no_'' || metadata_schema || ''.csv'')')
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/**'))
+
+# the REST server answers the IO error of the request with the sentence of an unknown publication
+statement error
+INSERT INTO dl.t VALUES (4)
+----
+Failed to commit: It is unknown whether the transaction was committed, its commit was sent and failed without a rejection: Failed to commit: Failed to invoke server-side ducklake_commit: No files found that match the pattern
+
+statement ok
+CALL quack_query_by_name('meta', 'DROP MACRO TABLE ducklake_commit')
+
+# the client kept its file
+query I
+SELECT count(*) - getvariable('files') FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/**')
+----
+1
