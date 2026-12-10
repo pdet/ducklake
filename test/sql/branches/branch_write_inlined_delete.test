@@ -573,14 +573,35 @@ MERGE INTO dev.t USING (SELECT unnest([45, 90]) AS i) src ON t.i = src.i WHEN MA
 statement ok
 COMMIT
 
-# the own row keeps its row id in its new version, the row of the transaction takes one of the two the commit numbered
-query III
-SELECT i, rowid = 8, rowid IN (17, 18) FROM dev.t WHERE i > 1000 ORDER BY i
+# the own row keeps its row id in its new version
+query II
+SELECT i, rowid FROM dev.t WHERE i = 1045
 ----
-1045	true	false
-1090	false	true
+1045	8
+
+# the row id and the data file of the row of the transaction as dev reads them
+statement ok
+SET VARIABLE merged_row_id = (SELECT rowid FROM dev.t WHERE i = 1090)
+
+statement ok
+SET VARIABLE merged_file = (SELECT parse_filename(filename) FROM dev.t WHERE i = 1090)
+
+# the file of that name is a file of this commit of dev, it holds one row and begins at the row id of the row
+query IIII
+SELECT f.record_count, f.row_id_start = getvariable('merged_row_id'), v.branch_id, v.snapshot_id
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id)
+WHERE ends_with(f.path, getvariable('merged_file')) AND NOT v.is_delete
+----
+1	true	1	13
 
 # the commit numbered the row of each of its two data files
+query I
+SELECT list(f.row_id_start ORDER BY f.row_id_start)
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id)
+WHERE v.branch_id = 1 AND v.snapshot_id = 13 AND NOT v.is_delete
+----
+[17, 18]
+
 query I
 SELECT next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
 ----
