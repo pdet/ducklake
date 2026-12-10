@@ -169,7 +169,7 @@ SELECT status, error_type, len(string_split(message, 'It is unknown whether the 
 409	TransactionContext	0
 409	TransactionContext	0
 
-# the commit function was called for the group and again for each of its commits alone
+# the REST server sent the commit of the group and then each of its commits alone
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_commit(%'
 ----
