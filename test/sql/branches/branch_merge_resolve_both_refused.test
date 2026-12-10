@@ -26,7 +26,7 @@ endloop
 statement ok
 CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'h')
 
-# the data files 0 to 7, one for each table but h
+# one data file for each table but h, whose inlined rows take the file id 6
 foreach name d a f w c n h o t
 
 statement ok

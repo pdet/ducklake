@@ -187,6 +187,12 @@ table	3	NULL	delete_attempted_on_table	inlined_insert	inserted into it	28	1	[mai
 data file	4	3	NULL	NULL	deleted from it	29	1	[main]	[]	1	0	1
 data file	5	4	NULL	NULL	compacted it	25	2	[main]	[]	2	0	1
 
+# both for a table main altered and then dropped is refused by the drop, which is final
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
+----
+Cannot merge branch "dev", table 1 cannot take both: snapshot 31 of main dropped it
+
 # only the list reads the data file events of the branch, once
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
