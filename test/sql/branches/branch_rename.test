@@ -149,6 +149,34 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 1	Feature	0	2
 2	v1	0	6
 
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	Feature	0	2
+2	v1	0	6
+
+# the creation, the tag and the rename each wrote one changes row of main
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id >= 7 AND branch_id = 0
+ORDER BY snapshot_id
+----
+7	created_branch:"dev"
+8	created_tag:"v1"
+9	renamed_branch:"dev"."v1"
+
+# every snapshot behind the last insert copies the schema version and the two counters, no rename took an id
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
+WHERE snapshot_id >= 4 AND branch_id = 0 ORDER BY snapshot_id
+----
+4	1	2	2
+5	1	2	2
+6	1	2	2
+7	1	2	2
+8	1	2	2
+9	1	2	2
+
 # the same spelling left no snapshot, older snapshots keep the names of their commit
 query II
 SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id IN (3, 5, 6, 7, 8, 9) ORDER BY snapshot_id

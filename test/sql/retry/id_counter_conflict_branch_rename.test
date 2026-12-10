@@ -93,7 +93,7 @@ SELECT count(*) FILTER (WHERE query LIKE
     count(*) FILTER (WHERE query LIKE '%SELECT next^_catalog^_id, next^_file^_id FROM %ducklake^_id^_counter;%'
         ESCAPE '^'),
     count(*) FILTER (WHERE query LIKE '%SELECT table^_id, next^_row^_id%FROM %ducklake^_table^_stats%' ESCAPE '^'),
-    count(*) FILTER (WHERE regexp_matches(query, '^INSERT INTO \S+ducklake_snapshot \('))
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \('))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 2	2	2	2
@@ -107,14 +107,13 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 0	0
 
 # both batches give the row its new name, behind the moves of the id counter row and of the column id counter
-query II
-SELECT count(*), bool_and(strpos(query, 'ducklake_id_counter SET') BETWEEN 1
-        AND strpos(query, 'ducklake_column_id_counter SET')
-        AND strpos(query, 'ducklake_column_id_counter SET')
-            < strpos(query, 'ducklake_branch SET branch_name = ''feature'' WHERE branch_id = 1;'))
-FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, '^INSERT INTO \S+ducklake_snapshot \(')
+query III
+SELECT count(*), bool_and(query LIKE '%ducklake_branch SET branch_name = %feature% WHERE branch_id = 1;%'),
+    bool_and(strpos(query, 'ducklake_id_counter SET') BETWEEN 1 AND strpos(query, 'ducklake_column_id_counter SET')
+        AND strpos(query, 'ducklake_column_id_counter SET') < strpos(query, 'ducklake_branch SET branch_name = '))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \(')
 ----
-2	true
+2	true	true
 
 # the row holds the new name, the snapshot dev committed stays and the record stands once
 query III

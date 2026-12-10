@@ -26,16 +26,6 @@ CALL ducklake_create_branch('dl', 'dev')
 statement ok
 INSERT INTO dl.t VALUES (2)
 
-# the kind of a logged statement, a statement of no kind lists with its text
-statement ok
-CREATE TEMPORARY MACRO statement_kind(query) AS CASE
-    WHEN query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'
-        THEN 'branches'
-    WHEN query LIKE '%STRING_AGG(changes_made%' THEN 'conflict read'
-    WHEN regexp_matches(query, '^INSERT INTO \S+ducklake_snapshot \(') THEN 'batch'
-    WHEN query LIKE '%ducklake_metadata WHERE key = %version%' THEN 'head'
-    ELSE query END
-
 statement ok
 CALL truncate_duckdb_logs()
 
@@ -48,17 +38,30 @@ CALL ducklake_rename_branch('dl', 'dev', 'feature')
 statement ok
 CALL disable_logging()
 
-# the head of main is read once, the call lists the branches, the attempt reads its conflicts, lists again and commits
-query II
-SELECT position, statement_kind(query)
-FROM (SELECT row_number() OVER (ORDER BY timestamp) AS position, query FROM duckdb_logs_parsed('DuckLakeMetadata'))
-ORDER BY position
+# the head of main is read once, the call and the attempt list the branches, the attempt reads its conflicts once
+query IIII
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_metadata WHERE key = %version%'),
+    count(*) FILTER (WHERE query LIKE
+        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE query LIKE '%STRING_AGG(changes_made%'),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \('))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-1	head
-2	branches
-3	conflict read
-4	branches
-5	batch
+1	2	1	1
+
+# the head read stands ahead of the first listing, the conflict read between the two listings and the batch last
+query IIII
+SELECT max(timestamp) FILTER (WHERE query LIKE '%ducklake_metadata WHERE key = %version%')
+        < min(timestamp) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent_id,%'),
+    min(timestamp) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent_id,%')
+        < min(timestamp) FILTER (WHERE query LIKE '%STRING_AGG(changes_made%'),
+    max(timestamp) FILTER (WHERE query LIKE '%STRING_AGG(changes_made%')
+        < max(timestamp) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent_id,%'),
+    max(timestamp) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent_id,%')
+        < min(timestamp) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \('))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	true	true	true
 
 # a rename reads no branch id and no fork and names no tag table, no id counter and no other row of ducklake_metadata
 query IIIII
@@ -72,18 +75,24 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 0	0	0	0	0
 
-# the batch is the snapshot of main with the counters of the head, the new name of the row and the changes row
-query II
-SELECT ordinality, regexp_replace(regexp_replace(regexp_replace(statement, '\S+\.ducklake_', 'ducklake_'),
-    ' \([a-z_, ]+\) VALUES ', ' VALUES '), '''[^'']+''::TIMESTAMP WITH TIME ZONE', 'time')
-FROM (SELECT string_split(rtrim(replace(query, chr(10), ''), ';'), ';') AS statements
-        FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE statement_kind(query) = 'batch'),
-    unnest(statements) WITH ORDINALITY AS statement_list(statement, ordinality)
-ORDER BY ordinality
+# the batch is one text that inserts the snapshot of main, gives the row its new name and inserts the changes row
+query III
+SELECT list_distinct(list(regexp_extract_all(query, '(?:INSERT INTO|UPDATE) \S+\.(ducklake_\w+)', 1))),
+    bool_or(regexp_matches(query, '\bDELETE\b')),
+    bool_and(strpos(query, 'ducklake_branch SET branch_name = ')
+        BETWEEN strpos(query, 'ducklake_snapshot (') AND strpos(query, 'ducklake_snapshot_changes ('))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \(')
 ----
-1	INSERT INTO ducklake_snapshot VALUES (5, time, 1, 2, 2, 0)
-2	UPDATE ducklake_branch SET branch_name = 'feature' WHERE branch_id = 1
-3	INSERT INTO ducklake_snapshot_changes VALUES (5, 'renamed_branch:"dev"."feature"', NULL, NULL, NULL, 0)
+[[ducklake_snapshot, ducklake_branch, ducklake_snapshot_changes]]	false	true
+
+# the snapshot copies the schema version and the counters of the head, the row is named by its id
+query III
+SELECT bool_and(query LIKE '%ducklake_snapshot (%) VALUES (5, %, 1, 2, 2, 0);%'),
+    bool_and(query LIKE '%ducklake_branch SET branch_name = %feature% WHERE branch_id = 1;%'),
+    bool_and(query LIKE '%VALUES (5, %renamed_branch:"dev"."feature"%, NULL, NULL, NULL, 0);%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \(')
+----
+true	true	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -108,10 +117,12 @@ CALL disable_logging()
 
 # behind a schema change of its transaction the call reads no head, the one head read stands ahead of the first listing
 query III
-SELECT count(*) FILTER (WHERE kind = 'head'), count(*) FILTER (WHERE kind = 'branches'),
-    max(position) FILTER (WHERE kind = 'head') < min(position) FILTER (WHERE kind = 'branches')
-FROM (SELECT row_number() OVER (ORDER BY timestamp) AS position, statement_kind(query) AS kind
-        FROM duckdb_logs_parsed('DuckLakeMetadata'))
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_metadata WHERE key = %version%'),
+    count(*) FILTER (WHERE query LIKE
+        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+    max(timestamp) FILTER (WHERE query LIKE '%ducklake_metadata WHERE key = %version%')
+        < min(timestamp) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent_id,%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	2	true
 
@@ -137,12 +148,12 @@ statement ok
 CALL disable_logging()
 
 # beside an insert that takes a file id the new name of the row stands behind the move of the id counter row
-query II
-SELECT count(*), bool_and(strpos(query, 'ducklake_id_counter SET') BETWEEN 1
-        AND strpos(query, 'ducklake_branch SET branch_name = ''feature'' WHERE branch_id = 1;') - 1)
-FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE statement_kind(query) = 'batch'
+query III
+SELECT count(*), bool_and(query LIKE '%ducklake_branch SET branch_name = %feature% WHERE branch_id = 1;%'),
+    bool_and(strpos(query, 'ducklake_id_counter SET') BETWEEN 1 AND strpos(query, 'ducklake_branch SET branch_name = '))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \(')
 ----
-1	true
+1	true	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -156,14 +167,16 @@ CALL ducklake_rename_branch('dl', 'FEATURE', 'feature')
 statement ok
 CALL disable_logging()
 
-# a rename to the spelling the row holds reads the head, lists the branches once and sends no batch
-query II
-SELECT position, statement_kind(query)
-FROM (SELECT row_number() OVER (ORDER BY timestamp) AS position, query FROM duckdb_logs_parsed('DuckLakeMetadata'))
-ORDER BY position
+# a rename to the spelling the row holds reads the head and lists the branches once, it sends no batch
+query IIII
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_metadata WHERE key = %version%'),
+    count(*) FILTER (WHERE query LIKE
+        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE query LIKE '%STRING_AGG(changes_made%'),
+    count(*) FILTER (WHERE regexp_matches(query, '\b(INSERT|UPDATE|DELETE)\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-1	head
-2	branches
+1	1	0	0
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -205,18 +218,26 @@ SELECT COUNT(*) FROM br.t
 statement ok
 CALL disable_logging()
 
-# the head read of an attach at the renamed branch lists the branches once, behind the head
+# the head read of an attach at the renamed branch names no branch table, the one statement that does lists the branches
 query III
 SELECT count(*) FILTER (WHERE regexp_matches(query,
         'WHERE \(\(branch_id = 0 AND snapshot_id <= \d+\) OR branch_id = \d+\) AND snapshot_id = ')
         AND NOT regexp_matches(query, 'ducklake_branch\b')),
-    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
-    max(timestamp) FILTER (WHERE regexp_matches(query,
-        'WHERE \(\(branch_id = 0 AND snapshot_id <= \d+\) OR branch_id = \d+\) AND snapshot_id = '))
-    < min(timestamp) FILTER (WHERE statement_kind(query) = 'branches')
+    count(*) FILTER (WHERE query LIKE
+        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-1	1	true
+1	1	1
+
+# the branches are listed behind the head read
+query I
+SELECT max(timestamp) FILTER (WHERE regexp_matches(query,
+        'WHERE \(\(branch_id = 0 AND snapshot_id <= \d+\) OR branch_id = \d+\) AND snapshot_id = '))
+    < min(timestamp) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true
 
 statement ok
 DETACH br

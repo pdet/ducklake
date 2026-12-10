@@ -307,10 +307,16 @@ CALL ducklake_rename_branch('dl', 'first', 'dev')
 statement error con1
 COMMIT
 ----
-<REGEX>:.*transaction\.\nTransaction conflict - attempting to rename branch with name first - but another.*
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rename branch with name first - but .* has renamed it.*
 
 statement ok con1
 RESET ducklake_max_retry_count
+
+query II
+SELECT (SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')),
+    (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl'))
+----
+21	[main, dev, Taken, FEATURE]
 
 # the other order, a creation of the new name is pending while the rename commits
 statement ok con2
@@ -347,6 +353,12 @@ statement error con2
 COMMIT
 ----
 Transaction conflict - attempting to rename branch with name Feature2 - but another transaction has renamed it
+
+query II
+SELECT (SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')),
+    (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl'))
+----
+23	[main, dev, Taken, FEATURE]
 
 # a transaction that began before the rename lists the old name, a creation of that name is refused at its call
 statement ok con2
@@ -566,6 +578,37 @@ query II
 SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT branch_name FROM meta.ducklake_branch WHERE branch_id = 9)
 ----
 [1, 2, 3, 4, 5, 6]	mine
+
+# a commit of the branch between the call and the commit of its rename, the two take no key in common and both land
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'mine', 'written')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_mine (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'mine')
+
+statement ok
+INSERT INTO at_mine.t VALUES (20)
+
+statement ok
+DETACH at_mine
+
+statement ok con1
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id >= 7
+----
+9	written	0	32
+
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot WHERE branch_id <> 0 OR snapshot_id >= 41 ORDER BY ALL
+----
+0	41
+9	33
 
 statement ok
 SET immediate_transaction_mode=false
