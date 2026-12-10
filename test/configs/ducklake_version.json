@@ -544,7 +544,8 @@
         "test/sql/branches/sqlite_wal_branch_write_inlined_two_branches.test",
         "test/sql/quack/branch_relist_counts_branch_files.test",
         "test/sql/quack/quack_branch_inlined_commit_client_loop.test",
-        "test/sql/quack/quack_main_beside_branch_tables.test"
+        "test/sql/quack/quack_main_beside_branch_tables.test",
+        "test/sql/rest/rest_main_beside_branch_inlined.test"
       ]
     }
   ]
