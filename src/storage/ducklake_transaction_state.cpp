@@ -765,6 +765,12 @@ void DuckLakeTransactionState::CheckBranchConflicts(
 	}
 }
 
+void DuckLakeTransactionState::RecheckBranchConflicts(const DuckLakeCommitContext &context) const {
+	auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchesQuery());
+	auto branches = DuckLakeMetadataManager::ReadBranches(*result);
+	CheckBranchConflicts(branches, ContinuingBranches(branches));
+}
+
 vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const DuckLakeCommitContext &context,
                                                                        const vector<DuckLakeBranchInfo> &branches,
                                                                        const DuckLakeSnapshot &target_head) const {
@@ -777,6 +783,8 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
 		auto call = merge_calls.find(merged.branch_id);
 		if (call != merge_calls.end()) {
 			if (merge.head != call->second.head) {
+				// the snapshots of a branch also leave with a drop or a reset, the rows of now tell that from a commit
+				RecheckBranchConflicts(context);
 				throw TransactionException(
 				    "Transaction conflict - attempting to merge branch \"%s\" with answers - but "
 				    "the branch has committed since the call, its newest snapshot was %d and is "
@@ -2253,9 +2261,7 @@ void DuckLakeTransactionState::CheckBranchForksExist(const DuckLakeCommitContext
 			bool reset = ResetsBranch(branch.name);
 			if (reset) {
 				// the snapshot of a reset also leaves with its branch, the rows of now tell that from an expiry
-				auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchesQuery());
-				auto branches = DuckLakeMetadataManager::ReadBranches(*result);
-				CheckBranchConflicts(branches, ContinuingBranches(branches));
+				RecheckBranchConflicts(context);
 			}
 			throw TransactionException("Transaction conflict - attempting to %s branch %s %s snapshot %d"
 			                           " - but another transaction has expired the snapshot",
