@@ -37,7 +37,7 @@ bool SQLiteMetadataManager::NativeLoadAvailable() const {
 //! The list aggregate of SQLite, NULL without rows like LIST
 static string SQLiteJsonAggregation(const vector<pair<string, string>> &fields, const string &order) {
 	if (!order.empty()) {
-		// SQLite orders no aggregate, SQLiteOrderedListSubquery orders the rows instead
+		// SQLite before 3.44 takes no ORDER BY in an aggregate, SQLiteOrderedListSubquery orders the rows instead
 		throw InternalException("SQLite catalog load cannot order a list aggregate");
 	}
 	auto fields_part = StringUtil::Join(fields, fields.size(), ", ", [](const pair<string, string> &entry) {
