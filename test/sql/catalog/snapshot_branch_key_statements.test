@@ -109,10 +109,10 @@ WHERE query LIKE '%DELETE FROM %ducklake_snapshot WHERE snapshot_id IN (1) AND b
 ----
 true
 
-# the file sources read the events of branch 0
+# the file sources read the events of branch 0, by their own text as the probe of the expiry names the events too
 query I
 SELECT count(*) > 0 FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%file_visibility%' AND query LIKE '%branch_id = 0%'
+WHERE query LIKE '%ducklake_file_visibility WHERE branch_id = 0 GROUP BY data_file_id%'
 ----
 true
 
