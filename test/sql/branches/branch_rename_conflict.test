@@ -529,5 +529,43 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 3
 34	{branches_created=[written], branches_dropped=[written]}
 35	{branches_created=[written], branches_dropped=[written]}
 
+# a rename and a merge whose transaction was open across a commit of main land above it
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (5)
+
+statement ok
+INSERT INTO dl.t VALUES (6)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'written', 'mine')
+
+query III con1
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 't')
+----
+t	2	1
+
+statement ok con2
+INSERT INTO dl.u VALUES (1)
+
+statement ok con1
+COMMIT
+
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 39 ORDER BY snapshot_id
+----
+39	{tables_inserted_into=[2]}
+40	{merge_adjacent=[1], branches_renamed=[written -> mine]}
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT branch_name FROM meta.ducklake_branch WHERE branch_id = 9)
+----
+[1, 2, 3, 4, 5, 6]	mine
+
 statement ok
 SET immediate_transaction_mode=false

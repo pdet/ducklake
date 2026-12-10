@@ -2230,6 +2230,7 @@ void DuckLakeTransaction::DropSnapshotTag(const string &name) {
 
 void DuckLakeTransaction::CreateBranch(const string &name, idx_t parent_branch_snapshot) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
+	RefuseBesideBranchRename("create", name);
 	if (StringUtil::CIEquals(name, "main")) {
 		throw InvalidInputException("A branch cannot be named \"main\"");
 	}
@@ -2297,6 +2298,7 @@ const DuckLakeBranchInfo &DuckLakeTransaction::LoadCommittedBranch(const string 
 
 void DuckLakeTransaction::DropBranch(const string &name) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
+	RefuseBesideBranchRename("drop", name);
 	auto &new_branches = state->new_branches;
 	auto pending = DuckLakeBranchChain::FindBranch(new_branches, name);
 	if (pending) {
@@ -2339,6 +2341,7 @@ void DuckLakeTransaction::DropBranch(const string &name) {
 void DuckLakeTransaction::ResetBranch(const string &name, const BoundAtClause &at_clause,
                                       optional_idx expected_snapshot_id) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
+	RefuseBesideBranchRename("reset", name);
 	auto pending = DuckLakeBranchChain::FindBranch(state->new_branches, name);
 	if (pending) {
 		if (state->ResetsBranch(name)) {

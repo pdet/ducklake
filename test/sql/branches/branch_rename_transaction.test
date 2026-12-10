@@ -1,0 +1,457 @@
+# name: test/sql/branches/branch_rename_transaction.test
+# description: a rename of a branch in a transaction, beside other branch calls and beside changes of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'other')
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# a creation behind a rename of its transaction is refused ahead of every lookup, whatever its name
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement error
+CALL ducklake_create_branch('dl', 'dev')
+----
+Cannot create branch "dev", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement error
+CALL ducklake_create_branch('dl', 'Feature')
+----
+Cannot create branch "Feature", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement error
+CALL ducklake_create_branch('dl', 'third')
+----
+Cannot create branch "third", a rename is the only branch change of its transaction
+
+# the refusal ended the transaction and the rename with it
+statement error
+SELECT * FROM ducklake_branches('dl')
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+ROLLBACK
+
+# so is a drop
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+Cannot drop branch "dev", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement error
+CALL ducklake_drop_branch('dl', 'feature')
+----
+Cannot drop branch "feature", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement error
+CALL ducklake_drop_branch('dl', 'OTHER')
+----
+Cannot drop branch "OTHER", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+# so is a second rename, of the renamed branch under either name or of another branch
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement error
+CALL ducklake_rename_branch('dl', 'dev', 'again')
+----
+Cannot rename branch "dev", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement error
+CALL ducklake_rename_branch('dl', 'feature', 'again')
+----
+Cannot rename branch "feature", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement error
+CALL ducklake_rename_branch('dl', 'other', 'dev')
+----
+Cannot rename branch "other", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+# so is a reset, under either name
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 1)
+----
+Cannot reset branch "dev", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement error
+CALL ducklake_reset_branch('dl', 'feature', version => 1)
+----
+Cannot reset branch "feature", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+# a rename behind a creation of its transaction is refused, of the new branch or of another
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'third')
+
+statement error
+CALL ducklake_rename_branch('dl', 'third', 'fourth')
+----
+Cannot rename branch "third", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'third')
+
+statement error
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+----
+Cannot rename branch "dev", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+# and behind a drop, of the dropped branch or of another
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement error
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+----
+Cannot rename branch "dev", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement error
+CALL ducklake_rename_branch('dl', 'other', 'dev')
+----
+Cannot rename branch "other", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+# and behind a reset, which queues a new row and the row it retires or drops
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 1)
+
+statement error
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+----
+Cannot rename branch "dev", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+# no refused transaction wrote a snapshot or changed a row
+query II
+SELECT (SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')),
+    (SELECT list(branch_name ORDER BY branch_id) FROM meta.ducklake_branch)
+----
+5	[main, dev, other]
+
+# a rename to the spelling the row holds leaves nothing pending, a creation behind it passes and commits alone
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'DEV', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'third')
+
+statement ok
+COMMIT
+
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id >= 6 AND branch_id = 0
+----
+6	created_branch:"third"
+
+# behind a creation the same call is refused as every rename is
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'fourth')
+
+statement error
+CALL ducklake_rename_branch('dl', 'dev', 'dev')
+----
+Cannot rename branch "dev", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+# alone in its transaction it commits nothing
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'dev')
+
+statement ok
+COMMIT
+
+query I
+SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')
+----
+6
+
+# a rename that is rolled back leaves the name, the same rename lands in the next transaction
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement ok
+ROLLBACK
+
+query III
+SELECT (SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')),
+    (SELECT branch_name FROM ducklake_branches('dl') WHERE branch_id = 1),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev'))
+----
+6	dev	[1]
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement ok
+COMMIT
+
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id >= 7 AND branch_id = 0
+----
+7	renamed_branch:"dev"."feature"
+
+# a rename and an insert of main are one snapshot with both entries, in either order
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+CALL ducklake_rename_branch('dl', 'feature', 'dev')
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+COMMIT
+
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id >= 8 AND branch_id = 0
+ORDER BY snapshot_id
+----
+8	inserted_into_table:1,renamed_branch:"feature"."dev"
+9	inserted_into_table:1,renamed_branch:"dev"."feature"
+
+# the snapshot of such a commit takes the file id of its insert, the rename takes none
+query III
+SELECT snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE snapshot_id >= 7 AND branch_id = 0
+ORDER BY snapshot_id
+----
+7	2	2
+8	2	3
+9	2	4
+
+# a tag of the new name is created beside the rename
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'feature', 'dev')
+
+statement ok
+CALL ducklake_create_tag('dl', 'dev', version => 2)
+
+statement ok
+COMMIT
+
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 10
+----
+10	{tags_created=[dev], branches_renamed=[feature -> dev]}
+
+# an expiry of main shares the transaction, a rename protects no snapshot
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [4])
+----
+4
+
+statement ok
+COMMIT
+
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 11
+----
+11	{branches_renamed=[dev -> feature], snapshots_expired=[4]}
+
+# so does a merge of the two files main wrote behind the last fork
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'feature', 'dev')
+
+query III
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 't')
+----
+t	2	1
+
+statement ok
+COMMIT
+
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 12
+----
+12	{merge_adjacent=[1], branches_renamed=[feature -> dev]}
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(branch_name ORDER BY branch_id) FROM meta.ducklake_branch)
+----
+[1, 2, 3, 4]	[main, dev, other, third]

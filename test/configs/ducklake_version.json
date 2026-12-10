@@ -429,6 +429,7 @@
         "test/sql/branches/branch_remove_data_files.test",
         "test/sql/branches/branch_rename.test",
         "test/sql/branches/branch_rename_conflict.test",
+        "test/sql/branches/branch_rename_transaction.test",
         "test/sql/branches/branch_reset.test",
         "test/sql/branches/branch_reset_below_fork.test",
         "test/sql/branches/branch_reset_commit_concurrent.test",
