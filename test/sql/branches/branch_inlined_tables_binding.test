@@ -90,6 +90,8 @@ SELECT count(*) FROM meta."{a_table}" WHERE _ducklake_begin_snapshot <= {fork}
 ----
 0
 
+include test/template/branch_write_invariants.test_template
+
 # its second commit by hand renames the column of b to k at its snapshot 6, a version row of dev of the number 4
 statement ok
 INSERT INTO meta.ducklake_snapshot
@@ -141,8 +143,6 @@ query I
 SELECT count(*) FROM meta."{b_table}" WHERE _ducklake_begin_snapshot <= {fork}
 ----
 0
-
-include test/template/branch_write_invariants.test_template
 
 statement ok
 DETACH dl
