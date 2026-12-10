@@ -810,6 +810,13 @@ include test/template/branch_write_invariants.test_template
 
 include test/template/branch_lake_state.test_template
 
+# the rows of the tables main registered for t and for gone, read whole around the statements of dev behind the flush
+statement ok
+INSERT INTO main_rows
+SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
+FROM (SELECT 't ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
+      UNION ALL SELECT 'gone ' || r::VARCHAR FROM meta.ducklake_inlined_data_2_2 r)
+
 # the rows main inlined into t are rows of a file now, each statement that was refused on them succeeds
 query I
 DELETE FROM dev.t WHERE i IN (1, 46)
@@ -872,11 +879,18 @@ SELECT list(i ORDER BY i) FROM dev.gone
 
 include test/template/branch_lake_state.test_template
 
+statement ok
+INSERT INTO main_rows
+SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
+FROM (SELECT 't ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
+      UNION ALL SELECT 'gone ' || r::VARCHAR FROM meta.ducklake_inlined_data_2_2 r)
+
 # the statements of dev behind the flush changed no row of main
-query I
-SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+query II
+SELECT count(DISTINCT main), (SELECT count(DISTINCT content) FROM (FROM main_rows ORDER BY rowid DESC LIMIT 2))
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
 ----
-1
+1	1
 
 # every end of dev names a version of dev, the rows it ended in t and in gone
 query IIIIII
