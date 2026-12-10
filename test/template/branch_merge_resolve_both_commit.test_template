@@ -222,7 +222,7 @@ SELECT count(*) FROM ducklake_branches('dl')
 statement ok
 DETACH dev
 
-# main writes a second data file of t as its snapshot 24, dev2 continues from it and deletes from the first data file
+# main writes another data file of t as its snapshot 24, dev2 continues from it and deletes from the first data file
 statement ok
 INSERT INTO dl.t VALUES (20), (21)
 
@@ -251,7 +251,7 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev2', resolve_tables => MAP {1: 'bot
 ----
 25	27	{tables_deleted_from=[1]}	NULL	1	{both=[1]}
 
-# behind the call main inserts into t again and deletes from its second data file, which the branch left alone
+# behind the call main inserts into t again and deletes from that data file, which the branch left alone
 statement ok con2
 INSERT INTO dl.t VALUES (31)
 
@@ -276,7 +276,7 @@ ORDER BY snapshot_id
 29	deleted_from_table:1
 30	merged_branch:"dev2",resolved_both:1
 
-# the delete file of the branch was written for the snapshot it landed at, that of main on the second data file stands
+# the delete file of the branch was written for the snapshot it landed at, that of main on the other data file stands
 query III
 SELECT file.data_file_id > 0, file.delete_count, file.partial_max
 FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
