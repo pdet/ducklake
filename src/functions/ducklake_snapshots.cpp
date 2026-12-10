@@ -153,6 +153,14 @@ static Value ChangesMadeToValue(const string &changes_made) {
 	PushNameChangeList(change_keys, change_values, other_changes.created_snapshot_tags, "tags_created");
 	PushNameChangeList(change_keys, change_values, other_changes.dropped_snapshot_tags, "tags_dropped");
 	PushNameChangeList(change_keys, change_values, other_changes.created_branches, "branches_created");
+	if (!other_changes.renamed_branches.empty()) {
+		vector<Value> renamed;
+		for (auto &rename : other_changes.renamed_branches) {
+			renamed.emplace_back(rename.first + " -> " + rename.second);
+		}
+		change_keys.emplace_back("branches_renamed");
+		change_values.push_back(Value::LIST(LogicalType::VARCHAR, std::move(renamed)));
+	}
 	PushNameChangeList(change_keys, change_values, other_changes.dropped_branches, "branches_dropped");
 	if (!other_changes.expired_snapshots.empty()) {
 		vector<Value> expired;

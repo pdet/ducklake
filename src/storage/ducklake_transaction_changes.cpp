@@ -29,6 +29,7 @@ enum class ChangeType {
 	CREATED_SNAPSHOT_TAG,
 	DROPPED_SNAPSHOT_TAG,
 	CREATED_BRANCH,
+	RENAMED_BRANCH,
 	DROPPED_BRANCH,
 	EXPIRED_SNAPSHOT
 };
@@ -58,6 +59,7 @@ constexpr StringUtil::EnumStringLiteral CHANGE_TYPE_NAMES[] = {
     {static_cast<uint32_t>(ChangeType::CREATED_SNAPSHOT_TAG), "created_tag"},
     {static_cast<uint32_t>(ChangeType::DROPPED_SNAPSHOT_TAG), "dropped_tag"},
     {static_cast<uint32_t>(ChangeType::CREATED_BRANCH), "created_branch"},
+    {static_cast<uint32_t>(ChangeType::RENAMED_BRANCH), "renamed_branch"},
     {static_cast<uint32_t>(ChangeType::DROPPED_BRANCH), "dropped_branch"},
     {static_cast<uint32_t>(ChangeType::EXPIRED_SNAPSHOT), "expired_snapshot"}};
 
@@ -207,6 +209,14 @@ SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const stri
 		case ChangeType::CREATED_BRANCH: {
 			idx_t pos = 0;
 			result.created_branches.insert(DuckLakeUtil::ParseQuotedValue(entry.change_value, pos));
+			break;
+		}
+		case ChangeType::RENAMED_BRANCH: {
+			auto names = DuckLakeUtil::ParseQuotedList(entry.change_value, '.');
+			if (names.size() != 2) {
+				throw InvalidInputException("Failed to parse renamed branch - expected the old and the new name");
+			}
+			result.renamed_branches.emplace_back(std::move(names[0]), std::move(names[1]));
 			break;
 		}
 		case ChangeType::DROPPED_BRANCH: {

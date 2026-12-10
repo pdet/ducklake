@@ -96,6 +96,8 @@ struct SnapshotChangeInformation {
 	case_insensitive_set_t created_snapshot_tags;
 	case_insensitive_set_t dropped_snapshot_tags;
 	case_insensitive_set_t created_branches;
+	//! The branches renamed, each with its old and its new name
+	vector<pair<string, string>> renamed_branches;
 	case_insensitive_set_t dropped_branches;
 	set<idx_t> expired_snapshots;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
