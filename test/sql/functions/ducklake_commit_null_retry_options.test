@@ -24,6 +24,10 @@ SELECT * FROM ducklake_commit(NULL, 1, max_retry_count => NULL)
 ----
 ducklake_commit arguments cannot be NULL
 
+# the commit function reads its schema in the default catalog of the database
+statement ok
+RESET schema
+
 # a metadata table holds a catalog version that the commit function does not know
 statement ok
 CREATE TABLE ducklake_metadata AS SELECT 'version' AS key, '9.9' AS value
