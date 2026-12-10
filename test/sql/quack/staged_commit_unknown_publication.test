@@ -173,7 +173,7 @@ SELECT (SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST
 ----
 1	1
 
-# a table macro of that name reads a file that does not exist, which DuckDB answers with an IO error
+# a table macro with the name of the commit function reads a file that does not exist, an IO error in DuckDB
 statement ok
 CALL quack_query_by_name('meta', 'CREATE TEMP MACRO ducklake_commit(metadata_schema, schema_version,
     max_retry_count := 10, retry_wait_ms := 100, retry_backoff := 1.5, files_owned_by_client := false) AS TABLE
