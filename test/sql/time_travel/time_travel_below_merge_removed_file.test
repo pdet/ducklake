@@ -1,0 +1,108 @@
+# name: test/sql/time_travel/time_travel_below_merge_removed_file.test
+# description: a scan of main below a merge reads the sources where a removed file left a gap or the merged file is removed
+# group: [time_travel]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# three files at the snapshots 2 to 4, the middle one removed at 5, a merge of the other two at 6
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (11)
+
+statement ok
+INSERT INTO dl.t VALUES (2), (12)
+
+statement ok
+INSERT INTO dl.t VALUES (3), (13)
+
+statement ok
+SET VARIABLE middle = (SELECT filename FROM dl.t WHERE i = 2)
+
+statement ok
+CALL ducklake_remove_data_files('dl', 't', getvariable('middle'))
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+# the row ids of the merged file have a gap, so it carries no range that its sources could fill
+query II
+SELECT record_count, row_id_start FROM meta.ducklake_data_file WHERE partial_max IS NOT NULL
+----
+4	NULL
+
+query IIII
+SELECT count(DISTINCT filename), list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
+FROM dl.t AT (VERSION => 4)
+----
+3	[1, 11, 2, 12, 3, 13]	[0, 1, 2, 3, 4, 5]	[2, 2, 3, 3, 4, 4]
+
+query IIII
+SELECT count(DISTINCT filename), list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
+FROM dl.t AT (VERSION => 5)
+----
+2	[1, 11, 3, 13]	[0, 1, 4, 5]	[2, 2, 4, 4]
+
+# three files at the snapshots 8 to 10, a merge at 11, a file at 12 and the merged file removed at 13
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (1), (11)
+
+statement ok
+INSERT INTO dl.u VALUES (2), (12)
+
+statement ok
+INSERT INTO dl.u VALUES (3), (13)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'u')
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM dl.u AT (VERSION => 9)
+----
+1	[1, 11, 2, 12]
+
+statement ok
+INSERT INTO dl.u VALUES (4), (14)
+
+statement ok
+SET VARIABLE merged = (SELECT filename FROM dl.u WHERE i = 1)
+
+statement ok
+CALL ducklake_remove_data_files('dl', 'u', getvariable('merged'))
+
+# the head reads the merged file no more, a scan below the merge reads the sources again
+query IIII
+SELECT count(DISTINCT filename), list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
+FROM dl.u AT (VERSION => 9)
+----
+2	[1, 11, 2, 12]	[0, 1, 2, 3]	[8, 8, 9, 9]
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM dl.u AT (VERSION => 10)
+----
+3	[1, 11, 2, 12, 3, 13]
+
+# at the merge and behind it the merged file is what the version read
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM dl.u AT (VERSION => 12)
+----
+2	[1, 11, 2, 12, 3, 13, 4, 14]
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM dl.u
+----
+1	[4, 14]
