@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_expire_keeps_files_of_writing_branch.test
-# description: an expiry of main keeps an ended data file and its delete files while a branch that wrote reads them
+# description: an expiry of main takes a data file no branch reads with its delete file and keeps what a branch reads
 # group: [branches]
 
 require ducklake
@@ -30,10 +30,18 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# dev writes a delete file of its own on the data file it inherits, then main ends that data file
+# dev writes a delete file of its own on the data file it inherits
 statement ok
 DELETE FROM dev.t WHERE i = 2
 
+# a second data file of main behind the fork, with a delete file, that no branch reads
+statement ok
+INSERT INTO dl.t VALUES (6), (7)
+
+statement ok
+DELETE FROM dl.t WHERE i = 6
+
+# main ends both data files
 statement ok
 DELETE FROM dl.t
 
@@ -42,7 +50,18 @@ SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM met
     (SELECT count(*) FROM meta.ducklake_delete_file_visibility),
     (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 ----
-1	2	2	3
+2	3	3	5
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[3, 4, 5]
+
+# the snapshot dev continues from reads the first data file under the delete file of main
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 3)
+----
+[2, 3, 4, 5]
 
 statement ok
 CALL ducklake_expire_snapshots('dl', older_than => now())
@@ -50,18 +69,33 @@ CALL ducklake_expire_snapshots('dl', older_than => now())
 statement ok
 CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
 
-# the data file main ended and both delete files on it stay, dev reads what it read
-query IIII
-SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file),
-    (SELECT count(*) FROM meta.ducklake_delete_file_visibility),
+# the second data file is gone with its delete file, the first stays with the delete file of main and that of dev
+query I
+SELECT data_file_id FROM meta.ducklake_data_file
+----
+0
+
+query II
+SELECT delete_file_id, data_file_id FROM meta.ducklake_delete_file ORDER BY delete_file_id
+----
+1	0
+2	0
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_delete_file_visibility),
     (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 ----
-1	2	2	3
+2	3
 
 query I
 SELECT list(i ORDER BY i) FROM dev.t
 ----
 [3, 4, 5]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 3)
+----
+[2, 3, 4, 5]
 
 query I
 SELECT count(*) FROM dl.t
