@@ -196,3 +196,38 @@ query I
 SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 ----
 1
+
+# a schema of the server holds a catalog version that the commit function does not know
+statement ok
+CALL quack_query_by_name('meta', 'CREATE SCHEMA newer; CREATE TABLE newer.ducklake_metadata AS
+SELECT ''version'' AS key, ''9.9'' AS value')
+
+# a table macro with the name of the commit function calls it for that schema
+statement ok
+CALL quack_query_by_name('meta', 'CREATE TEMP MACRO ducklake_commit(metadata_schema, schema_version,
+    max_retry_count := 10, retry_wait_ms := 100, retry_backoff := 1.5, files_owned_by_client := false) AS TABLE
+SELECT * FROM system.main.ducklake_commit(''newer'', schema_version, max_retry_count => max_retry_count,
+    retry_wait_ms => retry_wait_ms, retry_backoff => retry_backoff, files_owned_by_client => files_owned_by_client)')
+
+statement ok
+SET VARIABLE snapshots = (SELECT count(*) FROM meta.ducklake_snapshot)
+
+# a commit that the commit function rejects in front of its commit loop is told as a rejection of the function
+statement error
+INSERT INTO dl.t (i) VALUES (6)
+----
+Failed to invoke server-side ducklake_commit: Server-side ducklake_commit failed: Unsupported ducklake_version '9.9'
+
+statement ok
+CALL quack_query_by_name('meta', 'DROP MACRO TABLE ducklake_commit; DROP SCHEMA newer CASCADE')
+
+# nothing of the rejected commit is in the lake
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM dl.t
+----
+[1, 2, 3]	true
+
+query I
+SELECT count(*) - getvariable('snapshots') FROM meta.ducklake_snapshot
+----
+0
