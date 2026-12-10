@@ -128,7 +128,7 @@ DELETE FROM dl.t WHERE i = 2
 statement error con1
 COMMIT
 ----
-attempting to merge branch "dev" with answers - but table 1 cannot take both any more: main holds a delete file written since snapshot 8 on data file 0, which snapshot 9 of the branch deleted from. Run the dry run again, in a new transaction
+attempting to merge branch "dev" with answers - but table 1 cannot take both any more: main holds a delete file added since snapshot 8 on data file 0, which snapshot 9 of the branch deleted from. Run the dry run again, in a new transaction
 
 # t takes main from here on; main drops w behind the next call
 statement ok con1

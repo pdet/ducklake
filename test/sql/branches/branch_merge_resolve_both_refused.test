@@ -174,7 +174,7 @@ Cannot merge branch "dev" yet, table 2 cannot take both: snapshot 24 of main alt
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {3: 'both'})
 ----
-Cannot merge branch "dev" yet, table 3 cannot take both: main holds a delete file written since snapshot 20 on data file 2, which snapshot 23 of the branch deleted from
+Cannot merge branch "dev" yet, table 3 cannot take both: main holds a delete file added since snapshot 20 on data file 2, which snapshot 23 of the branch deleted from
 
 # the data file main rewrote has its end
 statement error
@@ -192,7 +192,7 @@ Cannot merge branch "dev" yet, table 6 cannot take both: main holds an inlined d
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {7: 'both'})
 ----
-Cannot merge branch "dev" yet, table 7 cannot take both: main holds a delete file written since snapshot 20 on data file 10, which snapshot 27 of the branch deleted from
+Cannot merge branch "dev" yet, table 7 cannot take both: main holds a delete file added since snapshot 20 on data file 10, which snapshot 27 of the branch deleted from
 
 # a data file without its row, moved to another id by hand: a merge of files of main that a delete of the branch
 # overtook leaves it so
@@ -212,7 +212,7 @@ statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both', 4: 'main', 5: 'both',
     6: 'main', 7: 'main', 8: 'both', 9: 'both'})
 ----
-Cannot merge branch "dev" yet, table 3 cannot take both: main holds a delete file written since snapshot 20 on data file 2, which snapshot 23 of the branch deleted from
+Cannot merge branch "dev" yet, table 3 cannot take both: main holds a delete file added since snapshot 20 on data file 2, which snapshot 23 of the branch deleted from
 
 # the test reads the rows of main and none of its lists: the lists of its delete, its rewrite and its inlined delete
 # are emptied by hand, the data files have no conflict of their own any more and both is still no answer
@@ -230,7 +230,7 @@ table	6	NULL	inlined_insert	[main]
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {3: 'both'})
 ----
-Cannot merge branch "dev" yet, table 3 cannot take both: main holds a delete file written since snapshot 20 on data file 2, which snapshot 23 of the branch deleted from
+Cannot merge branch "dev" yet, table 3 cannot take both: main holds a delete file added since snapshot 20 on data file 2, which snapshot 23 of the branch deleted from
 
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {4: 'both'})

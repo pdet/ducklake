@@ -1083,7 +1083,7 @@ string BothObstacleText(const MergeBothObstacle &obstacle, idx_t fork, bool ende
 	switch (obstacle.kind) {
 	case MergeBothObstacle::Kind::FILE_CHANGE:
 		held = ended ? StringUtil::Format("the end of data file %d since snapshot %d", file_id, fork)
-		             : StringUtil::Format("a delete file written since snapshot %d on data file %d", fork, file_id);
+		             : StringUtil::Format("a delete file added since snapshot %d on data file %d", fork, file_id);
 		break;
 	case MergeBothObstacle::Kind::INLINED_DELETION:
 		held = StringUtil::Format("an inlined deletion made since snapshot %d on data file %d", fork, file_id);
