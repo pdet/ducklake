@@ -1065,6 +1065,7 @@
         "test/sql/branches/branch_merge_replay_version_texts.test",
         "test/sql/branches/branch_merge_resolve_arguments.test",
         "test/sql/branches/branch_merge_resolve_both.test",
+        "test/sql/branches/branch_merge_resolve_both_attempted.test",
         "test/sql/branches/branch_merge_resolve_both_boundaries.test",
         "test/sql/branches/branch_merge_resolve_both_commit.test",
         "test/sql/branches/branch_merge_resolve_both_files.test",
