@@ -490,7 +490,7 @@ void DuckLakeTransactionState::CheckTaggedSnapshotsExist(const DuckLakeCommitCon
 }
 
 void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext &context) {
-	if (new_branches.empty() && dropped_branches.empty()) {
+	if (new_branches.empty() && dropped_branches.empty() && renamed_branches.empty()) {
 		return;
 	}
 	// every branch change commits a snapshot, so a change these rows miss fails the snapshot insert of the attempt
@@ -605,6 +605,24 @@ void DuckLakeTransactionState::CheckBranchConflicts(
 	for (auto &branch : new_branches) {
 		if (DuckLakeBranchChain::FindBranch(branches, branch.name, dropped_branches)) {
 			ThrowNameConflict(branch.name, "create branch", "created a branch with this name already");
+		}
+	}
+	for (auto &rename : renamed_branches) {
+		auto &branch = rename.branch;
+		auto committed = DuckLakeBranchChain::FindBranch(branches, branch.branch_id);
+		if (!committed) {
+			ThrowNameConflict(branch.name, "rename branch", "dropped it already");
+		}
+		if (committed->name.empty()) {
+			// a reset leaves the row of the id without a name
+			ThrowNameConflict(branch.name, "rename branch", "reset it already");
+		}
+		if (committed->name != branch.name) {
+			ThrowNameConflict(branch.name, "rename branch", "renamed it");
+		}
+		if (DuckLakeBranchChain::FindBranch(branches, rename.new_name, {branch})) {
+			auto conflict = StringUtil::Format("given the name \"%s\" to another branch", rename.new_name);
+			ThrowNameConflict(branch.name, "rename branch", conflict.c_str());
 		}
 	}
 }
