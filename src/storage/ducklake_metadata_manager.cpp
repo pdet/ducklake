@@ -8175,12 +8175,12 @@ string DuckLakeMetadataManager::SchemaVersionsLineageFilter(const string &prefix
 	return " AND " + ChainConjunct(catalog.AttachedChain(), prefix, "begin_snapshot");
 }
 
-string DuckLakeMetadataManager::GetLatestSnapshotQuery() const {
+string DuckLakeMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const {
 	auto &catalog = transaction.GetCatalog();
 	if (!catalog.SupportsBranching()) {
 		return LatestSnapshotQuery();
 	}
-	return HeadSnapshotQuery(catalog.AttachedChain().Predicate(""));
+	return HeadSnapshotQuery(chain.Predicate(""));
 }
 
 string DuckLakeMetadataManager::MainSnapshotFilter() const {
@@ -8188,13 +8188,13 @@ string DuckLakeMetadataManager::MainSnapshotFilter() const {
 }
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetHeadSnapshot(const DuckLakeBranchChain &chain) {
-	auto result = Query(HeadSnapshotQuery(chain.Predicate("")));
+	auto result = Query(GetLatestSnapshotQuery(chain));
 	result->ThrowIfError("Failed to query the head snapshot of a branch for DuckLake: ");
 	return ParseSnapshot(*result);
 }
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
-	auto result = Query(GetLatestSnapshotQuery());
+	auto result = Query(GetLatestSnapshotQuery(transaction.GetCatalog().AttachedChain()));
 	result->ThrowIfError("Failed to query most recent snapshot for DuckLake: ");
 	string catalog_version;
 	auto snapshot = ParseSnapshot(*result, &catalog_version);
