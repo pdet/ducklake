@@ -675,14 +675,14 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 11	NULL	0	11
 13	own	11	12
 
-# the batch deletes the rows of idle alone, the two listings name its row and find no file, none is scheduled
+# the batch deletes the rows of idle alone, no file is listed and none is scheduled
 query III
 SELECT count(*) FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch WHERE branch_id = 12;')),
-       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id IN (12)%branch_id NOT IN (12)%'),
+       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'),
        count(*) FILTER (WHERE query LIKE '%ducklake_files_scheduled_for_deletion%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-1	2	0
+1	0	0
 
 query II
 SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 11),
