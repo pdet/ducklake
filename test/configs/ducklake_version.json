@@ -221,6 +221,7 @@
         "test/sql/branches/branch_feed_inherited_dated_deletes.test",
         "test/sql/branches/branch_feed_inherited_partial_file.test",
         "test/sql/branches/branch_feed_prefix_property.test",
+        "test/sql/branches/branch_feed_cache_earlier_files.test",
         "test/sql/branches/branch_feed_previous_delete_tie.test",
         "test/sql/branches/branch_feed_undated_cumulative.test",
         "test/sql/branches/branch_flush_direct_nested.test",

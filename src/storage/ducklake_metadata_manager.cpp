@@ -4817,10 +4817,10 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 		}
 	}
 	auto files = ReadTableDeletions(table, start_snapshot, end_snapshot, include_local_changes);
-	// the inlined deletions of the files are rows of the scan as well
+	// the inlined deletions and the earlier delete files of the entries are rows of the scan as well
 	idx_t rows = files.size();
 	for (auto &file : files) {
-		rows += file.inlined_file_deletions.size();
+		rows += file.inlined_file_deletions.size() + file.earlier_delete_files.size();
 	}
 	if (delete_scan_cache.Admits(rows)) {
 		lock_guard<mutex> guard(listing_cache_lock);
@@ -7500,6 +7500,7 @@ static void AppendFileStats(Appender &appender, const DuckLakeColumnStats &stats
 void DuckLakeMetadataManager::WriteNewDataFilesWithAppender(DuckLakeSnapshot &commit_snapshot,
                                                             const vector<DuckLakeFileInfo> &new_files,
                                                             const vector<DuckLakeTableInfo> &new_tables) {
+	InvalidateFileListCache();
 	auto &catalog = transaction.GetCatalog();
 	auto &connection = transaction.GetConnection();
 	const auto &db_name = catalog.MetadataDatabaseName();

@@ -1,0 +1,154 @@
+# name: test/sql/branches/branch_feed_cache_earlier_files.test
+# description: the earlier delete files of a deletion scan count towards the rows the cache keeps
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# 300 files of 2048 rows each and a file of 20 rows
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CALL dl.set_option('parquet_row_group_size', 2048, table_name => 't')
+
+statement ok
+SET ducklake_target_file_size = '4KB'
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(300 * 2048)
+
+statement ok
+RESET ducklake_target_file_size
+
+statement ok
+INSERT INTO dl.t SELECT -range - 1 FROM range(20)
+
+query I
+SELECT file_count FROM ducklake_table_info('dl') WHERE table_name = 't'
+----
+301
+
+# 65230 inlined deletions in 300 files at snapshot 4, six rows below the bound of the cache
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 300, table_name => 't')
+
+statement ok
+DELETE FROM dl.t WHERE i >= 0 AND (i % 2048 < 217 OR (i % 2048 = 217 AND i < 130 * 2048))
+
+statement ok
+SET VARIABLE small_file = (SELECT data_file_id FROM meta.ducklake_data_file WHERE record_count = 20)
+
+# dev forks main at 4, each of its snapshots 5 to 12 replaces the delete file of the small file with an undated
+# cumulative one that names a row more
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 4)
+
+loop k 5 13
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, 5000, 5000 + {k}, 1 FROM meta.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = 4
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 1)
+
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, range::BIGINT AS pos FROM range({k} - 4))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_delete_{k}.parquet' (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes) SELECT 5000 + {k}, 1, getvariable('small_file'),
+    '{TEST_DIR}/{BASE_TEST_NAME}_dev_delete_{k}.parquet', false, 'parquet', {k} - 4, file_size_bytes
+    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_delete_{k}.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility SELECT 1, 1, 4999 + {k}, {k}, true WHERE {k} > 5
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility VALUES (1, 1, 5000 + {k}, {k}, false)
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+SELECT count(*), min(i) FROM dev.t
+----
+549182	-20
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM dev.table_changes('t', 4, 4) WHERE change_type = 'delete'
+----
+65230
+
+query I
+SELECT count(*) FROM dev.table_changes('t', 4, 4) WHERE change_type = 'delete'
+----
+65230
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the inherited deletions alone fit, so the second read reuses the scan
+query I
+SELECT CASE WHEN (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite') THEN
+    (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%main^_results AS%' ESCAPE '^')
+    ELSE 1 END
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM dev.table_changes('t', 4, 12) WHERE change_type = 'delete'
+----
+65238
+
+query I
+SELECT count(*) FROM dev.table_changes('t', 4, 12) WHERE change_type = 'delete'
+----
+65238
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the seven earlier delete files of the small file take the scan over the bound, so it is read again
+query I
+SELECT CASE WHEN (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite') THEN
+    (SELECT count(*) > 1 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%main^_results AS%' ESCAPE '^')
+    ELSE true END
+----
+true
