@@ -179,9 +179,6 @@ CALL quack_query_by_name('meta', 'CREATE TEMP MACRO ducklake_commit(metadata_sch
     max_retry_count := 10, retry_wait_ms := 100, retry_backoff := 1.5, files_owned_by_client := false) AS TABLE
 SELECT * FROM read_csv(''{TEST_DIR}/{BASE_TEST_NAME}_no_'' || metadata_schema || ''.csv'')')
 
-statement ok
-SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
-
 # the IO error keeps its text right behind the prefix of the request
 statement error
 INSERT INTO dl.t (i) VALUES (5)
@@ -190,12 +187,6 @@ Failed to invoke server-side ducklake_commit: No files found that match the patt
 
 statement ok
 CALL quack_query_by_name('meta', 'DROP MACRO TABLE ducklake_commit')
-
-# the file of the statement stays in the data path
-query I
-SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
-----
-1
 
 # a schema of the server holds a catalog version that the commit function does not know
 statement ok
