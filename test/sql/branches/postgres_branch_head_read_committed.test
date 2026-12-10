@@ -80,3 +80,5 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 ----
 0	main	NULL	NULL
 1	race	0	2
+
+include test/template/branch_write_invariants.test_template
