@@ -453,6 +453,66 @@ SELECT count(*), sum(i), count(DISTINCT rowid) = count(*) FROM dl.t
 ----
 39	22233	true
 
+# with no retry left the commit of dev behind a flush of main that took a file id ends with the text of its catalog
+statement ok
+INSERT INTO dl.t (i) VALUES (1200)
+
+statement ok con_dev
+SET SESSION ducklake_max_retry_count = 0
+
+statement ok con_dev
+BEGIN
+
+statement ok con_dev
+INSERT INTO dev.t VALUES (700)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+onlyif catalog=duckdb
+statement error con_dev
+COMMIT
+----
+Conflict on update!
+
+onlyif catalog=sqlite
+statement error con_dev
+COMMIT
+----
+database is locked
+
+onlyif catalog=postgres
+statement error con_dev
+COMMIT
+----
+could not serialize access due to concurrent update
+
+# on Quack the attempt reads the id counter row as the flush left it and lands
+onlyif catalog=quack
+statement ok con_dev
+COMMIT
+
+statement ok con_dev
+RESET SESSION ducklake_max_retry_count
+
+# the commit that failed left no row of dev, the one that landed its row
+skipif catalog=quack
+query II
+SELECT count(*), count(*) FILTER (WHERE i = 700) FROM dev.t
+----
+71	0
+
+onlyif catalog=quack
+query II
+SELECT count(*), count(*) FILTER (WHERE i = 700) FROM dev.t
+----
+72	1
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+40	23433
+
 # a commit that was sent again holds one conflict read, which names its branch, the others read the id counter row once
 query III
 SELECT count(*), count(*) FILTER (WHERE conflict_reads = 0 AND id_reads > 1),
