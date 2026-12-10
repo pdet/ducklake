@@ -857,7 +857,8 @@
         "test/sql/branches/branch_write_beside_main_read_committed_postgres.test",
         "test/sql/quack/branch_write_delete_fallback_date.test",
         "test/sql/branches/branch_write_read_committed_rule_postgres.test",
-        "test/sql/quack/staged_commit_unknown_publication.test"
+        "test/sql/quack/staged_commit_unknown_publication.test",
+        "test/sql/quack/rest_over_quack_unknown_publication.test"
       ]
     },
     {
