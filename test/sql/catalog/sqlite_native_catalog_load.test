@@ -98,6 +98,22 @@ DETACH {lake}
 
 endloop
 
+# the SQLite catalog stores the parameter rows in reverse, they have no order of their own
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}.db' AS raw (TYPE sqlite)
+
+statement ok
+CREATE TEMP TABLE macro_parameters AS SELECT * FROM raw.ducklake_macro_parameters
+
+statement ok
+DELETE FROM raw.ducklake_macro_parameters
+
+statement ok
+INSERT INTO raw.ducklake_macro_parameters SELECT * FROM macro_parameters ORDER BY column_id DESC
+
+statement ok
+DETACH raw
+
 statement ok
 CALL enable_logging('DuckLakeMetadata')
 
