@@ -165,12 +165,6 @@ bool DuckLakeTransactionState::InlinedTableFlushed(const Identifier &table_name)
 	                   });
 }
 
-void DuckLakeTransactionState::ThrowIndexConflict(idx_t index, const char *action, const char *conflict_action) {
-	throw TransactionException("Transaction conflict - attempting to %s with index \"%d\""
-	                           " - but another transaction has %s",
-	                           action, index, conflict_action);
-}
-
 namespace {
 
 template <class T>
@@ -297,6 +291,10 @@ void ConflictCheck(const case_insensitive_map_t<reference_set_t<CatalogEntry>> &
 }
 
 } // namespace
+
+void DuckLakeTransactionState::ThrowIndexConflict(idx_t index, const char *action, const char *conflict_action) {
+	ThrowConflict(TableIndex(index), action, conflict_action);
+}
 
 //! Checks the renamed and dropped tables or views against what other transactions did to them
 static void CheckRenameConflicts(const string &kind, const set<TableIndex> &renamed, const set<TableIndex> &dropped,
