@@ -289,3 +289,49 @@ SELECT list(i ORDER BY i) FROM dev.t WHERE i < 10
 
 statement ok
 DETACH dev
+
+# a registration of dev whose name carries another branch, with a table of that name and a row, each by hand
+statement ok
+INSERT INTO meta.ducklake_branch_inlined_data_tables VALUES ({dev}, {own}, 1, 'ducklake_inlined_data_1_3_{other}', 3)
+
+statement ok
+CREATE TABLE meta."ducklake_inlined_data_1_3_{other}"("_ducklake_row_id" BIGINT, "_ducklake_begin_snapshot" BIGINT,
+    "i" INTEGER, "j" INTEGER, "_ducklake_branch_id" BIGINT DEFAULT 0)
+
+statement ok
+INSERT INTO meta."ducklake_inlined_data_1_3_{other}" VALUES (900, {own}, 9, 9, {other})
+
+# through this attach dev inlines its small inserts
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 100)
+
+include test/template/branch_lake_state.test_template
+
+# a small insert of dev scans nothing and passes its statement, the lookup of its commit refuses the name
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (4, 4)
+
+statement error
+COMMIT
+----
+Corrupt DuckLake - inlined data table ducklake_inlined_data_1_3_{other} is registered by branch {dev} for table 1 and schema version 3, which its name does not carry
+
+include test/template/branch_lake_state.test_template
+
+# the refused commit left the metadata catalog and the data path as they were
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+2	1
+
+# and the table of that name with its row
+query IIIII
+SELECT * FROM meta."ducklake_inlined_data_1_3_{other}"
+----
+900	{own}	9	9	{other}
+
+statement ok
+DETACH dev

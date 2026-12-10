@@ -602,3 +602,191 @@ SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl
 [1, 2]	[10]
 
 include test/template/branch_write_invariants.test_template
+
+# real and stay continue from the head of main, each inlines rows through its attach and real ends an own row
+statement ok
+CALL ducklake_create_branch('dl', 'real')
+
+statement ok
+CALL ducklake_create_branch('dl', 'stay')
+
+statement ok
+SET VARIABLE real = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'real')
+
+statement ok
+SET VARIABLE stay = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'stay')
+
+set variable real <variable:real>
+
+set variable stay <variable:stay>
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS real (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'real', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS stay (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'stay', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO real.t VALUES (70), (71)
+
+statement ok
+INSERT INTO real.u VALUES (80)
+
+statement ok
+INSERT INTO stay.t VALUES (90)
+
+query I
+DELETE FROM real.t WHERE i = 70
+----
+1
+
+# the names of the tables the commits registered, each carries its table, its schema version and its branch
+statement ok
+SET VARIABLE real_t = (SELECT table_name FROM meta.ducklake_branch_inlined_data_tables
+                       WHERE branch_id = {real} AND table_id = 1)
+
+statement ok
+SET VARIABLE real_u = (SELECT table_name FROM meta.ducklake_branch_inlined_data_tables
+                       WHERE branch_id = {real} AND table_id = 2)
+
+statement ok
+SET VARIABLE stay_t = (SELECT table_name FROM meta.ducklake_branch_inlined_data_tables
+                       WHERE branch_id = {stay} AND table_id = 1)
+
+set variable real_t <variable:real_t>
+
+set variable real_u <variable:real_u>
+
+set variable stay_t <variable:stay_t>
+
+query III
+SELECT count(*), count(*) FILTER (WHERE table_name = 'ducklake_inlined_data_' || table_id || '_' || schema_version
+                                                     || '_' || branch_id), count(DISTINCT table_name)
+FROM meta.ducklake_branch_inlined_data_tables
+----
+3	3	3
+
+# the tables of real hold its rows and no other, the end of real names its own version
+query IIII
+SELECT count(*), list(i ORDER BY i), count(*) FILTER (WHERE _ducklake_branch_id <> {real}),
+       (SELECT count(*) FROM meta."{real_u}" WHERE _ducklake_branch_id = {real})
+FROM meta."{real_t}"
+----
+2	[70, 71]	0	1
+
+query II
+SELECT count(*), count(*) FILTER (WHERE row_branch_id = {real}) FROM meta.ducklake_inlined_data_visibility
+WHERE branch_id = {real}
+----
+1	1
+
+query I
+{table_count_begin}{real_t}{table_count_end}
+----
+1
+
+query I
+{table_count_begin}{real_u}{table_count_end}
+----
+1
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM real.t), (SELECT list(i ORDER BY i) FROM real.u)
+----
+[1, 2, 71]	[10, 80]
+
+statement ok
+DETACH real
+
+statement ok
+SET VARIABLE stage = 'real'
+
+foreach table 1_1 2_2
+
+statement ok
+INSERT INTO kept SELECT getvariable('stage'), '{table}', count(*),
+    md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+FROM meta."ducklake_inlined_data_{table}" t
+
+endloop
+
+statement ok
+INSERT INTO kept SELECT getvariable('stage'), 'table of stay', count(*),
+    md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+FROM meta."{stay_t}" t
+
+statement ok
+INSERT INTO kept SELECT getvariable('stage'), 'registrations of ' || branch_id, count(*),
+    md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+FROM meta.ducklake_branch_inlined_data_tables t GROUP BY branch_id
+
+# the drop of real takes its two tables, its two registrations and its end
+statement ok
+CALL ducklake_drop_branch('dl', 'real')
+
+query I
+{table_count_begin}{real_t}{table_count_end}
+----
+0
+
+query I
+{table_count_begin}{real_u}{table_count_end}
+----
+0
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = {real}),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = {real}),
+       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = {real})
+----
+0	0	0
+
+# the table and the registration of stay and the tables of main are as they were
+statement ok
+SET VARIABLE stage = 'real dropped'
+
+foreach table 1_1 2_2
+
+statement ok
+INSERT INTO kept SELECT getvariable('stage'), '{table}', count(*),
+    md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+FROM meta."ducklake_inlined_data_{table}" t
+
+endloop
+
+statement ok
+INSERT INTO kept SELECT getvariable('stage'), 'table of stay', count(*),
+    md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+FROM meta."{stay_t}" t
+
+statement ok
+INSERT INTO kept SELECT getvariable('stage'), 'registrations of ' || branch_id, count(*),
+    md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+FROM meta.ducklake_branch_inlined_data_tables t GROUP BY branch_id
+
+query II
+SELECT * FROM changed('real', 'real dropped')
+----
+4	0
+
+query I
+{table_count_begin}{stay_t}{table_count_end}
+----
+1
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM stay.t), (SELECT list(i ORDER BY i) FROM stay.u)
+----
+[1, 2, 90]	[10]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[1, 2]	[10]
+
+statement ok
+DETACH stay
+
+include test/template/branch_write_invariants.test_template

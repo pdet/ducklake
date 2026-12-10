@@ -106,4 +106,71 @@ SELECT list(i ORDER BY i) FROM dev.t
 statement ok
 DETACH dev
 
+# late continues from the head of main, an attach of late loads its catalog at the schema version of its fork
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+SET VARIABLE late = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'late')
+
+statement ok
+SET VARIABLE late_fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'late')
+
+statement ok
+SET VARIABLE late_table = 'ducklake_inlined_data_1_2_' || getvariable('late')
+
+set variable late <variable:late>
+
+set variable late_fork <variable:late_fork>
+
+set variable late_table <variable:late_table>
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late_open (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM late_open.t
+----
+[1, 2, 3]
+
+# a second attach of late inlines a row, its commit registers a table of late and raises the schema version
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO late.t VALUES (50)
+
+query IIITI
+SELECT branch_id, begin_snapshot - {late_fork}, table_id, table_name, schema_version
+FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = {late}
+----
+{late}	1	1	{late_table}	2
+
+query I
+SELECT l.schema_version - f.schema_version FROM meta.ducklake_snapshot l, meta.ducklake_snapshot f
+WHERE l.branch_id = {late} AND f.branch_id = 0 AND f.snapshot_id = {late_fork}
+----
+1
+
+query III
+SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id <> {late}),
+       count(*) FILTER (WHERE _ducklake_begin_snapshot <= {late_fork})
+FROM meta."{late_table}"
+----
+1	0	0
+
+# the attach that was open loads its catalog at the raised schema version and reads the row
+query I
+SELECT list(i ORDER BY i) FROM late_open.t
+----
+[1, 2, 3, 50]
+
+statement ok
+DETACH late
+
+statement ok
+DETACH late_open
+
 include test/template/branch_write_invariants.test_template
