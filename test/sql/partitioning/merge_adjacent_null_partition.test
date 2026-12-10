@@ -207,6 +207,10 @@ SELECT COUNT(*) FROM meta.ducklake_data_file
 statement ok
 CALL ducklake_merge_adjacent_files('ducklake')
 
+# the sources of a merge stay until its snapshot is expired, so a later snapshot comes first
+statement ok
+CREATE SCHEMA ducklake.later
+
 # the catalog rows of the merged sources go with the snapshots that read them
 statement ok
 CALL ducklake_expire_snapshots('ducklake', older_than => now())

@@ -71,6 +71,10 @@ SELECT rowid, * FROM ducklake.test ORDER BY ALL
 4	5
 5	6
 
+# the sources of a merge stay until its snapshot is expired, so a later snapshot comes first
+statement ok
+CREATE SCHEMA ducklake.later
+
 # an expiry of the snapshots below the merges lets the clean-up delete their sources
 statement ok
 CALL ducklake_expire_snapshots('ducklake', older_than => now());

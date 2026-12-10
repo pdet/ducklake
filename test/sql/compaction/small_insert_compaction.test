@@ -178,6 +178,10 @@ SELECT rowid, * FROM ducklake_table_insertions('ducklake', 'main', 'test', 0, ge
 3	4
 4	5
 
+# the sources of a merge stay until its snapshot is expired, so a later snapshot comes first
+statement ok
+CREATE SCHEMA ducklake.later
+
 # an expiry of the snapshots below the merge queues the sources
 statement ok
 CALL ducklake_expire_snapshots('ducklake', older_than => now())

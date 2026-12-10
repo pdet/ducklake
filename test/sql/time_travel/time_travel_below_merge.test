@@ -668,9 +668,9 @@ SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.y AT (VERSION => 68)
 ----
 1	[1, 2]
 
-# an expiry of snapshot 64 takes the third source of x, the two that stand no longer fill the range and are read
+# an expiry of the merge and of snapshot 64 takes the third source of x, the two that stand no longer fill the range
 statement ok
-CALL ducklake_expire_snapshots('dl', versions => [64])
+CALL ducklake_expire_snapshots('dl', versions => [64, 65])
 
 query IIII
 SELECT count(DISTINCT filename), list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)

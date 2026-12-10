@@ -164,11 +164,6 @@ struct DuckLakeVariantStatsInfo {
 	DuckLakeColumnStatsInfo field_stats;
 };
 
-struct DuckLakeFilePartitionInfo {
-	idx_t partition_column_idx;
-	Value partition_value;
-};
-
 struct DuckLakeFileInfo {
 	DataFileIndex id;
 	TableIndex table_id;
@@ -184,7 +179,7 @@ struct DuckLakeFileInfo {
 	string encryption_key;
 	MappingIndex mapping_id;
 	map<FieldIndex, DuckLakeColumnStats> column_stats;
-	vector<DuckLakeFilePartitionInfo> partition_values;
+	vector<DuckLakeFilePartition> partition_values;
 	//! The ends of other branches on the rows of a flushed file
 	vector<DuckLakeRehomedDeletion> rehomed_deletions;
 };
@@ -495,7 +490,7 @@ struct DuckLakeFileListEntry {
 	optional_idx snapshot_filter_max;
 	//! Lower bound filter, we only include rows where _ducklake_internal_snapshot_id >= snapshot_filter_min
 	optional_idx snapshot_filter_min;
-	//! We skip the rows whose _ducklake_internal_snapshot_id is one of these rewrite snapshots
+	//! We skip the rows whose _ducklake_internal_snapshot_id is one of these compaction snapshots
 	vector<idx_t> snapshot_filter_excluded;
 	//! Upper bound for the dated deletes of an inherited delete file on a branch
 	optional_idx delete_snapshot_filter_max;

@@ -61,9 +61,13 @@ INSERT INTO dl.u VALUES (3)
 statement ok
 CALL ducklake_merge_adjacent_files('dl')
 
-# the first one expires that snapshot, its view holds no merged file below it
+# the merged file stays while the snapshot of the merge that ended it stands, so a later snapshot comes first
+statement ok
+CREATE SCHEMA dl.later
+
+# the first one expires the three snapshots, its view holds no merged file below them
 statement ok con1
-CALL ducklake_expire_snapshots('dl', versions => [11, 12])
+CALL ducklake_expire_snapshots('dl', versions => [11, 12, 13])
 
 query II con1
 SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.u AT (VERSION => 10)
@@ -91,7 +95,7 @@ CREATE TEMP TABLE expired_versions (snapshot_id BIGINT)
 query II con2
 WITH expired AS MATERIALIZED (
     INSERT INTO expired_versions
-    SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [11, 12])
+    SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [11, 12, 13])
     RETURNING snapshot_id
 )
 SELECT i, rowid FROM dl.u AT (VERSION => 10) ORDER BY i LIMIT 1
@@ -101,7 +105,7 @@ SELECT i, rowid FROM dl.u AT (VERSION => 10) ORDER BY i LIMIT 1
 query I con2
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM expired_versions
 ----
-[11, 12]
+[11, 12, 13]
 
 # the transaction keeps the merged file it chose and reads it with the bound of each version
 query II con2
