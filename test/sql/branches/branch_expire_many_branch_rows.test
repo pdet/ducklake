@@ -130,11 +130,31 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('dl', dry_run => true,
 statement ok
 INSERT INTO meta.ducklake_snapshot_tag_visibility VALUES (107, 'solo', 0, 6, 27), (201, 'ptag', 200, 11, 13)
 
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 query I
 SELECT snapshot_id FROM ducklake_expire_snapshots('dl', dry_run => true, versions => [2, 3, 5]) ORDER BY snapshot_id
 ----
 3
 5
+
+statement ok
+CALL disable_logging()
+
+# the tag statement takes its views from a listing of the branches behind the read of the newest snapshot of main
+query I
+SELECT list(CASE WHEN query LIKE '%parent_id, parent_branch_snapshot%ducklake_branch;%' THEN 'branches'
+    WHEN query LIKE '%WITH seg(chain_id, branch_id, cap)%' THEN 'tags' ELSE 'newest' END ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%parent_id, parent_branch_snapshot%ducklake_branch;%'
+    OR query LIKE '%WITH seg(chain_id, branch_id, cap)%'
+    OR query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE branch_id = 0;%'
+----
+[branches, newest, branches, tags]
 
 # the delete ends two files at 17, the expiry leaves 0, 2, the forks and the head
 statement ok

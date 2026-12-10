@@ -1586,10 +1586,9 @@ vector<DuckLakeBranchChain> DuckLakeMetadataManager::LoadBranchChains() {
 	return chains;
 }
 
-//! The snapshots of the branch that the chains of other branches read it up to
-static set<idx_t> BranchCaps(const vector<DuckLakeBranchChain> &chains, idx_t branch_id) {
+set<idx_t> DuckLakeMetadataManager::LoadBranchCaps(idx_t branch_id) {
 	set<idx_t> caps;
-	for (auto &chain : chains) {
+	for (auto &chain : LoadBranchChains()) {
 		if (chain.BranchId() == branch_id) {
 			continue;
 		}
@@ -1600,10 +1599,6 @@ static set<idx_t> BranchCaps(const vector<DuckLakeBranchChain> &chains, idx_t br
 		}
 	}
 	return caps;
-}
-
-set<idx_t> DuckLakeMetadataManager::LoadBranchCaps(idx_t branch_id) {
-	return BranchCaps(LoadBranchChains(), branch_id);
 }
 
 //! The segments of the views a tag can be live in as rows of (view, branch_id, cap), empty without such a view:
@@ -1641,8 +1636,7 @@ set<idx_t> DuckLakeMetadataManager::GetBranchProtectedSnapshots(idx_t branch_id,
 		return result;
 	}
 	// expiries are per branch, it keeps the snapshots other branches continue from and its head
-	auto chains = LoadBranchChains();
-	result = BranchCaps(chains, branch_id);
+	result = LoadBranchCaps(branch_id);
 	result.insert(pending_forks.begin(), pending_forks.end());
 	auto query = Query(NewestOwnSnapshotQuery(branch_id));
 	query->ThrowIfError("Failed to get branch protected snapshots from DuckLake: ");
@@ -1653,6 +1647,8 @@ set<idx_t> DuckLakeMetadataManager::GetBranchProtectedSnapshots(idx_t branch_id,
 	}
 	// a tag live in the view of another branch protects the snapshot of the branch it names until its time has passed
 	// a branch this transaction creates reads the tags of the attached chain up to the snapshot it continues from
+	// the chains are listed behind the head read, as a commit of another connection can change them in between
+	auto chains = LoadBranchChains();
 	auto segments = TagViewSegments(chains, branch_id, transaction.GetCatalog().AttachedChain(), pending_forks);
 	if (segments.empty()) {
 		return result;
