@@ -683,7 +683,7 @@ inlined rows it inherits yet: flush them with ducklake_flush_inlined_data on an 
 include test/template/branch_lake_state.test_template
 
 statement error
-MERGE INTO dev.t USING (SELECT unnest([3, 48]) AS i) src ON t.i = src.i WHEN MATCHED THEN DELETE
+MERGE INTO dev.t USING (SELECT unnest([3, 48]) AS i) src ON t.i = src.i WHEN MATCHED THEN UPDATE SET i = t.i + 3000
 ----
 inlined rows it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table
 
@@ -831,14 +831,14 @@ UPDATE dev.t SET i = i + 2000 WHERE i IN (2, 47)
 2
 
 query I
-MERGE INTO dev.t USING (SELECT unnest([3, 48]) AS i) src ON t.i = src.i WHEN MATCHED THEN DELETE
+MERGE INTO dev.t USING (SELECT unnest([3, 48]) AS i) src ON t.i = src.i WHEN MATCHED THEN UPDATE SET i = t.i + 3000
 ----
 2
 
 query II
 SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FROM dev.t
 ----
-true	[43, 420, 1045, 1090, 2002, 2047]
+true	[43, 420, 1045, 1090, 2002, 2047, 3003, 3048]
 
 statement ok
 TRUNCATE dev.t
