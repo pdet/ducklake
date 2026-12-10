@@ -687,9 +687,15 @@ string DuckLakeTransactionState::WriteDroppedBranchFiles(const DuckLakeCommitCon
 	// the files leave with the rows: a retired row keeps its files, a swept row can hold snapshots of its own
 	bool sweeps_nameless_row = false;
 	vector<idx_t> branch_ids;
+	// the dropped rows lead in the order of their calls, the swept rows follow
+	for (auto &branch : dropped_branches) {
+		if (deleted_branches.find(branch.branch_id) != deleted_branches.end()) {
+			branch_ids.push_back(branch.branch_id);
+		}
+	}
 	for (auto &branch_id : deleted_branches) {
-		branch_ids.push_back(branch_id);
 		if (!DuckLakeBranchChain::FindBranch(dropped_branches, branch_id)) {
+			branch_ids.push_back(branch_id);
 			sweeps_nameless_row = true;
 		}
 	}
