@@ -42,6 +42,36 @@ INSERT INTO race.r VALUES (100)
 statement ok
 INSERT INTO race.r VALUES (101)
 
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+CALL ducklake_reset_branch('dl', 'race', version => 3, expected_snapshot => 999999)
+----
+<REGEX>:.*Branch "race" is at snapshot \d+, not the expected snapshot 999999.*
+
+statement error
+SELECT count(*) FROM dl.r AT (VERSION => 'race')
+----
+Reading branch "race" requires attaching it with the BRANCH option
+
+statement ok
+CALL disable_logging()
+
+# the reset and the read of the name each read the head of race in one statement of the server
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE 'select*frompostgres_query(%')
+FROM (SELECT lower(regexp_replace(query, '\s+', '', 'g')) AS query FROM duckdb_logs_parsed('DuckLakeMetadata')) logs
+WHERE query LIKE '%orbranch_id=1)andsnapshot_id=(selectmax(snapshot_id)%'
+----
+2	2
+
+statement ok
+CALL truncate_duckdb_logs()
+
 concurrentloop threadid 0 3
 
 loop i 0 300
