@@ -496,15 +496,14 @@ public:
 	//! Pure SQL templates (use `{METADATA_CATALOG}` placeholder) — caller substitutes + executes.
 	//! Both used by the regular metadata-manager methods and by server-side commit, which runs the
 	//! SQL on a fresh Connection without going through the metadata-manager wrapper.
-	static string LatestSnapshotQuery();
+	//! With the branch of each row, a row of main at the newest id of the catalog is the head of main
+	static string LatestSnapshotQuery(bool with_branch = false);
 	//! With table ids only those tables' stats are read
 	static string GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids = {});
 	//! The filter that selects the head of the snapshots the predicate matches
 	static string HeadSnapshotFilter(const string &head_predicate);
 	//! The head of the snapshots the predicate selects with the catalog version and its branch
 	static string HeadSnapshotQuery(const string &head_predicate);
-	//! The snapshots at the newest id of the catalog with their branch, one of main is the head of main
-	static string BranchlessHeadSnapshotQuery();
 	//! Pure parsers for the results of the above queries, the rows of other branches can be skipped
 	static unique_ptr<DuckLakeSnapshot>
 	ParseSnapshot(QueryResult &result, optional_ptr<string> catalog_version = nullptr, bool main_rows_only = false);

@@ -8130,11 +8130,12 @@ DuckLakeMetadataManager::ParseSnapshot(QueryResult &result, optional_ptr<string>
 	return snapshot;
 }
 
-string DuckLakeMetadataManager::LatestSnapshotQuery() {
-	return R"(SELECT snapshot_id, schema_version, next_catalog_id, next_file_id,
-(SELECT MAX(value) FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = 'version')
+string DuckLakeMetadataManager::LatestSnapshotQuery(bool with_branch) {
+	return StringUtil::Format(R"(SELECT snapshot_id, schema_version, next_catalog_id, next_file_id,
+(SELECT MAX(value) FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = 'version')%s
 FROM {METADATA_CATALOG}.ducklake_snapshot
-WHERE snapshot_id = (SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot);)";
+WHERE snapshot_id = (SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot);)",
+	                          with_branch ? ", branch_id" : "");
 }
 
 string DuckLakeMetadataManager::HeadSnapshotFilter(const string &head_predicate) {
@@ -8149,13 +8150,6 @@ string DuckLakeMetadataManager::HeadSnapshotQuery(const string &head_predicate) 
 FROM {METADATA_CATALOG}.ducklake_snapshot
 WHERE (%s) AND %s;)",
 	                          head_predicate, HeadSnapshotFilter(head_predicate));
-}
-
-string DuckLakeMetadataManager::BranchlessHeadSnapshotQuery() {
-	return R"(SELECT snapshot_id, schema_version, next_catalog_id, next_file_id,
-(SELECT MAX(value) FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = 'version'), branch_id
-FROM {METADATA_CATALOG}.ducklake_snapshot
-WHERE snapshot_id = (SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot);)";
 }
 
 string DuckLakeMetadataManager::BranchLineageFilter(const string &prefix) const {
@@ -8190,7 +8184,7 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 	auto &catalog = transaction.GetCatalog();
 	// the snapshot key of the other databases leads with the branch, their unfiltered MAX would scan
 	bool newest_first = catalog.TriesBranchlessHeadRead() && IsDuckDBMetadataType(catalog.MetadataType());
-	auto result = Query(newest_first ? BranchlessHeadSnapshotQuery() : GetLatestSnapshotQuery());
+	auto result = Query(newest_first ? LatestSnapshotQuery(true) : GetLatestSnapshotQuery());
 	result->ThrowIfError("Failed to query most recent snapshot for DuckLake: ");
 	string catalog_version;
 	auto snapshot = ParseSnapshot(*result, &catalog_version, newest_first);
