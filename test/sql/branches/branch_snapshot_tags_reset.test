@@ -345,6 +345,58 @@ SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id = 4),
 ----
 1	1
 
+# the row 4 tags its head, drops its own tag and commits a row, its snapshots 7 to 9
+statement ok
+CALL ducklake_create_tag('dev', 'kept')
+
+statement ok
+CALL ducklake_drop_tag('dev', 'low')
+
+statement ok
+INSERT INTO dev.t VALUES (31)
+
+statement ok
+DETACH dev
+
+# a fourth reset, to snapshot 8 of the row 4, which ended gone at 6 and low at 8
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 8)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	NULL	0	3
+5	dev	4	8
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the name lists what its branch listed at snapshot 8, the tag it inherits and its own tag stay ended
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+kept	6	7
+
+# gone is a tag of main and no tag of the name
+statement error
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'gone')
+----
+No snapshot tag with the name "gone" exists, nor does a branch
+
+# the row 5 ends the tag of the row without a name and tags that commit, its snapshots 9 and 10
+statement ok
+CALL ducklake_drop_tag('dev', 'kept')
+
+statement ok
+CALL ducklake_create_tag('dev', 'last')
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+last	9	10
+
 statement ok
 DETACH dev
 
