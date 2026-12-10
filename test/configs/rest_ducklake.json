@@ -996,6 +996,7 @@
         "test/sql/branches/branch_inlined_tables_names.test",
         "test/sql/branches/branch_inlined_tables_read.test",
         "test/sql/branches/branch_inlined_tables_second_attach.test",
+        "test/sql/branches/branch_write_inlined_conflict.test",
         "test/sql/branches/branch_write_inlined_defining.test",
         "test/sql/branches/branch_write_inlined_delete.test",
         "test/sql/branches/branch_write_inlined_delete_conflict.test",
