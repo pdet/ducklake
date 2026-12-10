@@ -29,6 +29,9 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
     METADATA_CATALOG 'meta', BRANCH 'dev')
 
 statement ok
+CREATE TEMP TABLE files_before_dev AS SELECT data_file_id FROM meta.ducklake_data_file
+
+statement ok
 INSERT INTO dev.t VALUES (10)
 
 statement ok
@@ -38,7 +41,14 @@ statement ok
 DETACH dev
 
 statement ok
+CREATE TEMP TABLE dev_files AS SELECT data_file_id, path FROM meta.ducklake_data_file
+WHERE data_file_id NOT IN (SELECT data_file_id FROM files_before_dev)
+
+statement ok
 DELETE FROM dl.t WHERE i = 1
+
+statement ok
+CREATE TEMP TABLE first_delete_file AS SELECT path FROM meta.ducklake_delete_file
 
 # a reset to a snapshot of the branch retires its row while the merge with answers is open
 statement ok con1
@@ -75,11 +85,19 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS far (DATA_PATH '{DATA_PATH}/{BASE_TES
     METADATA_CATALOG 'meta', BRANCH 'far')
 
 statement ok
+CREATE TEMP TABLE files_before_far AS SELECT data_file_id FROM meta.ducklake_data_file
+
+statement ok
 INSERT INTO far.t VALUES (20)
 
 statement ok
 DETACH far
 
+statement ok
+CREATE TEMP TABLE far_file AS SELECT path FROM meta.ducklake_data_file
+WHERE data_file_id NOT IN (SELECT data_file_id FROM files_before_far)
+
+# the second delete of main writes its delete file again, which schedules the first one
 statement ok
 DELETE FROM dl.t WHERE i = 2
 
@@ -105,11 +123,28 @@ SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM d
 ----
 8	[3]
 
-# the two files scheduled are those the resets removed, the second commit of dev and the commit of far
-query I
-SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+# two files are scheduled: the first delete file of main and the file of far, which left with its reset to the fork
+statement ok
+CREATE TEMP TABLE scheduled AS SELECT path FROM meta.ducklake_files_scheduled_for_deletion
+
+query III
+SELECT count(*), count(*) FILTER (WHERE EXISTS (SELECT 1 FROM first_delete_file f WHERE ends_with(s.path, f.path))),
+    count(*) FILTER (WHERE EXISTS (SELECT 1 FROM far_file f WHERE ends_with(s.path, f.path)))
+FROM scheduled s
 ----
-2
+2	1	1
+
+# the row a reset to a snapshot of dev retired keeps both files of dev, no file of a table left out is scheduled
+query II
+SELECT (SELECT count(*) FROM dev_files), count(*) FROM meta.ducklake_data_file
+WHERE data_file_id IN (SELECT data_file_id FROM dev_files)
+----
+2	2
+
+query I
+SELECT count(*) FROM scheduled s WHERE EXISTS (SELECT 1 FROM dev_files f WHERE ends_with(s.path, f.path))
+----
+0
 
 # a merge with answers lands while a reset of the branch is open, which reads as a drop of it
 statement ok

@@ -97,6 +97,11 @@ SELECT count(*) FROM (SELECT * FROM meta.ducklake_table_column_stats EXCEPT SELE
 0
 
 query I
+SELECT count(*) FROM (SELECT * FROM bounds_before EXCEPT SELECT * FROM meta.ducklake_table_column_stats)
+----
+0
+
+query I
 SELECT record_count FROM meta.ducklake_table_stats
 ----
 7
