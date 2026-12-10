@@ -37,19 +37,19 @@ SELECT sum(i) FROM dl.t AT (VERSION => 3) WHERE i < 150
 statement ok con2
 CALL ducklake_merge_adjacent_files('dl')
 
-# con2 caches the merged listing under the moved heads
+# con2 caches the merged listing under the moved head
 query I con2
 SELECT count(*) FROM ducklake_list_files('dl', 't', snapshot_version => 3)
 ----
 1
 
-# con1 still reads under the old heads, so it lists its own files instead of taking the entry of con2
+# con1 still reads under the old head, so it lists its own files instead of taking the entry of con2
 query I con1
 SELECT count(*) FROM ducklake_list_files('dl', 't', snapshot_version => 3)
 ----
 2
 
-# a listing nobody read under the moved heads, which con1 may not store there
+# a listing nobody read under the moved head, which con1 may not store there
 query I con1
 SELECT count(*) FROM dl.t AT (VERSION => 2) WHERE i < 50
 ----
@@ -63,7 +63,7 @@ SELECT count(*) FROM ducklake_list_files('dl', 't', snapshot_version => 3)
 ----
 1
 
-# the listing con1 read under its old heads is not in the cache, so a fresh read lists again
+# the listing con1 read under its old head is not in the cache, so a fresh read lists again
 statement ok
 CALL truncate_duckdb_logs()
 

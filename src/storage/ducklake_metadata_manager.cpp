@@ -4612,7 +4612,7 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 			listing = file_list_cache.Find(cache_key);
 		}
 		if (!listing && listing_head.IsValid()) {
-			listing = transaction.GetCatalog().TryGetCachedListing(cache_key, listing_head.GetIndex());
+			listing = catalog.TryGetCachedListing(cache_key, listing_head.GetIndex());
 			if (listing) {
 				lock_guard<mutex> guard(listing_cache_lock);
 				file_list_cache.Store(cache_key, listing, listing->size());
@@ -4673,7 +4673,7 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 	if (cacheable && file_list_cache.Admits(files.size())) {
 		auto parsed = make_shared_ptr<vector<DuckLakeFileListEntry>>(files);
 		if (listing_head.IsValid()) {
-			transaction.GetCatalog().StoreCachedListing(cache_key, listing_head.GetIndex(), parsed);
+			catalog.StoreCachedListing(cache_key, listing_head.GetIndex(), parsed);
 		}
 		lock_guard<mutex> guard(listing_cache_lock);
 		file_list_cache.Store(cache_key, std::move(parsed), files.size());
@@ -8316,8 +8316,8 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 		                            "to pick up the new version",
 		                            attached_version, catalog_version);
 	}
-	// the view of a branch does not move when main flushes or compacts, so only main shares its reads
-	if (shares_reads && !transaction.GetCatalog().OnBranch()) {
+	// main can change the files of a branch without moving its head, so only main shares its reads
+	if (shares_reads && !catalog.OnBranch()) {
 		listing_head = snapshot->snapshot_id;
 	}
 	return snapshot;

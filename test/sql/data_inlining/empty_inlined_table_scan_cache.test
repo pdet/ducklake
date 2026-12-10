@@ -45,7 +45,7 @@ SELECT count(*) FROM dl.t
 statement ok
 CALL disable_logging()
 
-# a catalog whose reads show the commits of others keeps no head to record the empty table under
+# a Quack scan reads its inlined rows ahead with its files and a REST client keeps no head, neither skips the read
 query I
 SELECT CASE WHEN (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') THEN
     (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%FROM%ducklake_inlined_data_1_1%')
