@@ -462,6 +462,9 @@ private:
 	optional_idx ResolveChangedSnapshotName(const string &name);
 	//! Fails when the expiry of this transaction removes the snapshot, the action names what was to be done with it
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
+	//! Loads the branches and returns the committed one a drop or a rename names, fails for main and an unknown name
+	const DuckLakeBranchInfo &LoadCommittedBranch(const string &name, const char *change,
+	                                              vector<DuckLakeBranchInfo> &branches);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none

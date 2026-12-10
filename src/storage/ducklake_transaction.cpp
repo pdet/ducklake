@@ -2188,11 +2188,25 @@ void DuckLakeTransaction::CreateBranch(const string &name, idx_t parent_branch_s
 	state->new_branches.push_back(std::move(branch));
 }
 
+const DuckLakeBranchInfo &DuckLakeTransaction::LoadCommittedBranch(const string &name, const char *change,
+                                                                   vector<DuckLakeBranchInfo> &branches) {
+	if (StringUtil::CIEquals(name, "main")) {
+		throw InvalidInputException("The main branch cannot be %s", change);
+	}
+	branches = GetMetadataManager().LoadBranches();
+	auto committed = DuckLakeBranchChain::FindBranch(branches, name, state->dropped_branches);
+	if (!committed) {
+		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
+	}
+	if (committed->branch_id == 0) {
+		// the row of main under another name
+		throw InvalidInputException("The main branch cannot be %s", change);
+	}
+	return *committed;
+}
+
 void DuckLakeTransaction::DropBranch(const string &name) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	if (StringUtil::CIEquals(name, "main")) {
-		throw InvalidInputException("The main branch cannot be dropped");
-	}
 	auto &new_branches = state->new_branches;
 	auto pending = DuckLakeBranchChain::FindBranch(new_branches, name);
 	if (pending) {
@@ -2217,22 +2231,15 @@ void DuckLakeTransaction::DropBranch(const string &name) {
 		ExpireReleasedSnapshots();
 		return;
 	}
-	auto branches = GetMetadataManager().LoadBranches();
-	auto committed = DuckLakeBranchChain::FindBranch(branches, name, state->dropped_branches);
-	if (!committed) {
-		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
-	}
-	if (committed->branch_id == 0) {
-		// the row of main under another name
-		throw InvalidInputException("The main branch cannot be dropped");
-	}
-	auto child = DuckLakeBranchChain::FindChild(branches, committed->branch_id, state->dropped_branches);
+	vector<DuckLakeBranchInfo> branches;
+	auto &committed = LoadCommittedBranch(name, "dropped", branches);
+	auto child = DuckLakeBranchChain::FindChild(branches, committed.branch_id, state->dropped_branches);
 	if (child) {
-		throw InvalidInputException("Cannot drop branch \"%s\", branch \"%s\" continues from it", committed->name,
+		throw InvalidInputException("Cannot drop branch \"%s\", branch \"%s\" continues from it", committed.name,
 		                            child->name);
 	}
 	// what the branch kept from an expiry is released by the commit of the drop, not inside this transaction
-	state->dropped_branches.push_back(*committed);
+	state->dropped_branches.push_back(committed);
 }
 
 vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
