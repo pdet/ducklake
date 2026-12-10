@@ -1,5 +1,5 @@
 # name: test/sql/catalog/snapshot_branch_key_statements.test
-# description: a DuckDB catalog of 2.0 reads main's snapshots by its chain predicate, its commits name the branch too
+# description: a DuckDB catalog of 2.0 reads main's head at the newest id and its other snapshots by its chain predicate
 # group: [catalog]
 
 require ducklake
