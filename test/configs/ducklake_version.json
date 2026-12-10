@@ -512,6 +512,8 @@
         "test/sql/branches/sqlite_wal_branch_drop_writer_expired_fork.test",
         "test/sql/branches/sqlite_wal_branch_merge_written_concurrent.test",
         "test/sql/branches/sqlite_wal_branch_merge_resolve_both_commit.test",
+        "test/sql/branches/sqlite_wal_branch_merge_resolve_commit_answered_table.test",
+        "test/sql/branches/sqlite_wal_branch_merge_resolve_commit_attempts.test",
         "test/sql/branches/sqlite_wal_branch_merge_resolve_commit_new_table.test",
         "test/sql/rest/rest_branch_create_beside_expiry.test",
         "test/sql/rest/rest_branch_listing.test",
