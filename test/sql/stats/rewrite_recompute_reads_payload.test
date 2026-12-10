@@ -299,3 +299,63 @@ query II
 SELECT s.min_value, s.max_value FROM meta.ducklake_table_column_stats s WHERE s.table_id = 5
 ----
 50	1000
+
+# another branch alone ended an inlined row of main, so the probe finds no end of main and the payload is read
+statement ok
+CREATE TABLE dl.b(i INTEGER)
+
+statement ok
+INSERT INTO dl.b SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.b VALUES (1000), (1001)
+
+# dev forks from the head of main and ends the row 1001 at its next snapshot
+statement ok
+INSERT INTO meta.ducklake_branch SELECT 1, 'dev', 0, max(snapshot_id) FROM meta.ducklake_snapshot
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT snapshot_id + 1, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes SELECT max(snapshot_id), NULL, NULL, NULL, NULL, 1
+    FROM meta.ducklake_snapshot
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility SELECT 6, _ducklake_row_id, 0, _ducklake_begin_snapshot, 1,
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot) FROM meta.ducklake_inlined_data_6_7 WHERE i = 1001
+
+# the next snapshot of main has the number of that end
+statement ok
+DELETE FROM dl.b WHERE i < 50
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'b', delete_threshold => 0)
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (query LIKE '%FROM%ducklake_inlined_data_visibility%WHERE table_id = 6 AND%LIMIT 1%'),
+       count(*) FILTER (query LIKE '%JOIN%ducklake_inlined_data_visibility%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0
+
+query III
+SELECT min(i), max(i), count(*) FROM dl.b
+----
+50	1001	52
+
+query II
+SELECT s.min_value, s.max_value FROM meta.ducklake_table_column_stats s WHERE s.table_id = 6
+----
+50	1001

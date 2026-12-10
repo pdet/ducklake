@@ -336,7 +336,7 @@ public:
 	                                      const DuckLakeCommitContext &context, DuckLakeTableStats &result);
 	//! Merge committed inlined data's per-column min/max into `target` via typed SQL aggregates. Returns false if the
 	//! inlined data cannot be accounted for exactly (e.g. a non-scalar column), in which case the caller must not
-	//! claim the recomputed stats are exact. The caller has found no ended inlined row.
+	//! claim the recomputed stats are exact. Every stored row of main is live.
 	bool TryMergeInlinedStats(TableIndex table_id, const vector<DuckLakeColumnSchemaEntry> &columns,
 	                          const vector<Identifier> &inlined_table_names, DuckLakeSnapshot snapshot,
 	                          DuckLakeTableStats &target, const DuckLakeCommitContext &context);

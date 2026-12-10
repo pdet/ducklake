@@ -7122,9 +7122,10 @@ string DuckLakeMetadataManager::ReadStoredInlinedDataAggregatesSql(const Identif
 	return StringUtil::Format(R"(
 SELECT %s
 FROM {METADATA_CATALOG}.%s inlined_data
-WHERE {SNAPSHOT_ID} >= %s AND %s = 0;
+WHERE %s;
 )",
-	                          select_list, inlined_table_name, col_names.begin_snapshot, col_names.branch_id);
+	                          select_list, inlined_table_name,
+	                          InlinedBirthView(DuckLakeBranchChain::Main(), col_names));
 }
 
 string DuckLakeMetadataManager::ReadFileColumnStatsForTableSql(TableIndex table_id, bool include_exactness,
