@@ -52,6 +52,8 @@ static string SQLiteJsonAggregation(const vector<pair<string, string>> &fields, 
 //! The aggregate of an ordered derived table, which SQLite reads in order
 static string SQLiteOrderedListSubquery(const vector<pair<string, string>> &fields, const string &order,
                                         const string &from, const string &filter) {
+	// named as its table, a list nested in the fields refers to it
+	auto name = from.substr(from.rfind('.') + 1);
 	return StringUtil::Format(R"((
 		SELECT %s
 		FROM (
@@ -59,9 +61,9 @@ static string SQLiteOrderedListSubquery(const vector<pair<string, string>> &fiel
 			FROM %s
 			WHERE %s
 			ORDER BY %s
-		)
+		) AS %s
 		))",
-	                          SQLiteJsonAggregation(fields, string()), from, filter, order);
+	                          SQLiteJsonAggregation(fields, string()), from, filter, order, name);
 }
 
 //! The type sqlite_query reads a column of the load as
