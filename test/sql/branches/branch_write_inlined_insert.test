@@ -110,8 +110,7 @@ SELECT row_number() OVER (ORDER BY timestamp) AS position,
     'CAPPED', 'g') AS query
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach
 
-# the statements of the attaches of dev that create a table of another lineage, drop a table or write the registrations
-# of main, counted at each cut of the statement log
+# the statements of dev that create a table of another lineage, drop a table or write the registrations of main
 statement ok
 CREATE TEMP TABLE misplaced (statements BIGINT, logged BIGINT)
 
@@ -666,7 +665,7 @@ SELECT sum(statements), sum(logged) > 0 FROM misplaced
 ----
 0	true
 
-# the three tables of dev exist, each row of each attach has a row id of its own
+# the three registrations of dev stand, each row of each attach has a row id of its own
 query I
 SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
 WHERE table_name IN ('{dev_t}', '{dev_u}', '{dev_gone}')
