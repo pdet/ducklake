@@ -37,6 +37,9 @@ include test/template/branch_listing_gate.test_template
 include test/template/branch_merge_held_listing.test_template
 
 statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_held_rr CASCADE')
+
+statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_held_rc CASCADE')
 
 statement ok
@@ -51,3 +54,6 @@ set variable batches 0
 include test/template/branch_listing_gate.test_template
 
 include test/template/branch_merge_held_listing.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_held_rc CASCADE')
