@@ -475,8 +475,9 @@ private:
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTagsInternal(bool with_snapshot_time = true);
 	//! The snapshot of a name under which this transaction changed a tag or a branch, unset when it changed neither
 	optional_idx ResolveChangedSnapshotName(const string &name);
-	//! The plan of a merge of the branch at the snapshot its caller read before taking the tag lock
-	DuckLakeBranchMerge PlanMerge(const string &name, bool collect_conflicts, const DuckLakeSnapshot &target_head,
+	//! The plan of a merge of the branch at the snapshot its caller read before taking the tag lock, queued for a call
+	DuckLakeBranchMerge PlanMerge(const string &name, bool collect_conflicts, bool queue, bool changes_made,
+	                              const DuckLakeSnapshot &target_head,
 	                              const map<TableIndex, DuckLakeMergeAnswer> &answers);
 	//! Fails when the expiry of this transaction removes the snapshot, the action names what was to be done with it
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
@@ -488,6 +489,11 @@ private:
 	//! Reads the head and the target of a listed branch over its chain and queues its reset, or refuses it
 	void ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed,
 	                          const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
+	//! Plans the merge of a listed branch at the head of main and queues it for a call, or refuses it
+	DuckLakeBranchMerge MergeCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
+	                                         const DuckLakeBranchInfo &committed, bool collect_conflicts, bool queue,
+	                                         bool changes_made, const DuckLakeSnapshot &target_head,
+	                                         const map<TableIndex, DuckLakeMergeAnswer> &answers);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none

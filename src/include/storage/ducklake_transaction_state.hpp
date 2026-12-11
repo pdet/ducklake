@@ -297,6 +297,15 @@ public:
 	                                                            idx_t branch_id) const;
 	//! Fails when the row of a branch that a reset names is gone or holds another name
 	static void CheckResetBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
+	//! Fails when the row of a branch that a merge names is gone or holds another name
+	static void CheckMergedBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
+	//! Whether an error has a class a merge refuses with, the branches are listed once more behind such an error
+	static bool IsMergeRefusal(const ErrorData &error);
+	//! Whether an error is internal, an interrupt, an allocation failure or one that invalidates the database
+	static bool IsSevereError(const ErrorData &error);
+	//! Lists the branches as they stand now, false where the listing fails, a severe error of it is thrown
+	static bool TryListBranches(const std::function<unique_ptr<QueryResult>(string)> &executor,
+	                            vector<DuckLakeBranchInfo> &branches);
 	//! Fails when a drop, a reset, a merge or a creation of this commit conflicts with a committed or a new branch
 	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches,
 	                          const map<idx_t, optional_ptr<const DuckLakeBranchInfo>> &continuing) const;
@@ -492,6 +501,8 @@ public:
 	map<TableIndex, map<FieldIndex, DuckLakeColumnStats>> added_field_stats;
 	//! The tables whose stored size this commit reads back from their live data files
 	set<TableIndex> refreshed_table_sizes;
+	//! The tables whose record count this commit reads back from their live data files and inlined rows
+	set<TableIndex> refreshed_record_counts;
 	//! The tables other transactions changed after the snapshot of a retried commit
 	set<TableIndex> tables_changed_by_others;
 	//! The next column id the statements of the transaction read for a table that existed before it
@@ -528,6 +539,8 @@ public:
 	mutable mutex merged_files_lock;
 	//! The schema version of main that a merge of the commit attempt left behind, unset when it kept the version
 	optional_idx merged_schema_version;
+	//! Whether the commit attempt ended with a refusal of a merge, a text that no rule for a retry reads
+	bool merge_refused = false;
 	//! The id that the commit attempt gives the first branch it creates
 	idx_t next_branch_id = DConstants::INVALID_INDEX;
 	//! The snapshot key that the commit attempt takes for every branch it drops or retires, by the id of the branch

@@ -2413,8 +2413,8 @@ void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> 
 	state->dropped_branches.push_back(committed);
 }
 
-DuckLakeBranchMerge DuckLakeTransaction::PlanMerge(const string &name, bool collect_conflicts,
-                                                   const DuckLakeSnapshot &target_head,
+DuckLakeBranchMerge DuckLakeTransaction::PlanMerge(const string &name, bool collect_conflicts, bool queue,
+                                                   bool changes_made, const DuckLakeSnapshot &target_head,
                                                    const map<TableIndex, DuckLakeMergeAnswer> &answers) {
 	if (DuckLakeBranchChain::FindBranch(state->new_branches, name)) {
 		if (state->ResetsBranch(name)) {
@@ -2424,6 +2424,28 @@ DuckLakeBranchMerge DuckLakeTransaction::PlanMerge(const string &name, bool coll
 	}
 	vector<DuckLakeBranchInfo> branches;
 	auto &committed = LoadCommittedBranch(name, "merged", branches);
+	try {
+		return MergeCommittedBranch(branches, committed, collect_conflicts, queue, changes_made, target_head, answers);
+	} catch (const std::exception &ex) {
+		if (DuckLakeTransactionState::IsMergeRefusal(ErrorData(ex))) {
+			// a drop, a merge or a reset of the branch since its listing is told first, a failed listing tells none
+			vector<DuckLakeBranchInfo> rows;
+			auto executor = [&](string query) {
+				return GetMetadataManager().Query(std::move(query));
+			};
+			if (DuckLakeTransactionState::TryListBranches(executor, rows)) {
+				DuckLakeTransactionState::CheckMergedBranchRow(rows, committed);
+			}
+		}
+		throw;
+	}
+}
+
+DuckLakeBranchMerge DuckLakeTransaction::MergeCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
+                                                              const DuckLakeBranchInfo &committed,
+                                                              bool collect_conflicts, bool queue, bool changes_made,
+                                                              const DuckLakeSnapshot &target_head,
+                                                              const map<TableIndex, DuckLakeMergeAnswer> &answers) {
 	if (DuckLakeBranchChain::FindBranch(state->merged_branches, committed.branch_id)) {
 		throw InvalidInputException("Cannot merge branch \"%s\", this transaction merges it already", committed.name);
 	}
@@ -2467,6 +2489,23 @@ DuckLakeBranchMerge DuckLakeTransaction::PlanMerge(const string &name, bool coll
 	DuckLakeTransactionState::PlanBranchMerge(
 	    merge, target_head, [&]() { return GetMetadataManager().ListInlinedTables(); },
 	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
+	if (!queue) {
+		return merge;
+	}
+	DuckLakeTransactionState::ThrowMergeConflict(merge);
+	// what the functions beside the merge in its statement change is left to the commit
+	if (!state->merged_branches.empty() || changes_made) {
+		throw InvalidInputException("Cannot merge branch \"%s\", a branch is merged in a transaction of its own",
+		                            committed.name);
+	}
+	if (!answers.empty()) {
+		// every commit attempt plans the merge again with the answers that passed the checks of the call
+		auto &call = state->merge_calls[committed.branch_id];
+		call.answers = answers;
+		// a commit of the branch behind the call holds changes that no answer of the call saw
+		call.head = merge.head;
+	}
+	state->merged_branches.push_back(committed);
 	return merge;
 }
 
@@ -2475,33 +2514,14 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 	// an attach at a snapshot name takes the tag lock to resolve the name
 	auto target_head = GetSnapshot();
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	auto merge = PlanMerge(name, false, target_head, answers);
-	auto &snapshots = merge.snapshots;
-	if (dry_run) {
-		return snapshots;
-	}
-	DuckLakeTransactionState::ThrowMergeConflict(merge);
-	// what the functions beside the merge in its statement change is left to the commit
-	if (!state->merged_branches.empty() || changes_made) {
-		throw InvalidInputException("Cannot merge branch \"%s\", a branch is merged in a transaction of its own",
-		                            merge.branch.name);
-	}
-	if (!answers.empty()) {
-		// every commit attempt plans the merge again with the answers that passed the checks of the call
-		auto &call = state->merge_calls[merge.branch.branch_id];
-		call.answers = answers;
-		// a commit of the branch behind the call holds changes that no answer of the call saw
-		call.head = merge.head;
-	}
-	state->merged_branches.push_back(merge.branch);
-	return snapshots;
+	return PlanMerge(name, false, !dry_run, changes_made, target_head, answers).snapshots;
 }
 
 DuckLakeBranchMerge DuckLakeTransaction::MergeConflicts(const string &name) {
 	// an attach at a snapshot name takes the tag lock to resolve the name
 	auto target_head = GetSnapshot();
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	return PlanMerge(name, true, target_head, {});
+	return PlanMerge(name, true, false, false, target_head, {});
 }
 
 vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
