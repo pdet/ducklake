@@ -539,7 +539,8 @@
         "test/sql/branches/sqlite_wal_branch_snapshot_tags_reset_open.test",
         "test/sql/branches/branch_drop_born_rows.test",
         "test/sql/branches/branch_drop_born_rows_writer.test",
-        "test/sql/branches/sqlite_wal_branch_drop_born_rows_writer.test"
+        "test/sql/branches/sqlite_wal_branch_drop_born_rows_writer.test",
+        "test/sql/branches/branch_retire_keeps_files.test"
       ]
     }
   ]
