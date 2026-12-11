@@ -1,0 +1,174 @@
+# name: test/sql/catalog/sqlite_native_catalog_load_branch.test
+# description: an attach to a branch of a SQLite catalog loads its schema with statements SQLite runs
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+require json
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS sl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_sqlite',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_duckdb.db' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_duckdb',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# the same lake in both catalogs
+foreach lake sl dl
+
+statement ok
+CREATE TABLE {lake}.t1 (a INTEGER, b VARCHAR DEFAULT 'de''f')
+
+statement ok
+COMMENT ON TABLE {lake}.t1 IS 'at the fork'
+
+statement ok
+COMMENT ON COLUMN {lake}.t1.b IS 'col "b"'
+
+statement ok
+INSERT INTO {lake}.t1 VALUES (1, 'x')
+
+statement ok
+CREATE TABLE {lake}.dropped_behind (k INTEGER, v VARCHAR)
+
+statement ok
+ALTER TABLE {lake}.dropped_behind SET PARTITIONED BY (k)
+
+statement ok
+ALTER TABLE {lake}.dropped_behind SET SORTED BY (v DESC)
+
+statement ok
+CREATE VIEW {lake}.v AS SELECT a FROM {lake}.t1
+
+statement ok
+COMMENT ON VIEW {lake}.v IS 'view at the fork'
+
+statement ok
+CREATE MACRO {lake}.cat(a, b, c) AS a || b || c
+
+statement ok
+CALL ducklake_create_branch('{lake}', 'dev')
+
+# main changes its schema behind the fork
+statement ok
+CREATE TABLE {lake}.main_only (i INTEGER)
+
+statement ok
+ALTER TABLE {lake}.t1 ADD COLUMN m INTEGER
+
+statement ok
+COMMENT ON TABLE {lake}.t1 IS 'behind the fork'
+
+statement ok
+DROP TABLE {lake}.dropped_behind
+
+statement ok
+CREATE OR REPLACE VIEW {lake}.v AS SELECT b FROM {lake}.t1
+
+statement ok
+CREATE OR REPLACE MACRO {lake}.cat(a, b, c) AS c || b || a
+
+statement ok
+DETACH {lake}
+
+endloop
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS sl (BRANCH 'dev')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_duckdb.db' AS dl (BRANCH 'dev')
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name IN ('sl', 'dl')
+----
+4
+
+statement ok
+CALL disable_logging()
+
+# the load of the branch ran its seven statements through sqlite_query, four of them with list aggregates as json
+query II
+SELECT count(DISTINCT query) FILTER (query LIKE '%ducklake_%_visibility%'),
+	count(DISTINCT query) FILTER (query LIKE '%json_group_array(%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%sqlite_query(%'
+----
+7	4
+
+# the SQLite catalog loaded nothing through the scanner
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%"__ducklake_metadata_sl".%' AND query LIKE '%ducklake_%_visibility%' AND query NOT LIKE '%LIMIT 0%'
+----
+0
+
+# both catalogs read the schema of the fork
+foreach lake sl dl
+
+query TT
+SELECT table_name, comment FROM duckdb_tables() WHERE database_name = '{lake}' ORDER BY ALL
+----
+dropped_behind	NULL
+t1	at the fork
+
+query TTTTT
+SELECT table_name, column_name, data_type, column_default, comment FROM duckdb_columns()
+WHERE database_name = '{lake}' ORDER BY table_name, column_index
+----
+dropped_behind	k	INTEGER	NULL	NULL
+dropped_behind	v	VARCHAR	NULL	NULL
+t1	a	INTEGER	NULL	NULL
+t1	b	VARCHAR	'de''f'	col "b"
+v	a	INTEGER	NULL	NULL
+
+query TT
+SELECT view_name, comment FROM duckdb_views() WHERE database_name = '{lake}' AND NOT internal
+----
+v	view at the fork
+
+query I
+SELECT {lake}.cat('x', 'y', 'z')
+----
+xyz
+
+# the branch writes with the schema it loaded, a new file goes into its partition directory in the sort order
+statement ok
+INSERT INTO {lake}.t1 (a) VALUES (2)
+
+query II
+SELECT a, b FROM {lake}.t1 ORDER BY a
+----
+1	x
+2	de'f
+
+query I
+SELECT a FROM {lake}.v ORDER BY a
+----
+1
+2
+
+statement ok
+INSERT INTO {lake}.dropped_behind SELECT 9, 'w' || range FROM range(20)
+
+query I
+SELECT count(*) FROM ducklake_list_files('{lake}', 'dropped_behind') WHERE data_file LIKE '%k=9%'
+----
+1
+
+query I
+SELECT v FROM {lake}.dropped_behind LIMIT 2
+----
+w9
+w8
+
+endloop

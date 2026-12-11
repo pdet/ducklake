@@ -126,10 +126,6 @@ DuckLakeCatalogInfo SQLiteMetadataManager::GetCatalogForSnapshot(DuckLakeSnapsho
 		return DuckLakeMetadataManager::GetCatalogForSnapshot(snapshot);
 		// LCOV_EXCL_STOP
 	}
-	if (catalog.OnBranch()) {
-		// the view of a branch loads through the scanner
-		return DuckLakeMetadataManager::GetCatalogForSnapshot(snapshot);
-	}
 	CatalogLoadDialect dialect;
 	dialect.render_list_aggregation = SQLiteJsonAggregation;
 	dialect.render_ordered_list_subquery = SQLiteOrderedListSubquery;
