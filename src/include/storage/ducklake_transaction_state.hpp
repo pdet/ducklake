@@ -297,6 +297,10 @@ public:
 	                                                            idx_t branch_id) const;
 	//! Fails when the row of a branch that a reset names is gone or holds another name
 	static void CheckResetBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
+	//! Fails when the row of a branch that a merge names is gone or holds another name
+	static void CheckMergedBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
+	//! Whether an error refuses a merge, a refusal rests on rows that are read behind the listing of the branches
+	static bool IsMergeRefusal(const ErrorData &error);
 	//! Fails when a drop, a reset, a merge or a creation of this commit conflicts with a committed or a new branch
 	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches,
 	                          const map<idx_t, optional_ptr<const DuckLakeBranchInfo>> &continuing) const;

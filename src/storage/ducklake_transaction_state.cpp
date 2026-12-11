@@ -536,9 +536,11 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	CheckBranchForksExist(context);
 	try {
 		branch_merges = ReadBranchMerges(context, branches, latest_snapshot);
-	} catch (InvalidInputException &) {
-		// a refusal of the plan rests on rows read behind the listing, a drop or a reset since then is told first
-		RecheckBranchConflicts(context);
+	} catch (std::exception &ex) {
+		if (IsMergeRefusal(ErrorData(ex))) {
+			// a refusal of the plan rests on rows read behind the listing, a drop or a reset since then is told first
+			RecheckBranchConflicts(context);
+		}
 		throw;
 	}
 	for (auto &merge : branch_merges) {
@@ -625,6 +627,24 @@ void DuckLakeTransactionState::CheckResetBranchRow(const vector<DuckLakeBranchIn
 	}
 }
 
+void DuckLakeTransactionState::CheckMergedBranchRow(const vector<DuckLakeBranchInfo> &branches,
+                                                    const DuckLakeBranchInfo &branch) {
+	auto committed = DuckLakeBranchChain::FindBranch(branches, branch.branch_id);
+	if (!committed) {
+		ThrowNameConflict(branch.name, "merge branch", "dropped or merged it already");
+	}
+	if (!StringUtil::CIEquals(committed->name, branch.name)) {
+		// a reset took the name from the row, which stays for a branch that continues from it
+		ThrowNameConflict(branch.name, "merge branch", "reset it already");
+	}
+}
+
+bool DuckLakeTransactionState::IsMergeRefusal(const ErrorData &error) {
+	auto type = error.Type();
+	return type == ExceptionType::INVALID_INPUT || type == ExceptionType::NOT_IMPLEMENTED ||
+	       type == ExceptionType::TRANSACTION;
+}
+
 void DuckLakeTransactionState::CheckBranchConflicts(
     const vector<DuckLakeBranchInfo> &branches,
     const map<idx_t, optional_ptr<const DuckLakeBranchInfo>> &continuing) const {
@@ -648,14 +668,7 @@ void DuckLakeTransactionState::CheckBranchConflicts(
 		}
 	}
 	for (auto &branch : merged_branches) {
-		auto committed = DuckLakeBranchChain::FindBranch(branches, branch.branch_id);
-		if (!committed) {
-			ThrowNameConflict(branch.name, "merge branch", "dropped or merged it already");
-		}
-		if (!StringUtil::CIEquals(committed->name, branch.name)) {
-			// a reset took the name from the row, which stays for a branch that continues from it
-			ThrowNameConflict(branch.name, "merge branch", "reset it already");
-		}
+		CheckMergedBranchRow(branches, branch);
 		if (continuing.find(branch.branch_id) != continuing.end()) {
 			ThrowNameConflict(branch.name, "merge branch", "created a branch that continues from it");
 		}
