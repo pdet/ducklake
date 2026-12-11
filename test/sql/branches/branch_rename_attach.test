@@ -62,6 +62,13 @@ SELECT (SELECT list(i ORDER BY i) FROM at_old.t), (SELECT id FROM at_old.current
 ----
 [1]	2
 
+query III
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 3)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'dev')),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'main'))
+----
+[1, 2]	[1, 2]	[1, 2]
+
 query I
 SELECT COUNT(*) FROM ducklake_expire_snapshots('at_dev', dry_run => true, versions => [3, 4])
 ----
