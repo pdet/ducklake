@@ -1905,7 +1905,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 			// LCOV_EXCL_STOP
 		}
 		// a table flushed by this transaction holds its rows until the commit
-		for (auto &t : table->GetInlinedDataTables(*this, transaction_snapshot, false)) {
+		for (const auto &t : table->GetInlinedDataTables(*this, transaction_snapshot, false)) {
 			names.push_back(t.table_name);
 		}
 		return names;
