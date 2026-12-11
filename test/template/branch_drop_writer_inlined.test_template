@@ -570,6 +570,173 @@ query I
 ----
 0
 
+statement ok con_drop
+RESET SESSION ducklake_max_retry_count
+
+# f is table 2 with two data files, an attach of main at limit 0 registers no inlined data table for it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl0 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl0.f (i INTEGER)
+
+statement ok
+INSERT INTO dl0.f SELECT range FROM range(100, 120)
+
+statement ok
+INSERT INTO dl0.f SELECT range FROM range(200, 220)
+
+statement ok
+DETACH dl0
+
+# order A for a deletion row, the drop lands while a commit that inlines a file deletion is open, the id is 9
+statement ok
+CALL ducklake_create_branch('dl', 'da')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS da (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'da', DATA_INLINING_ROW_LIMIT 10)
+
+# the branch holds a deletion row in the deletion table of f, which its commit created, and no table of its own
+statement ok
+DELETE FROM da.f WHERE i = 100
+
+query III
+SELECT row_id, branch_id, begin_snapshot > (SELECT parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id = 9)
+FROM meta."ducklake_inlined_delete_2"
+----
+0	9	true
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+DELETE FROM da.f WHERE i = 101
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'da')
+
+# the changes row of the writer meets the key of the drop, its retry learns that the branch was dropped
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "da" that DuckLake "da" is attached at was dropped.*
+
+# no snapshot and no deletion row of the branch is left, its changes rows are its commit and the key of the drop
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 9),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_2"),
+       (SELECT count(*) FROM meta.ducklake_branch WHERE branch_id = 9),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 9)
+----
+0	0	0	2
+
+statement error
+DELETE FROM da.f WHERE i = 102
+----
+The branch "da" that DuckLake "da" is attached at was dropped
+
+statement ok
+DETACH da
+
+# the deletion table stays
+query I
+{table_count_begin}ducklake_inlined_delete_2{table_count_end}
+----
+1
+
+# order B for a deletion row that lands while the drop is open, the id is 10
+statement ok
+CALL ducklake_create_branch('dl', 'db')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS db (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'db', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM db.f WHERE i = 100
+
+statement ok con_drop
+BEGIN
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'db')
+
+statement ok
+DELETE FROM db.f WHERE i = 101
+
+query II
+SELECT count(*), count(DISTINCT begin_snapshot) FROM meta."ducklake_inlined_delete_2" WHERE branch_id = 10
+----
+2	2
+
+statement ok con_drop
+COMMIT
+
+# the drop deleted the rows of both commits, the changes rows are the two commits and the key
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 10),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_2"),
+       (SELECT count(*) FROM meta.ducklake_branch WHERE branch_id = 10),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 10)
+----
+0	0	0	3
+
+statement ok
+DETACH db
+
+# order C for a deletion row, the writer read its head, a commit of the branch on the other file lands, the id is 11
+statement ok
+CALL ducklake_create_branch('dl', 'dc')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dc', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dc.f WHERE i = 100
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+DELETE FROM dc.f WHERE i = 101
+
+statement ok
+DELETE FROM dc.f WHERE i = 200
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'dc')
+
+# two deletion rows on two data files do not conflict, the writer with the older head learns that the branch was dropped
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dc" that DuckLake "dc" is attached at was dropped.*
+
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 11),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_2"),
+       (SELECT count(*) FROM meta.ducklake_branch WHERE branch_id = 11),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 11)
+----
+0	0	0	3
+
+statement ok
+DETACH dc
+
+query I
+{table_count_begin}ducklake_inlined_delete_2{table_count_end}
+----
+1
+
+# main reads every row of f
+query II
+SELECT count(*), count(DISTINCT rowid) = count(*) FROM dl.f
+----
+40	true
+
 endloop
 
 # main reads its rows, no branch, no registration and no table of a branch is left
