@@ -262,6 +262,76 @@ SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1 WHERE _ducklake_br
 ----
 0	0	0
 
+# dev deletes a row of the data file of main, a deletion row of branch 1 in the table the client created
+statement ok rest_db:rest_server_con
+SET VARIABLE main_rows = main_rows()
+
+query I rest_db:rest_server_con
+DELETE FROM dev.t WHERE i = 101
+----
+1
+
+query IIII rest_db:rest_server_con
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY ALL
+----
+0	1	10	1
+
+# the rows of main are those in front of the delete, the table holds no deletion row of main
+query II rest_db:rest_server_con
+SELECT main_rows() = getvariable('main_rows'),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = 0)
+----
+true	0
+
+# the client deletes another row of that file, its deletion row stands beside the row of dev
+statement ok
+DELETE FROM client.t WHERE i = 102
+
+query IIII rest_db:rest_server_con
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY ALL
+----
+0	1	10	1
+0	2	12	0
+
+# its flush through the server moves the deletion row of main alone, the row of dev stays
+query III
+SELECT * FROM ducklake_flush_inlined_data('client')
+----
+main	t	1
+
+query IIII rest_db:rest_server_con
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY ALL
+----
+0	1	10	1
+
+# the client reads the row dev deleted and neither row it deleted itself, dev reads those two and not its own
+query III
+SELECT list(i ORDER BY i) FILTER (WHERE i BETWEEN 100 AND 103), count(*), count(DISTINCT rowid) FROM client.t
+----
+[101, 103]	23	23
+
+query III rest_db:rest_server_con
+SELECT list(i ORDER BY i) FILTER (WHERE i BETWEEN 100 AND 103), count(*), count(DISTINCT rowid) FROM dev.t
+----
+[100, 102, 103]	24	24
+
+# the feed of the client holds its own delete, the feed of dev the delete of dev
+query IIII
+FROM client.table_changes('t', 12, 12) ORDER BY ALL
+----
+12	2	delete	102
+
+query IIII rest_db:rest_server_con
+FROM dev.table_changes('t', 10, 10) ORDER BY ALL
+----
+10	1	delete	101
+
+# no deletion row of dev is dated at or below its fork
+query I rest_db:rest_server_con
+SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = 1 AND begin_snapshot <= 3
+----
+0
+
 statement ok
 DETACH client
 
