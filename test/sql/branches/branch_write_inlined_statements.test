@@ -534,6 +534,17 @@ FROM (SELECT row_number() OVER (ORDER BY position) AS position, statement
 ----
 2	3	4	0	0
 
+# the batch writes one snapshot row and one changes row, it updates the two counters alone and deletes no row
+query IIIIII
+SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot (%'),
+       count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_branch_inlined_data_tables %'),
+       count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot_changes %'),
+       count(*) FILTER (WHERE statement LIKE 'CREATE TABLE %'),
+       count(*) FILTER (WHERE statement LIKE 'UPDATE %'), count(*) FILTER (WHERE statement LIKE '%DELETE FROM %')
+FROM batch_statements('dev', 2)
+----
+1	0	1	0	2	0
+
 # the row stands in the batch on Postgres and on Quack and follows it elsewhere, no cache is cleared
 query I
 SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
@@ -619,6 +630,17 @@ SELECT count(*) FILTER (WHERE statement LIKE '%ducklake_table_stats%' OR stateme
 FROM batch_statements('dev', 2)
 ----
 0	1	1
+
+# the batch writes one snapshot row and one changes row, it updates the id counter row alone and deletes no row
+query IIIIII
+SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot (%'),
+       count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_branch_inlined_data_tables %'),
+       count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot_changes %'),
+       count(*) FILTER (WHERE statement LIKE 'CREATE TABLE %'),
+       count(*) FILTER (WHERE statement LIKE 'UPDATE %'), count(*) FILTER (WHERE statement LIKE '%DELETE FROM %')
+FROM batch_statements('dev', 2)
+----
+1	0	1	0	1	0
 
 # the new version stands in front of the end in the batch on Postgres and on Quack, elsewhere it follows the batch
 query I
@@ -737,17 +759,37 @@ FROM (SELECT row_number() OVER (ORDER BY position) AS position, statement
 ----
 3	4
 
-# no statement names a stats column or the registrations of main, the lookup names branch 2 in both places
-query III
+# the changes are a row of branch 2 that holds the inlined insert, it is the last statement of the batch
+query I
+SELECT statement LIKE 'INSERT INTO %ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, %'
+       AND statement LIKE '%commit_extra_info, branch_id) VALUES (5, %inlined_insert:2%, NULL, NULL, NULL, 2)%'
+FROM batch_statements('dev2', 4) WHERE statement LIKE '%ducklake_%' ORDER BY position DESC LIMIT 1
+----
+true
+
+# the batch writes one snapshot row, one registration and one changes row, it creates one table and deletes no row
+query IIIIII
+SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot (%'),
+       count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_branch_inlined_data_tables %'),
+       count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot_changes %'),
+       count(*) FILTER (WHERE statement LIKE 'CREATE TABLE %'),
+       count(*) FILTER (WHERE statement LIKE 'UPDATE %'), count(*) FILTER (WHERE statement LIKE '%DELETE FROM %')
+FROM batch_statements('dev2', 4)
+----
+1	1	1	1	1	0
+
+# no statement names a stats column, the table of main for u or its registrations, the lookup names branch 2 twice
+query IIII
 SELECT count(*) FILTER (WHERE query LIKE '%ducklake_table_column_stats%' OR query LIKE '%record_count%'
                         OR query LIKE '%file_size_bytes%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_2_2%'),
        count(*) FILTER (WHERE query LIKE '%.ducklake_inlined_data_tables%'),
        count(*) FILTER (WHERE query LIKE '%SELECT table_name, schema_version FROM %_branch_inlined_data_tables WHERE %'
                         AND query LIKE '%WHERE table_id = 2 AND branch_id = 2 AND schema_version = ( SELECT MAX(%'
                         AND query LIKE '%_branch_inlined_data_tables WHERE table_id = 2 AND branch_id = 2);%')
 FROM attach_statements('dev2', 4)
 ----
-0	0	1
+0	0	0	1
 
 # the commit left the first stats row of u, no column statistics of it and the row of dev2 in its table
 query IIII
@@ -770,5 +812,12 @@ SELECT (SELECT count(*) FROM meta."{dev2_table}" WHERE _ducklake_branch_id <> {d
        (SELECT count(*) FROM meta."{dev2_table}" WHERE _ducklake_begin_snapshot <= {fork2})
 ----
 0	0
+
+# the registrations of main hold the tables of main for t and for u alone
+query ITI
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables ORDER BY table_id
+----
+1	ducklake_inlined_data_1_1	1
+2	ducklake_inlined_data_2_2	2
 
 include test/template/branch_write_invariants.test_template
