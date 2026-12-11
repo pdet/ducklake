@@ -1703,6 +1703,9 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		return metadata_manager->CommittedInlinedDeletionTableExists(
 		    DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id));
 	};
+	context.registered_inlined_table_exists = [&](const Identifier &table_name) {
+		return metadata_manager->RegisteredInlinedTableExists(table_name);
+	};
 	context.list_inlined_tables = [&](const vector<idx_t> &branch_ids) {
 		return metadata_manager->ListInlinedTables(branch_ids);
 	};
@@ -2460,9 +2463,16 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		                              committed.name);
 	}
 	auto merge = GetMetadataManager().LoadBranchMerge(committed);
-	if (GetMetadataManager().BranchHoldsInlinedRows(committed.branch_id)) {
-		throw NotImplementedException("Cannot merge branch \"%s\" yet, it holds inlined rows", committed.name);
+	auto inlined_tables = GetMetadataManager().ListInlinedTables({committed.branch_id});
+	if (GetMetadataManager().BranchHoldsInlinedRows(inlined_tables, committed.branch_id)) {
+		throw NotImplementedException("Cannot merge branch \"%s\" yet, an inlined data table of main holds rows of "
+		                              "the branch",
+		                              committed.name);
 	}
+	DuckLakeTransactionState::ReadMergedInlinedTables(
+	    merge, inlined_tables,
+	    [&](const Identifier &table_name) { return GetMetadataManager().RegisteredInlinedTableExists(table_name); },
+	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
 	if (target_head.snapshot_id != newest_snapshot_id) {
 		// the file reads of the plan have no bound at an older snapshot
 		throw InvalidInputException("Cannot merge branch \"%s\" on a DuckLake attached at snapshot %d, a merge is "

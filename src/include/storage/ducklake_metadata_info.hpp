@@ -448,6 +448,15 @@ struct DuckLakeMergedDataFile {
 	DuckLakeDataFile rewritten {};
 };
 
+//! An inlined data table a merged branch registered, with what its probe found
+struct DuckLakeMergedInlinedTable {
+	Identifier table_name;
+	TableIndex table_id;
+	idx_t schema_version = 0;
+	//! Whether the table holds a row, a table without one goes with the branch
+	bool holds_rows = false;
+};
+
 //! A branch that a commit merges into the branch it continues from
 struct DuckLakeBranchMerge {
 	DuckLakeBranchInfo branch;
@@ -464,6 +473,8 @@ struct DuckLakeBranchMerge {
 	vector<DuckLakeMergedDeleteFile> delete_files;
 	//! The data files of the branch that hold snapshot ids
 	vector<DuckLakeMergedDataFile> data_files;
+	//! The inlined data tables the branch registered
+	vector<DuckLakeMergedInlinedTable> inlined_tables;
 };
 
 struct DuckLakeSnapshotTagInfo {

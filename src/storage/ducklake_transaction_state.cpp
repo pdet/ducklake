@@ -1600,6 +1600,50 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	}
 }
 
+void DuckLakeTransactionState::ReadMergedInlinedTables(DuckLakeBranchMerge &merge,
+                                                       const DuckLakeInlinedTables &inlined_tables,
+                                                       const std::function<bool(const Identifier &)> &table_exists,
+                                                       const std::function<unique_ptr<QueryResult>(string)> &executor) {
+	auto source = merge.branch.branch_id;
+	auto fork = merge.branch.parent_branch_snapshot.GetIndex();
+	auto &name = merge.branch.name;
+	merge.inlined_tables.clear();
+	auto registered = inlined_tables.branch_payloads.find(source);
+	if (registered == inlined_tables.branch_payloads.end()) {
+		return;
+	}
+	// a registration that stands twice names its table once
+	set<Identifier> table_names(registered->second.begin(), registered->second.end());
+	for (auto &table_name : table_names) {
+		DuckLakeMergedInlinedTable table;
+		table.table_name = table_name;
+		optional_idx registrar;
+		// the listing checked that the name carries its table, its schema version and its branch
+		table.table_id = TableIndex(DuckLakeMetadataManager::ParseInlinedTableName(table_name.GetIdentifierName(),
+		                                                                           table.schema_version, registrar)
+		                                .GetIndex());
+		if (!table_exists(table_name)) {
+			throw InvalidInputException("Cannot merge branch \"%s\", its inlined data table %s is registered and "
+			                            "does not exist",
+			                            name, table_name.GetIdentifierName());
+		}
+		auto probe = executor(DuckLakeMetadataManager::MergedInlinedTableProbe(table_name, source, fork));
+		probe->ThrowIfError("Failed to read an inlined data table of a merged branch from DuckLake: ");
+		for (auto &row : *probe) {
+			if (row.GetValue<bool>(1)) {
+				throw InvalidInputException("Cannot merge branch \"%s\", its inlined data table %s holds a row that "
+				                            "is not a row of the branch above its fork",
+				                            name, table_name.GetIdentifierName());
+			}
+			table.holds_rows = row.GetValue<bool>(0);
+		}
+		if (table.holds_rows) {
+			throw NotImplementedException("Cannot merge branch \"%s\" yet, it holds inlined rows", name);
+		}
+		merge.inlined_tables.push_back(std::move(table));
+	}
+}
+
 void DuckLakeTransactionState::ThrowMergeConflict(const DuckLakeBranchMerge &merge) {
 	for (auto &snapshot : merge.snapshots) {
 		if (snapshot.conflict.empty()) {
@@ -3077,14 +3121,16 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
                                                   const DuckLakeCommitContext &context,
                                                   const DuckLakeInlinedTables &inlined_tables,
                                                   DuckLakeCommitState &commit_state) {
-	for (auto &query : DuckLakeMetadataManager::BranchInlinedRowsQueries(inlined_tables, merge.branch.branch_id)) {
+	for (auto &query :
+	     DuckLakeMetadataManager::BranchInlinedRowsQueries(inlined_tables.payloads, merge.branch.branch_id)) {
 		auto inlined_rows = context.conflict_query_executor(query);
 		inlined_rows->ThrowIfError("Failed to read the inlined rows of a merged branch from DuckLake: ");
 		for (auto &row : *inlined_rows) {
 			if (row.GetValue<bool>(0)) {
 				// the text holds the name of the branch
 				merge_refused = true;
-				throw NotImplementedException("Cannot merge branch \"%s\" yet, it holds inlined rows",
+				throw NotImplementedException("Cannot merge branch \"%s\" yet, an inlined data table of main "
+				                              "holds rows of the branch",
 				                              merge.branch.name);
 			}
 		}
@@ -4099,6 +4145,11 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	auto ended_branches = deleted_branches;
 	auto ended_branch_keys = dropped_branch_keys;
 	for (auto &merge : branch_merges) {
+		// a refusal of the tables the branch registered ends the commit as the plan of the merge does
+		merge_refused = true;
+		ReadMergedInlinedTables(merge, inlined_tables, context.registered_inlined_table_exists,
+		                        context.conflict_query_executor);
+		merge_refused = false;
 		batch_queries += WriteBranchMerge(merge, stats, context, inlined_tables, commit_state);
 		ended_branches.insert(merge.branch.branch_id);
 		ended_branch_keys[merge.branch.branch_id] = merge.head + 1;

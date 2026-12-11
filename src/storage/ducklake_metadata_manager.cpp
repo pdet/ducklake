@@ -1598,19 +1598,12 @@ string DuckLakeMetadataManager::BranchHeadQuery(idx_t branch_id) {
 	                          branch_id);
 }
 
-vector<string> DuckLakeMetadataManager::BranchInlinedRowsQueries(const DuckLakeInlinedTables &inlined_tables,
-                                                                 idx_t branch_id) {
+vector<string> DuckLakeMetadataManager::BranchInlinedRowsQueries(const vector<Identifier> &payloads, idx_t branch_id) {
 	// every catalog that reaches 2.0 carries the prefixed names of 1.1
 	DuckLakeInlinedColNames col_names(true);
-	// a branch inlines into the tables it registered, a row of it in a table of main is a state by hand
-	auto tables = inlined_tables.payloads;
-	auto registered = inlined_tables.branch_payloads.find(branch_id);
-	if (registered != inlined_tables.branch_payloads.end()) {
-		tables.insert(tables.end(), registered->second.begin(), registered->second.end());
-	}
 	vector<string> queries;
 	vector<string> probes;
-	for (auto &table : tables) {
+	for (auto &table : payloads) {
 		probes.push_back(StringUtil::Format("EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s WHERE %s = %llu)", table,
 		                                    col_names.branch_id, branch_id));
 		// a statement over every table of a large catalog passes the expression depth of SQLite
@@ -1625,8 +1618,15 @@ vector<string> DuckLakeMetadataManager::BranchInlinedRowsQueries(const DuckLakeI
 	return queries;
 }
 
-bool DuckLakeMetadataManager::BranchHoldsInlinedRows(idx_t branch_id) {
-	for (auto &query : BranchInlinedRowsQueries(ListInlinedTables({branch_id}), branch_id)) {
+string DuckLakeMetadataManager::MergedInlinedTableProbe(const Identifier &table_name, idx_t branch_id, idx_t fork) {
+	DuckLakeInlinedColNames col_names(true);
+	return StringUtil::Format("SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s), EXISTS (SELECT 1 FROM "
+	                          "{METADATA_CATALOG}.%s WHERE %s <> %llu OR %s <= %llu);",
+	                          table_name, table_name, col_names.branch_id, branch_id, col_names.begin_snapshot, fork);
+}
+
+bool DuckLakeMetadataManager::BranchHoldsInlinedRows(const DuckLakeInlinedTables &inlined_tables, idx_t branch_id) {
+	for (auto &query : BranchInlinedRowsQueries(inlined_tables.payloads, branch_id)) {
 		auto result = Query(string(query));
 		result->ThrowIfError("Failed to read the inlined rows of a branch from DuckLake: ");
 		for (auto &row : *result) {
@@ -7434,6 +7434,14 @@ static bool MetadataTableExists(DuckLakeTransaction &transaction, const Identifi
 	auto &catalog = transaction.GetCatalog();
 	return transaction.GetConnection().TableInfo(catalog.MetadataDatabaseName(), catalog.MetadataSchemaName(),
 	                                             table_name) != nullptr;
+}
+
+bool DuckLakeMetadataManager::RegisteredInlinedTableExists(const Identifier &table_name) {
+	if (ListsInlinedDeletionTables()) {
+		// the listing of the client can miss a table another connection created
+		return true;
+	}
+	return MetadataTableExists(transaction, table_name);
 }
 
 bool DuckLakeMetadataManager::KeepsInlinedDeletionVerdicts() const {

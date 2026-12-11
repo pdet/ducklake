@@ -35,6 +35,10 @@ struct DuckLakeCommitContext {
 	std::function<bool(TableIndex)> inlined_file_deletion_table_exists;
 	//! The inlined tables of the catalog, cleared for deleted branches, and the tables the given branches registered
 	std::function<DuckLakeInlinedTables(const vector<idx_t> &)> list_inlined_tables;
+	//! Whether a registered inlined data table exists, true where the server alone can tell
+	std::function<bool(const Identifier &)> registered_inlined_table_exists = [](const Identifier &) {
+		return true;
+	};
 	//! The files that only the given branches name by an event, a branch drop removes them
 	std::function<DuckLakeBranchFiles(const vector<idx_t> &)> list_branch_files;
 	//! Returns the latest snapshot for the first commit attempt.
@@ -331,6 +335,10 @@ public:
 	static void PlanBranchMerge(DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head,
 	                            const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
 	                            const std::function<unique_ptr<QueryResult>(string)> &executor);
+	//! Reads the inlined data tables a merged branch registered and refuses the rows no merge moves
+	static void ReadMergedInlinedTables(DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables,
+	                                    const std::function<bool(const Identifier &)> &table_exists,
+	                                    const std::function<unique_ptr<QueryResult>(string)> &executor);
 	//! Fails on the first snapshot of a merge that meets a conflict on main
 	static void ThrowMergeConflict(const DuckLakeBranchMerge &merge);
 	//! The snapshots this commit takes over from the branches it merges

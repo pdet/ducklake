@@ -1023,10 +1023,14 @@ public:
 	                              const vector<DuckLakePath> &delete_file_paths);
 	//! The statement that reads the newest snapshot a branch holds itself and the highest schema version it recorded
 	static string BranchHeadQuery(idx_t branch_id);
-	//! The statements that tell whether a table of main or of the branch holds a row of the branch, one per group
-	static vector<string> BranchInlinedRowsQueries(const DuckLakeInlinedTables &inlined_tables, idx_t branch_id);
-	//! Whether an inlined data table of main or one the branch registered holds a row of the branch
-	bool BranchHoldsInlinedRows(idx_t branch_id);
+	//! The statements that tell whether an inlined data table of main holds a row of the branch, one per group
+	static vector<string> BranchInlinedRowsQueries(const vector<Identifier> &payloads, idx_t branch_id);
+	//! Whether an inlined data table of main holds a row of the branch
+	bool BranchHoldsInlinedRows(const DuckLakeInlinedTables &inlined_tables, idx_t branch_id);
+	//! The statement that tells whether a table of a branch holds a row, and one that is no row of it above its fork
+	static string MergedInlinedTableProbe(const Identifier &table_name, idx_t branch_id, idx_t fork);
+	//! Whether a registered inlined data table exists, true where the server alone can tell
+	bool RegisteredInlinedTableExists(const Identifier &table_name);
 	//! The statement that counts the data files of a table that main reads at its head
 	static string LiveDataFileCountQuery(TableIndex table_id);
 	//! A branch to merge with what the row of BranchHeadQuery holds
