@@ -316,7 +316,7 @@ SELECT round, conflict_reads, other_reads, batches FROM attempts ORDER BY round
 
 # dev reads the rows of the commits that landed, each row id once
 query II
-SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i < 1000 OR i < 1003) FROM dev.t
+SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i < 1003) FROM dev.t
 ----
 true	[1, 2, 41, 44, 50, 53, 420, 1002]
 
