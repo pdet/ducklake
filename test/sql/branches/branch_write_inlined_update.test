@@ -109,7 +109,17 @@ SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i > 20
 ----
 true	[400]
 
+# the inlined data table main registered for t and the registrations of main, read whole around the update of dev
+statement ok
+CREATE TEMP TABLE main_rows (content VARCHAR)
+
 include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO main_rows
+SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
+FROM (SELECT 't ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
+      UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r)
 
 # dev updates its own inlined row, the commit of the update is logged alone
 statement ok
@@ -130,6 +140,12 @@ statement ok
 CALL disable_logging()
 
 include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO main_rows
+SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
+FROM (SELECT 't ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
+      UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r)
 
 # the attempt reads the branch rows, the id counter row, the row counter of t and the registrations of branch 1
 query IIIII
@@ -197,13 +213,14 @@ WHERE statement LIKE 'WITH deleted_row_list(deleted_row_id) AS ( VALUES (20) ) I
 statement ok
 CALL truncate_duckdb_logs()
 
-# around the commit the id counter row moved, no row of main, no stats row and no row counter changed
-query IIIIII
+# around the commit the id counter row moved, no row and no table of main, no stats row and no row counter changed
+query IIIIIII
 SELECT count(DISTINCT main), count(DISTINCT table_stats), count(DISTINCT row_counters), count(DISTINCT id_counter),
-       count(DISTINCT branch_1), count(DISTINCT files)
+       count(DISTINCT branch_1), count(DISTINCT files),
+       (SELECT count(DISTINCT content) FROM (FROM main_rows ORDER BY rowid DESC LIMIT 2))
 FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
 ----
-1	1	1	2	2	1
+1	1	1	2	2	1	1
 
 query III
 SELECT c.next_catalog_id, c.next_file_id, s.next_row_id
