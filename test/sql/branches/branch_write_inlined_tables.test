@@ -288,9 +288,19 @@ SELECT list(i ORDER BY i) FROM dev.a
 
 include test/template/branch_write_invariants.test_template
 
-# dev updates an own row, behind its inserts and the update it still holds one table for a
+# a fresh attach of dev stands at snapshot 7, at or above both alters of main, and holds no version rows of a yet
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_fresh (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
 query I
-UPDATE dev.a SET i = 400 WHERE i = 40
+SELECT id FROM dev_fresh.current_snapshot()
+----
+7
+
+# its update of an own row reads the version rows of a up to the fork alone, so dev still holds one table for a
+query I
+UPDATE dev_fresh.a SET i = 400 WHERE i = 40
 ----
 1
 
