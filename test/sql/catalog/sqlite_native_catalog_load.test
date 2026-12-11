@@ -131,7 +131,7 @@ SELECT count(*) FROM duckdb_tables() WHERE database_name IN ('sl', 'dl')
 statement ok
 CALL disable_logging()
 
-# the SQLite load ran its seven statements through sqlite_query, the four list aggregates as json
+# the SQLite load ran its seven statements through sqlite_query, four of them with list aggregates as json
 query III
 SELECT count(DISTINCT query) FILTER (query LIKE '%ducklake_%_visibility%'),
 	count(DISTINCT query) FILTER (query LIKE '%json_group_array(%'),
