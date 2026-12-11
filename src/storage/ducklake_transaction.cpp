@@ -2419,10 +2419,16 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 	auto &committed = LoadCommittedBranch(name, "merged", branches);
 	try {
 		return MergeCommittedBranch(branches, committed, target_head, newest_snapshot_id, dry_run, changes_made);
-	} catch (std::exception &ex) {
+	} catch (const std::exception &ex) {
 		if (DuckLakeTransactionState::IsMergeRefusal(ErrorData(ex))) {
-			// a refusal rests on rows read behind the listing, a drop, a merge or a reset since then is told first
-			DuckLakeTransactionState::CheckMergedBranchRow(GetMetadataManager().LoadBranches(), committed);
+			// a drop, a merge or a reset of the branch since its listing is told first, a failed listing tells none
+			vector<DuckLakeBranchInfo> rows;
+			auto executor = [&](string query) {
+				return GetMetadataManager().Query(std::move(query));
+			};
+			if (DuckLakeTransactionState::TryListBranches(executor, rows)) {
+				DuckLakeTransactionState::CheckMergedBranchRow(rows, committed);
+			}
 		}
 		throw;
 	}

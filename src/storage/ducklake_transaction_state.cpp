@@ -536,7 +536,7 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	CheckBranchForksExist(context);
 	try {
 		branch_merges = ReadBranchMerges(context, branches, latest_snapshot);
-	} catch (std::exception &ex) {
+	} catch (const std::exception &ex) {
 		if (IsMergeRefusal(ErrorData(ex))) {
 			// a refusal of the plan rests on rows read behind the listing, a drop or a reset since then is told first
 			RecheckBranchConflicts(context);
@@ -680,10 +680,26 @@ void DuckLakeTransactionState::CheckBranchConflicts(
 	}
 }
 
+bool DuckLakeTransactionState::TryListBranches(const std::function<unique_ptr<QueryResult>(string)> &executor,
+                                               vector<DuckLakeBranchInfo> &branches) {
+	try {
+		auto result = executor(DuckLakeMetadataManager::BranchesQuery());
+		if (result->HasError()) {
+			return false;
+		}
+		branches = DuckLakeMetadataManager::ReadBranches(*result);
+		return true;
+	} catch (const std::exception &) { // NOLINT
+		// an executor that throws its error has no rows either
+		return false;
+	}
+}
+
 void DuckLakeTransactionState::RecheckBranchConflicts(const DuckLakeCommitContext &context) const {
-	auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchesQuery());
-	auto branches = DuckLakeMetadataManager::ReadBranches(*result);
-	CheckBranchConflicts(branches, ContinuingBranches(branches));
+	vector<DuckLakeBranchInfo> branches;
+	if (TryListBranches(context.conflict_query_executor, branches)) {
+		CheckBranchConflicts(branches, ContinuingBranches(branches));
+	}
 }
 
 vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const DuckLakeCommitContext &context,

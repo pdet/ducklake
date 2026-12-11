@@ -299,8 +299,11 @@ public:
 	static void CheckResetBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
 	//! Fails when the row of a branch that a merge names is gone or holds another name
 	static void CheckMergedBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
-	//! Whether an error refuses a merge, a refusal rests on rows that are read behind the listing of the branches
+	//! Whether an error has a class a merge refuses with, the branches are listed once more behind such an error
 	static bool IsMergeRefusal(const ErrorData &error);
+	//! Lists the branches as they stand now, false where the listing fails, which leaves the error in front of it
+	static bool TryListBranches(const std::function<unique_ptr<QueryResult>(string)> &executor,
+	                            vector<DuckLakeBranchInfo> &branches);
 	//! Fails when a drop, a reset, a merge or a creation of this commit conflicts with a committed or a new branch
 	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches,
 	                          const map<idx_t, optional_ptr<const DuckLakeBranchInfo>> &continuing) const;
