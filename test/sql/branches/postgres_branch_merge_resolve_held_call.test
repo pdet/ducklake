@@ -37,6 +37,9 @@ include test/template/branch_merge_resolve_held_call.test_template
 endloop
 
 statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_resolve_call_rr CASCADE')
+
+statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_resolve_call_rc CASCADE')
 
 statement ok
@@ -53,3 +56,6 @@ foreach level rc
 include test/template/branch_merge_resolve_held_call.test_template
 
 endloop
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_resolve_call_rc CASCADE')
