@@ -597,6 +597,11 @@ DELETE FROM dev.r WHERE i = 400
 ----
 1
 
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_5" WHERE branch_id = {dev} AND begin_snapshot <= {fork}
+----
+0
+
 # a TRUNCATE of the four rows left writes a deletion row for each of them at 17 and no end of the file
 statement ok
 TRUNCATE dev.r
@@ -846,6 +851,11 @@ SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_de
 2	4	19	1
 2	6	21	1
 
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_3" WHERE branch_id = {dev} AND begin_snapshot <= {fork}
+----
+0
+
 query IIII
 SELECT data_file_id, delete_count, partial_max, snapshot_id FROM meta.ducklake_delete_file
 JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete
@@ -885,6 +895,11 @@ SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_de
 ----
 0	4	18	1
 0	5	22	1
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = {dev} AND begin_snapshot <= {fork}
+----
+0
 
 query IIIIT
 SELECT data_file_id, delete_count, partial_max, snapshot_id,
@@ -941,6 +956,11 @@ SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_de
 0	4	18	1
 0	5	22	1
 0	17	23	1
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = {dev} AND begin_snapshot <= {fork}
+----
+0
 
 # the commit took the forced file id alone and numbered no row
 query IIIT
@@ -1012,6 +1032,11 @@ DELETE FROM dev.b WHERE i = 102
 1
 
 query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_2" WHERE branch_id = {dev} AND begin_snapshot <= {fork}
+----
+0
+
+query I
 DELETE FROM dev0.c WHERE i = 207
 ----
 1
@@ -1028,6 +1053,12 @@ query I
 DELETE FROM kid.b WHERE i = 103
 ----
 1
+
+# no deletion row of kid is dated at or below its fork
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_2" WHERE branch_id = {kid} AND begin_snapshot <= 24
+----
+0
 
 query I
 DELETE FROM kid0.b WHERE i = 104
