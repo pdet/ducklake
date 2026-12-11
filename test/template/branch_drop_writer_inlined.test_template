@@ -78,6 +78,13 @@ query I
 ----
 1
 
+# no row of its table names another branch or a snapshot at or below its fork, the branch with the id n forks at 2n
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1 WHERE _ducklake_branch_id <> 1),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1 WHERE _ducklake_begin_snapshot <= 2)
+----
+0	0
+
 statement ok con_writer
 BEGIN
 
@@ -134,6 +141,12 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS a2 (DATA_PATH '{DATA_PATH}/{BASE_TEST
 
 statement ok
 INSERT INTO a2.t VALUES (20), (21)
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_2 WHERE _ducklake_branch_id <> 2),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_2 WHERE _ducklake_begin_snapshot <= 4)
+----
+0	0
 
 skipif catalog=postgres
 statement ok con_writer
@@ -193,6 +206,12 @@ SELECT count(*), list(i ORDER BY i) FROM meta.ducklake_inlined_data_1_2_3
 ----
 2	[30, 31]
 
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_3 WHERE _ducklake_branch_id <> 3),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_3 WHERE _ducklake_begin_snapshot <= 6)
+----
+0	0
+
 statement ok con_drop
 COMMIT
 
@@ -243,6 +262,12 @@ SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 4
 ----
 1
 
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_4 WHERE _ducklake_branch_id <> 4),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_4 WHERE _ducklake_begin_snapshot <= 8)
+----
+0	0
+
 statement ok con_drop
 COMMIT
 
@@ -283,6 +308,12 @@ query I
 {table_count_begin}ducklake_inlined_data_1_2_5{table_count_end}
 ----
 1
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_5 WHERE _ducklake_branch_id <> 5),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_5 WHERE _ducklake_begin_snapshot <= 10)
+----
+0	0
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -356,6 +387,12 @@ INSERT INTO c.t VALUES (61)
 statement ok
 INSERT INTO c.t VALUES (62)
 
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_6 WHERE _ducklake_branch_id <> 6),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_6 WHERE _ducklake_begin_snapshot <= 12)
+----
+0	0
+
 statement ok con_drop
 CALL ducklake_drop_branch('dl', 'c')
 
@@ -402,6 +439,12 @@ DELETE FROM c2.t WHERE i = 80
 
 statement ok
 INSERT INTO c2.t VALUES (82)
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_7 WHERE _ducklake_branch_id <> 7),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_7 WHERE _ducklake_begin_snapshot <= 14)
+----
+0	0
 
 statement ok con_drop
 CALL ducklake_drop_branch('dl', 'c2')
@@ -460,12 +503,18 @@ CALL ducklake_drop_branch('dl', 'once')
 statement ok
 INSERT INTO once.t VALUES (71)
 
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_8 WHERE _ducklake_branch_id <> 8),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_8 WHERE _ducklake_begin_snapshot <= 16)
+----
+0	0
+
 # with one snapshot per transaction the drop fails on the key of that commit and leaves everything of the branch
 onlyif catalog=duckdb
 statement error con_drop
 COMMIT
 ----
-Duplicate key "branch_id: 8, snapshot_id: 
+Duplicate key "branch_id: 8, snapshot_id:
 
 onlyif catalog=postgres
 statement error con_drop
