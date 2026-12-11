@@ -482,3 +482,183 @@ SELECT list(i ORDER BY i) FROM dev.t
 [1, 2, 3, 43, 420]
 
 include test/template/branch_write_invariants.test_template
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# main flushes its rows of t into a data file, dev reads the rows 1, 2 and 3 from it
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query IIIII
+SELECT f.data_file_id, f.record_count, f.row_id_start, c.next_catalog_id, c.next_file_id
+FROM meta.ducklake_data_file f, meta.ducklake_id_counter c
+----
+6	6	0	2	8
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 43, 420]
+
+# dev deletes the row 3 of that file, the commit is logged alone
+statement ok
+BEGIN
+
+query I
+DELETE FROM dev.t WHERE i = 3
+----
+1
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the client sent the read of the branch rows, one batch and the cache clear, and never called the commit function
+query IIIII
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%ducklake_commit(%'),
+       count(*) FILTER (WHERE position = 1 AND query LIKE '%quack_query_by_name(%SELECT branch_id, branch_name, %'),
+       count(*) FILTER (WHERE position = 2 AND query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'),
+       count(*) FILTER (WHERE position = 3 AND query LIKE 'CALL quack_clear_cache()%')
+FROM statements('dev')
+----
+3	0	1	1	1
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY ALL
+----
+6	2	7	1
+
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
+WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1
+----
+7	2	2	4
+
+# the one call holds the snapshot row of branch 1 with the pair of the snapshot it continues and the changes row
+query I
+SELECT count(*) FROM statements('dev')
+WHERE query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'
+  AND query LIKE '%next_file_id, branch_id) VALUES (7, %, 2, 2, 4, 1);%CREATE TABLE IF NOT EXISTS %'
+  AND query LIKE '%commit_extra_info, branch_id) VALUES (7, %inlined_delete:1%, NULL, NULL, NULL, 1)%'
+----
+1
+
+# between them it creates the deletion table of t and writes the row, whose tuple ends with branch 1
+query I
+SELECT count(*) FROM statements('dev')
+WHERE query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'
+  AND query LIKE '%CREATE TABLE IF NOT EXISTS %ducklake_inlined_delete_1%(file_id BIGINT, row_id BIGINT, %'
+  AND query LIKE '%begin_snapshot BIGINT, branch_id BIGINT DEFAULT 0);%INSERT INTO %ducklake_inlined_delete_1 VALUES %'
+  AND query LIKE '%ducklake_inlined_delete_1 VALUES (6, 2, 7, 1);%INSERT INTO %ducklake_snapshot_changes %'
+----
+1
+
+# an attempt that takes no id names neither the id counter nor a stats table
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_id_counter%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_table_stats%' OR query LIKE '%ducklake_table_column_stats%')
+FROM statements('dev')
+----
+0	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	8
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 43, 420]
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the first inlined deletion of main on the file finds the table dev created, the client stages the commit
+query I
+DELETE FROM dl.t WHERE i = 1
+----
+1
+
+statement ok
+CALL disable_logging()
+
+# the client sends no batch of its own and clears its cache behind the staged commit
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_commit(%'),
+       count(*) FILTER (WHERE query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'),
+       count(*) FILTER (WHERE query LIKE 'CALL quack_clear_cache()%')
+FROM statements('dl')
+----
+1	0	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL quack_query_by_name('meta', 'CALL enable_logging(''QueryLog'', storage => ''memory'')')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a later inlined deletion of main is staged
+query I
+DELETE FROM dl.t WHERE i IN (8, 70)
+----
+2
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CALL quack_query_by_name('meta', 'CALL disable_logging()')
+
+query I
+SELECT count(*) FROM statements('dl') WHERE query LIKE '%ducklake_commit(%'
+----
+1
+
+# the server wrote the rows in one statement on the deletion table, each of its tuples ends with branch 0
+query III
+SELECT * FROM quack_query_by_name('meta', 'SELECT count(*),
+    count(*) FILTER (WHERE message LIKE ''%ducklake_inlined_delete_1 VALUES (6, 4, 9, 0), (6, 5, 9, 0);%''),
+    count(*) FILTER (WHERE regexp_matches(message, ''ducklake_inlined_delete_1"? VALUES [^;]*, [1-9][0-9]*\)''))
+    FROM duckdb_logs WHERE type = ''QueryLog'' AND message LIKE ''%INSERT INTO %ducklake_inlined_delete_1%VALUES %''')
+----
+1	1	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the deletion table holds the row of dev beside the three of main, each lineage reads its own deletions alone
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY ALL
+----
+6	0	8	0
+6	2	7	1
+6	4	9	0
+6	5	9	0
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = {dev} AND begin_snapshot <= {fork}
+----
+0
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[3]
+
+query II
+SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FROM dev.t
+----
+true	[1, 2, 43, 420]
