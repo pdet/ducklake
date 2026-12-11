@@ -13,6 +13,7 @@
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "common/index.hpp"
@@ -117,6 +118,11 @@ struct DuckLakeTableInfo {
 	optional_idx next_column_id;
 };
 
+//! Empty dialects default to DuckDB
+inline bool IsDuckDBDialect(const string &dialect) {
+	return dialect.empty() || StringUtil::CIEquals(dialect, "duckdb");
+}
+
 //! Stores the information on macro parameters
 struct DuckLakeMacroParameters {
 	Identifier parameter_name;
@@ -163,11 +169,6 @@ struct DuckLakeVariantStatsInfo {
 	DuckLakeColumnStatsInfo field_stats;
 };
 
-struct DuckLakeFilePartitionInfo {
-	idx_t partition_column_idx;
-	Value partition_value;
-};
-
 struct DuckLakeFileInfo {
 	DataFileIndex id;
 	TableIndex table_id;
@@ -183,7 +184,7 @@ struct DuckLakeFileInfo {
 	string encryption_key;
 	MappingIndex mapping_id;
 	map<FieldIndex, DuckLakeColumnStats> column_stats;
-	vector<DuckLakeFilePartitionInfo> partition_values;
+	vector<DuckLakeFilePartition> partition_values;
 	//! The ends of other branches on the rows of a flushed file
 	vector<DuckLakeRehomedDeletion> rehomed_deletions;
 };
