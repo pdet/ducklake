@@ -1,0 +1,100 @@
+# name: test/sql/rest/rest_branch_rename.test
+# description: A REST client cannot rename a branch, a rename on the server shows in its listing, its reads and its history
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT 42 AS i
+
+# dev continues from the snapshot of the table, its creation is snapshot 2
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (43)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client
+
+# branches are renamed on the server, the refusal is raised when the call is bound and ahead of the check of a name
+statement error
+CALL ducklake_rename_branch('client', 'dev', 'feature')
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+DESCRIBE SELECT * FROM ducklake_rename_branch('client', 'dev', NULL)
+----
+DuckLake REST catalogs do not support branches
+
+# a transaction of the client holds its snapshot and reads the branch by its name
+statement ok
+BEGIN
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM client.t), (SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 'dev'))
+----
+[42, 43]	[42]
+
+statement ok rest_db:rest_server_con
+CALL ducklake_rename_branch('rest_lake', 'dev', 'feature')
+
+# every listing asks the server, inside the open transaction it shows the new name
+query IIII
+FROM ducklake_branches('client')
+----
+0	main	NULL	NULL
+1	feature	0	1
+
+# the name the transaction read keeps its answer to the end of the transaction
+query I
+SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 'dev')
+----
+[42]
+
+statement ok
+COMMIT
+
+# the next transaction finds no branch under the old name and reads the branch by its new name
+statement error
+SELECT * FROM client.t AT (VERSION => 'dev')
+----
+No snapshot tag with the name "dev" exists, nor does a branch
+
+query IIII
+FROM ducklake_branches('client')
+----
+0	main	NULL	NULL
+1	feature	0	1
+
+query I
+SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 'feature')
+----
+[42]
+
+# the client parses the record of the rename that the server sends
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('client') ORDER BY snapshot_id DESC LIMIT 1
+----
+4	{branches_renamed=[dev -> feature]}
+
+# the request answers the row with its id and its fork under the new name
+query II
+SELECT status, response->'$.branches[1]' FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/branches', '')
+----
+200	{"branch_id":1,"branch_name":"feature","parent_id":0,"parent_branch_snapshot":1}
+
+# the server lists no request for a rename
+query II
+SELECT status, (response->'$.endpoints')::VARCHAR ILIKE '%rename%'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config', '')
+----
+200	false
+
+statement ok
+DETACH client
+
+include test/template/rest_teardown.test_template

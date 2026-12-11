@@ -461,6 +461,7 @@
         "test/sql/rest/rest_branch_create_beside_expiry.test",
         "test/sql/rest/rest_branch_listing.test",
         "test/sql/rest/rest_branch_names.test",
+        "test/sql/rest/rest_branch_rename.test",
         "test/sql/retry/id_counter_conflict_branch_functions.test",
         "test/sql/retry/id_counter_conflict_branch_rename.test",
         "test/sql/branches/branch_write_attach_migrated.test",
