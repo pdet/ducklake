@@ -2276,6 +2276,8 @@ void DuckLakeTransaction::RenameBranch(const string &name, const string &new_nam
 		// the branch holds this spelling, nothing is renamed
 		return;
 	}
+	// the new name asks the rows of now under the stored name, not what that name answered before
+	committed_branch_names.erase(committed.name);
 	state->renamed_branches.push_back({committed, new_name});
 }
 
@@ -2805,7 +2807,16 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 	bool tag_gone = state->dropped_snapshot_tags.find(name) != state->dropped_snapshot_tags.end() ||
 	                state->expired_snapshot_tags.find(name) != state->expired_snapshot_tags.end();
 	bool branch_gone = DuckLakeBranchChain::FindBranch(state->dropped_branches, name);
-	if (!pending && !tag_gone && !branch_gone) {
+	// a branch this transaction renames answers to its new name, its old name names no branch
+	optional_ptr<const DuckLakeBranchRename> renamed;
+	for (auto &rename : state->renamed_branches) {
+		if (StringUtil::CIEquals(name, rename.new_name)) {
+			renamed = &rename;
+		} else if (StringUtil::CIEquals(name, rename.branch.name)) {
+			branch_gone = true;
+		}
+	}
+	if (!pending && !tag_gone && !branch_gone && !renamed) {
 		return optional_idx();
 	}
 	// a live tag answers first, what this transaction dropped under the name gives way to the other kind
@@ -2827,11 +2838,13 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 		resolved = pending->parent_branch_snapshot;
 	}
 	if (!resolved.IsValid() && !branch_gone) {
-		auto branch = committed_branch_names.find(name);
+		// the committed rows hold a renamed branch under its stored name
+		auto &committed_name = renamed ? renamed->branch.name : name;
+		auto branch = committed_branch_names.find(committed_name);
 		if (branch == committed_branch_names.end()) {
 			// the tags are not asked again, the tag this transaction dropped or expired can still be listed
-			auto head = metadata_manager->ResolveBranchName(name, GetNewestVisibleSnapshotId(), false);
-			branch = committed_branch_names.emplace(name, head).first;
+			auto head = metadata_manager->ResolveBranchName(committed_name, GetNewestVisibleSnapshotId(), false);
+			branch = committed_branch_names.emplace(committed_name, head).first;
 		}
 		resolved = branch->second;
 	}

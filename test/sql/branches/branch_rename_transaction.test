@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_rename_transaction.test
-# description: a rename of a branch in a transaction, beside other branch calls and beside changes of main
+# description: a rename of a branch in a transaction, its listing and reads, other branch calls and changes of main
 # group: [branches]
 
 require ducklake
@@ -302,6 +302,88 @@ SELECT * FROM ducklake_branches('dl')
 1	feature	0	2
 2	other	0	3
 
+# the new name reads what the branch reads in any spelling, also as the bounds of a change feed and in a file listing
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'feature')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'FEATURE')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'Feature'))
+----
+[1]	[1]	[1]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM ducklake_table_insertions('dl', 'main', 't', 'feature', 'Feature')),
+    (SELECT COUNT(*) FROM ducklake_list_files('dl', 't', snapshot_version => 'feature'))
+----
+[1]	1
+
+# the old name names no branch there, as the name of a dropped branch, and the refused read ends the transaction
+statement error
+SELECT * FROM dl.t AT (VERSION => 'dev')
+----
+No snapshot tag with the name "dev" exists, nor does a branch
+
+statement error
+SELECT * FROM ducklake_branches('dl')
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+ROLLBACK
+
+# so does another spelling of the old name, as the version of a file listing
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement error
+SELECT * FROM ducklake_list_files('dl', 't', snapshot_version => 'DEV')
+----
+No snapshot tag with the name "DEV" exists, nor does a branch
+
+statement ok
+ROLLBACK
+
+# a name the transaction read before the rename is asked again behind it, the old name is unknown and the new one reads
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'Dev')
+----
+[1]
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'feature')
+----
+[1]
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 'Dev')
+----
+No snapshot tag with the name "Dev" exists, nor does a branch
+
+statement ok
+ROLLBACK
+
+# behind a change of case alone every spelling is the new name and reads the branch
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'Dev')
+
+query III
+SELECT (SELECT branch_name FROM ducklake_branches('dl') WHERE branch_id = 1),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'DEV'))
+----
+Dev	[1]	[1]
+
 statement ok
 ROLLBACK
 
@@ -425,15 +507,25 @@ ORDER BY snapshot_id
 8	2	3
 9	2	4
 
-# a tag of the new name is created beside the rename
+# a tag of the new name is created beside the rename and answers the name ahead of the branch
 statement ok
 BEGIN
 
 statement ok
 CALL ducklake_rename_branch('dl', 'feature', 'dev')
 
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+----
+[1]
+
 statement ok
-CALL ducklake_create_tag('dl', 'dev', version => 2)
+CALL ducklake_create_tag('dl', 'dev', version => 5)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+----
+[1, 2]
 
 statement ok
 COMMIT
@@ -487,3 +579,155 @@ query II
 SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(branch_name ORDER BY branch_id) FROM meta.ducklake_branch)
 ----
 [1, 2, 3, 4]	[main, dev, other, third]
+
+# behind the drop of a tag of its name the branch answers the old name before the rename and the new one behind it
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_tag('dl', 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+----
+[1]
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'feature')
+----
+[1]
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 'dev')
+----
+No snapshot tag with the name "dev" exists, nor does a branch
+
+statement ok
+ROLLBACK
+
+# a live tag of the old name answers where the name no longer names a branch
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'feature')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev'))
+----
+[1]	[1, 2]
+
+statement ok
+COMMIT
+
+# a live tag of the new name answers ahead of the branch, which answers once the transaction dropped the tag
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'feature', 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+----
+[1, 2]
+
+statement ok
+CALL ducklake_drop_tag('dl', 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+----
+[1]
+
+statement ok
+ROLLBACK
+
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id >= 13 AND branch_id = 0
+----
+13	renamed_branch:"dev"."feature"
+
+# own continues from snapshot 3 of main and holds snapshot 4 of its own, by rows written by hand
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (10, 'own', 0, 3)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, 10 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, NULL, NULL, NULL, NULL, 10)
+
+# island has no parent and no snapshot, adrift continues from snapshot 4 of main, which is expired
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (11, 'island', NULL, NULL), (12, 'adrift', 0, 4)
+
+# a refused read by the new name prints the name the branch still holds and ends the transaction with its rename
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'own', 'mine')
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 'mine')
+----
+Reading branch "own" requires attaching it with the BRANCH option
+
+statement error
+SELECT * FROM ducklake_branches('dl')
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'island', 'isle')
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 'isle')
+----
+Branch "island" holds no snapshot
+
+statement error
+SELECT * FROM ducklake_branches('dl')
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'adrift', 'afloat')
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 'afloat')
+----
+No snapshot found at version adrift
+
+statement error
+SELECT * FROM ducklake_branches('dl')
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+ROLLBACK
+
+# every row holds its committed name
+query I
+SELECT list(branch_name ORDER BY branch_id) FROM meta.ducklake_branch
+----
+[main, feature, other, third, own, island, adrift]
