@@ -304,6 +304,66 @@ query IIII
 6	NULL	0	14
 7	own	6	15
 
+# lone has the id 8 and inserts as its snapshots 17 and 18, main leaves t as it is
+statement ok
+CALL ducklake_create_branch('dl', 'lone')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_lone (METADATA_SCHEMA '{schema}', BRANCH 'lone')
+
+statement ok
+INSERT INTO at_lone.t VALUES (60)
+
+statement ok
+INSERT INTO at_lone.t VALUES (61)
+
+statement ok
+DETACH at_lone
+
+# the list of the conflicts of a merge of lone lists lone, then a reset of lone to its first snapshot lands
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# a transaction that keeps its snapshot finds no conflict of the branch it listed
+onlyif threadid=0&&level=rr
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'lone')
+----
+0
+
+# the row of the id 8 keeps its snapshots and lost its name, the list does not answer with no row for it
+onlyif threadid=0&&level=rc
+statement error
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'lone')
+----
+attempting to merge branch with name lone - but another transaction has reset it already
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('dl', 'lone', version => 17)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+3	far	0	5
+6	NULL	0	14
+7	own	6	15
+8	NULL	0	16
+9	lone	8	17
+
 # no call left anything on main
 query I
 SELECT list(i ORDER BY i) FROM dl.t

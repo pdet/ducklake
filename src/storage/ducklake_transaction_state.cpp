@@ -1722,13 +1722,6 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		                            "behind the snapshot it continues from",
 		                            name, fork + 1);
 	}
-	if (merge.collect_conflicts && merge.snapshots.empty()) {
-		// the list of a branch without a commit is empty, a branch that left behind its listing is told first
-		vector<DuckLakeBranchInfo> rows;
-		if (TryListBranches(executor, rows)) {
-			CheckMergedBranchRow(rows, merge.branch);
-		}
-	}
 	// a call with answers collects every conflict as the list does, the tables that take main are left out
 	bool answered = !merge.answers.empty();
 	bool collect = merge.collect_conflicts || answered;

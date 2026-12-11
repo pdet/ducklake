@@ -47,7 +47,7 @@ set variable schema branch_merge_resolve_call_rc
 
 include test/template/branch_listing_gate.test_template
 
-# every statement reads the rows of the moment, a call that finds no commit of its branch lists the branches again
+# every statement reads the rows of the moment, a refused call and a list without a conflict list the branches again
 foreach level rc
 
 include test/template/branch_merge_resolve_held_call.test_template
