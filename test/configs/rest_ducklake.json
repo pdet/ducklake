@@ -1009,7 +1009,9 @@
         "test/sql/branches/branch_snapshot_tags_reset_expiry.test",
         "test/sql/branches/branch_snapshot_tags_reset_open.test",
         "test/sql/branches/branch_drop_born_rows_writer.test",
-        "test/sql/branches/branch_retire_keeps_files.test"
+        "test/sql/branches/branch_retire_keeps_files.test",
+        "test/sql/branches/branch_born_rows_reset.test",
+        "test/sql/branches/branch_born_rows_deleted.test"
       ]
     },
     {

@@ -37,7 +37,7 @@ struct DuckLakeCommitContext {
 	std::function<DuckLakeInlinedTables()> list_inlined_tables;
 	//! The files that only the given branches name by an event, a branch drop removes them
 	std::function<DuckLakeBranchFiles(const vector<idx_t> &)> list_branch_files;
-	//! The ids that only the given branches name by a row, a branch drop removes their child rows and options
+	//! The ids only the given branch rows name, a commit that deletes those rows removes their child rows and options
 	std::function<DuckLakeBranchRowIds(const vector<idx_t> &)> list_branch_row_ids;
 	//! Returns the latest snapshot for the first commit attempt.
 	std::function<DuckLakeSnapshot()> get_snapshot;
@@ -280,11 +280,11 @@ public:
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
 	//! The id of the first branch this commit creates
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
-	//! The ids of the branches this commit drops
-	vector<idx_t> DroppedBranchIds() const;
+	//! The ids of the branch rows this commit deletes, none where it sweeps no row and no row it names committed
+	vector<idx_t> DeletedBranchIds() const;
 	//! The statements that remove the files only the dropped branches name, for a drop of a branch that committed
 	string WriteDroppedBranchFiles(const DuckLakeCommitContext &context) const;
-	//! The statements that remove the child rows and the table options under the ids only the dropped branches name
+	//! The statements that remove the child rows and the table options under the ids only the deleted branch rows name
 	string WriteDroppedBranchChildRows(const DuckLakeCommitContext &context) const;
 	//! The next snapshot key of every branch this commit drops, fails when a reset finds a commit its call did not read
 	map<idx_t, idx_t> DroppedBranchKeys(const DuckLakeCommitContext &context,

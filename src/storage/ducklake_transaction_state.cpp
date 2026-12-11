@@ -685,16 +685,8 @@ map<idx_t, idx_t> DuckLakeTransactionState::DroppedBranchKeys(const DuckLakeComm
 	return keys;
 }
 
-vector<idx_t> DuckLakeTransactionState::DroppedBranchIds() const {
-	vector<idx_t> branch_ids;
-	for (auto &branch : dropped_branches) {
-		branch_ids.push_back(branch.branch_id);
-	}
-	return branch_ids;
-}
-
-string DuckLakeTransactionState::WriteDroppedBranchFiles(const DuckLakeCommitContext &context) const {
-	// the files leave with the rows: a retired row keeps its files, a swept row can hold snapshots of its own
+vector<idx_t> DuckLakeTransactionState::DeletedBranchIds() const {
+	// what a branch committed leaves with its row, a retired row keeps it, a swept row can hold snapshots of its own
 	bool sweeps_nameless_row = false;
 	vector<idx_t> branch_ids;
 	for (auto &branch_id : deleted_branches) {
@@ -703,8 +695,16 @@ string DuckLakeTransactionState::WriteDroppedBranchFiles(const DuckLakeCommitCon
 			sweeps_nameless_row = true;
 		}
 	}
-	if (branch_ids.empty() || (!sweeps_nameless_row && !dropped_branch_holds_snapshot)) {
-		// a branch without a snapshot of its own committed no file
+	if (!sweeps_nameless_row && !dropped_branch_holds_snapshot) {
+		// a branch without a snapshot of its own committed nothing
+		branch_ids.clear();
+	}
+	return branch_ids;
+}
+
+string DuckLakeTransactionState::WriteDroppedBranchFiles(const DuckLakeCommitContext &context) const {
+	auto branch_ids = DeletedBranchIds();
+	if (branch_ids.empty()) {
 		return string();
 	}
 	// every attempt lists again, a commit of a dropped branch since the last listing takes the key of the drop
@@ -734,12 +734,12 @@ string DuckLakeTransactionState::WriteDroppedBranchFiles(const DuckLakeCommitCon
 }
 
 string DuckLakeTransactionState::WriteDroppedBranchChildRows(const DuckLakeCommitContext &context) const {
-	if (!dropped_branch_holds_snapshot) {
-		// a branch without a snapshot of its own committed no catalog row
+	auto branch_ids = DeletedBranchIds();
+	if (branch_ids.empty()) {
 		return string();
 	}
 	// every attempt lists again, a commit of a dropped branch since the last listing takes the key of the drop
-	auto ids = context.list_branch_row_ids(DroppedBranchIds());
+	auto ids = context.list_branch_row_ids(branch_ids);
 	string batch_query;
 	auto delete_rows = [&](const string &table, const string &id_filter, const vector<idx_t> &listed) {
 		if (listed.empty()) {
