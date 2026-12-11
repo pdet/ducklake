@@ -636,7 +636,7 @@ The branch "late" that DuckLake "at_late" is attached at was renamed to "later":
 statement ok
 DETACH at_late
 
-# a commit of the branch that was open across the rename lands by the id of the branch
+# a writer that begins behind the rename ends at its head read, before it writes a file or a row
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_later (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'later')
@@ -644,24 +644,9 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_later (DATA_PATH '{DATA_PATH}/{BAS
 statement ok
 SET VARIABLE later = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'later')
 
-statement ok con1
-BEGIN
-
-statement ok con1
-INSERT INTO at_later.t VALUES (30)
-
-statement ok con2
+statement ok
 CALL ducklake_rename_branch('dl', 'later', 'latest')
 
-statement ok con1
-COMMIT
-
-query I
-SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('later')
-----
-1
-
-# a writer that begins behind the rename ends at its head read, before it writes a file or a row
 include test/template/branch_lake_state.test_template
 
 statement error
@@ -679,7 +664,7 @@ SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC L
 statement ok
 DETACH at_later
 
-# a commit that was open across the rename tries again behind another commit of the branch and ends for good
+# a commit that was open across the rename meets the key another writer of the branch took and ends for good
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_latest (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'latest')
@@ -721,7 +706,7 @@ query II
 SELECT (SELECT list(i ORDER BY i) FROM at_last.t),
     (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('later'))
 ----
-[1, 2, 3, 30, 33]	2
+[1, 2, 3, 33]	1
 
 statement ok
 DETACH at_latest
@@ -736,7 +721,7 @@ INSERT INTO at_last.t VALUES (34)
 query I
 SELECT list(i ORDER BY i) FROM at_last.t
 ----
-[1, 2, 3, 30, 33, 34]
+[1, 2, 3, 33, 34]
 
 # a commit that is sent once meets the key another writer took, the check behind it answers the rename, no retry count
 statement ok con1
@@ -769,7 +754,7 @@ RESET ducklake_max_retry_count
 query I
 SELECT list(i ORDER BY i) FROM at_final.t
 ----
-[1, 2, 3, 30, 33, 34, 36]
+[1, 2, 3, 33, 34, 36]
 
 statement ok
 DETACH at_final

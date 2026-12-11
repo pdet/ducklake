@@ -1,0 +1,102 @@
+# name: test/sql/branches/branch_rename_open_transaction.test
+# description: a transaction that keeps its state across a rename lists the old name and commits its branch by the id
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev has the id 1 and continues from snapshot 2 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+SET immediate_transaction_mode=true
+
+# a transaction reads its state when it begins, a rename commits behind it
+statement ok con2
+BEGIN
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+# the transaction lists the old name and reads the branch by it
+query II con2
+SELECT (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev'))
+----
+[main, dev]	[1]
+
+# a creation of the old name is refused at its call, also behind the commit of the rename
+statement error con2
+CALL ducklake_create_branch('dl', 'dev')
+----
+A branch with the name "dev" already exists
+
+statement ok con2
+ROLLBACK
+
+statement ok
+SET immediate_transaction_mode=false
+
+# an attach at the branch writes in a transaction that is open while the branch is renamed
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_feature (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'feature', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO at_feature.t VALUES (30)
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'feature', 'later')
+
+# the first attempt of its commit lists the rows it began with and lands by the id of the branch
+statement ok con1
+COMMIT
+
+query III
+SELECT b.branch_id, b.branch_name, s.snapshot_id FROM meta.ducklake_branch b JOIN meta.ducklake_snapshot s
+    USING (branch_id) WHERE b.branch_id <> 0
+----
+1	later	3
+
+# the next transaction of the attach ends, an attach under the new name reads the row
+statement error
+SELECT list(i ORDER BY i) FROM at_feature.t
+----
+The branch "feature" that DuckLake "at_feature" is attached at was renamed to "later": detach and attach it again
+
+statement ok
+DETACH at_feature
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_later (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'later')
+
+query I
+SELECT list(i ORDER BY i) FROM at_later.t
+----
+[1, 30]
+
+statement ok
+DETACH at_later

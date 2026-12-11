@@ -372,20 +372,8 @@ A branch with the name "dev" already exists
 statement ok con2
 ROLLBACK
 
-# also when the call stands behind the commit of the rename, the transaction read its state when it began
-statement ok con2
-BEGIN
-
 statement ok con1
 CALL ducklake_rename_branch('dl', 'dev', 'feature2')
-
-statement error con2
-CALL ducklake_create_branch('dl', 'dev')
-----
-A branch with the name "dev" already exists
-
-statement ok con2
-ROLLBACK
 
 # a creation behind the rename lands, the old name is free and its new branch takes a new id
 statement ok con2

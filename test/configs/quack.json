@@ -370,6 +370,12 @@
       ]
     },
     {
+      "reason": "Quack shows concurrent commits, a transaction that began before a rename lists the new name and the first attempt of a commit of the branch lists the renamed row, test/sql/quack/branch_name_renamed_mid_transaction.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_rename_open_transaction.test"
+      ]
+    },
+    {
       "reason": "Quack starts no commit batch beside the transaction a second connection holds open on its catalog",
       "paths": [
         "test/sql/branches/branch_drop_commit_concurrent.test"
