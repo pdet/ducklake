@@ -723,6 +723,26 @@ void DuckLakeTransactionState::CheckResetBranchRow(const vector<DuckLakeBranchIn
 	}
 }
 
+//! Fails when the row of a branch that a merge names is gone or holds another name
+void CheckMergedBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch) {
+	auto committed = DuckLakeBranchChain::FindBranch(branches, branch.branch_id);
+	if (!committed) {
+		ThrowNameConflict(branch.name, "merge branch", "dropped or merged it already");
+	}
+	if (!StringUtil::CIEquals(committed->name, branch.name)) {
+		// a reset took the name from the row, which stays for a branch that continues from it
+		ThrowNameConflict(branch.name, "merge branch", "reset it already");
+	}
+}
+
+//! Checks the row of a merged branch by the branch rows as they stand now, for a result that rests on later reads
+void RecheckMergedBranch(const DuckLakeBranchInfo &branch,
+                         const std::function<unique_ptr<QueryResult>(string)> &executor) {
+	auto result = executor(DuckLakeMetadataManager::BranchesQuery());
+	result->ThrowIfError("Failed to read the branches for a merge from DuckLake: ");
+	CheckMergedBranchRow(DuckLakeMetadataManager::ReadBranches(*result), branch);
+}
+
 void DuckLakeTransactionState::CheckBranchConflicts(
     const vector<DuckLakeBranchInfo> &branches,
     const map<idx_t, optional_ptr<const DuckLakeBranchInfo>> &continuing) const {
@@ -746,14 +766,7 @@ void DuckLakeTransactionState::CheckBranchConflicts(
 		}
 	}
 	for (auto &branch : merged_branches) {
-		auto committed = DuckLakeBranchChain::FindBranch(branches, branch.branch_id);
-		if (!committed) {
-			ThrowNameConflict(branch.name, "merge branch", "dropped or merged it already");
-		}
-		if (!StringUtil::CIEquals(committed->name, branch.name)) {
-			// a reset took the name from the row, which stays for a branch that continues from it
-			ThrowNameConflict(branch.name, "merge branch", "reset it already");
-		}
+		CheckMergedBranchRow(branches, branch);
 		if (continuing.find(branch.branch_id) != continuing.end()) {
 			ThrowNameConflict(branch.name, "merge branch", "created a branch that continues from it");
 		}
@@ -1335,7 +1348,8 @@ TableIndex ConflictTable(const vector<TableConflict> &conflicts, const string &r
 
 //! Fails unless every answer of a call fits its plan, the refusals come in the order a call names them
 void CheckMergeAnswers(const DuckLakeBranchMerge &merge, const MergedTableChanges &changes,
-                       const set<TableIndex> &conflict_tables) {
+                       const set<TableIndex> &conflict_tables,
+                       const std::function<unique_ptr<QueryResult>(string)> &executor) {
 	auto &name = merge.branch.name;
 	auto takes_main = [&](TableIndex table_id) {
 		auto answer = merge.answers.find(table_id);
@@ -1369,6 +1383,8 @@ void CheckMergeAnswers(const DuckLakeBranchMerge &merge, const MergedTableChange
 			}
 		}
 		if (!conflicts) {
+			// a branch that left behind the listing of the call holds no conflict either, its row tells that first
+			RecheckMergedBranch(merge.branch, executor);
 			throw InvalidInputException("Cannot merge branch \"%s\", resolve_tables names table %d, which has no "
 			                            "conflict in this merge",
 			                            name, answer.first.index);
@@ -1675,6 +1691,10 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		                            "behind the snapshot it continues from",
 		                            name, fork + 1);
 	}
+	if (merge.collect_conflicts && merge.snapshots.empty()) {
+		// the list of a branch without a commit is empty, a branch that left behind its listing is told first
+		RecheckMergedBranch(merge.branch, executor);
+	}
 	// a call with answers collects every conflict as the list does, the tables that take main are left out
 	bool answered = !merge.answers.empty();
 	bool collect = merge.collect_conflicts || answered;
@@ -1685,7 +1705,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	bool check_answers = answered && !merge.commit_attempt;
 	if (check_answers && (merge.snapshot_offset == 0 || merge.snapshots.empty())) {
 		// nothing conflicts, so no answer names a conflict
-		CheckMergeAnswers(merge, MergedTableChanges(), {});
+		CheckMergeAnswers(merge, MergedTableChanges(), {}, executor);
 	}
 	if (merge.snapshot_offset == 0) {
 		return;
@@ -2158,7 +2178,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	};
 	if (answered) {
 		if (check_answers) {
-			CheckMergeAnswers(merge, table_changes, conflict_tables);
+			CheckMergeAnswers(merge, table_changes, conflict_tables, executor);
 		}
 		// a table takes both in the call and in every attempt of its commit, main may have committed between them
 		for (auto &table_id : passed) {
