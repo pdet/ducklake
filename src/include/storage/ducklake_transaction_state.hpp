@@ -538,6 +538,8 @@ public:
 	map<idx_t, DuckLakeBranchChain> merged_chains;
 	//! The tables whose stats the merges of the commit attempt changed
 	set<TableIndex> merged_stats_tables;
+	//! The inlined data tables of main that took the rows the merges of the attempt moved, by their data table
+	map<TableIndex, vector<Identifier>> merged_inlined_targets;
 	//! The files the commit attempt wrote for the merged branches, which a retry or CleanupFiles removes
 	vector<string> merged_files;
 	//! Guards the list against the listing of written files by another transaction

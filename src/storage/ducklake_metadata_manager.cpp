@@ -1625,6 +1625,13 @@ string DuckLakeMetadataManager::MergedInlinedTableProbe(const Identifier &table_
 	                          table_name, table_name, col_names.branch_id, branch_id, col_names.begin_snapshot, fork);
 }
 
+string DuckLakeMetadataManager::MergedInlinedAggregatesQuery(const Identifier &table_name, const string &select_list,
+                                                             idx_t branch_id) {
+	DuckLakeInlinedColNames col_names(true);
+	return StringUtil::Format("SELECT %s FROM {METADATA_CATALOG}.%s WHERE %s = %llu;", select_list, table_name,
+	                          col_names.branch_id, branch_id);
+}
+
 bool DuckLakeMetadataManager::BranchHoldsInlinedRows(const DuckLakeInlinedTables &inlined_tables, idx_t branch_id) {
 	for (auto &query : BranchInlinedRowsQueries(inlined_tables.payloads, branch_id)) {
 		auto result = Query(string(query));

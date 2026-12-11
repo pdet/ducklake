@@ -1183,7 +1183,10 @@
         "test/sql/branches/branch_merge_inlined_move.test",
         "test/sql/branches/branch_merge_inlined_new_table.test",
         "test/sql/branches/branch_merge_inlined_file_row.test",
-        "test/sql/branches/branch_merge_inlined_same_head.test"
+        "test/sql/branches/branch_merge_inlined_same_head.test",
+        "test/sql/branches/branch_merge_inlined_stats.test",
+        "test/sql/branches/branch_merge_inlined_versions.test",
+        "test/sql/branches/branch_merge_inlined_count_read_back.test"
       ]
     }
   ]

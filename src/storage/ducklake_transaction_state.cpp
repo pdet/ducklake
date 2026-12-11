@@ -2443,6 +2443,66 @@ static void CountInlinedRows(const vector<Identifier> &inlined_table_names, Duck
 	}
 }
 
+//! The select list that counts the rows of an inlined data table and reads the bounds of each of its columns
+static string InlinedAggregatesSelectList(const vector<reference<const DuckLakeColumnSchemaEntry>> &sources,
+                                          const DuckLakeCommitContext &context) {
+	string select_list = "COUNT(*)";
+	for (auto &source : sources) {
+		auto &source_type = source.get().column_type;
+		auto col_expr =
+		    context.cast_inlined_column(SQLQuotedIdentifier::ToString(source.get().column_name), source_type);
+		bool is_float = source_type.IsFloating();
+		string nan_expr =
+		    is_float ? StringUtil::Format("COALESCE(BOOL_OR(isnan(%s)), false)", col_expr) : string("false");
+		// text bounds are in binary order, whatever the default collation of the session that runs the query
+		auto bound_expr =
+		    source_type.id() == LogicalTypeId::VARCHAR ? DuckLakeUtil::WithBinaryCollation(col_expr) : col_expr;
+		select_list += StringUtil::Format(", MIN(%s)::VARCHAR, MAX(%s)::VARCHAR, COUNT(%s), %s", bound_expr, bound_expr,
+		                                  col_expr, nan_expr);
+	}
+	return select_list;
+}
+
+//! Folds a row of such aggregates into the stats of a table and returns the rows it counted
+static idx_t MergeInlinedAggregates(const QueryResultRow &row, const vector<DuckLakeColumnSchemaEntry> &columns,
+                                    const vector<reference<const DuckLakeColumnSchemaEntry>> &sources,
+                                    DuckLakeTableStats &target) {
+	auto total = AsIdx(row, 0);
+	if (total == 0) {
+		return 0;
+	}
+	idx_t col_offset = 1;
+	for (idx_t col_idx = 0; col_idx < columns.size(); col_idx++) {
+		auto &col = columns[col_idx];
+		auto &source_type = sources[col_idx].get().column_type;
+		bool is_float = source_type.IsFloating();
+		bool contains_nan = OptBoolFalse(row, col_offset + 3);
+		DuckLakeColumnStats col_stats(col.column_type);
+		auto non_null = AsIdx(row, col_offset + 2);
+		col_stats.has_num_values = true;
+		col_stats.num_values = total;
+		col_stats.has_null_count = true;
+		col_stats.null_count = total - non_null;
+		if (is_float) {
+			col_stats.has_contains_nan = true;
+			col_stats.contains_nan = contains_nan;
+		}
+		// bounds of an older type are only kept when they read back exactly as the current type
+		bool keep_bounds = source_type == col.column_type ||
+		                   DuckLakeColumnStats::BoundsSurviveTypePromotion(source_type, col.column_type);
+		// do not record float min/max if NaN is present (matches the parquet stats behaviour)
+		if (keep_bounds && !(is_float && contains_nan)) {
+			col_stats.has_min = TryReadValue(row, col_offset, col_stats.min);
+			col_stats.min_is_exact = col_stats.has_min;
+			col_stats.has_max = TryReadValue(row, col_offset + 1, col_stats.max);
+			col_stats.max_is_exact = col_stats.has_max;
+		}
+		target.MergeStats(col.field_index, col_stats);
+		col_offset += 4;
+	}
+	return total;
+}
+
 bool DuckLakeTransactionState::TryMergeInlinedStats(TableIndex table_id,
                                                     const vector<DuckLakeColumnSchemaEntry> &columns,
                                                     const vector<Identifier> &inlined_table_names,
@@ -2473,58 +2533,13 @@ bool DuckLakeTransactionState::TryMergeInlinedStats(TableIndex table_id,
 			}
 		}
 		// one aggregate query with the row count and the bounds, count and NaN flag of every column
-		string select_list = "COUNT(*)";
-		for (auto &source : sources) {
-			auto &source_type = source.get().column_type;
-			auto col_expr =
-			    context.cast_inlined_column(SQLQuotedIdentifier::ToString(source.get().column_name), source_type);
-			bool is_float = source_type.IsFloating();
-			string nan_expr =
-			    is_float ? StringUtil::Format("COALESCE(BOOL_OR(isnan(%s)), false)", col_expr) : string("false");
-			// text bounds are in binary order, whatever the default collation of the session that runs the query
-			auto bound_expr =
-			    source_type.id() == LogicalTypeId::VARCHAR ? DuckLakeUtil::WithBinaryCollation(col_expr) : col_expr;
-			select_list += StringUtil::Format(", MIN(%s)::VARCHAR, MAX(%s)::VARCHAR, COUNT(%s), %s", bound_expr,
-			                                  bound_expr, col_expr, nan_expr);
-		}
+		auto select_list = InlinedAggregatesSelectList(sources, context);
 		auto sql = DuckLakeMetadataManager::ReadInlinedDataAggregatesSql(
 		    inlined_table_name, select_list, context.InlinedColNames(), context.SupportsRowVisibility());
 		auto result = context.query_metadata_with_snapshot(snapshot, sql);
 		result->ThrowIfError("Failed to read inlined-data aggregates from DuckLake: ");
 		for (auto &row : *result) {
-			auto total = AsIdx(row, 0);
-			if (total == 0) {
-				break;
-			}
-			idx_t col_offset = 1;
-			for (idx_t col_idx = 0; col_idx < columns.size(); col_idx++) {
-				auto &col = columns[col_idx];
-				auto &source_type = sources[col_idx].get().column_type;
-				bool is_float = source_type.IsFloating();
-				bool contains_nan = OptBoolFalse(row, col_offset + 3);
-				DuckLakeColumnStats col_stats(col.column_type);
-				auto non_null = AsIdx(row, col_offset + 2);
-				col_stats.has_num_values = true;
-				col_stats.num_values = total;
-				col_stats.has_null_count = true;
-				col_stats.null_count = total - non_null;
-				if (is_float) {
-					col_stats.has_contains_nan = true;
-					col_stats.contains_nan = contains_nan;
-				}
-				// bounds of an older type are only kept when they read back exactly as the current type
-				bool keep_bounds = source_type == col.column_type ||
-				                   DuckLakeColumnStats::BoundsSurviveTypePromotion(source_type, col.column_type);
-				// do not record float min/max if NaN is present (matches the parquet stats behaviour)
-				if (keep_bounds && !(is_float && contains_nan)) {
-					col_stats.has_min = TryReadValue(row, col_offset, col_stats.min);
-					col_stats.min_is_exact = col_stats.has_min;
-					col_stats.has_max = TryReadValue(row, col_offset + 1, col_stats.max);
-					col_stats.max_is_exact = col_stats.has_max;
-				}
-				target.MergeStats(col.field_index, col_stats);
-				col_offset += 4;
-			}
+			MergeInlinedAggregates(row, columns, sources, target);
 			break;
 		}
 	}
@@ -2959,6 +2974,11 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 		altered_tables.insert(snapshot_changes.altered_tables.begin(), snapshot_changes.altered_tables.end());
 	}
 	auto table_ids = altered_tables;
+	for (auto &inlined_table : merge.inlined_tables) {
+		if (inlined_table.holds_rows) {
+			table_ids.insert(inlined_table.table_id);
+		}
+	}
 	for (auto &row : *events) {
 		TableIndex table_id(row.GetValue<idx_t>(0));
 		DataFileIndex file_id(row.GetValue<idx_t>(1));
@@ -3008,13 +3028,18 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 	set<TableIndex> changed_tables;
 	for (auto &table_id : table_ids) {
 		map<FieldIndex, LogicalType> type_by_field;
+		vector<DuckLakeColumnSchemaEntry> root_columns;
 		auto columns = context.query_metadata_with_snapshot(
 		    head_snapshot,
 		    DuckLakeMetadataManager::GetTableColumnSchemaSql(table_id, context.SupportsRowVisibility(), chain));
 		columns->ThrowIfError("Failed to read the columns of a table of a merged branch from DuckLake: ");
 		for (auto &row : *columns) {
-			type_by_field.insert(
-			    make_pair(FieldIndex(row.GetValue<idx_t>(0)), DuckLakeTypes::FromString(row.GetValue<string>(2))));
+			FieldIndex field_index(row.GetValue<idx_t>(0));
+			auto type = DuckLakeTypes::FromString(row.GetValue<string>(2));
+			type_by_field.insert(make_pair(field_index, type));
+			if (row.IsNull(3)) {
+				root_columns.push_back({field_index, row.GetValue<Identifier>(1), type, true});
+			}
 		}
 		if (type_by_field.empty()) {
 			// the branch dropped the table, a commit that drops a table leaves its stats as they are
@@ -3099,6 +3124,34 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 				    clear_column_stats || (merges_bounds && files_with_stats[entry.first] != added.size());
 			}
 		}
+		for (auto &inlined_table : merge.inlined_tables) {
+			if (inlined_table.table_id != table_id || !inlined_table.holds_rows) {
+				continue;
+			}
+			// every version of a moved row is a row main gains, bounds that miss one of them are no bounds
+			auto skipped_fields = ReadSkippedStatsFields(table_id, context);
+			vector<DuckLakeColumnSchemaEntry> folded_columns;
+			bool folds_bounds = !clear_column_stats;
+			for (auto &column : root_columns) {
+				if (skipped_fields.find(column.field_index) != skipped_fields.end()) {
+					continue;
+				}
+				folds_bounds = folds_bounds && IsFoldableScalarType(column.column_type);
+				folded_columns.push_back(column);
+			}
+			vector<reference<const DuckLakeColumnSchemaEntry>> sources;
+			if (folds_bounds) {
+				sources.assign(folded_columns.begin(), folded_columns.end());
+			}
+			auto aggregates = context.conflict_query_executor(DuckLakeMetadataManager::MergedInlinedAggregatesQuery(
+			    inlined_table.table_name, InlinedAggregatesSelectList(sources, context), merge.branch.branch_id));
+			aggregates->ThrowIfError("Failed to read the inlined rows of a merged branch from DuckLake: ");
+			for (auto &row : *aggregates) {
+				added_rows +=
+				    folds_bounds ? MergeInlinedAggregates(row, folded_columns, sources, new_stats) : AsIdx(row, 0);
+			}
+			clear_column_stats = clear_column_stats || !folds_bounds;
+		}
 		if (!new_stats.record_count_unknown && ended_rows > new_stats.record_count) {
 			// a count of main below the rows of its ended files is read back from the rows stored behind the merge
 			refreshed_record_counts.insert(table_id);
@@ -3134,6 +3187,7 @@ string DuckLakeTransactionState::MergedInlinedRowsSql(const DuckLakeBranchMerge 
 			continue;
 		}
 		auto payload = context.merged_inlined_target(commit_state.commit_snapshot, table.table_id, result);
+		merged_inlined_targets[table.table_id].push_back(payload);
 		auto columns = context.query_metadata_with_snapshot(
 		    head_snapshot,
 		    DuckLakeMetadataManager::GetTableColumnSchemaSql(table.table_id, context.SupportsRowVisibility(), chain));
@@ -4120,6 +4174,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	added_field_stats.clear();
 	refreshed_table_sizes.clear();
 	merged_stats_tables.clear();
+	merged_inlined_targets.clear();
 	refreshed_record_counts.clear();
 	auto &commit_snapshot = commit_state.commit_snapshot;
 
@@ -4461,8 +4516,15 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	                                                               context.SupportsFileVisibilityEvents());
 	for (auto &table_id : refreshed_record_counts) {
 		// no other transaction changed the table, so the inlined tables of the snapshot are the registered ones
-		batch_queries +=
-		    DuckLakeMetadataManager::AddInlinedRowCountsSql(table_id, context.get_inlined_table_names(table_id));
+		auto inlined_table_names = context.get_inlined_table_names(table_id);
+		for (auto &payload : merged_inlined_targets[table_id]) {
+			// a table the merge created in this batch is none of them
+			if (std::find(inlined_table_names.begin(), inlined_table_names.end(), payload) ==
+			    inlined_table_names.end()) {
+				inlined_table_names.push_back(payload);
+			}
+		}
+		batch_queries += DuckLakeMetadataManager::AddInlinedRowCountsSql(table_id, inlined_table_names);
 	}
 
 	// Tracking for tables that had schema changes
