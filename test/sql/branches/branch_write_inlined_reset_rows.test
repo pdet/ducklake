@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_inlined_reset_rows.test
-# description: behind a reset a branch is refused on the inlined rows its name wrote at or below the reset snapshot
+# description: behind a reset a branch attach is refused on the inlined rows of the retired row and on a reset it calls
 # group: [branches]
 
 require ducklake
