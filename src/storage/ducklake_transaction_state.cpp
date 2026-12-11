@@ -3218,7 +3218,9 @@ static set<DataFileIndex> GetFilesWithInlinedDeletesAfterSnapshot(TableIndex tab
 	auto query = StringUtil::Format("SELECT DISTINCT file_id FROM {METADATA_CATALOG}.%s WHERE %sbegin_snapshot > "
 	                                "{SNAPSHOT_ID};",
 	                                DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id),
-	                                context.SupportsRowVisibility() ? "branch_id = {BRANCH_ID} AND " : "");
+	                                context.SupportsRowVisibility()
+	                                    ? StringUtil::Format("branch_id = %llu AND ", context.commit_chain.BranchId())
+	                                    : "");
 	auto query_result = context.conflict_query_executor(query);
 	query_result->ThrowIfError("Failed to commit DuckLake transaction - failed to get files with "
 	                           "inlined deletions for conflict resolution:");
