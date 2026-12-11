@@ -738,6 +738,42 @@ SELECT list(i ORDER BY i) FROM at_last.t
 ----
 [1, 2, 3, 30, 33, 34]
 
+# a commit that is sent once meets the key another writer took, the check behind it answers the rename, no retry count
+statement ok con1
+SET ducklake_max_retry_count = 0
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO at_last.t VALUES (35)
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'LAST', 'final')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_final (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'final')
+
+statement ok
+INSERT INTO at_final.t VALUES (36)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "last" that DuckLake "at_last" is attached at was renamed to "final".*
+
+statement ok con1
+RESET ducklake_max_retry_count
+
+query I
+SELECT list(i ORDER BY i) FROM at_final.t
+----
+[1, 2, 3, 30, 33, 34, 36]
+
+statement ok
+DETACH at_final
+
 statement ok
 DETACH at_last
 
