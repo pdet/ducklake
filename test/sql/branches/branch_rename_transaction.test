@@ -288,6 +288,23 @@ SELECT (SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')),
 ----
 5	[main, dev, other]
 
+# inside its transaction the listing shows the new name on the row of the branch, at its place by id
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+query IIII
+SELECT * FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	feature	0	2
+2	other	0	3
+
+statement ok
+ROLLBACK
+
 # a rename to the spelling the row holds leaves nothing pending, a creation behind it passes and commits alone
 statement ok
 BEGIN

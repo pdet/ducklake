@@ -586,6 +586,17 @@ BEGIN
 statement ok con1
 CALL ducklake_rename_branch('dl', 'mine', 'written')
 
+# until its commit the rename shows in the listing of its own transaction alone
+query I con1
+SELECT branch_name FROM ducklake_branches('dl') WHERE branch_id = 9
+----
+written
+
+query I
+SELECT branch_name FROM ducklake_branches('dl') WHERE branch_id = 9
+----
+mine
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_mine (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'mine')

@@ -2416,6 +2416,14 @@ vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
 			result.push_back(std::move(branch));
 		}
 	}
+	for (auto &rename : state->renamed_branches) {
+		for (auto &branch : result) {
+			if (branch.branch_id == rename.branch.branch_id) {
+				// the row of a branch this transaction renames lists its new name
+				branch.name = rename.new_name;
+			}
+		}
+	}
 	std::sort(result.begin(), result.end(), [](const DuckLakeBranchInfo &left, const DuckLakeBranchInfo &right) {
 		return left.branch_id < right.branch_id;
 	});
