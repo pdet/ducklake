@@ -29,12 +29,33 @@ statement ok
 
 concurrentloop threadid 0 2
 
-# without the row of the id 1 the plan is empty, the call is not told that its answer names no conflict
 onlyif threadid=0
+statement ok
+BEGIN
+
+# a transaction that keeps its snapshot plans the branch it listed, its commit is told the drop
+onlyif threadid=0&&level=rr
+query TT
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+{}	{main=[1]}
+
+onlyif threadid=0&&level=rr
+statement error
+COMMIT
+----
+attempting to merge branch with name dev - but another transaction has dropped or merged it already
+
+# without the row of the id 1 the plan is empty, the call is not told that its answer names no conflict
+onlyif threadid=0&&level=rc
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
 attempting to merge branch with name dev - but another transaction has dropped or merged it already
+
+onlyif threadid=0&&level=rc
+statement ok
+ROLLBACK
 
 onlyif threadid=1
 statement ok
@@ -232,6 +253,10 @@ statement ok
 
 concurrentloop threadid 0 2
 
+onlyif threadid=0
+statement ok
+BEGIN
+
 # a transaction that keeps its snapshot blames the answer
 onlyif threadid=0&&level=rr
 statement error
@@ -245,6 +270,10 @@ statement error
 CALL ducklake_merge_branch('dl', 'own', resolve_tables => MAP {1: 'main'})
 ----
 attempting to merge branch with name own - but another transaction has reset it already
+
+onlyif threadid=0
+statement ok
+ROLLBACK
 
 onlyif threadid=1
 statement ok
