@@ -1,0 +1,51 @@
+# name: test/sql/data_inlining/data_inlining_flush_file_delete_struct.test
+# description: A flush of inlined rows with a struct column beside a whole file delete keeps the flushed rows counted
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_file_delete_struct',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.a (id BIGINT, s STRUCT(x INTEGER))
+
+statement ok
+INSERT INTO lake.a SELECT 1000 + range, {'x': range} FROM range(5)
+
+statement ok
+INSERT INTO lake.a SELECT 100 + range, {'x': range} FROM range(40)
+
+statement ok
+INSERT INTO lake.a SELECT 2000 + range, {'x': range} FROM range(40)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'a')
+
+query I
+DELETE FROM lake.a WHERE id < 1000
+----
+40
+
+statement ok
+COMMIT
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats
+----
+45
+
+query IIII
+SELECT count(*), min(id), max(id), max(s.x) FROM lake.a
+----
+45	1000	2039	39

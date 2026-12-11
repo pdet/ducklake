@@ -220,7 +220,10 @@
         "test/sql/table_changes/table_changes_rewrite_data_files.test",
         "test/sql/table_changes/table_changes_rewrite_merged_twice.test",
         "test/sql/table_changes/table_deletions_unchanged_range.test",
-        "test/sql/transaction/drop_altered_table_local_changes.test"
+        "test/sql/transaction/drop_altered_table_local_changes.test",
+        "test/sql/stats/min_max_optimization_flush_file_delete.test",
+        "test/sql/stats/filter_pushdown_flush_file_delete.test",
+        "test/sql/alter/add_column_stats_flush_file_delete.test"
       ]
     },
     {
@@ -652,7 +655,19 @@
         "test/sql/branches/branch_expire_dropped_rewrite_marker.test",
         "test/sql/branches/branch_expire_rewrite_marker.test",
         "test/sql/branches/branch_expire_rewrite_snapshot.test",
-        "test/sql/branches/branch_feed_expired_rewrite_snapshot.test"
+        "test/sql/branches/branch_feed_expired_rewrite_snapshot.test",
+        "test/sql/delete/full_file_delete_stats_flush.test",
+        "test/sql/delete/full_file_delete_stats_flush_later_drop.test",
+        "test/sql/delete/full_file_delete_stats_before_flush.test",
+        "test/sql/delete/truncate_table_flush_stats.test",
+        "test/sql/remove_files/remove_data_files_flush_stats.test",
+        "test/sql/update/update_whole_file_flush_stats.test",
+        "test/sql/merge/merge_delete_whole_file_flush_stats.test",
+        "test/sql/data_inlining/data_inlining_flush_file_delete_inserts.test",
+        "test/sql/data_inlining/data_inlining_flush_file_delete_inlined_deletion.test",
+        "test/sql/data_inlining/data_inlining_flush_file_delete_local_deletion.test",
+        "test/sql/data_inlining/data_inlining_flush_file_delete_schema_versions.test",
+        "test/sql/data_inlining/data_inlining_flush_file_delete_struct.test"
       ]
     },
     {

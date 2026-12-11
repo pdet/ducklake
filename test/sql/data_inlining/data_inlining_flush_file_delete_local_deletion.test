@@ -1,0 +1,62 @@
+# name: test/sql/data_inlining/data_inlining_flush_file_delete_local_deletion.test
+# description: A flush behind a delete of an inlined row beside a whole file delete keeps the flushed rows counted
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_file_delete_local_deletion',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.a (id BIGINT)
+
+statement ok
+INSERT INTO lake.a VALUES (1000), (1001), (1002), (1003), (1004)
+
+statement ok
+INSERT INTO lake.a SELECT 100 + range FROM range(40)
+
+statement ok
+INSERT INTO lake.a SELECT 2000 + range FROM range(40)
+
+statement ok
+BEGIN
+
+query I
+DELETE FROM lake.a WHERE id = 1004
+----
+1
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'a')
+
+query I
+DELETE FROM lake.a WHERE id < 1000
+----
+40
+
+statement ok
+COMMIT
+
+# the row deleted before the flush stays counted, as it does without the file delete
+query I
+SELECT record_count FROM meta.ducklake_table_stats
+----
+45
+
+query III
+SELECT count(*), min(id), max(id) FROM lake.a
+----
+44	1000	2039
+
+query I
+SELECT id FROM lake.a ORDER BY id DESC LIMIT 1
+----
+2039

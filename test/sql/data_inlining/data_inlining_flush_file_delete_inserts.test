@@ -1,0 +1,114 @@
+# name: test/sql/data_inlining/data_inlining_flush_file_delete_inserts.test
+# description: Inserts beside a flush and a whole file delete in one transaction keep the flushed rows counted
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/data_inlining_flush_file_delete_inserts',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.a (id BIGINT)
+
+statement ok
+INSERT INTO lake.a VALUES (1000), (1001), (1002), (1003), (1004)
+
+statement ok
+INSERT INTO lake.a SELECT 100 + range FROM range(40)
+
+statement ok
+INSERT INTO lake.a SELECT 2000 + range FROM range(40)
+
+# a new file beside the flush
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'a')
+
+statement ok
+INSERT INTO lake.a SELECT 3000 + range FROM range(40)
+
+query I
+DELETE FROM lake.a WHERE id < 1000
+----
+40
+
+statement ok
+COMMIT
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats
+----
+85
+
+query III
+SELECT count(*), min(id), max(id) FROM lake.a
+----
+85	1000	3039
+
+# inlined rows inserted behind the flush
+statement ok
+INSERT INTO lake.a VALUES (5000), (5001)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'a')
+
+statement ok
+INSERT INTO lake.a VALUES (6000), (6001)
+
+query I
+DELETE FROM lake.a WHERE id BETWEEN 2000 AND 2039
+----
+40
+
+statement ok
+COMMIT
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats
+----
+49
+
+query III
+SELECT count(*), min(id), max(id) FROM lake.a
+----
+49	1000	6001
+
+# inlined rows inserted before the flush
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.a VALUES (7000), (7001), (7002)
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'a')
+
+query I
+DELETE FROM lake.a WHERE id BETWEEN 3000 AND 3039
+----
+40
+
+statement ok
+COMMIT
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats
+----
+12
+
+query III
+SELECT count(*), min(id), max(id) FROM lake.a
+----
+12	1000	7002

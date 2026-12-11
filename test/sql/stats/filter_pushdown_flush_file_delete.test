@@ -1,0 +1,57 @@
+# name: test/sql/stats/filter_pushdown_flush_file_delete.test
+# description: Filters find the rows that a transaction flushed while it deleted the only file
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/filter_pushdown_flush_file_delete',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.a (id BIGINT)
+
+statement ok
+INSERT INTO lake.a VALUES (1000), (1001), (1002), (1003), (1004)
+
+statement ok
+INSERT INTO lake.a SELECT 100 + range FROM range(40)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'a')
+
+query I
+DELETE FROM lake.a WHERE id < 1000
+----
+40
+
+statement ok
+COMMIT
+
+# the bounds of the next insert are merged with the bounds of the flushed rows
+statement ok
+INSERT INTO lake.a SELECT 3000 + range FROM range(40)
+
+query I
+SELECT count(*) FROM lake.a WHERE id < 2000
+----
+5
+
+query I
+SELECT id FROM lake.a WHERE id = 1002
+----
+1002
+
+query II
+SELECT min(id), max(id) FROM lake.a
+----
+1000	3039

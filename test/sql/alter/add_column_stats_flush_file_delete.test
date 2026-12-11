@@ -1,0 +1,55 @@
+# name: test/sql/alter/add_column_stats_flush_file_delete.test
+# description: An added column counts the rows that a transaction flushed while it deleted the only file
+# group: [alter]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/add_column_stats_flush_file_delete',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.a (id BIGINT)
+
+statement ok
+INSERT INTO lake.a VALUES (1000), (1001), (1002), (1003), (1004)
+
+statement ok
+INSERT INTO lake.a SELECT 100 + range FROM range(40)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'a')
+
+query I
+DELETE FROM lake.a WHERE id < 1000
+----
+40
+
+statement ok
+COMMIT
+
+# the flushed rows read NULL in the added column
+statement ok
+ALTER TABLE lake.a ADD COLUMN v INTEGER
+
+statement ok
+INSERT INTO lake.a SELECT 3000 + range, 7 FROM range(40)
+
+query I
+SELECT count(*) FROM lake.a WHERE v IS NULL
+----
+5
+
+query II
+SELECT count(*), count(v) FROM lake.a
+----
+45	40

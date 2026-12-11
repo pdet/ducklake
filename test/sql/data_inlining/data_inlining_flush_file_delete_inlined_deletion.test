@@ -1,0 +1,63 @@
+# name: test/sql/data_inlining/data_inlining_flush_file_delete_inlined_deletion.test
+# description: A flush of inlined rows with a deleted row beside a whole file delete counts the stored rows
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_file_delete_inlined_deletion',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.a (id BIGINT)
+
+statement ok
+INSERT INTO lake.a VALUES (1000), (1001), (1002), (1003), (1004)
+
+statement ok
+INSERT INTO lake.a SELECT 100 + range FROM range(40)
+
+statement ok
+INSERT INTO lake.a SELECT 2000 + range FROM range(40)
+
+query I
+DELETE FROM lake.a WHERE id = 1004
+----
+1
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'a')
+
+query I
+DELETE FROM lake.a WHERE id < 1000
+----
+40
+
+statement ok
+COMMIT
+
+# the deleted row stays stored in the flushed file
+query I
+SELECT record_count FROM meta.ducklake_table_stats
+----
+45
+
+# no bounds are proven while a deleted row remains
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats
+----
+0
+
+query III
+SELECT count(*), min(id), max(id) FROM lake.a
+----
+44	1000	2039

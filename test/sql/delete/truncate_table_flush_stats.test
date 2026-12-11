@@ -1,0 +1,58 @@
+# name: test/sql/delete/truncate_table_flush_stats.test
+# description: Truncating a table in a transaction that flushed inlined rows keeps the flushed rows counted
+# group: [delete]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/truncate_table_flush_stats',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.a (id BIGINT)
+
+statement ok
+INSERT INTO lake.a VALUES (1000), (1001), (1002), (1003), (1004)
+
+statement ok
+INSERT INTO lake.a SELECT 100 + range FROM range(40)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'a')
+
+statement ok
+TRUNCATE lake.a
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM lake.a
+----
+0
+
+# the flushed file stays with its five deleted rows
+query I
+SELECT record_count FROM meta.ducklake_table_stats
+----
+5
+
+statement ok
+SET VARIABLE flushed_file = (SELECT data_file FROM ducklake_list_files('lake', 'a'))
+
+statement ok
+CALL ducklake_remove_data_files('lake', 'a', getvariable('flushed_file'))
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats
+----
+0

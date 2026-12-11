@@ -1,0 +1,104 @@
+# name: test/sql/stats/min_max_optimization_flush_file_delete.test
+# description: MIN and MAX after a transaction that flushed inlined rows and deleted a whole file
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/min_max_optimization_flush_file_delete',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.a (id BIGINT)
+
+statement ok
+INSERT INTO lake.a VALUES (1000), (1001), (1002), (1003), (1004)
+
+statement ok
+INSERT INTO lake.a SELECT 100 + range FROM range(40)
+
+statement ok
+INSERT INTO lake.a SELECT 2000 + range FROM range(40)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'a')
+
+query I
+DELETE FROM lake.a WHERE id < 1003
+----
+43
+
+statement ok
+COMMIT
+
+query I
+DELETE FROM lake.a WHERE id IN (2038, 2039)
+----
+2
+
+# the flushed file keeps three deleted rows, so the bounds are not exact
+query II
+SELECT min(id), max(id) FROM lake.a
+----
+1003	2037
+
+query I
+SELECT id FROM lake.a ORDER BY id LIMIT 1
+----
+1003
+
+query I
+SELECT id FROM lake.a ORDER BY id DESC LIMIT 1
+----
+2037
+
+# every flushed row is deleted beside the whole file
+statement ok
+CREATE TABLE lake.b (id BIGINT)
+
+statement ok
+INSERT INTO lake.b VALUES (1000), (1001), (1002), (1003), (1004)
+
+statement ok
+INSERT INTO lake.b SELECT 100 + range FROM range(40)
+
+statement ok
+INSERT INTO lake.b SELECT 2000 + range FROM range(40)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'b')
+
+query I
+DELETE FROM lake.b WHERE id < 2000
+----
+45
+
+statement ok
+COMMIT
+
+query II
+SELECT min(id), max(id) FROM lake.b
+----
+2000	2039
+
+query I
+SELECT id FROM lake.b ORDER BY id LIMIT 1
+----
+2000
+
+query I
+SELECT id FROM lake.b ORDER BY id DESC LIMIT 1
+----
+2039
