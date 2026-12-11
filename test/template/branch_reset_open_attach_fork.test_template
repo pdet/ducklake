@@ -110,28 +110,28 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('at
 ----
 [3, 4, 6]
 
-# by hand the row of the id 1 takes another name, it is no row of its attach and no row holds the name dev
+# by hand the row of the id 1 takes another name, no row holds the name dev and its attach ends as a renamed one
 statement ok
 UPDATE meta.ducklake_branch SET branch_name = 'other' WHERE branch_id = 1
 
 statement error
 SELECT list(i ORDER BY i) FROM at_pin.t
 ----
-The branch "DEV" that DuckLake "at_pin" is attached at was dropped
+The branch "DEV" that DuckLake "at_pin" is attached at was renamed to "other": detach and attach it again
 
 statement error
 SELECT snapshot_id FROM ducklake_expire_snapshots('at_pin', dry_run => true, versions => [3, 4, 5, 6, 7])
 ----
-The branch "DEV" that DuckLake "at_pin" is attached at was dropped
+The branch "DEV" that DuckLake "at_pin" is attached at was renamed to "other": detach and attach it again
 
-# the name is created again and stands under a new id, the attach of the id 1 ends with the text of a reset
+# the name is created again and stands under a new id, the attach of the id 1 still names the row of its id
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
 statement error
 SELECT list(i ORDER BY i) FROM at_pin.t
 ----
-The branch "DEV" that DuckLake "at_pin" is attached at was reset: detach and attach it again
+The branch "DEV" that DuckLake "at_pin" is attached at was renamed to "other": detach and attach it again
 
 # a third spelling asks the rows again, the id 1 stands under another name and the open transaction reads its head
 query II con2
@@ -146,7 +146,7 @@ COMMIT
 statement error con2
 SELECT list(i ORDER BY i) FROM at_long.t
 ----
-The branch "dev" that DuckLake "at_long" is attached at was reset: detach and attach it again
+The branch "dev" that DuckLake "at_long" is attached at was renamed to "other": detach and attach it again
 
 # a second row of the name kid by hand, the attach of kid finds the row of its id with the name and reads on
 statement ok

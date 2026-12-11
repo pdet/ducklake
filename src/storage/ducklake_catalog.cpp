@@ -1520,6 +1520,12 @@ const DuckLakeBranchInfo &DuckLakeCatalog::AttachedBranch(const vector<DuckLakeB
 		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was dropped",
 		                            AttachedBranchName(), GetName().GetIdentifierName());
 	}
+	if (!branch->name.empty() && !StringUtil::CIEquals(branch->name, AttachedBranchName())) {
+		// a reset leaves the row without a name, a change of case alone ends no attach
+		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was renamed to \"%s\": "
+		                            "detach and attach it again",
+		                            AttachedBranchName(), GetName().GetIdentifierName(), branch->name);
+	}
 	return *branch;
 }
 

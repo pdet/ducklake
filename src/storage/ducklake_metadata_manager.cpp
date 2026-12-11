@@ -1466,6 +1466,10 @@ void DuckLakeMetadataManager::VerifyAttachedBranch(const vector<DuckLakeBranchIn
 	if (branch && StringUtil::CIEquals(branch->name, branch_name)) {
 		return;
 	}
+	if (branch) {
+		// a row of the id that holds another name ends as a renamed branch, a row without a name passes
+		catalog.AttachedBranch(branches);
+	}
 	// a reset leaves the name under another id, a drop leaves no row of the name
 	if (DuckLakeBranchChain::FindBranch(branches, branch_name)) {
 		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was reset: detach "

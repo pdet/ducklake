@@ -980,7 +980,7 @@ public:
 	static string WriteBranchRenames(const vector<DuckLakeBranchRename> &renamed);
 	//! Every branch of the catalog
 	virtual vector<DuckLakeBranchInfo> LoadBranches();
-	//! Fails for an attach whose branch was reset or dropped, allow_missing passes a dropped branch whose row is gone
+	//! Fails for an attach whose branch was renamed, reset or dropped, allow_missing passes a branch whose row is gone
 	void VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &branches, bool allow_missing = false) const;
 	//! The statement that reads the newest snapshot a branch holds itself, NULL when it holds none
 	static string NewestOwnSnapshotQuery(idx_t branch_id);

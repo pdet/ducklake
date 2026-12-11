@@ -1058,6 +1058,7 @@
         "test/sql/branches/branch_ref_names_expired_tag.test",
         "test/sql/branches/branch_ref_names_other_connection.test",
         "test/sql/branches/branch_rename.test",
+        "test/sql/branches/branch_rename_attach.test",
         "test/sql/branches/branch_rename_conflict.test",
         "test/sql/branches/branch_rename_statement_texts.test",
         "test/sql/branches/branch_rename_transaction.test",

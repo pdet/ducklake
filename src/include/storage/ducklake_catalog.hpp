@@ -409,7 +409,7 @@ public:
 	void SetAttachedChain(DuckLakeBranchChain chain) {
 		attached_chain = std::move(chain);
 	}
-	//! The row of the attached branch among the rows, fails when the branch was dropped
+	//! The row of the attached branch among the rows, fails when the branch was dropped or renamed
 	const DuckLakeBranchInfo &AttachedBranch(const vector<DuckLakeBranchInfo> &branches) const;
 	//! Fails when the rows no longer give the attached branch its chain
 	void VerifyAttachedChain(const vector<DuckLakeBranchInfo> &branches) const;
