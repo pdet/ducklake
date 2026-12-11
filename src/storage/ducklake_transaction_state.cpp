@@ -575,6 +575,10 @@ void DuckLakeTransactionState::CheckResetBranchRow(const vector<DuckLakeBranchIn
 	if (!committed) {
 		ThrowNameConflict(branch.name, "reset branch", "dropped it already");
 	}
+	if (!committed->name.empty() && committed->name != branch.name) {
+		// a rename leaves the row another name, a change of case alone included
+		ThrowNameConflict(branch.name, "reset branch", "renamed it");
+	}
 	if (!StringUtil::CIEquals(committed->name, branch.name)) {
 		ThrowNameConflict(branch.name, "reset branch", "reset it already");
 	}
@@ -596,6 +600,10 @@ void DuckLakeTransactionState::CheckBranchConflicts(
 		// a named branch that continues from the row ends a drop
 		if (continuing.find(branch.branch_id) != continuing.end()) {
 			ThrowNameConflict(branch.name, "drop branch", "created a branch that continues from it");
+		}
+		if (!committed->name.empty() && committed->name != branch.name) {
+			// a rename leaves the row another name, a change of case alone included
+			ThrowNameConflict(branch.name, "drop branch", "renamed it");
 		}
 		if (!StringUtil::CIEquals(committed->name, branch.name)) {
 			// a row without its name that no named branch continues from is what a drop of the name left

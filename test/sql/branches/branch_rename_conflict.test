@@ -339,12 +339,12 @@ SELECT (SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')),
 ----
 22	[main, Feature2, Taken, FEATURE]
 
-# a second rename of the branch is pending while the rename commits
+# a drop of the branch is pending while the rename commits, the conflict prints the name its row held at the call
 statement ok con2
 BEGIN
 
 statement ok con2
-CALL ducklake_rename_branch('dl', 'feature2', 'theirs')
+CALL ducklake_drop_branch('dl', 'feature2')
 
 statement ok con1
 CALL ducklake_rename_branch('dl', 'feature2', 'dev')
@@ -352,7 +352,7 @@ CALL ducklake_rename_branch('dl', 'feature2', 'dev')
 statement error con2
 COMMIT
 ----
-Transaction conflict - attempting to rename branch with name Feature2 - but another transaction has renamed it
+Transaction conflict - attempting to drop branch with name Feature2 - but another transaction has renamed it
 
 query II
 SELECT (SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')),
@@ -620,6 +620,115 @@ SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot WHERE branch_id <> 0 O
 ----
 0	41
 9	33
+
+# a drop is pending while a rename changes the case of the name alone, the row no longer holds the stored name
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'dev2')
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'dev2', 'Dev2')
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to drop branch with name dev2 - but another transaction has renamed it
+
+# a drop is pending while the branch is renamed away and back, the row holds the stored name again and the drop lands
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'DEV2')
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'Dev2', 'away')
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'away', 'Dev2')
+
+statement ok con2
+COMMIT
+
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 42 ORDER BY snapshot_id
+----
+42	{branches_renamed=[dev2 -> Dev2]}
+43	{branches_renamed=[Dev2 -> away]}
+44	{branches_renamed=[away -> Dev2]}
+45	{branches_dropped=[Dev2]}
+
+# a drop with a creation of the name the rename gives the branch ends as well, the branch keeps its row and its id
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'Taken')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'kept')
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'Taken', 'kept')
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to drop branch with name Taken - but another transaction has renamed it
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0
+----
+1	feature2	0	2
+4	kept	0	11
+5	FEATURE	0	17
+9	written	0	32
+
+# a reset is pending while a rename commits, its new row would take the name the branch no longer holds
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_reset_branch('dl', 'written', version => 32)
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'written', 'mine')
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to reset branch with name written - but another transaction has renamed it
+
+# a reset that is pending while a rename changes the case of the name alone ends the same way
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_reset_branch('dl', 'mine', version => 32)
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'mine', 'Mine')
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to reset branch with name mine - but another transaction has renamed it
+
+# the failed commits wrote nothing, the branch keeps its row with the spelling of the last rename and its snapshot
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 46 ORDER BY snapshot_id
+----
+46	{branches_renamed=[Taken -> kept]}
+47	{branches_renamed=[written -> mine]}
+48	{branches_renamed=[mine -> Mine]}
+
+query IIIII
+SELECT b.branch_id, b.branch_name, b.parent_id, b.parent_branch_snapshot, s.snapshot_id
+FROM meta.ducklake_branch b JOIN meta.ducklake_snapshot s USING (branch_id) WHERE b.branch_id >= 9
+----
+9	Mine	0	32	33
 
 statement ok
 SET immediate_transaction_mode=false
