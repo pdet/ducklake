@@ -616,17 +616,27 @@ SET VARIABLE real = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_
 statement ok
 SET VARIABLE stay = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'stay')
 
+statement ok
+SET VARIABLE real_fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'real')
+
+statement ok
+SET VARIABLE stay_fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'stay')
+
 set variable real <variable:real>
 
 set variable stay <variable:stay>
 
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS real (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    BRANCH 'real', DATA_INLINING_ROW_LIMIT 10)
+set variable real_fork <variable:real_fork>
+
+set variable stay_fork <variable:stay_fork>
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS stay (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    BRANCH 'stay', DATA_INLINING_ROW_LIMIT 10)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS real (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'real', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS stay (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'stay', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 INSERT INTO real.t VALUES (70), (71)
@@ -675,6 +685,17 @@ SELECT count(*), list(i ORDER BY i), count(*) FILTER (WHERE _ducklake_branch_id 
 FROM meta."{real_t}"
 ----
 2	[70, 71]	0	1
+
+# no row of a table of real or of stay names another branch or a snapshot at or below the fork of its branch
+query IIIIII
+SELECT (SELECT count(*) FROM meta."{real_t}" WHERE _ducklake_branch_id <> {real}),
+       (SELECT count(*) FROM meta."{real_t}" WHERE _ducklake_begin_snapshot <= {real_fork}),
+       (SELECT count(*) FROM meta."{real_u}" WHERE _ducklake_branch_id <> {real}),
+       (SELECT count(*) FROM meta."{real_u}" WHERE _ducklake_begin_snapshot <= {real_fork}),
+       (SELECT count(*) FROM meta."{stay_t}" WHERE _ducklake_branch_id <> {stay}),
+       (SELECT count(*) FROM meta."{stay_t}" WHERE _ducklake_begin_snapshot <= {stay_fork})
+----
+0	0	0	0	0	0
 
 query II
 SELECT count(*), count(*) FILTER (WHERE row_branch_id = {real}) FROM meta.ducklake_inlined_data_visibility
