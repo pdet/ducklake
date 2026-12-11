@@ -725,6 +725,13 @@ public:
 	//! A query that returns a row if the inlined data table holds any row
 	static string InlinedTableHasRowsQuery(const Identifier &table_name);
 	static string DropInlinedTableSql(idx_t table_id, idx_t schema_version, const Identifier &table_name);
+	//! The inlined data table of the branch of a commit that takes new rows of a table, the current one it
+	//! registered or one the batch registers and creates
+	Identifier InlinedTableForNewRows(DuckLakeSnapshot &commit_snapshot, TableIndex table_id,
+	                                  const DuckLakeTableSchemaVersions &schema_versions,
+	                                  optional_ptr<const DuckLakeTableInfo> new_inlined_table,
+	                                  const vector<DuckLakeTableInfo> &new_tables, bool schema_changes,
+	                                  bool raises_schema_version, bool &new_schema_version, string &batch_query);
 	virtual Identifier GetInlinedTableQueries(DuckLakeSnapshot commit_snapshot, const DuckLakeTableInfo &table,
 	                                          vector<string> &inlined_tables, string &inlined_table_queries);
 	//! The name of an inlined data table, a branch other than main ends it with its id

@@ -6923,6 +6923,90 @@ static unique_ptr<SQLStatement> InlinedDataInsert(DuckLakeTransaction &transacti
 	return std::move(statement);
 }
 
+Identifier DuckLakeMetadataManager::InlinedTableForNewRows(DuckLakeSnapshot &commit_snapshot, TableIndex table_id,
+                                                           const DuckLakeTableSchemaVersions &schema_versions,
+                                                           optional_ptr<const DuckLakeTableInfo> new_inlined_table,
+                                                           const vector<DuckLakeTableInfo> &new_tables,
+                                                           bool schema_changes, bool raises_schema_version,
+                                                           bool &new_schema_version, string &batch_query) {
+	Identifier inlined_table_name;
+	auto it = insert_inlined_table_name_cache.find(table_id.index);
+	if (it != insert_inlined_table_name_cache.end()) {
+		inlined_table_name = it->second;
+	}
+	if (inlined_table_name.empty() && !new_inlined_table) {
+		auto query = LatestInlinedTableQuery(table_id.index, commit_snapshot.branch_id) + ";";
+		auto result = Query(commit_snapshot, query);
+		for (auto &row : *result) {
+			if (!DuckLakeTableEntry::IsCurrentInlinedDataTable(row.GetValue<idx_t>(1), schema_versions.last_change)) {
+				continue;
+			}
+			inlined_table_name = row.GetValue<Identifier>(0);
+			if (commit_snapshot.branch_id != 0) {
+				// the name of a table of a branch carries the branch and the number of its registration
+				VerifyInlinedTableName(inlined_table_name, table_id, commit_snapshot.branch_id, row.GetValue<idx_t>(1));
+			} else if (transaction.GetCatalog().SupportsRowVisibility()) {
+				VerifyInlinedTableName(inlined_table_name, table_id, 0);
+			}
+			insert_inlined_table_name_cache[table_id.index] = inlined_table_name;
+		}
+	}
+
+	if (inlined_table_name.empty()) {
+		// no inlined table yet - create a new one
+		DuckLakeTableInfo table_info;
+		if (new_inlined_table) {
+			table_info = *new_inlined_table;
+		} else {
+			auto current_snapshot = transaction.GetSnapshot();
+			auto table_entry = transaction.GetCatalog().GetEntryById(transaction, current_snapshot, table_id);
+			if (table_entry) {
+				auto &table = table_entry->Cast<DuckLakeTableEntry>();
+				table_info = table.GetTableInfo();
+				table_info.columns = table.GetTableColumns();
+			} else {
+				// We try from our added tables
+				// LCOV_EXCL_START
+				bool found = false;
+				for (auto &new_table : new_tables) {
+					if (new_table.id == table_id) {
+						table_info = new_table;
+						found = true;
+					}
+				}
+				if (!found) {
+					// LCOV_EXCL_STOP
+					throw InternalException("Writing inlined data for a table that cannot be found in the catalog");
+				}
+			}
+		}
+		// write the new inlined table
+		vector<string> inlined_tables;
+		string inlined_table_queries;
+		optional_idx registered_version;
+		if (schema_versions.ChangedSinceCreation()) {
+			// the schema_versions row of the last change gives the columns of the new inlined table
+			registered_version = schema_versions.last_change;
+		} else if (schema_changes) {
+			// a version of its own would raise the version of this commit above its other inlined tables
+			registered_version = schema_versions.creation;
+		}
+		if (raises_schema_version && !new_inlined_table && (!registered_version.IsValid() || !new_schema_version)) {
+			commit_snapshot.schema_version++;
+			new_schema_version = true;
+		}
+		auto inlined_table_snapshot = commit_snapshot;
+		if (registered_version.IsValid()) {
+			inlined_table_snapshot.schema_version = registered_version.GetIndex();
+		}
+		inlined_table_name =
+		    GetInlinedTableQueries(inlined_table_snapshot, table_info, inlined_tables, inlined_table_queries);
+		batch_query += InsertValuesSql(InlinedTableRegistrationTable(commit_snapshot.branch_id), inlined_tables);
+		batch_query += inlined_table_queries;
+	}
+	return inlined_table_name;
+}
+
 string DuckLakeMetadataManager::WriteNewInlinedData(DuckLakeSnapshot &commit_snapshot,
                                                     const vector<DuckLakeInlinedDataInfo> &new_data,
                                                     const vector<DuckLakeTableInfo> &new_tables,
@@ -6937,7 +7021,6 @@ string DuckLakeMetadataManager::WriteNewInlinedData(DuckLakeSnapshot &commit_sna
 	// a commit with schema changes already has a new schema version
 	bool new_schema_version = schema_changes;
 	for (auto &entry : new_data) {
-		Identifier inlined_table_name;
 		optional_ptr<const DuckLakeTableInfo> new_inlined_table;
 		for (auto &inlined_table : new_inlined_data_tables_result) {
 			if (inlined_table.id == entry.table_id) {
@@ -6945,86 +7028,13 @@ string DuckLakeMetadataManager::WriteNewInlinedData(DuckLakeSnapshot &commit_sna
 				break;
 			}
 		}
-		auto it = insert_inlined_table_name_cache.find(entry.table_id.index);
-		if (it != insert_inlined_table_name_cache.end()) {
-			inlined_table_name = it->second;
-		}
 		DuckLakeTableSchemaVersions schema_versions;
 		if (!new_inlined_table) {
 			schema_versions = transaction.GetCatalog().GetTableSchemaVersions(transaction, entry.table_id);
 		}
-		if (inlined_table_name.empty() && !new_inlined_table) {
-			auto query = LatestInlinedTableQuery(entry.table_id.index, commit_snapshot.branch_id) + ";";
-			auto result = Query(commit_snapshot, query);
-			for (auto &row : *result) {
-				if (!DuckLakeTableEntry::IsCurrentInlinedDataTable(row.GetValue<idx_t>(1),
-				                                                   schema_versions.last_change)) {
-					continue;
-				}
-				inlined_table_name = row.GetValue<Identifier>(0);
-				if (commit_snapshot.branch_id != 0) {
-					// the name of a table of a branch carries the branch and the number of its registration
-					VerifyInlinedTableName(inlined_table_name, entry.table_id, commit_snapshot.branch_id,
-					                       row.GetValue<idx_t>(1));
-				} else if (transaction.GetCatalog().SupportsRowVisibility()) {
-					VerifyInlinedTableName(inlined_table_name, entry.table_id, 0);
-				}
-				insert_inlined_table_name_cache[entry.table_id.index] = inlined_table_name;
-			}
-		}
-
-		if (inlined_table_name.empty()) {
-			// no inlined table yet - create a new one
-			DuckLakeTableInfo table_info;
-			if (new_inlined_table) {
-				table_info = *new_inlined_table;
-			} else {
-				auto current_snapshot = transaction.GetSnapshot();
-				auto table_entry = transaction.GetCatalog().GetEntryById(transaction, current_snapshot, entry.table_id);
-				if (table_entry) {
-					auto &table = table_entry->Cast<DuckLakeTableEntry>();
-					table_info = table.GetTableInfo();
-					table_info.columns = table.GetTableColumns();
-				} else {
-					// We try from our added tables
-					// LCOV_EXCL_START
-					bool found = false;
-					for (auto &new_table : new_tables) {
-						if (new_table.id == entry.table_id) {
-							table_info = new_table;
-							found = true;
-						}
-					}
-					if (!found) {
-						// LCOV_EXCL_STOP
-						throw InternalException("Writing inlined data for a table that cannot be found in the catalog");
-					}
-				}
-			}
-			// write the new inlined table
-			vector<string> inlined_tables;
-			string inlined_table_queries;
-			optional_idx registered_version;
-			if (schema_versions.ChangedSinceCreation()) {
-				// the schema_versions row of the last change gives the columns of the new inlined table
-				registered_version = schema_versions.last_change;
-			} else if (schema_changes) {
-				// a version of its own would raise the version of this commit above its other inlined tables
-				registered_version = schema_versions.creation;
-			}
-			if (!new_inlined_table && (!registered_version.IsValid() || !new_schema_version)) {
-				commit_snapshot.schema_version++;
-				new_schema_version = true;
-			}
-			auto inlined_table_snapshot = commit_snapshot;
-			if (registered_version.IsValid()) {
-				inlined_table_snapshot.schema_version = registered_version.GetIndex();
-			}
-			inlined_table_name =
-			    GetInlinedTableQueries(inlined_table_snapshot, table_info, inlined_tables, inlined_table_queries);
-			batch_query += InsertValuesSql(InlinedTableRegistrationTable(commit_snapshot.branch_id), inlined_tables);
-			batch_query += inlined_table_queries;
-		}
+		auto inlined_table_name =
+		    InlinedTableForNewRows(commit_snapshot, entry.table_id, schema_versions, new_inlined_table, new_tables,
+		                           schema_changes, true, new_schema_version, batch_query);
 
 		bool needs_encoding = false;
 		for (auto &type : entry.data->data->Types()) {
