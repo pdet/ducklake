@@ -49,4 +49,6 @@ include test/template/branch_write_inlined_two_branches_3.test_template
 
 include test/template/branch_write_inlined_two_branches_4.test_template
 
+include test/template/branch_write_inlined_two_branches_5.test_template
+
 include test/template/branch_write_invariants.test_template
