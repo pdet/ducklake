@@ -374,11 +374,11 @@ struct DuckLakeBranchInfo {
 	optional_idx parent_branch_snapshot;
 };
 
-//! The inlined tables a branch drop clears, and the inlined data tables it drops
+//! The inlined tables a commit clears for the branches it deletes, and the inlined data tables it drops
 struct DuckLakeInlinedTables {
 	vector<Identifier> payloads;
 	vector<Identifier> deletion_tables;
-	//! The inlined data tables each dropped branch registered, by the id of the branch
+	//! The inlined data tables each deleted branch registered, by the id of the branch
 	map<idx_t, vector<Identifier>> branch_payloads;
 };
 

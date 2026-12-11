@@ -33,7 +33,7 @@ struct DuckLakeCommitContext {
 	string snapshot_and_stats_query;
 	//! Whether the inlined file deletion table of a table exists, it is created lazily
 	std::function<bool(TableIndex)> inlined_file_deletion_table_exists;
-	//! The inlined tables of the catalog, whose rows a branch drop clears, and the tables the given branches registered
+	//! The inlined tables of the catalog, cleared for deleted branches, and the tables the given branches registered
 	std::function<DuckLakeInlinedTables(const vector<idx_t> &)> list_inlined_tables;
 	//! The files that only the given branches name by an event, a branch drop removes them
 	std::function<DuckLakeBranchFiles(const vector<idx_t> &)> list_branch_files;
