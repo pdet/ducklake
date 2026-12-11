@@ -190,6 +190,13 @@ DELETE FROM dev.t WHERE i = 100
 statement ok
 UPDATE dev.t SET i = 1010 WHERE i = 101
 
+# both are deletion rows of the id 2 on that file, in a table its first commit creates
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY ALL
+----
+2	0	5	2
+2	1	6	2
+
 query III
 SELECT (SELECT id FROM dev.current_snapshot()),
        (SELECT list(i ORDER BY i) FILTER (WHERE i < 102 OR i > 119) FROM dev.t), (SELECT count(*) FROM dev.t)
