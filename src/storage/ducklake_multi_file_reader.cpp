@@ -503,14 +503,14 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 }
 
 bool DuckLakeMultiFileReader::GetInlinedTableColumns(DuckLakeFunctionInfo &read_info, optional_idx schema_version,
-                                                     vector<MultiFileColumnDefinition> &columns) {
+                                                     idx_t registrar, vector<MultiFileColumnDefinition> &columns) {
 	reference<DuckLakeTableEntry> schema_table = read_info.table;
 	if (schema_version.IsValid()) {
 		// read the table at the specified version
 		auto transaction = read_info.GetTransaction();
 		auto &catalog = transaction->GetCatalog();
-		auto entry =
-		    catalog.GetTableAtSchemaVersion(*transaction, read_info.table.GetTableId(), schema_version.GetIndex());
+		auto entry = catalog.GetTableAtSchemaVersion(*transaction, read_info.table.GetTableId(),
+		                                             schema_version.GetIndex(), registrar);
 		if (!entry) {
 			// LCOV_EXCL_START
 			return false;
@@ -556,9 +556,12 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::TryCreateInlinedDataReader(c
 	if (file.extended_info->TryGetOption("schema_version", schema_version)) {
 		table_schema_version = schema_version;
 	}
+	// a table of main carries no registrar
+	idx_t registrar = 0;
+	file.extended_info->TryGetOption("registrar_branch", registrar);
 	// we are reading from a table - set up the inlined data reader that will read this data when requested
 	vector<MultiFileColumnDefinition> columns;
-	if (!GetInlinedTableColumns(read_info, table_schema_version, columns)) {
+	if (!GetInlinedTableColumns(read_info, table_schema_version, registrar, columns)) {
 		// LCOV_EXCL_START
 		return nullptr;
 		// LCOV_EXCL_STOP

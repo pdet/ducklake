@@ -1594,11 +1594,11 @@ void DuckLakeTransaction::FlushChanges() {
 	auto retry_config = DuckLakeRetryConfig::FromContext(*context.lock());
 	auto transaction_changes = GetTransactionChanges();
 	if (ducklake_catalog.OnBranch()) {
-		// a commit on a branch writes data files, delete files and file events alone
-		bool writes_files_alone = transaction_changes.OnlyWritesFiles() && GetFlushedInlinedTables().empty() &&
+		// a commit on a branch writes data files, delete files, file events, inlined rows and their ends alone
+		bool data_changes_alone = transaction_changes.OnlyWritesData() && GetFlushedInlinedTables().empty() &&
 		                          GetFlushedInlinedFileDeletions().empty() && !HasNewNameMaps() &&
 		                          ConfigOptionLockSql().empty() && !ExpiresSnapshotsOnCommit();
-		if (!writes_files_alone) {
+		if (!data_changes_alone) {
 			// LCOV_EXCL_START
 			CleanupFiles();
 			ducklake_catalog.ThrowUnsupportedOnBranch("this change");
@@ -1703,8 +1703,8 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		return metadata_manager->CommittedInlinedDeletionTableExists(
 		    DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id));
 	};
-	context.list_inlined_tables = [&]() {
-		return metadata_manager->ListInlinedTables();
+	context.list_inlined_tables = [&](const vector<idx_t> &branch_ids) {
+		return metadata_manager->ListInlinedTables(branch_ids);
 	};
 	context.list_branch_files = [&](const vector<idx_t> &branch_ids) {
 		return metadata_manager->ListBranchFiles(branch_ids);
@@ -2477,7 +2477,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		                           committed.name, fork, target_head.snapshot_id);
 	}
 	DuckLakeTransactionState::PlanBranchMerge(
-	    merge, target_head, [&]() { return GetMetadataManager().ListInlinedTables(); },
+	    merge, target_head, [&]() { return GetMetadataManager().ListInlinedTables(vector<idx_t>()); },
 	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
 	auto &snapshots = merge.snapshots;
 	if (dry_run) {

@@ -190,7 +190,10 @@
         "test/sql/branches/branch_write_read_committed_retry_postgres.test",
         "test/sql/branches/branch_write_read_committed_type_swap_postgres.test",
         "test/sql/branches/branch_write_statements_postgres.test",
-        "test/sql/branches/branch_write_beside_main_read_committed_postgres.test"
+        "test/sql/branches/branch_write_beside_main_read_committed_postgres.test",
+        "test/sql/branches/branch_drop_inlined_tables_postgres.test",
+        "test/sql/branches/branch_write_inlined_statements_postgres.test",
+        "test/sql/migration/postgres_branch_inlined_tables_concurrent_migration.test"
       ]
     },
     {
@@ -267,6 +270,14 @@
         "test/sql/retry/retry_main_beside_branch_delete_files.test",
         "test/sql/branches/branch_write_two_branches.test",
         "test/sql/branches/branch_write_main_maintenance_frame.test",
+        "test/sql/branches/branch_drop_inlined_tables_reader.test",
+        "test/sql/branches/branch_drop_writer_inlined.test",
+        "test/sql/branches/branch_write_inlined_conflict.test",
+        "test/sql/branches/branch_write_inlined_delete_conflict.test",
+        "test/sql/branches/branch_write_inlined_maintenance_frame.test",
+        "test/sql/branches/branch_write_inlined_reset_writer.test",
+        "test/sql/branches/branch_write_inlined_retry.test",
+        "test/sql/branches/branch_write_inlined_two_branches.test",
         "test/sql/branches/branch_merge_reset_concurrent.test"
       ]
     }

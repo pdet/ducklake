@@ -93,6 +93,8 @@ struct DuckLakeColumnInfo {
 struct DuckLakeInlinedTableInfo {
 	Identifier table_name;
 	idx_t schema_version;
+	//! The branch that registered the table, 0 for main
+	idx_t branch_id = 0;
 };
 
 //! The schema versions of the creation and the last schema change of a table
@@ -372,10 +374,12 @@ struct DuckLakeBranchInfo {
 	optional_idx parent_branch_snapshot;
 };
 
-//! The inlined tables a branch drop clears
+//! The inlined tables a commit clears for the branches it deletes, and the inlined data tables it drops
 struct DuckLakeInlinedTables {
 	vector<Identifier> payloads;
 	vector<Identifier> deletion_tables;
+	//! The inlined data tables each deleted branch registered, by the id of the branch
+	map<idx_t, vector<Identifier>> branch_payloads;
 };
 
 //! A snapshot of a merged branch and the snapshot of the target it becomes
@@ -654,6 +658,8 @@ struct DuckLakeFileListExtendedEntry {
 	idx_t delete_count = 0;
 	MappingIndex mapping_id;
 	DuckLakeDataType data_type = DuckLakeDataType::DATA_FILE;
+	//! The branch that registered the inlined data table of the entry, 0 for main and for every other entry
+	idx_t registrar_branch_id = 0;
 };
 
 struct DuckLakeCompactionBaseFileData {

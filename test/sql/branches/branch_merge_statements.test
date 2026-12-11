@@ -57,9 +57,9 @@ SELECT count(*), count(DISTINCT table_name) FROM moved_by
 query II
 SELECT count(*), count(DISTINCT table_name) FROM branch_columns
 ----
-44	30
+45	31
 
-# the changes rows are copied, the row of the branch is deleted, the record of the merge is written
+# the changes rows are copied, the row of the branch and its registrations are deleted, the record is written
 query II
 (SELECT * FROM branch_columns EXCEPT SELECT * FROM moved_by)
 UNION ALL
@@ -67,6 +67,7 @@ UNION ALL
 ORDER BY ALL
 ----
 ducklake_branch	branch_id
+ducklake_branch_inlined_data_tables	branch_id
 ducklake_snapshot_changes	branch_id
 ducklake_snapshot_remap	branch_id
 ducklake_snapshot_remap	old_branch_id

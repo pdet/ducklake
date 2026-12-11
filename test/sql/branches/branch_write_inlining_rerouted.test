@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_inlining_rerouted.test
-# description: a branch attach writes small inserts and small deletes to files and refuses to delete an inlined row
+# description: a branch attach writes small deletes of file rows to delete files and ends no inlined row it inherits
 # group: [branches]
 
 require ducklake
@@ -36,48 +36,30 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 
 include test/template/branch_lake_state.test_template
 
-statement ok
-CALL enable_logging(level => 'warning')
-
-# a one row insert of the branch adds a data file and no payload row
+# a one row insert of the branch is a row of a table of the branch, it adds no data file and no payload row of main
 statement ok
 INSERT INTO dev.t VALUES (10)
 
 query III
 SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_data_file),
-       (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND NOT is_delete)
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1)
 ----
-1	1	1
+1	0	1
 
-# so does the insert action of a MERGE INTO and an insert above the limit, each plan logs the reason once
+# so is the row of the insert action of a MERGE INTO, an insert above the limit adds a data file
 statement ok
 MERGE INTO dev.t USING (SELECT 11 AS i) src ON t.i = src.i WHEN NOT MATCHED THEN INSERT VALUES (src.i)
 
 statement ok
 INSERT INTO dev.t SELECT range FROM range(100, 120)
 
-query I
-SELECT count(*) FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
-----
-3
-
-query I
-SELECT DISTINCT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
-----
-DuckLake writes the rows of table "t" to files instead of inlining them, because the DuckLake is attached at a branch
-
-statement ok
-CALL disable_logging()
-
-statement ok
-CALL truncate_duckdb_logs()
-
 include test/template/branch_lake_state.test_template
 
-query II
-SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_data_file)
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_data_file),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1)
 ----
-1	3
+1	1	2
 
 # no row of main changed
 query I
@@ -85,7 +67,7 @@ SELECT count(DISTINCT main) FROM lake_state
 ----
 1
 
-# the branch reads the inlined row it inherits beside the rows of its files
+# the branch reads the inlined row it inherits beside the rows of its table and of its file
 query III
 SELECT count(*), count(DISTINCT rowid), list(i ORDER BY i) FILTER (WHERE i < 100) FROM dev.t
 ----
@@ -94,33 +76,17 @@ SELECT count(*), count(DISTINCT rowid), list(i ORDER BY i) FILTER (WHERE i < 100
 statement ok
 DETACH dev
 
-# an attach whose limit is 0 has nothing to reroute and logs nothing
+# through an attach whose limit is 0 a one row insert of the branch adds a data file
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
-CALL enable_logging(level => 'warning')
-
-statement ok
 INSERT INTO dev.t VALUES (12)
 
-query I
-SELECT count(*) FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
-----
-0
-
-statement ok
-CALL disable_logging()
-
-# main keeps inlining
+# main inlines a second row behind the fork of dev
 statement ok
 INSERT INTO dl.t VALUES (2)
-
-query II
-SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_data_file)
-----
-2	4
 
 query I
 SELECT list(i ORDER BY i) FROM dl.t
@@ -178,14 +144,14 @@ SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
 statement error
 DELETE FROM dev2.t WHERE i IN (1, 52)
 ----
-<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
+<REGEX>:.*it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
 
 include test/template/branch_lake_state.test_template
 
 statement error
 TRUNCATE dev2.t
 ----
-<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
+<REGEX>:.*it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
 
 include test/template/branch_lake_state.test_template
 
@@ -193,14 +159,14 @@ include test/template/branch_lake_state.test_template
 statement error
 UPDATE dev2.t SET i = 100 WHERE i = 2
 ----
-<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
+<REGEX>:.*it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
 
 include test/template/branch_lake_state.test_template
 
 statement error
 MERGE INTO dev2.t USING (SELECT 1 AS i) src ON t.i = src.i WHEN MATCHED THEN DELETE
 ----
-<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
+<REGEX>:.*it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
 
 include test/template/branch_lake_state.test_template
 
@@ -213,7 +179,7 @@ SELECT count(*), count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY ro
 statement error
 UPDATE dev2.t SET i = i + 1000 WHERE i IN (1, 53)
 ----
-<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
+<REGEX>:.*it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
 
 include test/template/branch_lake_state.test_template
 
@@ -307,7 +273,7 @@ include test/template/branch_lake_state.test_template
 statement error
 DELETE FROM dev3.c WHERE i = 1
 ----
-A DuckLake attached at a branch does not support deleting or updating inlined rows yet: flush them with
+A DuckLake attached at a branch does not support deleting or updating inlined rows it inherits yet: flush them with
 
 include test/template/branch_lake_state.test_template
 
@@ -318,7 +284,7 @@ CALL ducklake_flush_inlined_data('dl')
 statement error
 DELETE FROM dev3.c WHERE i = 1
 ----
-<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
+<REGEX>:.*it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
 
 include test/template/branch_lake_state.test_template
 

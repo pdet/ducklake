@@ -259,7 +259,8 @@ static unique_ptr<LogicalOperator> GenerateFlushCommand(ClientContext &context, 
                                                         DuckLakeTransaction &transaction, Binder &binder,
                                                         TableIndex table_id,
                                                         const DuckLakeInlinedTableInfo &inlined_table) {
-	auto table_entry = catalog.GetTableAtSchemaVersion(transaction, table_id, inlined_table.schema_version);
+	auto table_entry =
+	    catalog.GetTableAtSchemaVersion(transaction, table_id, inlined_table.schema_version, inlined_table.branch_id);
 	if (!table_entry) {
 		throw InternalException("DuckLakeDataFlusher: failed to find table entry for given schema version");
 	}

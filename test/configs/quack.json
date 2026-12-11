@@ -144,7 +144,10 @@
         "test/sql/branches/branch_write_read_committed_retry_postgres.test",
         "test/sql/branches/branch_write_read_committed_type_swap_postgres.test",
         "test/sql/branches/branch_write_statements_postgres.test",
-        "test/sql/branches/branch_write_beside_main_read_committed_postgres.test"
+        "test/sql/branches/branch_write_beside_main_read_committed_postgres.test",
+        "test/sql/branches/branch_drop_inlined_tables_postgres.test",
+        "test/sql/branches/branch_write_inlined_statements_postgres.test",
+        "test/sql/migration/postgres_branch_inlined_tables_concurrent_migration.test"
       ]
     },
     {
