@@ -565,10 +565,6 @@ DuckLakeCatalogInfo PostgresMetadataManager::GetCatalogForSnapshot(DuckLakeSnaps
 		return DuckLakeMetadataManager::GetCatalogForSnapshot(snapshot);
 		// LCOV_EXCL_STOP
 	}
-	if (catalog.OnBranch()) {
-		// the view of a branch loads through the scanner
-		return DuckLakeMetadataManager::GetCatalogForSnapshot(snapshot);
-	}
 	auto schema = SQLQuotedIdentifier::ToString(catalog.MetadataSchemaName());
 	CatalogLoadDialect dialect;
 	dialect.render_list_aggregation = JsonAggregation;

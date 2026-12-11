@@ -1,0 +1,155 @@
+# name: test/sql/catalog/postgres_native_catalog_load_branch.test
+# description: an attach to a branch of a Postgres catalog loads its schema with statements the server runs
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require json
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION postgres:dbname=ducklakedb
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t1 (a INTEGER, b VARCHAR DEFAULT 'de''f')
+
+statement ok
+COMMENT ON TABLE dl.t1 IS 'at the fork'
+
+statement ok
+COMMENT ON COLUMN dl.t1.b IS 'col "b"'
+
+statement ok
+INSERT INTO dl.t1 VALUES (1, 'x')
+
+statement ok
+CREATE TABLE dl.dropped_behind (k INTEGER, v VARCHAR)
+
+statement ok
+ALTER TABLE dl.dropped_behind SET PARTITIONED BY (k)
+
+statement ok
+ALTER TABLE dl.dropped_behind SET SORTED BY (v DESC)
+
+statement ok
+CREATE VIEW dl.v AS SELECT a FROM dl.t1
+
+statement ok
+COMMENT ON VIEW dl.v IS 'view at the fork'
+
+statement ok
+CREATE MACRO dl.cat(a, b, c) AS a || b || c
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main changes its schema behind the fork
+statement ok
+CREATE TABLE dl.main_only (i INTEGER)
+
+statement ok
+ALTER TABLE dl.t1 ADD COLUMN m INTEGER
+
+statement ok
+COMMENT ON TABLE dl.t1 IS 'behind the fork'
+
+statement ok
+DROP TABLE dl.dropped_behind
+
+statement ok
+CREATE OR REPLACE VIEW dl.v AS SELECT b FROM dl.t1
+
+statement ok
+CREATE OR REPLACE MACRO dl.cat(a, b, c) AS c || b || a
+
+statement ok
+DETACH dl
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (BRANCH 'dev')
+
+# the branch reads the schema of the fork
+query TT
+SELECT table_name, comment FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY ALL
+----
+dropped_behind	NULL
+t1	at the fork
+
+statement ok
+CALL disable_logging()
+
+# the server ran six statements of the load, three of them with list aggregates as json, the scanner the column rows
+query II
+SELECT count(DISTINCT query) FILTER (query LIKE '%json_agg(%'), count(DISTINCT query) FILTER (query LIKE '%LIST({%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+3	1
+
+query I
+SELECT count(DISTINCT query) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%postgres_query(%' AND query LIKE '%ducklake_%_visibility%'
+----
+6
+
+query TTTTT
+SELECT table_name, column_name, data_type, column_default, comment FROM duckdb_columns()
+WHERE database_name = 'dl' ORDER BY table_name, column_index
+----
+dropped_behind	k	INTEGER	NULL	NULL
+dropped_behind	v	VARCHAR	NULL	NULL
+t1	a	INTEGER	NULL	NULL
+t1	b	VARCHAR	'de''f'	col "b"
+v	a	INTEGER	NULL	NULL
+
+query TT
+SELECT view_name, comment FROM duckdb_views() WHERE database_name = 'dl' AND NOT internal
+----
+v	view at the fork
+
+query I
+SELECT dl.cat('x', 'y', 'z')
+----
+xyz
+
+# the branch writes with the schema it loaded, a new file goes into its partition directory in the sort order
+statement ok
+INSERT INTO dl.t1 (a) VALUES (2)
+
+query II
+SELECT a, b FROM dl.t1 ORDER BY a
+----
+1	x
+2	de'f
+
+query I
+SELECT a FROM dl.v ORDER BY a
+----
+1
+2
+
+statement ok
+INSERT INTO dl.dropped_behind SELECT 9, 'w' || range FROM range(20)
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'dropped_behind') WHERE data_file LIKE '%k=9%'
+----
+1
+
+query I
+SELECT v FROM dl.dropped_behind LIMIT 2
+----
+w9
+w8
