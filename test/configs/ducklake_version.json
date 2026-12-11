@@ -647,7 +647,8 @@
         "test/sql/branches/branch_merge_inlined_versions.test",
         "test/sql/branches/branch_merge_inlined_count_read_back.test",
         "test/sql/branches/branch_merge_inlined_rules.test",
-        "test/sql/branches/branch_merge_inlined_columns.test"
+        "test/sql/branches/branch_merge_inlined_columns.test",
+        "test/sql/branches/branch_merge_inlined_by_hand.test"
       ]
     }
   ]
