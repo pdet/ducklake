@@ -365,9 +365,9 @@ public:
 	string MergedStatsSql(const DuckLakeBranchMerge &merge, optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
 	                      const DuckLakeCommitContext &context, const DuckLakeInlinedTables &inlined_tables,
 	                      DuckLakeCommitState &commit_state);
-	//! The column stats rows an empty table lacks that a merge leaves out and whose stats row a branch wrote
+	//! The column stats rows a left out table without a row of main lacks, whose stats row a branch wrote
 	string LeftOutStatsSql(TableIndex table_id, optional_ptr<DuckLakeStats> dl_stats,
-	                       const DuckLakeCommitContext &context);
+	                       const set<TableIndex> &inlined_table_ids, const DuckLakeCommitContext &context);
 	//! The ids of the snapshots the tags point at, as a SQL list
 	static string TaggedSnapshotIdList(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &tags);
 	void CheckFileConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,

@@ -3611,6 +3611,18 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStatsAfterDrop(TableIndex table
 	                               dropped_row_count - dropped_delete_count, result);
 }
 
+//! Whether main holds an inlined data table or a live data file of the table
+static bool MainHoldsRows(TableIndex table_id, const set<TableIndex> &inlined_table_ids,
+                          const DuckLakeCommitContext &context) {
+	bool holds_rows = inlined_table_ids.find(table_id) != inlined_table_ids.end();
+	auto live_files = context.conflict_query_executor(DuckLakeMetadataManager::LiveDataFileCountQuery(table_id));
+	live_files->ThrowIfError("Failed to count the data files of a table from DuckLake: ");
+	for (auto &row : *live_files) {
+		holds_rows = holds_rows || row.GetValue<idx_t>(0) > 0;
+	}
+	return holds_rows;
+}
+
 string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge,
                                                 optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
                                                 const DuckLakeCommitContext &context,
@@ -3702,15 +3714,7 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 		    !ended_files[table_id].empty() || altered_tables.find(table_id) != altered_tables.end();
 		// stats are updated where the table holds column stats rows or main holds rows of it, and written new else
 		bool updates_stats = current_stats && !current_stats->column_stats.empty();
-		if (!updates_stats) {
-			updates_stats = inlined_table_ids.find(table_id) != inlined_table_ids.end();
-			auto live_files =
-			    context.conflict_query_executor(DuckLakeMetadataManager::LiveDataFileCountQuery(table_id));
-			live_files->ThrowIfError("Failed to count the data files of a table from DuckLake: ");
-			for (auto &row : *live_files) {
-				updates_stats = updates_stats || row.GetValue<idx_t>(0) > 0;
-			}
-		}
+		updates_stats = updates_stats || MainHoldsRows(table_id, inlined_table_ids, context);
 		if (updates_stats && !current_stats) {
 			// the counts of a table with rows and without a stats row are not known here, it stays without stats
 			continue;
@@ -3788,13 +3792,14 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 			// a table main dropped since the fork takes no insert that would look for the rows
 			continue;
 		}
-		result += LeftOutStatsSql(table_id, dl_stats.get(), context);
+		result += LeftOutStatsSql(table_id, dl_stats.get(), inlined_table_ids, context);
 	}
 	merged_stats_tables = std::move(changed_tables);
 	return result;
 }
 
 string DuckLakeTransactionState::LeftOutStatsSql(TableIndex table_id, optional_ptr<DuckLakeStats> dl_stats,
+                                                 const set<TableIndex> &inlined_table_ids,
                                                  const DuckLakeCommitContext &context) {
 	shared_ptr<DuckLakeTableStats> current_stats_pin;
 	auto current_stats = GetCurrentTableStats(table_id, dl_stats, context, current_stats_pin);
@@ -3814,7 +3819,8 @@ string DuckLakeTransactionState::LeftOutStatsSql(TableIndex table_id, optional_p
 		}
 		column_stats.emplace(column.field_index, DuckLakeColumnStats::FromConstant(type, Value(type), 0));
 	}
-	if (column_stats.empty()) {
+	if (column_stats.empty() || MainHoldsRows(table_id, inlined_table_ids, context)) {
+		// a count of zero beside rows of main is too low, the bounds of a later insert would leave those rows out
 		return string();
 	}
 	left_out_stats_tables.insert(table_id);
