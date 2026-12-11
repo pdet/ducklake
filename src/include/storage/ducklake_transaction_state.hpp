@@ -241,6 +241,8 @@ struct DuckLakeConflictChecks {
 	std::function<void()> renames;
 	//! The tables whose inlined rows the commit deleted
 	set<TableIndex> tables_deleted_inlined_rows;
+	//! The tables where a merged snapshot ended rows of its own branch alone, which no other commit ends or flushes
+	set<TableIndex> tables_ended_own_inlined_rows;
 	//! Whether a branch created meanwhile can read the files a compaction merged
 	bool branches_read_merged_files = true;
 };

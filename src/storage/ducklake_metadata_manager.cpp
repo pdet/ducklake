@@ -1900,7 +1900,7 @@ WHERE fresh.branch_id = %llu AND fresh.nulls_allowed = FALSE AND COALESCE(replac
 
 string DuckLakeMetadataManager::MergedInlinedRowEndsQuery(idx_t branch_id) {
 	return StringUtil::Format(
-	    "SELECT DISTINCT table_id, end_snapshot FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu;",
+	    "SELECT DISTINCT table_id, end_snapshot, row_branch_id FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu;",
 	    RowVisibilityTableName("inlined_data"), branch_id);
 }
 
