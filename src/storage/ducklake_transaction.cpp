@@ -2424,28 +2424,25 @@ DuckLakeBranchMerge DuckLakeTransaction::PlanMerge(const string &name, bool coll
 	}
 	vector<DuckLakeBranchInfo> branches;
 	auto &committed = LoadCommittedBranch(name, "merged", branches);
-	// a drop, a merge or a reset of the branch since its listing is told first, a failed listing tells none
-	auto recheck_branch = [&]() {
-		vector<DuckLakeBranchInfo> rows;
-		auto executor = [&](string query) {
-			return GetMetadataManager().Query(std::move(query));
-		};
-		if (DuckLakeTransactionState::TryListBranches(executor, rows)) {
-			DuckLakeTransactionState::CheckMergedBranchRow(rows, committed);
-		}
-	};
 	DuckLakeBranchMerge merge;
 	try {
 		merge = MergeCommittedBranch(branches, committed, collect_conflicts, queue, changes_made, target_head, answers);
 	} catch (const std::exception &ex) {
 		if (DuckLakeTransactionState::IsMergeRefusal(ErrorData(ex))) {
-			recheck_branch();
+			// a drop, a merge or a reset of the branch since its listing is told first, a failed listing tells none
+			vector<DuckLakeBranchInfo> rows;
+			auto executor = [&](string query) {
+				return GetMetadataManager().Query(std::move(query));
+			};
+			if (DuckLakeTransactionState::TryListBranches(executor, rows)) {
+				DuckLakeTransactionState::CheckMergedBranchRow(rows, committed);
+			}
 		}
 		throw;
 	}
 	if (collect_conflicts && merge.conflicts.empty()) {
-		// a list without a conflict answers for the branch as it was listed
-		recheck_branch();
+		// a list without a conflict needs the branch rows of the moment, a failed listing of them fails it
+		DuckLakeTransactionState::CheckMergedBranchRow(GetMetadataManager().LoadBranches(), committed);
 	}
 	return merge;
 }

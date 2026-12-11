@@ -432,6 +432,7 @@
         "test/sql/branches/branch_merge_replay_delete_file_undated.test",
         "test/sql/branches/branch_merge_conflicts_nested_schemas.test",
         "test/sql/branches/branch_merge_conflicts_answers.test",
+        "test/sql/branches/branch_merge_conflicts_failed_listing.test",
         "test/sql/branches/branch_merge_conflicts_list.test",
         "test/sql/branches/branch_merge_delete_attempted.test",
         "test/sql/branches/branch_merge_delete_file.test",
