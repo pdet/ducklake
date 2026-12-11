@@ -230,7 +230,7 @@ public:
 	bool IsInitialized() const {
 		return initialized;
 	}
-	//! The inlining limit writers apply, 0 on an attach at a branch
+	//! The configured inlining limit, 0 on an attach at a branch, which inlines no file deletions
 	idx_t DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	//! Returns the inlining limit (0 if the table is not eligible)
 	idx_t GetInliningLimit(ClientContext &context, DuckLakeTableEntry &table);
