@@ -1,0 +1,127 @@
+# name: test/sql/branches/branch_rename_old_name.test
+# description: a text that names a renamed branch by its old name finds no branch, then the branch that takes the name
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev continues from snapshot 2, main commits once more behind the fork
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# a view and a table macro stored in the lake, a view of the session and a prepared statement name the branch
+statement ok
+CREATE VIEW dl.v_dev AS SELECT i FROM dl.t AT (VERSION => 'dev')
+
+statement ok
+CREATE MACRO dl.m_dev() AS TABLE SELECT i FROM dl.t AT (VERSION => 'dev')
+
+statement ok
+CREATE TEMP VIEW v_session AS SELECT i FROM dl.t AT (VERSION => 'dev')
+
+statement ok
+PREPARE q_dev AS SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+
+# an attach of main pinned by the name reads the snapshot the branch continues from
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pinned (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 'dev')
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.v_dev), (SELECT list(i ORDER BY i) FROM dl.m_dev()),
+    (SELECT list(i ORDER BY i) FROM v_session), (SELECT list(i ORDER BY i) FROM pinned.t)
+----
+[1]	[1]	[1]	[1]
+
+query I
+EXECUTE q_dev
+----
+[1]
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+# no branch holds the old name, each text that names it fails
+statement error
+SELECT list(i ORDER BY i) FROM dl.v_dev
+----
+No snapshot tag with the name "dev" exists, nor does a branch
+
+statement error
+SELECT list(i ORDER BY i) FROM dl.m_dev()
+----
+No snapshot tag with the name "dev" exists, nor does a branch
+
+statement error
+SELECT list(i ORDER BY i) FROM v_session
+----
+No snapshot tag with the name "dev" exists, nor does a branch
+
+statement error
+EXECUTE q_dev
+----
+No snapshot tag with the name "dev" exists, nor does a branch
+
+# the pinned attach resolves its name in every transaction
+statement error
+SELECT list(i ORDER BY i) FROM pinned.t
+----
+No snapshot tag with the name "dev" exists, nor does a branch
+
+# another branch takes the old name at the head of main, each text reads that branch and none fails
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	feature	0	2
+2	dev	0	7
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.v_dev), (SELECT list(i ORDER BY i) FROM dl.m_dev()),
+    (SELECT list(i ORDER BY i) FROM v_session), (SELECT list(i ORDER BY i) FROM pinned.t)
+----
+[1, 2]	[1, 2]	[1, 2]	[1, 2]
+
+query I
+EXECUTE q_dev
+----
+[1, 2]
+
+# the renamed branch reads its rows by its new name
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'feature')
+----
+[1]
+
+# the view written again with the new name reads the renamed branch
+statement ok
+CREATE OR REPLACE VIEW dl.v_dev AS SELECT i FROM dl.t AT (VERSION => 'feature')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.v_dev
+----
+[1]
+
+statement ok
+DETACH pinned
