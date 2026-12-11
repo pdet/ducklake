@@ -1,0 +1,157 @@
+# Renames beside an open transaction on dl, where a statement reads what is committed when it runs
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# every insert adds the id of its snapshot
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+# dev has the id 1 and continues from snapshot 2 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 2)
+
+# a transaction reads the name, then a rename of the branch commits
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+----
+[2]
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+# the spelling the transaction read stays, the listing shows the new name and the new name reads the branch
+query III con1
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')),
+    (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'feature'))
+----
+[2]	[main, feature]	[2]
+
+# another spelling of the old name is resolved again and finds no branch
+statement error con1
+SELECT * FROM dl.t AT (VERSION => 'DEV')
+----
+No snapshot tag with the name "DEV" exists, nor does a branch
+
+statement ok con1
+ROLLBACK
+
+# dev stands again under the id 2 and continues from snapshot 3, a tag dev names snapshot 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 3)
+
+statement ok
+CALL ducklake_create_tag('dl', 'dev', version => 4)
+
+# a transaction drops the tag and reads the name, the branch answers and the transaction keeps the answer
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_tag('dl', 'dev')
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+----
+[2, 3]
+
+# another connection drops the branch and creates the name again under the id 3 at snapshot 2
+statement ok con2
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'dev', version => 2)
+
+# the call lists the rows of now and renames the id 3, the new name reads the fork of that row and no kept answer
+statement ok con1
+CALL ducklake_rename_branch('dl', 'dev', 'latest')
+
+query II con1
+SELECT (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'latest'))
+----
+[main, feature, latest]	[2]
+
+# no other commit changed what the transaction changes, it lands
+statement ok con1
+COMMIT
+
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') ORDER BY snapshot_id DESC LIMIT 1
+----
+11	{tags_dropped=[dev], branches_renamed=[dev -> latest]}
+
+# dev stands again under the id 4, a transaction reads the head of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 3)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 3, 4]
+
+# another connection drops the branch and creates the name again at the head, which the transaction does not see
+statement ok con2
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'dev', 'newest')
+
+# a name the transaction changed is a snapshot id before it is read, the text prints the fork and not the name
+statement error con1
+SELECT * FROM dl.t AT (VERSION => 'newest')
+----
+No snapshot found at version 13
+
+statement ok con1
+ROLLBACK
+
+# a transaction that began before a rename creates the old name behind it, the name is free and takes a new id
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 3, 4]
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'dev', 'newest')
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok con1
+COMMIT
+
+# the new branch continues from the head its transaction read, the rename and the creation are snapshots of main
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	feature	0	2
+3	latest	0	2
+5	newest	0	13
+6	dev	0	14
+
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 15 ORDER BY snapshot_id
+----
+15	{branches_renamed=[dev -> newest]}
+16	{branches_created=[dev]}

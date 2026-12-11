@@ -1,0 +1,293 @@
+# name: test/sql/branches/postgres_branch_name_rename_read_committed.test
+# description: under READ COMMITTED a rename of a branch beside open transactions, other commits and a held listing
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_name_rename_rc CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_name_rename_rc', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_rename_mid_transaction.test_template
+
+# an insert of main between the call and the commit of a rename
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'dev', 'mine')
+
+statement ok con2
+INSERT INTO dl.t VALUES (17)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the first attempt reads the head the insert moved, the commit sends one batch and lands above the insert
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_branch SET branch_name = %'
+----
+1
+
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 17 ORDER BY snapshot_id
+----
+17	{tables_inserted_into=[1]}
+18	{branches_renamed=[dev -> mine]}
+
+# a drop of the branch between them
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'mine', 'theirs')
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'mine')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to rename branch with name mine - but another transaction has dropped it already
+
+statement ok
+CALL disable_logging()
+
+# the first attempt lists the rows behind the drop, the commit ends there and sends no batch
+query II
+SELECT count(*) FILTER (WHERE query LIKE
+        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch%'),
+    count(*) FILTER (WHERE query LIKE '%ducklake_branch SET branch_name = %')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0
+
+# a rename of the branch between them, the name of the branch reads as a key of the catalog and the text is the same
+statement ok
+CALL ducklake_rename_branch('dl', 'newest', 'ducklake_x_pkey')
+
+statement ok con1
+SET ducklake_retry_wait_ms = 0
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'ducklake_x_pkey', 'mine')
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'ducklake_x_pkey', 'theirs')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rename branch with name ducklake_x_pkey - .* renamed it.*
+
+statement ok con1
+RESET ducklake_retry_wait_ms
+
+# a creation of the new name between them, in another case
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'latest', 'wanted')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'WANTED')
+
+statement error con1
+COMMIT
+----
+attempting to rename branch with name latest - but another transaction has given the name "wanted" to another branch
+
+# the other order, a creation of the new name is pending while the rename commits
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'free')
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'latest', 'Free')
+
+statement error con2
+COMMIT
+----
+attempting to create branch with name free - but another transaction has created a branch with this name already
+
+# a drop of the branch is pending while the rename commits
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'free')
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'Free', 'kept')
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to drop branch with name Free - but another transaction has renamed it
+
+# the commits that ended wrote nothing
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	feature	0	2
+3	kept	0	2
+5	theirs	0	13
+7	WANTED	0	21
+
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 19 ORDER BY snapshot_id
+----
+19	{branches_dropped=[mine]}
+20	{branches_renamed=[newest -> ducklake_x_pkey]}
+21	{branches_renamed=[ducklake_x_pkey -> theirs]}
+22	{branches_created=[WANTED]}
+23	{branches_renamed=[latest -> Free]}
+24	{branches_renamed=[Free -> kept]}
+
+# a branch listing waits in the server while it is the first one counted, and returns the rows it began with
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE branch_name_rename_rc.listing_began')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE branch_name_rename_rc.listing_released')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION branch_name_rename_rc.hold_first_listing() RETURNS BOOLEAN
+LANGUAGE plpgsql VOLATILE AS $f$
+BEGIN
+    IF nextval(''branch_name_rename_rc.listing_began'') = 1 THEN
+        FOR tick IN 1..2400 LOOP
+            IF (SELECT is_called FROM branch_name_rename_rc.listing_released) THEN
+                RETURN true;
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END LOOP;
+        RAISE EXCEPTION ''the branch listing was never released'';
+    END IF;
+    RETURN true;
+END $f$')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE branch_name_rename_rc.ducklake_branch RENAME TO ducklake_branch_rows')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE VIEW branch_name_rename_rc.ducklake_branch AS
+    SELECT * FROM branch_name_rename_rc.ducklake_branch_rows WHERE branch_name_rename_rc.hold_first_listing()')
+
+concurrentloop threadid 0 2
+
+# the reader lists kept under the id 3, behind the rename that row holds another name and no row holds the name
+onlyif threadid=0
+statement error
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'kept')
+----
+No snapshot tag with the name "kept" exists, nor does a branch
+
+# the other thread starts once the listing of the reader waits
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called FROM branch_name_rename_rc.listing_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''the reader never listed the branches'';
+END $w$')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_rename_branch('dl', 'kept', 'held')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''branch_name_rename_rc.listing_released''); END $r$')
+
+endloop
+
+# the next branch listing is the first one counted again
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''branch_name_rename_rc.listing_began'', 1, false),
+    setval(''branch_name_rename_rc.listing_released'', 1, false)')
+
+concurrentloop threadid 0 2
+
+# the reader lists feature under the id 1, behind a change of case alone that row answers to the name and is read
+onlyif threadid=0
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'feature')
+----
+[2]
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called FROM branch_name_rename_rc.listing_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''the reader never listed the branches'';
+END $w$')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_rename_branch('dl', 'feature', 'Feature')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''branch_name_rename_rc.listing_released''); END $r$')
+
+endloop
+
+# both renames committed through the view that holds the listing
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl') WHERE branch_id IN (1, 3) ORDER BY branch_id
+----
+1	Feature
+3	held
+
+statement ok
+DETACH dl

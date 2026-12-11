@@ -1,0 +1,58 @@
+# name: test/sql/quack/branch_name_renamed_mid_transaction.test
+# description: on Quack a transaction sees a rename another connection commits, a name it read and its attach do not
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_rename_mid_transaction.test_template
+
+# an attach at dev writes in a transaction that is open while the branch is renamed
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO at_dev.t VALUES (30)
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'dev', 'later')
+
+include test/template/branch_lake_state.test_template
+
+# the first attempt of its commit lists the rows of now and ends, no other writer took the key of the branch
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "at_dev" is attached at was renamed to "later".*
+
+include test/template/branch_lake_state.test_template
+
+# the refused commit left no row, the one file its insert wrote is gone
+query II
+SELECT count(DISTINCT meta), arg_min(files, r) - arg_max(files, r)
+FROM (SELECT rowid AS r, meta, files FROM lake_state ORDER BY r DESC LIMIT 2)
+----
+1	1
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl') WHERE branch_id = 6
+----
+6	later
+
+statement ok
+DETACH at_dev
