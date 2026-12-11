@@ -364,11 +364,101 @@ query IIII
 8	NULL	0	16
 9	lone	8	17
 
+# main inserts the data file 13 as its snapshot 19 and deletes from another file as its snapshot 21
+statement ok
+INSERT INTO dl.t VALUES (6), (7), (8)
+
+# late has the id 10, inserts as its snapshot 20 and deletes from the data file 13 as its snapshot 21
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_late (METADATA_SCHEMA '{schema}', BRANCH 'late')
+
+statement ok
+INSERT INTO at_late.t VALUES (70)
+
+statement ok
+DELETE FROM at_late.t WHERE i = 7
+
+statement ok
+DETACH at_late
+
+statement ok
+DELETE FROM dl.t WHERE i = 5
+
+query TT
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'late', dry_run => true, resolve_tables => MAP {1: 'both'})
+----
+{tables_inserted_into=[1]}	{both=[1]}
+{tables_deleted_from=[1]}	{both=[1]}
+
+# the data file is without its row, moved to another id by hand
+statement ok
+CALL postgres_execute('pg', 'UPDATE {schema}.ducklake_data_file SET data_file_id = 4000 WHERE data_file_id = 13')
+
+# the call of a merge of late with the answer both lists late, then a reset of late to its first snapshot lands
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+# a transaction that keeps its snapshot blames the data file
+onlyif threadid=0&&level=rr
+statement error
+CALL ducklake_merge_branch('dl', 'late', resolve_tables => MAP {1: 'both'})
+----
+Cannot merge branch "late" yet, table 1 cannot take both: main holds no row of data file 13 any more, which snapshot 21 of the branch deleted from
+
+# the row of the id 10 keeps its snapshots and lost its name, the call is told the reset before the file is blamed
+onlyif threadid=0&&level=rc
+statement error
+CALL ducklake_merge_branch('dl', 'late', resolve_tables => MAP {1: 'both'})
+----
+attempting to merge branch with name late - but another transaction has reset it already
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('dl', 'late', version => 20)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL postgres_execute('pg', 'UPDATE {schema}.ducklake_data_file SET data_file_id = 13 WHERE data_file_id = 4000')
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+3	far	0	5
+6	NULL	0	14
+7	own	6	15
+8	NULL	0	16
+9	lone	8	17
+10	NULL	0	19
+11	late	10	20
+
 # no call left anything on main
 query I
 SELECT list(i ORDER BY i) FROM dl.t
 ----
-[5]
+[6, 7, 8]
 
 statement ok
 DETACH dl
