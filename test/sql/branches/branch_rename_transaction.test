@@ -58,6 +58,21 @@ Cannot create branch "Feature", a rename is the only branch change of its transa
 statement ok
 ROLLBACK
 
+# the name main answers the same text, the refusal stands ahead of the check of that word
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement error
+CALL ducklake_create_branch('dl', 'main')
+----
+Cannot create branch "main", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
 statement ok
 BEGIN
 
