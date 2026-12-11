@@ -680,17 +680,25 @@ void DuckLakeTransactionState::CheckBranchConflicts(
 	}
 }
 
+bool DuckLakeTransactionState::IsSevereError(const ErrorData &error) {
+	auto type = error.Type();
+	return type == ExceptionType::INTERNAL || type == ExceptionType::INTERRUPT ||
+	       type == ExceptionType::OUT_OF_MEMORY || Exception::InvalidatesDatabase(type);
+}
+
 bool DuckLakeTransactionState::TryListBranches(const std::function<unique_ptr<QueryResult>(string)> &executor,
                                                vector<DuckLakeBranchInfo> &branches) {
 	try {
 		auto result = executor(DuckLakeMetadataManager::BranchesQuery());
-		if (result->HasError()) {
-			return false;
-		}
+		// an executor returns its error or throws it
+		result->ThrowIfError("Failed to get branches from DuckLake: ");
 		branches = DuckLakeMetadataManager::ReadBranches(*result);
 		return true;
-	} catch (const std::exception &) { // NOLINT
-		// an executor that throws its error has no rows either
+	} catch (const std::exception &ex) {
+		// a severe error of the second listing is thrown, any other keeps the error in front of it
+		if (IsSevereError(ErrorData(ex))) {
+			throw;
+		}
 		return false;
 	}
 }

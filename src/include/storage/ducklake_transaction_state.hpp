@@ -301,7 +301,9 @@ public:
 	static void CheckMergedBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
 	//! Whether an error has a class a merge refuses with, the branches are listed once more behind such an error
 	static bool IsMergeRefusal(const ErrorData &error);
-	//! Lists the branches as they stand now, false where the listing fails, which leaves the error in front of it
+	//! Whether an error is internal, an interrupt, an allocation failure or one that invalidates the database
+	static bool IsSevereError(const ErrorData &error);
+	//! Lists the branches as they stand now, false where the listing fails, a severe error of it is thrown
 	static bool TryListBranches(const std::function<unique_ptr<QueryResult>(string)> &executor,
 	                            vector<DuckLakeBranchInfo> &branches);
 	//! Fails when a drop, a reset, a merge or a creation of this commit conflicts with a committed or a new branch
