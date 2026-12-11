@@ -247,6 +247,13 @@ FROM batch_statements('dev', 3)
 statement ok
 CALL truncate_duckdb_logs()
 
+# no row of the table of dev for t names another branch or a snapshot at or below the fork
+query II
+SELECT (SELECT count(*) FROM meta."{dev_table}" WHERE _ducklake_branch_id <> {dev}),
+       (SELECT count(*) FROM meta."{dev_table}" WHERE _ducklake_begin_snapshot <= {fork})
+----
+0	0
+
 include test/template/branch_write_invariants.test_template
 
 # a registration of dev for u by hand, its name carries another branch than its row, a state no writer makes
@@ -300,6 +307,13 @@ FROM meta.ducklake_branch_inlined_data_tables ORDER BY table_id
 ----
 1	4	1	ducklake_inlined_data_1_3_1	3
 1	8	2	ducklake_inlined_data_2_4_1	4
+
+# the row of the table of dev for u names its branch and a snapshot above the fork
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_2_4_1 WHERE _ducklake_branch_id <> {dev}),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_2_4_1 WHERE _ducklake_begin_snapshot <= {fork})
+----
+0	0
 
 query I
 SELECT list(i ORDER BY i) FROM dev_other.u
