@@ -343,6 +343,11 @@ public:
 	static void ReadMergedInlinedTables(DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables,
 	                                    const std::function<bool(const Identifier &)> &table_exists,
 	                                    const std::function<unique_ptr<QueryResult>(string)> &executor);
+	//! Refuses a merge whose branch reads other columns of a table it holds inlined rows of than main reads
+	static void
+	CheckMergedInlinedColumns(const DuckLakeBranchMerge &merge, const DuckLakeBranchChain &chain,
+	                          const DuckLakeSnapshot &target_snapshot, bool row_visibility,
+	                          const std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string)> &executor);
 	//! Fails on the first snapshot of a merge that meets a conflict on main
 	static void ThrowMergeConflict(const DuckLakeBranchMerge &merge);
 	//! The snapshots this commit takes over from the branches it merges

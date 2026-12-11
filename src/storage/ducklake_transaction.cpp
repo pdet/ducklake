@@ -2493,6 +2493,17 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 	    merge, target_head, [&]() { return GetMetadataManager().ListInlinedTables(vector<idx_t>()); },
 	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
 	auto &snapshots = merge.snapshots;
+	bool conflicts = false;
+	for (auto &snapshot : snapshots) {
+		conflicts = conflicts || !snapshot.conflict.empty();
+	}
+	if (!conflicts) {
+		// behind the conflicts of the plan, which show a change of the columns by main as a conflict
+		DuckLakeTransactionState::CheckMergedInlinedColumns(
+		    merge, DuckLakeBranchChain::Resolve(branches, committed.branch_id), target_head,
+		    ducklake_catalog.SupportsRowVisibility(),
+		    [&](DuckLakeSnapshot snapshot, string query) { return GetMetadataManager().Query(snapshot, query); });
+	}
 	if (dry_run) {
 		return snapshots;
 	}

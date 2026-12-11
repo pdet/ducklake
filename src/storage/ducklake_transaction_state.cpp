@@ -1657,6 +1657,41 @@ void DuckLakeTransactionState::ReadMergedInlinedTables(DuckLakeBranchMerge &merg
 	}
 }
 
+void DuckLakeTransactionState::CheckMergedInlinedColumns(
+    const DuckLakeBranchMerge &merge, const DuckLakeBranchChain &chain, const DuckLakeSnapshot &target_snapshot,
+    bool row_visibility, const std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string)> &executor) {
+	auto head_snapshot = target_snapshot;
+	head_snapshot.snapshot_id = merge.head;
+	// the top level columns of a table by id, name and type, in their order
+	auto read_columns = [&](const DuckLakeSnapshot &snapshot, TableIndex table_id,
+	                        const DuckLakeBranchChain &read_chain) {
+		auto columns =
+		    executor(snapshot, DuckLakeMetadataManager::GetTableColumnSchemaSql(table_id, row_visibility, read_chain));
+		columns->ThrowIfError("Failed to read the columns of a table for a merge from DuckLake: ");
+		vector<string> result;
+		for (auto &row : *columns) {
+			if (row.IsNull(3)) {
+				result.push_back(StringUtil::Format("%d %s %s", row.GetValue<idx_t>(0), row.GetValue<string>(1),
+				                                    row.GetValue<string>(2)));
+			}
+		}
+		return result;
+	};
+	set<TableIndex> checked_tables;
+	for (auto &table : merge.inlined_tables) {
+		if (!table.holds_rows || !checked_tables.insert(table.table_id).second) {
+			continue;
+		}
+		// the rows have the columns the branch reads, the table of main those main reads
+		if (read_columns(head_snapshot, table.table_id, chain) !=
+		    read_columns(target_snapshot, table.table_id, DuckLakeBranchChain::Main())) {
+			throw NotImplementedException("Cannot merge branch \"%s\" yet, its inlined rows of table %d do not have "
+			                              "the columns main reads the table with",
+			                              merge.branch.name, table.table_id.index);
+		}
+	}
+}
+
 void DuckLakeTransactionState::ThrowMergeConflict(const DuckLakeBranchMerge &merge) {
 	for (auto &snapshot : merge.snapshots) {
 		if (snapshot.conflict.empty()) {
@@ -4260,6 +4295,8 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		merge_refused = true;
 		ReadMergedInlinedTables(merge, inlined_tables, context.registered_inlined_table_exists,
 		                        context.conflict_query_executor);
+		CheckMergedInlinedColumns(merge, merged_chains.at(merge.branch.branch_id), commit_state.commit_snapshot,
+		                          context.SupportsRowVisibility(), context.query_metadata_with_snapshot);
 		merge_refused = false;
 		batch_queries += WriteBranchMerge(merge, stats, context, inlined_tables, commit_state);
 		ended_branches.insert(merge.branch.branch_id);
