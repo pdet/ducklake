@@ -1637,9 +1637,6 @@ void DuckLakeTransactionState::ReadMergedInlinedTables(DuckLakeBranchMerge &merg
 			}
 			table.holds_rows = row.GetValue<bool>(0);
 		}
-		if (table.holds_rows) {
-			throw NotImplementedException("Cannot merge branch \"%s\" yet, it holds inlined rows", name);
-		}
 		merge.inlined_tables.push_back(std::move(table));
 	}
 }
@@ -3116,6 +3113,48 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 	return result;
 }
 
+string DuckLakeTransactionState::MergedInlinedRowsSql(const DuckLakeBranchMerge &merge,
+                                                      const DuckLakeCommitContext &context,
+                                                      DuckLakeCommitState &commit_state) {
+	auto source = merge.branch.branch_id;
+	auto target = merge.branch.parent_id.GetIndex();
+	auto col_names = context.InlinedColNames();
+	// the columns of a table are those the branch reads at its head
+	auto &chain = merged_chains.at(source);
+	auto head_snapshot = commit_state.commit_snapshot;
+	head_snapshot.snapshot_id = merge.head;
+	string moved_snapshot;
+	if (merge.snapshot_offset > 0) {
+		moved_snapshot = StringUtil::Format(" + %llu", merge.snapshot_offset);
+	}
+	string result;
+	for (auto &table : merge.inlined_tables) {
+		if (!table.holds_rows) {
+			// a table without a row goes with the branch
+			continue;
+		}
+		auto payload = context.merged_inlined_target(commit_state.commit_snapshot, table.table_id, result);
+		auto columns = context.query_metadata_with_snapshot(
+		    head_snapshot,
+		    DuckLakeMetadataManager::GetTableColumnSchemaSql(table.table_id, context.SupportsRowVisibility(), chain));
+		columns->ThrowIfError("Failed to read the columns of a table of a merged branch from DuckLake: ");
+		string column_list;
+		for (auto &row : *columns) {
+			if (row.IsNull(3)) {
+				// an inlined data table holds a column for each top level column
+				column_list += StringUtil::Format("%s, ", row.GetValue<Identifier>(1));
+			}
+		}
+		// every version is a row, it lands as far above its snapshot as main has moved since the fork
+		result += StringUtil::Format("INSERT INTO {METADATA_CATALOG}.%s (%s, %s, %s%s) SELECT %s, %s%s, %s%llu FROM "
+		                             "{METADATA_CATALOG}.%s WHERE %s = %llu;\n",
+		                             payload, col_names.row_id, col_names.begin_snapshot, column_list,
+		                             col_names.branch_id, col_names.row_id, col_names.begin_snapshot, moved_snapshot,
+		                             column_list, target, table.table_name, col_names.branch_id, source);
+	}
+	return result;
+}
+
 string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &merge,
                                                   optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
                                                   const DuckLakeCommitContext &context,
@@ -3139,6 +3178,7 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 	// the delete files and the stats name the branch, so they come before its other rows move
 	result += MergedDeleteFilesSql(merge, context, commit_state);
 	result += MergedStatsSql(merge, stats, context, inlined_tables, commit_state);
+	result += MergedInlinedRowsSql(merge, context, commit_state);
 	result += DuckLakeMetadataManager::MoveBranchRowsSql(merge, inlined_tables);
 	return result;
 }

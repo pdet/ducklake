@@ -1179,7 +1179,11 @@
         "test/sql/branches/branch_merge_reset_nested.test",
         "test/sql/branches/branch_merge_reset_sweep.test",
         "test/sql/branches/branch_merge_inlined_refusals.test",
-        "test/sql/branches/branch_merge_inlined_missing_table.test"
+        "test/sql/branches/branch_merge_inlined_missing_table.test",
+        "test/sql/branches/branch_merge_inlined_move.test",
+        "test/sql/branches/branch_merge_inlined_new_table.test",
+        "test/sql/branches/branch_merge_inlined_file_row.test",
+        "test/sql/branches/branch_merge_inlined_same_head.test"
       ]
     }
   ]

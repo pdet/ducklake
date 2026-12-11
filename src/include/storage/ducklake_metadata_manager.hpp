@@ -1029,6 +1029,8 @@ public:
 	bool BranchHoldsInlinedRows(const DuckLakeInlinedTables &inlined_tables, idx_t branch_id);
 	//! The statement that tells whether a table of a branch holds a row, and one that is no row of it above its fork
 	static string MergedInlinedTableProbe(const Identifier &table_name, idx_t branch_id, idx_t fork);
+	//! The inlined data table of main that takes the inlined rows a merge moves for a table
+	Identifier MergedInlinedTarget(DuckLakeSnapshot &commit_snapshot, TableIndex table_id, string &batch_query);
 	//! Whether a registered inlined data table exists, true where the server alone can tell
 	bool RegisteredInlinedTableExists(const Identifier &table_name);
 	//! The statement that counts the data files of a table that main reads at its head

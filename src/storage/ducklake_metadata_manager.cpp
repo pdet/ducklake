@@ -7007,6 +7007,16 @@ Identifier DuckLakeMetadataManager::InlinedTableForNewRows(DuckLakeSnapshot &com
 	return inlined_table_name;
 }
 
+Identifier DuckLakeMetadataManager::MergedInlinedTarget(DuckLakeSnapshot &commit_snapshot, TableIndex table_id,
+                                                        string &batch_query) {
+	// the versions are read in the attempt, main can have renamed the table since the transaction began
+	auto schema_versions = GetTableSchemaVersions(table_id, commit_snapshot);
+	// the replayed commits of the branch raised the schema version, a merge raises none of its own
+	bool new_schema_version = true;
+	return InlinedTableForNewRows(commit_snapshot, table_id, schema_versions, nullptr, vector<DuckLakeTableInfo>(),
+	                              false, false, new_schema_version, batch_query);
+}
+
 string DuckLakeMetadataManager::WriteNewInlinedData(DuckLakeSnapshot &commit_snapshot,
                                                     const vector<DuckLakeInlinedDataInfo> &new_data,
                                                     const vector<DuckLakeTableInfo> &new_tables,

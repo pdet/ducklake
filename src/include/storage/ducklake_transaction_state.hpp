@@ -39,6 +39,8 @@ struct DuckLakeCommitContext {
 	std::function<bool(const Identifier &)> registered_inlined_table_exists = [](const Identifier &) {
 		return true;
 	};
+	//! The inlined data table of main that takes the inlined rows a merge moves for a table
+	std::function<Identifier(DuckLakeSnapshot &, TableIndex, string &)> merged_inlined_target;
 	//! The files that only the given branches name by an event, a branch drop removes them
 	std::function<DuckLakeBranchFiles(const vector<idx_t> &)> list_branch_files;
 	//! Returns the latest snapshot for the first commit attempt.
@@ -368,6 +370,9 @@ public:
 	//! A delete file of the branch takes the place of the one of main it stands in for, a rewritten one of its own
 	string MergedDeleteFilesSql(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context,
 	                            DuckLakeCommitState &commit_state) const;
+	//! The inlined rows of the merged branch become rows of the inlined data tables of main
+	string MergedInlinedRowsSql(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context,
+	                            DuckLakeCommitState &commit_state);
 	//! The table stats of main take in the data files the merged branch added and ended
 	string MergedStatsSql(const DuckLakeBranchMerge &merge, optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
 	                      const DuckLakeCommitContext &context, const DuckLakeInlinedTables &inlined_tables,
