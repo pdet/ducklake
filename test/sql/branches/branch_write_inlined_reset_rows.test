@@ -146,6 +146,15 @@ DELETE FROM dev.t WHERE i = 1
 ----
 inlined rows it inherits yet: they stand in an inlined data table of another branch
 
+# side continues from snapshot 3 of main, its reset through the attach of dev is refused where it commits
+statement ok
+CALL ducklake_create_branch('dl', 'side')
+
+statement error
+CALL ducklake_reset_branch('dev', 'side', version => 2)
+----
+A DuckLake attached at a branch does not support this change yet
+
 # nothing of the refused statements landed, the head of the name is the reset snapshot
 query I
 SELECT id FROM dev.current_snapshot()
@@ -158,6 +167,15 @@ SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 2),
        (SELECT count(*) FROM meta.ducklake_inlined_data_visibility)
 ----
 0	0
+
+# the branch rows are as the calls through main left them
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	1
+2	dev	1	4
+3	side	0	3
 
 # the table that the new version of an updated row would create does not exist
 query I
