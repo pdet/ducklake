@@ -1209,7 +1209,8 @@
         "test/sql/branches/branch_merge_inlined_main_commits.test",
         "test/sql/branches/branch_merge_inlined_branch_commits.test",
         "test/sql/branches/branch_merge_inlined_retried.test",
-        "test/sql/branches/branch_merge_inlined_branch_ends.test"
+        "test/sql/branches/branch_merge_inlined_branch_ends.test",
+        "test/sql/branches/branch_merge_inlined_table_gone.test"
       ]
     }
   ]
