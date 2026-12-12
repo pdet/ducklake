@@ -1213,7 +1213,8 @@
         "test/sql/branches/branch_merge_inlined_branch_ends.test",
         "test/sql/branches/branch_merge_inlined_table_gone.test",
         "test/sql/branches/branch_merge_inlined_failed_table_read.test",
-        "test/sql/branches/branch_merge_inlined_branch_reset.test"
+        "test/sql/branches/branch_merge_inlined_branch_reset.test",
+        "test/sql/branches/branch_merge_inlined_table_gone_failed_listing.test"
       ]
     }
   ]

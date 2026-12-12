@@ -22,7 +22,8 @@
     {
       "reason": "Sets the memory limit of the client for a view of the metadata catalog, a Quack server runs the view under its own",
       "paths": [
-        "test/sql/branches/branch_merge_failed_listing.test"
+        "test/sql/branches/branch_merge_failed_listing.test",
+        "test/sql/branches/branch_merge_inlined_table_gone_failed_listing.test"
       ]
     },
     {
