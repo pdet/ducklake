@@ -80,6 +80,18 @@ SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER 
 1	7	6
 2	7	6
 
+# every version of the moved rows stands in the table of main, the ended ones among them
+query III
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, i FROM meta.ducklake_inlined_data_1_1 ORDER BY ALL
+----
+0	3	1
+1	3	2
+2	3	3
+3	9	40
+3	10	400
+4	9	41
+5	9	42
+
 # the expiry takes the snapshots that read the ended versions of either table
 statement ok
 CALL ducklake_expire_snapshots('dl', versions => [6, 7, 9, 10])
