@@ -284,6 +284,9 @@ public:
 	void AppendInlinedData(TableIndex table_id, unique_ptr<DuckLakeInlinedData> collection);
 	void SetRequiresNewInlinedTable(bool requires_new);
 	bool GetRequiresNewInlinedTable() const;
+	//! A read of an inlined data table that a branch registered, the transaction holds the table until it ends
+	void SetReadBranchInlinedTable();
+	bool GetReadBranchInlinedTable() const;
 	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name, set<idx_t> new_deletes);
 	void DeleteFromLocalInlinedData(DuckLakeTableEntry &table, set<idx_t> new_deletes);
 	void AddColumnToLocalInlinedData(TableIndex table_id, const LogicalType &new_column_type,
@@ -487,8 +490,8 @@ private:
 	                                                    const DuckLakeBranchInfo &committed,
 	                                                    const DuckLakeSnapshot &target_head, idx_t newest_snapshot_id,
 	                                                    bool dry_run, bool changes_made);
-	//! The name of an attach of the branch that the transaction of the client is open on, empty without one
-	string OpenAttachOfBranch(idx_t branch_id) const;
+	//! The attach of the branch through which the transaction of the client read an inlined data table of a branch
+	string OpenReadOfBranch(idx_t branch_id) const;
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none
@@ -559,6 +562,8 @@ private:
 	idx_t local_catalog_id;
 	//! Set when this transaction inlines into a table that does not yet have an inlined-data table
 	atomic<bool> requires_new_inlined_table {false};
+	//! Set when a statement of this transaction read an inlined data table that a branch registered
+	atomic<bool> read_branch_inlined_table {false};
 	//! Schema cache entries referenced by this transaction's catalog entries. These pins keep transaction-local
 	//! parent references valid even if another transaction invalidates the global object-cache entry.
 	unique_ptr<DuckLakeSchemaPinState> schema_pins;

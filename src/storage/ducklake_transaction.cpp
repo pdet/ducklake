@@ -2514,28 +2514,26 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		                            committed.name);
 	}
 	// the commit drops the tables of the branch, which PostgreSQL lets wait for a read of this client without end
-	auto open_attach = OpenAttachOfBranch(committed.branch_id);
-	if (!open_attach.empty()) {
-		// every statement opens a transaction on the default database of its client
-		if (DatabaseManager::TryGetDefaultDatabase(*context.lock()) == open_attach) {
-			throw InvalidInputException("Cannot merge branch \"%s\" while \"%s\", an attach of the branch, is "
-			                            "the default database, select another one with USE first",
-			                            committed.name, open_attach);
-		}
+	auto read_attach = OpenReadOfBranch(committed.branch_id);
+	if (!read_attach.empty()) {
 		throw InvalidInputException("Cannot merge branch \"%s\", this transaction has read through \"%s\", an "
 		                            "attach of the branch, commit or roll back that read first",
-		                            committed.name, open_attach);
+		                            committed.name, read_attach);
 	}
 	state->merged_branches.push_back(committed);
 	return snapshots;
 }
 
-string DuckLakeTransaction::OpenAttachOfBranch(idx_t branch_id) const {
+string DuckLakeTransaction::OpenReadOfBranch(idx_t branch_id) const {
 	auto context_ref = context.lock();
 	auto &meta_transaction = MetaTransaction::Get(*context_ref);
 	for (const auto &database : DatabaseManager::Get(*context_ref).GetDatabases(*context_ref)) {
 		auto &catalog = database->GetCatalog();
-		if (catalog.GetCatalogType() != "ducklake" || !meta_transaction.TryGetTransaction(*database)) {
+		if (catalog.GetCatalogType() != "ducklake") {
+			continue;
+		}
+		auto open_transaction = meta_transaction.TryGetTransaction(*database);
+		if (!open_transaction || !open_transaction->Cast<DuckLakeTransaction>().GetReadBranchInlinedTable()) {
 			continue;
 		}
 		const auto &other = catalog.Cast<DuckLakeCatalog>();
@@ -3092,6 +3090,14 @@ void DuckLakeTransaction::SetRequiresNewInlinedTable(bool requires_new) {
 
 bool DuckLakeTransaction::GetRequiresNewInlinedTable() const {
 	return requires_new_inlined_table;
+}
+
+void DuckLakeTransaction::SetReadBranchInlinedTable() {
+	read_branch_inlined_table = true;
+}
+
+bool DuckLakeTransaction::GetReadBranchInlinedTable() const {
+	return read_branch_inlined_table;
 }
 
 void DuckLakeTransaction::AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name,

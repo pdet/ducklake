@@ -7601,9 +7601,19 @@ static string GetProjection(const vector<string> &columns_to_read) {
 	return StringUtil::Join(projections, ", ");
 }
 
+void DuckLakeMetadataManager::NoteInlinedTableRead(const Identifier &inlined_table_name) {
+	idx_t schema_version;
+	optional_idx branch_id;
+	ParseInlinedTableName(inlined_table_name.GetIdentifierName(), schema_version, branch_id);
+	if (branch_id.IsValid()) {
+		transaction.SetReadBranchInlinedTable();
+	}
+}
+
 unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedData(DuckLakeSnapshot snapshot,
                                                                  const Identifier &inlined_table_name,
                                                                  const vector<string> &columns_to_read) {
+	NoteInlinedTableRead(inlined_table_name);
 	auto &catalog = transaction.GetCatalog();
 	auto projection = GetProjection(columns_to_read);
 	auto col_names = InlinedColNames();
@@ -7649,6 +7659,7 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataInsertions(DuckL
                                                                            DuckLakeSnapshot end_snapshot,
                                                                            const Identifier &inlined_table_name,
                                                                            const vector<string> &columns_to_read) {
+	NoteInlinedTableRead(inlined_table_name);
 	auto &catalog = transaction.GetCatalog();
 	auto col_names = InlinedColNames();
 	if (catalog.OnBranch()) {
@@ -7669,6 +7680,7 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataDeletions(DuckLa
                                                                           DuckLakeSnapshot end_snapshot,
                                                                           const Identifier &inlined_table_name,
                                                                           const vector<string> &columns_to_read) {
+	NoteInlinedTableRead(inlined_table_name);
 	auto &catalog = transaction.GetCatalog();
 	auto col_names = InlinedColNames();
 	if (catalog.OnBranch()) {

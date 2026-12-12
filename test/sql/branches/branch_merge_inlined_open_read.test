@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_inlined_open_read.test
-# description: a merge is refused in a transaction that is open on an attach of the merged branch of its lake
+# description: a merge is refused in a transaction that read an inlined data table of its branch through an attach of it
 # group: [branches]
 
 require ducklake
@@ -14,13 +14,31 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
 
-# dev is branch 1 and inlines a row as its snapshot 3
+# t is table 1 and m is table 3, each with an inlined row of main, f is table 2 with a data file
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
 statement ok
 INSERT INTO dl.t VALUES (1)
 
+statement ok
+CREATE TABLE dl.f (j INTEGER)
+
+statement ok
+INSERT INTO dl.f SELECT range FROM range(20)
+
+statement ok
+CREATE TABLE dl.m (k INTEGER)
+
+statement ok
+INSERT INTO dl.m VALUES (5)
+
+query II
+SELECT table_id, record_count FROM meta.ducklake_data_file
+----
+2	20
+
+# dev is branch 1, it inlines a row of t into a table of its own as its snapshot 7
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
@@ -31,7 +49,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 statement ok
 INSERT INTO dev.t VALUES (40)
 
-# a transaction that read through the attach of the branch plans the merge and cannot call it
+# a transaction that read that table through the attach plans the merge and cannot call it
 statement ok
 BEGIN
 
@@ -43,7 +61,7 @@ SELECT list(i ORDER BY i) FROM dev.t
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-3	4	NULL
+7	8	NULL
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
@@ -53,56 +71,53 @@ Cannot merge branch "dev", this transaction has read through "dev", an attach of
 statement ok
 ROLLBACK
 
-query I
-SELECT list(i ORDER BY i) FROM dl.t
-----
-[1]
-
-# with the attach of the branch as the default database every statement opens a transaction on it
+# the feeds of insertions and of deletions read that table as well
 statement ok
-USE dev
+BEGIN
 
-query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+query II
+SELECT count(*), sum(i) FROM dev.table_insertions('t', 7, 7)
 ----
-3	4	NULL
+1	40
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-Cannot merge branch "dev" while "dev", an attach of the branch, is the default database, select another one with USE first
+Cannot merge branch "dev", this transaction has read through "dev", an attach of the branch, commit or roll back that read first
 
 statement ok
-USE dl
-
-# the first branch of another lake has the id 1 as well, a read through its attach holds nothing of this lake
-statement ok
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_other_files',
-    METADATA_CATALOG 'meta_other')
-
-statement ok
-CREATE TABLE other.t (i INTEGER)
-
-statement ok
-CALL ducklake_create_branch('other', 'dev')
-
-statement ok
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other_dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_other_files',
-    METADATA_CATALOG 'meta_other', BRANCH 'dev')
+ROLLBACK
 
 statement ok
 BEGIN
 
 query I
-SELECT count(*) FROM other_dev.t
+SELECT count(*) FROM dev.table_deletions('t', 7, 7)
 ----
 0
 
-statement ok
+statement error
 CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", this transaction has read through "dev", an attach of the branch, commit or roll back that read first
+
+statement ok
+ROLLBACK
+
+# behind the commit that ends the read the merge lands
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 40]
 
 statement ok
 COMMIT
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
 
 query I
 SELECT list(i ORDER BY i) FROM dl.t
@@ -112,7 +127,7 @@ SELECT list(i ORDER BY i) FROM dl.t
 statement ok
 DETACH dev
 
-# late is branch 2, a read through its attach behind the call ends before the merge commits
+# late is branch 2, the second branch of another lake has the id 2 as well and holds a table of its own
 statement ok
 CALL ducklake_create_branch('dl', 'late')
 
@@ -124,15 +139,36 @@ statement ok
 INSERT INTO late.t VALUES (50)
 
 statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_other_files',
+    METADATA_CATALOG 'meta_other')
+
+statement ok
+CREATE TABLE other.t (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('other', 'one')
+
+statement ok
+CALL ducklake_create_branch('other', 'two')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other_two (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_other_files',
+    METADATA_CATALOG 'meta_other', BRANCH 'two', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO other_two.t VALUES (7)
+
+# a read of that table holds nothing of this lake
+statement ok
 BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM other_two.t
+----
+[7]
 
 statement ok
 CALL ducklake_merge_branch('dl', 'late')
-
-query I
-SELECT list(i ORDER BY i) FROM late.t
-----
-[1, 40, 50]
 
 statement ok
 COMMIT
@@ -141,3 +177,103 @@ query I
 SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 40, 50]
+
+statement ok
+DETACH late
+
+# files is branch 3: a read of a data file and of inlined rows of main through its attach holds no table of it
+statement ok
+CALL ducklake_create_branch('dl', 'files')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS files (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'files', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO files.t VALUES (60)
+
+statement ok
+BEGIN
+
+query I
+SELECT sum(j) FROM files.f
+----
+190
+
+query I
+SELECT list(k) FROM files.m
+----
+[5]
+
+statement ok
+CALL ducklake_merge_branch('dl', 'files')
+
+statement ok
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 40, 50, 60]
+
+statement ok
+DETACH files
+
+# used is branch 4 and its attach is the default database, whose name lookups read no table of the branch
+statement ok
+CALL ducklake_create_branch('dl', 'used')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS used (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'used', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO used.t VALUES (70)
+
+statement ok
+USE used
+
+statement ok
+CALL ducklake_merge_branch('dl', 'used')
+
+# the two part USE leaves the attach of the merged branch
+statement ok
+USE dl.main
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 40, 50, 60, 70]
+
+statement ok
+DETACH used
+
+# behind is branch 5, a read through its attach behind the call ends before the merge commits
+statement ok
+CALL ducklake_create_branch('dl', 'behind')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS behind (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'behind', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO behind.t VALUES (80)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('dl', 'behind')
+
+query I
+SELECT list(i ORDER BY i) FROM behind.t
+----
+[1, 40, 50, 60, 70, 80]
+
+statement ok
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 40, 50, 60, 70, 80]
