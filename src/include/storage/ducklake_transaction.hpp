@@ -490,7 +490,7 @@ private:
 	                                                    const DuckLakeBranchInfo &committed,
 	                                                    const DuckLakeSnapshot &target_head, idx_t newest_snapshot_id,
 	                                                    bool dry_run, bool changes_made);
-	//! The attach of the branch through which the transaction of the client read an inlined data table of a branch
+	//! An attach whose chain holds the branch and whose open transaction read an inlined data table of a branch
 	string OpenReadOfBranch(idx_t branch_id) const;
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();

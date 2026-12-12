@@ -1,0 +1,87 @@
+# name: test/sql/branches/branch_merge_inlined_open_chain.test
+# description: a merge is refused beside a read of its branch through an attach of a branch that continued from it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with an inlined row of main, dev is branch 1 and inlines a row into a table of its own at 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (40)
+
+# kid continues from that snapshot of dev, only a row written by hand names a parent other than main
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (50, 'kid', 1, 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+# while kid continues from dev the merge of dev is refused ahead of every read
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", branch "kid" continues from it
+
+# its row names main from here on, as behind a drop no row continues from dev, its attach keeps its chain
+statement ok
+UPDATE meta.ducklake_branch SET parent_id = 0 WHERE branch_id = 50
+
+# a transaction that read the table of dev through that attach plans the merge and cannot call it
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t
+----
+[1, 40]
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	4	NULL
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", this transaction has read through "kid", an attach of the branch, commit or roll back that read first
+
+statement ok
+ROLLBACK
+
+# behind the end of that read the merge lands
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 40]
+
+statement ok
+DETACH kid
+
+statement ok
+DETACH dev

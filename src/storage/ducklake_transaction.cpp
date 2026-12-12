@@ -2537,9 +2537,15 @@ string DuckLakeTransaction::OpenReadOfBranch(idx_t branch_id) const {
 			continue;
 		}
 		const auto &other = catalog.Cast<DuckLakeCatalog>();
-		if (other.AttachedBranchId() == branch_id && other.SharesMetadataDatabaseWith(ducklake_catalog) &&
-		    other.MetadataSchemaName() == ducklake_catalog.MetadataSchemaName()) {
-			return database->GetName().GetIdentifierName();
+		if (!other.SharesMetadataDatabaseWith(ducklake_catalog) ||
+		    other.MetadataSchemaName() != ducklake_catalog.MetadataSchemaName()) {
+			continue;
+		}
+		// a branch that continues from the merged one reads the tables of the merged one as well
+		for (const auto &segment : other.AttachedChain().Segments()) {
+			if (segment.branch_id == branch_id) {
+				return database->GetName().GetIdentifierName();
+			}
 		}
 	}
 	return string();
