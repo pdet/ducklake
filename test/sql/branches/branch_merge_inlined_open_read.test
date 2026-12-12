@@ -58,6 +58,23 @@ SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1]
 
+# with the attach of the branch as the default database every statement opens a transaction on it
+statement ok
+USE dev
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	4	NULL
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev" while "dev", an attach of the branch, is the default database, select another one with USE first
+
+statement ok
+USE dl
+
 # the first branch of another lake has the id 1 as well, a read through its attach holds nothing of this lake
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_other_files',

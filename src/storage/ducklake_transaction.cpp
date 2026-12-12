@@ -2516,6 +2516,12 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 	// the commit drops the tables of the branch, which PostgreSQL lets wait for a read of this client without end
 	auto open_attach = OpenAttachOfBranch(committed.branch_id);
 	if (!open_attach.empty()) {
+		// every statement opens a transaction on the default database of its client
+		if (DatabaseManager::TryGetDefaultDatabase(*context.lock()) == open_attach) {
+			throw InvalidInputException("Cannot merge branch \"%s\" while \"%s\", an attach of the branch, is "
+			                            "the default database, select another one with USE first",
+			                            committed.name, open_attach);
+		}
 		throw InvalidInputException("Cannot merge branch \"%s\", this transaction has read through \"%s\", an "
 		                            "attach of the branch, commit or roll back that read first",
 		                            committed.name, open_attach);
