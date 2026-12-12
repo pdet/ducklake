@@ -94,7 +94,7 @@ SELECT record_count, (SELECT count(*) FROM dl.t) FROM meta.ducklake_table_stats
 ----
 3	3
 
-# main moves its inlined row to a file and drops both files
+# main moves its inlined rows to a file and drops every data file of the table
 statement ok
 CALL ducklake_flush_inlined_data('dl')
 
