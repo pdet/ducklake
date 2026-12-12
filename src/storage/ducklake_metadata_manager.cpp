@@ -4720,8 +4720,9 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 	if (WritesFileVisibilityEvents() && !OrdersByStats(file_order)) {
 		RestoreFileIdOrder(files);
 	}
-	if (list_merged_files && merged_files.empty() && !transaction.ExpiredSnapshotsInMetadataTransaction()) {
-		// an expiry of the transaction can hide a merged file that its rollback restores
+	if (list_merged_files && merged_files.empty() && !transaction.ExpiredSnapshotsInMetadataTransaction() &&
+	    !transaction.ReleasedMetadataTransaction()) {
+		// its own expiry or the later view behind a release can hide a merged file the snapshot reads
 		catalog.CacheNoMergedFiles(table_id, transaction_snapshot, snapshot.snapshot_id);
 	}
 	if (below_transaction) {

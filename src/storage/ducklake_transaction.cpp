@@ -1040,7 +1040,13 @@ void DuckLakeTransaction::ReleaseMetadataTransaction() {
 	if (connection && connection->HasActiveTransaction()) {
 		connection->Commit();
 		metadata_transaction_released = true;
+		released_metadata_transaction = true;
 	}
+}
+
+bool DuckLakeTransaction::ReleasedMetadataTransaction() {
+	lock_guard<mutex> lock(connection_lock);
+	return released_metadata_transaction;
 }
 
 map<SchemaIndex, unique_ptr<DuckLakeCatalogSet>> &DuckLakeTransaction::GetNewMacroMap(const CatalogType type) const {

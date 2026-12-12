@@ -1,0 +1,54 @@
+# A compaction statement that released its metadata transaction leaves no memory of merged files for its snapshot
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (11)
+
+statement ok
+INSERT INTO dl.t VALUES (2), (12)
+
+statement ok
+INSERT INTO dl.t VALUES (3), (13)
+
+# a reader at snapshot 4
+statement ok con1
+BEGIN
+
+query I con1
+SELECT sum(i) FROM dl.t
+----
+42
+
+# one statement merges the files and scans below its snapshot behind the release
+query II
+SELECT (SELECT sum(i) FROM dl.t AT (VERSION => 2)), files_processed FROM ducklake_merge_adjacent_files('dl')
+----
+12	3
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I con1
+SELECT sum(i) FROM dl.t AT (VERSION => 3)
+----
+26
+
+statement ok
+CALL disable_logging()
+
+# the reader asked for merged files itself
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%data.partial_max < data.begin_snapshot%'
+----
+1
+
+statement ok con1
+COMMIT
+
+# behind the commit of the merge a scan below it reads the merged file
+query II
+SELECT count(DISTINCT filename), sum(i) FROM dl.t AT (VERSION => 3)
+----
+1	26
