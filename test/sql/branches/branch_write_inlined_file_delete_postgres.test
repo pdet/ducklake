@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_inlined_file_delete_postgres.test
-# description: on Postgres a commit that loses the creation of a deletion table to another commit is sent again
+# description: on Postgres a commit is sent again for a lost creation of a deletion table only where its batch failed
 # group: [branches]
 
 require ducklake
@@ -157,5 +157,42 @@ query III
 SELECT count(*), count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i < 6) FROM dl.x
 ----
 19	true	[0, 1, 2, 3, 5]
+
+statement ok
+SET ducklake_max_retry_count = 3
+
+# two transactions of main create one table named with the prefix of a deletion table and the words already exists
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE dl."ducklake_inlined_delete_ already exists" (i INTEGER)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE TABLE dl."ducklake_inlined_delete_ already exists" (i INTEGER)
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con2
+COMMIT
+----
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to create table "ducklake_inlined_delete_ already exists".*
+
+statement ok
+CALL disable_logging()
+
+# the later commit is not sent again for its conflict text, it reads the changes of main once
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_replace(query, '\s+', ' ', 'g') LIKE '%ducklake_snapshot_changes c WHERE%'
+----
+1
 
 include test/template/branch_write_invariants.test_template
