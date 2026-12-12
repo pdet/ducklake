@@ -1200,7 +1200,8 @@
         "test/sql/branches/branch_merge_inlined_open_chain.test",
         "test/sql/branches/branch_merge_inlined_open_chain_concurrent.test",
         "test/sql/branches/branch_merge_inlined_open_held.test",
-        "test/sql/branches/branch_merge_inlined_open_detach_concurrent.test"
+        "test/sql/branches/branch_merge_inlined_open_detach_concurrent.test",
+        "test/sql/branches/branch_merge_inlined_version_gap.test"
       ]
     }
   ]

@@ -1687,9 +1687,10 @@ void DuckLakeTransactionState::CheckMergedInlinedColumns(
 			for (const auto &row : *target_rows) {
 				columns.insert(column_key(row, 0, 1, 2, 3));
 			}
-			// each table the branch registered was bound at the columns of its schema version
-			auto bound_rows = read(head_snapshot, DuckLakeMetadataManager::GetInlinedTableColumnsSql(
-			                                          table_id.index, row_visibility, chain, row_visibility, true));
+			// each table the branch registered was bound at the columns its attach reads it with
+			auto bound_rows =
+			    read(head_snapshot, DuckLakeMetadataManager::GetInlinedTableColumnsSql(
+			                            table_id.index, row_visibility, chain, row_visibility, true, true));
 			auto &bound = bound_columns[table_id];
 			for (const auto &row : *bound_rows) {
 				bound[row.GetValue<string>(0)].insert(column_key(row, 3, 1, 2, 4));

@@ -3366,13 +3366,8 @@ DuckLakeSnapshot DuckLakeMetadataManager::GetSnapshotForSchemaVersion(TableIndex
 	}
 	// a payload of main binds at the latest version row of main at or below its version, one of a branch in the chain
 	string version_owner = registrar == 0 ? " AND branch_id = 0" : "";
-	auto query = StringUtil::Format(R"(
-SELECT begin_snapshot, schema_version
-FROM {METADATA_CATALOG}.ducklake_schema_versions
-WHERE table_id = %d AND schema_version <= %d%s%s
-ORDER BY schema_version DESC
-LIMIT 1)",
-	                                table_id.index, schema_version, version_owner, SchemaVersionsLineageFilter(""));
+	auto query = LatestVersionRowSql("begin_snapshot, schema_version", to_string(table_id.index),
+	                                 to_string(schema_version), version_owner + SchemaVersionsLineageFilter(""));
 	auto result = Query(query);
 	result->ThrowIfError("Failed to get the version row of main of a schema version from DuckLake: ");
 	for (auto &row : *result) {
@@ -3380,6 +3375,17 @@ LIMIT 1)",
 	}
 	// without such a version row the table is read as created
 	return DuckLakeSnapshot(GetBeginSnapshotForTable(table_id), schema_version, 0, 0);
+}
+
+string DuckLakeMetadataManager::LatestVersionRowSql(const string &columns, const string &table_id,
+                                                    const string &schema_version, const string &filter) {
+	return StringUtil::Format(R"(
+SELECT %s
+FROM {METADATA_CATALOG}.ducklake_schema_versions
+WHERE table_id = %s AND schema_version <= %s%s
+ORDER BY schema_version DESC
+LIMIT 1)",
+	                          columns, table_id, schema_version, filter);
 }
 
 string DuckLakeMetadataManager::GetNetDataFileRowCountSql(TableIndex table_id, const Identifier &inlined_deletion_table,
@@ -3613,7 +3619,7 @@ WHERE idt.table_id = %d AND idt.schema_version < (
 
 string DuckLakeMetadataManager::GetInlinedTableColumnsSql(optional_idx table_id, bool row_visibility,
                                                           const DuckLakeBranchChain &chain, bool schema_versions_branch,
-                                                          bool nested_columns) {
+                                                          bool nested_columns, bool latest_version_row) {
 	// a nested column is a row for each of its fields, each names its parent
 	string parent_column = nested_columns ? ", col.parent_column" : "";
 	string root_filter = nested_columns ? "" : " AND col.parent_column IS NULL";
@@ -3623,24 +3629,35 @@ string DuckLakeMetadataManager::GetInlinedTableColumnsSql(optional_idx table_id,
 		table_filter = StringUtil::Format("\n\tWHERE idt.table_id = %d", table_id.GetIndex());
 		column_filter = StringUtil::Format(" AND col.table_id = %d", table_id.GetIndex());
 	}
+	bool versions_lineage = row_visibility && schema_versions_branch;
+	// main binds a table at the row of its schema version, a branch attach at the latest row at or below it
+	string version_snapshot = "sv.begin_snapshot";
+	string version_join = "\n\tLEFT JOIN {METADATA_CATALOG}.ducklake_schema_versions sv\n\t\tON sv.table_id = "
+	                      "idt.table_id AND sv.schema_version = idt.schema_version" +
+	                      BirthChainFilter(versions_lineage, chain, "sv");
+	if (latest_version_row) {
+		version_snapshot = "(" +
+		                   LatestVersionRowSql("begin_snapshot", "idt.table_id", "idt.schema_version",
+		                                       BirthChainFilter(versions_lineage, chain, "")) +
+		                   ")";
+		version_join = string();
+	}
 	// each inlined table supplies the read snapshot of its columns, the begin of its schema version
 	return StringUtil::Format(
 	    R"(
 WITH inlined AS (
-	SELECT idt.table_id, idt.table_name, COALESCE(sv.begin_snapshot, (
+	SELECT idt.table_id, idt.table_name, COALESCE(%s, (
 		SELECT MIN(t.begin_snapshot) FROM {METADATA_CATALOG}.ducklake_table t WHERE t.table_id = idt.table_id%s
 	)) AS snapshot_id
-	FROM %s idt
-	LEFT JOIN {METADATA_CATALOG}.ducklake_schema_versions sv
-		ON sv.table_id = idt.table_id AND sv.schema_version = idt.schema_version%s%s
+	FROM %s idt%s%s
 )
 SELECT inlined.table_name, col.column_name, col.column_type, col.column_id%s
 FROM inlined
 JOIN {METADATA_CATALOG}.ducklake_column col ON col.table_id = inlined.table_id%s%s
 WHERE %s
 )",
-	    BirthChainFilter(row_visibility, chain, "t"), InlinedTableRegistrations(row_visibility, chain, table_id),
-	    BirthChainFilter(row_visibility && schema_versions_branch, chain, "sv"), table_filter, parent_column,
+	    version_snapshot, BirthChainFilter(row_visibility, chain, "t"),
+	    InlinedTableRegistrations(row_visibility, chain, table_id), version_join, table_filter, parent_column,
 	    root_filter, column_filter, LiveRowFilter(row_visibility, chain, "col", "column", "inlined.snapshot_id"));
 }
 
