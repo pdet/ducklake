@@ -3180,28 +3180,29 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 				continue;
 			}
 			// every version of a moved row is a row main gains, bounds that miss one of them are no bounds
-			auto skipped_fields = ReadSkippedStatsFields(table_id, context);
-			vector<DuckLakeColumnSchemaEntry> folded_columns;
 			bool folds_bounds = !clear_column_stats;
-			for (auto &column : root_columns) {
-				if (skipped_fields.find(column.field_index) != skipped_fields.end()) {
-					continue;
-				}
+			for (const auto &column : root_columns) {
 				folds_bounds = folds_bounds && IsFoldableScalarType(column.column_type);
-				folded_columns.push_back(column);
 			}
 			vector<reference<const DuckLakeColumnSchemaEntry>> sources;
 			if (folds_bounds) {
-				sources.assign(folded_columns.begin(), folded_columns.end());
+				sources.assign(root_columns.begin(), root_columns.end());
 			}
 			auto aggregates = context.conflict_query_executor(DuckLakeMetadataManager::MergedInlinedAggregatesQuery(
 			    inlined_table.table_name, InlinedAggregatesSelectList(sources, context), merge.branch.branch_id));
 			aggregates->ThrowIfError("Failed to read the inlined rows of a merged branch from DuckLake: ");
-			for (auto &row : *aggregates) {
+			for (const auto &row : *aggregates) {
 				added_rows +=
-				    folds_bounds ? MergeInlinedAggregates(row, folded_columns, sources, new_stats) : AsIdx(row, 0);
+				    folds_bounds ? MergeInlinedAggregates(row, root_columns, sources, new_stats) : AsIdx(row, 0);
 			}
 			clear_column_stats = clear_column_stats || !folds_bounds;
+			// a column without bounds by its option keeps the counts of the moved rows and gets no bounds
+			for (const auto &field_index : ReadSkippedStatsFields(table_id, context)) {
+				auto entry = new_stats.column_stats.find(field_index);
+				if (entry != new_stats.column_stats.end()) {
+					entry->second.ClearBounds();
+				}
+			}
 		}
 		if (!new_stats.record_count_unknown && ended_rows > new_stats.record_count) {
 			// a count of main below the rows of its ended files is read back from the rows stored behind the merge
