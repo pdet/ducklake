@@ -183,9 +183,51 @@ Transaction conflict - attempting to rename branch with name dev - but another t
 statement ok con1
 ROLLBACK
 
-# both branches take their names back
-statement ok
-CALL ducklake_rename_branch('dl', 'dev', 'latest')
+# a transaction renames the dev of the id 3, another connection changes the case alone of that name
+statement ok con1
+BEGIN
 
+statement ok con1
+CALL ducklake_rename_branch('dl', 'dev', 'ours')
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'dev', 'Dev')
+
+# a read by the new name answers the rows of the row of the call, the commit ends on the changed spelling
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'ours')
+----
+[2]
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to rename branch with name dev - but another transaction has renamed it
+
+# a transaction renames Dev, another connection names that branch latest again and no row holds the old name
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'Dev', 'ours')
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'Dev', 'latest')
+
+# the listing shows the new name, a read by it finds the old name on no row and ends as its commit would
+query I con1
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')
+----
+[main, feature, ours, newest, away]
+
+statement error con1
+SELECT * FROM dl.t AT (VERSION => 'ours')
+----
+Transaction conflict - attempting to rename branch with name Dev - but another transaction has renamed it
+
+statement ok con1
+ROLLBACK
+
+# the branch of the id 6 takes its name back
 statement ok
 CALL ducklake_rename_branch('dl', 'away', 'dev')
