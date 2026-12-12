@@ -2533,8 +2533,7 @@ static string InlinedAggregatesSelectList(const vector<reference<const DuckLakeC
 		auto bound_expr = col_expr;
 		if (source_type.id() == LogicalTypeId::VARCHAR) {
 			// COLLATE takes VARCHAR itself, a type over it like JSON is cast first
-			bound_expr =
-			    DuckLakeUtil::WithBinaryCollation(source_type.HasAlias() ? col_expr + "::VARCHAR" : col_expr);
+			bound_expr = DuckLakeUtil::WithBinaryCollation(source_type.HasAlias() ? col_expr + "::VARCHAR" : col_expr);
 		}
 		select_list += StringUtil::Format(", MIN(%s)::VARCHAR, MAX(%s)::VARCHAR, COUNT(%s), %s", bound_expr, bound_expr,
 		                                  col_expr, nan_expr);
