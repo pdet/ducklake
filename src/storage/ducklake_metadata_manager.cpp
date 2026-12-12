@@ -9504,7 +9504,7 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 		auto branch = DuckLakeBranchChain::FindBranch(branches, name);
 		if (renamed && (!branch || branch->branch_id != renamed->branch_id)) {
 			// the name left the row this transaction renames, the read ends as its commit would
-			DuckLakeTransactionState::CheckRenamedBranchRow(branches, *renamed);
+			DuckLakeTransactionState::CheckBranchRow(branches, *renamed, "rename branch");
 		}
 		if (catalog.OnBranch() && StringUtil::CIEquals(name, catalog.AttachedBranchName()) &&
 		    DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId())) {

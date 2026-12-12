@@ -2359,7 +2359,7 @@ void DuckLakeTransaction::ResetBranch(const string &name, const BoundAtClause &a
 		ResetCommittedBranch(branches, committed, at_clause, expected_snapshot_id);
 	} catch (InvalidInputException &) {
 		// a refusal rests on rows read behind the listing, a drop or a reset of the branch since then is told first
-		DuckLakeTransactionState::CheckResetBranchRow(GetMetadataManager().LoadBranches(), committed);
+		DuckLakeTransactionState::CheckBranchRow(GetMetadataManager().LoadBranches(), committed, "reset branch");
 		throw;
 	}
 }

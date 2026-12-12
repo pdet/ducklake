@@ -569,33 +569,18 @@ DuckLakeTransactionState::FindContinuingBranch(const vector<DuckLakeBranchInfo> 
 	return entry->second;
 }
 
-void DuckLakeTransactionState::CheckRenamedBranchRow(const vector<DuckLakeBranchInfo> &branches,
-                                                     const DuckLakeBranchInfo &branch) {
+void DuckLakeTransactionState::CheckBranchRow(const vector<DuckLakeBranchInfo> &branches,
+                                              const DuckLakeBranchInfo &branch, const char *action) {
 	auto committed = DuckLakeBranchChain::FindBranch(branches, branch.branch_id);
 	if (!committed) {
-		ThrowNameConflict(branch.name, "rename branch", "dropped it already");
-	}
-	if (committed->name.empty()) {
-		// a reset leaves the row of the id without a name
-		ThrowNameConflict(branch.name, "rename branch", "reset it already");
-	}
-	if (committed->name != branch.name) {
-		ThrowNameConflict(branch.name, "rename branch", "renamed it");
-	}
-}
-
-void DuckLakeTransactionState::CheckResetBranchRow(const vector<DuckLakeBranchInfo> &branches,
-                                                   const DuckLakeBranchInfo &branch) {
-	auto committed = DuckLakeBranchChain::FindBranch(branches, branch.branch_id);
-	if (!committed) {
-		ThrowNameConflict(branch.name, "reset branch", "dropped it already");
+		ThrowNameConflict(branch.name, action, "dropped it already");
 	}
 	if (!committed->name.empty() && committed->name != branch.name) {
 		// a rename leaves the row another name, a change of case alone included
-		ThrowNameConflict(branch.name, "reset branch", "renamed it");
+		ThrowNameConflict(branch.name, action, "renamed it");
 	}
 	if (!StringUtil::CIEquals(committed->name, branch.name)) {
-		ThrowNameConflict(branch.name, "reset branch", "reset it already");
+		ThrowNameConflict(branch.name, action, "reset it already");
 	}
 }
 
@@ -605,7 +590,7 @@ void DuckLakeTransactionState::CheckBranchConflicts(
 	for (auto &branch : dropped_branches) {
 		if (ResetsBranch(branch.branch_id)) {
 			// a reset retires the row for a named branch that continues from it
-			CheckResetBranchRow(branches, branch);
+			CheckBranchRow(branches, branch, "reset branch");
 			continue;
 		}
 		auto committed = DuckLakeBranchChain::FindBranch(branches, branch.branch_id);
@@ -632,7 +617,7 @@ void DuckLakeTransactionState::CheckBranchConflicts(
 	}
 	for (auto &rename : renamed_branches) {
 		auto &branch = rename.branch;
-		CheckRenamedBranchRow(branches, branch);
+		CheckBranchRow(branches, branch, "rename branch");
 		if (DuckLakeBranchChain::FindBranch(branches, rename.new_name, {branch})) {
 			auto conflict = StringUtil::Format("given the name \"%s\" to another branch", rename.new_name);
 			ThrowNameConflict(branch.name, "rename branch", conflict.c_str());
