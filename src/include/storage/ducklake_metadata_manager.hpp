@@ -978,7 +978,7 @@ public:
 	static string MissingColumnCounterRowText(TableIndex table_id);
 	static string BranchesQuery();
 	static vector<DuckLakeBranchInfo> ReadBranches(QueryResult &result);
-	//! The statements that give the branches a commit renames their new names
+	//! The statements of the branches a commit renames
 	static string WriteBranchRenames(const vector<DuckLakeBranchRename> &renamed);
 	//! Every branch of the catalog
 	virtual vector<DuckLakeBranchInfo> LoadBranches();

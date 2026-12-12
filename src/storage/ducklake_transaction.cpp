@@ -2273,10 +2273,10 @@ void DuckLakeTransaction::RenameBranch(const string &name, const string &new_nam
 		throw InvalidInputException("A branch with the name \"%s\" already exists", new_name);
 	}
 	if (committed.name == new_name) {
-		// the branch holds this spelling, nothing is renamed
+		// a rename to the spelling the row holds writes no snapshot
 		return;
 	}
-	// the new name asks the rows of now under the stored name, not what that name answered before
+	// the answer kept under the stored name is forgotten, the new name asks the rows of now
 	committed_branch_names.erase(committed.name);
 	state->renamed_branches.push_back({committed, new_name});
 }
@@ -2421,7 +2421,6 @@ vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
 	for (auto &rename : state->renamed_branches) {
 		for (auto &branch : result) {
 			if (branch.branch_id == rename.branch.branch_id) {
-				// the row of a branch this transaction renames lists its new name
 				branch.name = rename.new_name;
 			}
 		}
