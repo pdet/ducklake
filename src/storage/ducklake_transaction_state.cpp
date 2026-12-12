@@ -4323,9 +4323,11 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			                          context.SupportsRowVisibility(), context.query_metadata_with_snapshot);
 			CheckMergedInlinedReads(merge, context.inlined_table_reader);
 		} catch (const std::exception &ex) {
-			if (IsMergeRefusal(ErrorData(ex))) {
-				// a refusal of the tables is final, a drop or a reset since the listing is told first
-				merge_refused = true;
+			ErrorData error(ex);
+			// a refusal of the tables and a severe error are final, any other error of a read is tried again
+			merge_refused = IsMergeRefusal(error) || IsSevereError(error);
+			if (IsMergeRefusal(error)) {
+				// a drop or a reset of the branch since the listing is told in the place of the refusal
 				RecheckBranchConflicts(context);
 			}
 			throw;
