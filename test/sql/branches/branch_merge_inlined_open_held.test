@@ -1,0 +1,106 @@
+# name: test/sql/branches/branch_merge_inlined_open_held.test
+# description: a merge is refused by a read of a table of its branch that a transaction of the client still holds
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with an inlined row of main and f is table 2 with a data file
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CREATE TABLE dl.f (j INTEGER)
+
+statement ok
+INSERT INTO dl.f SELECT range FROM range(20)
+
+# dev is branch 1 and inlines a row into a table of its own
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (40)
+
+# a transaction of the attach that began in front of the call reads the table of dev behind the call
+statement ok
+BEGIN
+
+query I
+SELECT sum(j) FROM dev.f
+----
+190
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 40]
+
+# the commit of main comes first and would drop the table that read holds, it is refused and writes nothing
+statement error
+COMMIT
+----
+Cannot merge branch "dev", this transaction has read through "dev", an attach of the branch, commit or roll back that read first
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1]
+
+query I
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')
+----
+[main, dev]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 40]
+
+# a read stays held where its attach is replaced in the transaction, the name read is the name the merge drops
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 40]
+
+statement ok
+ATTACH OR REPLACE ':memory:' AS dev
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", this transaction has read through "dev", an attach of the branch, commit or roll back that read first
+
+statement ok
+ROLLBACK
+
+# behind the end of that read the merge lands
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 40]

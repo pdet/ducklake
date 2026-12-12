@@ -7606,7 +7606,7 @@ void DuckLakeMetadataManager::NoteInlinedTableRead(const Identifier &inlined_tab
 	optional_idx branch_id;
 	ParseInlinedTableName(inlined_table_name.GetIdentifierName(), schema_version, branch_id);
 	if (branch_id.IsValid()) {
-		transaction.SetReadBranchInlinedTable();
+		transaction.NoteBranchTableRead(inlined_table_name);
 	}
 }
 

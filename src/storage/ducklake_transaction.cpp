@@ -1712,6 +1712,9 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 	context.list_inlined_tables = [&](const vector<idx_t> &branch_ids) {
 		return metadata_manager->ListInlinedTables(branch_ids);
 	};
+	context.inlined_table_reader = [&](const Identifier &table_name) {
+		return BranchTableReader(table_name);
+	};
 	context.list_branch_files = [&](const vector<idx_t> &branch_ids) {
 		return metadata_manager->ListBranchFiles(branch_ids);
 	};
@@ -2514,41 +2517,21 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		                            committed.name);
 	}
 	// the commit drops the tables of the branch, which PostgreSQL lets wait for a read of this client without end
-	auto read_attach = OpenReadOfBranch(committed.branch_id);
-	if (!read_attach.empty()) {
-		throw InvalidInputException("Cannot merge branch \"%s\", this transaction has read through \"%s\", an "
-		                            "attach of the branch, commit or roll back that read first",
-		                            committed.name, read_attach);
-	}
+	DuckLakeTransactionState::CheckMergedInlinedReads(
+	    merge, [&](const Identifier &table_name) { return BranchTableReader(table_name); });
 	state->merged_branches.push_back(committed);
 	return snapshots;
 }
 
-string DuckLakeTransaction::OpenReadOfBranch(idx_t branch_id) const {
-	auto context_ref = context.lock();
-	auto &meta_transaction = MetaTransaction::Get(*context_ref);
-	for (const auto &database : DatabaseManager::Get(*context_ref).GetDatabases(*context_ref)) {
-		auto &catalog = database->GetCatalog();
-		if (catalog.GetCatalogType() != "ducklake") {
-			continue;
-		}
-		auto open_transaction = meta_transaction.TryGetTransaction(*database);
-		if (!open_transaction || !open_transaction->Cast<DuckLakeTransaction>().GetReadBranchInlinedTable()) {
-			continue;
-		}
-		const auto &other = catalog.Cast<DuckLakeCatalog>();
-		if (!other.SharesMetadataDatabaseWith(ducklake_catalog) ||
-		    other.MetadataSchemaName() != ducklake_catalog.MetadataSchemaName()) {
-			continue;
-		}
-		// a branch that continues from the merged one reads the tables of the merged one as well
-		for (const auto &segment : other.AttachedChain().Segments()) {
-			if (segment.branch_id == branch_id) {
-				return database->GetName().GetIdentifierName();
-			}
-		}
+string DuckLakeTransaction::BranchTableReader(const Identifier &table_name) const {
+	auto client = context.lock();
+	if (!client) {
+		// LCOV_EXCL_START
+		return string();
+		// LCOV_EXCL_STOP
 	}
-	return string();
+	auto reads = client->registered_state->Get<DuckLakeBranchTableReads>(DuckLakeBranchTableReads::KEY);
+	return reads ? reads->Find(ducklake_catalog, table_name) : string();
 }
 
 vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
@@ -3098,12 +3081,58 @@ bool DuckLakeTransaction::GetRequiresNewInlinedTable() const {
 	return requires_new_inlined_table;
 }
 
-void DuckLakeTransaction::SetReadBranchInlinedTable() {
-	read_branch_inlined_table = true;
+void DuckLakeBranchTableReads::Add(DuckLakeTransaction &reader, const Identifier &table_name) {
+	lock_guard<mutex> guard(lock);
+	for (const auto &read : reads) {
+		if (read.table_name == table_name.GetIdentifierName() && read.reader.lock().get() == &reader) {
+			return;
+		}
+	}
+	const auto &catalog = reader.GetCatalog();
+	BranchTableRead read;
+	read.metadata_type = catalog.MetadataType();
+	read.metadata_path = catalog.MetadataPath();
+	read.metadata_schema = catalog.MetadataSchemaName().GetIdentifierName();
+	read.table_name = table_name.GetIdentifierName();
+	read.attach = catalog.GetName().GetIdentifierName();
+	read.reader = reader.shared_from_this();
+	reads.push_back(std::move(read));
 }
 
-bool DuckLakeTransaction::GetReadBranchInlinedTable() const {
-	return read_branch_inlined_table;
+string DuckLakeBranchTableReads::Find(const DuckLakeCatalog &lake, const Identifier &table_name) {
+	lock_guard<mutex> guard(lock);
+	for (const auto &read : reads) {
+		// a reader that ended holds no table, the lake is told by the text of its ATTACH
+		if (read.reader.expired() || read.table_name != table_name.GetIdentifierName()) {
+			continue;
+		}
+		if (read.metadata_type == lake.MetadataType() && read.metadata_path == lake.MetadataPath() &&
+		    read.metadata_schema == lake.MetadataSchemaName().GetIdentifierName()) {
+			return read.attach;
+		}
+	}
+	return string();
+}
+
+void DuckLakeBranchTableReads::TransactionCommit(MetaTransaction &transaction, ClientContext &context) {
+	lock_guard<mutex> guard(lock);
+	reads.clear();
+}
+
+void DuckLakeBranchTableReads::TransactionRollback(MetaTransaction &transaction, ClientContext &context) {
+	lock_guard<mutex> guard(lock);
+	reads.clear();
+}
+
+void DuckLakeTransaction::NoteBranchTableRead(const Identifier &table_name) {
+	auto client = context.lock();
+	if (!client) {
+		// LCOV_EXCL_START
+		return;
+		// LCOV_EXCL_STOP
+	}
+	client->registered_state->GetOrCreate<DuckLakeBranchTableReads>(DuckLakeBranchTableReads::KEY)
+	    ->Add(*this, table_name);
 }
 
 void DuckLakeTransaction::AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name,

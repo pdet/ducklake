@@ -105,3 +105,50 @@ SELECT list(i ORDER BY i) FROM dl.t
 
 statement ok
 DETACH used
+
+# held and free are branches 3 and 4, each inlines a row of t into a table of its own
+statement ok
+CALL ducklake_create_branch('dl', 'held')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'held', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO held.t VALUES (80)
+
+statement ok
+CALL ducklake_create_branch('dl', 'free')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS free (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'free', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO free.t VALUES (90)
+
+# a read of the table of held holds no table of free, the merge of free lands beside it
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM held.t
+----
+[1, 60, 70, 80]
+
+statement ok
+CALL ducklake_merge_branch('dl', 'free')
+
+statement ok
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 60, 70, 90]
+
+statement ok
+DETACH free
+
+statement ok
+DETACH held

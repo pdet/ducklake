@@ -1446,7 +1446,7 @@ private:
 	static mutex metadata_managers_lock;
 
 	unordered_set<idx_t> GetFileIdsWithInlinedDeletions(TableIndex table_id, DuckLakeSnapshot snapshot);
-	//! Notes in the transaction a read of an inlined data table that a branch registered
+	//! Records for the transaction of the client a read of an inlined data table that a branch registered
 	void NoteInlinedTableRead(const Identifier &inlined_table_name);
 	unique_ptr<QueryResult> ReadInlinedDataChanges(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
 	                                               const Identifier &inlined_table_name,

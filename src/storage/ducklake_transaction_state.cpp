@@ -1703,6 +1703,18 @@ void DuckLakeTransactionState::CheckMergedInlinedColumns(
 	}
 }
 
+void DuckLakeTransactionState::CheckMergedInlinedReads(const DuckLakeBranchMerge &merge,
+                                                       const std::function<string(const Identifier &)> &table_reader) {
+	for (const auto &table : merge.inlined_tables) {
+		auto attach = table_reader(table.table_name);
+		if (!attach.empty()) {
+			throw InvalidInputException("Cannot merge branch \"%s\", this transaction has read through \"%s\", an "
+			                            "attach of the branch, commit or roll back that read first",
+			                            merge.branch.name, attach);
+		}
+	}
+}
+
 void DuckLakeTransactionState::ThrowMergeConflict(const DuckLakeBranchMerge &merge) {
 	for (auto &snapshot : merge.snapshots) {
 		if (snapshot.conflict.empty()) {
@@ -4309,6 +4321,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		                        context.conflict_query_executor);
 		CheckMergedInlinedColumns(merge, merged_chains.at(merge.branch.branch_id), commit_state.commit_snapshot,
 		                          context.SupportsRowVisibility(), context.query_metadata_with_snapshot);
+		CheckMergedInlinedReads(merge, context.inlined_table_reader);
 		merge_refused = false;
 		batch_queries += WriteBranchMerge(merge, stats, context, inlined_tables, commit_state);
 		ended_branches.insert(merge.branch.branch_id);

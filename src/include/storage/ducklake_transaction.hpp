@@ -56,6 +56,34 @@ public:
 	static constexpr const char *KEY = "ducklake_internal_connection";
 };
 
+class DuckLakeTransaction;
+
+//! The inlined data tables of branches that the DuckLake transactions of the transaction of a client read
+class DuckLakeBranchTableReads : public ClientContextState {
+public:
+	static constexpr const char *KEY = "ducklake_branch_table_reads";
+
+	void Add(DuckLakeTransaction &reader, const Identifier &table_name);
+	//! The attach whose transaction read the table of the lake and has not ended, empty without one
+	string Find(const DuckLakeCatalog &lake, const Identifier &table_name);
+	void TransactionCommit(MetaTransaction &transaction, ClientContext &context) override;
+	void TransactionRollback(MetaTransaction &transaction, ClientContext &context) override;
+
+private:
+	struct BranchTableRead {
+		//! The lake as the ATTACH of the reader spells it
+		string metadata_type;
+		string metadata_path;
+		string metadata_schema;
+		string table_name;
+		string attach;
+		weak_ptr<DuckLakeTransaction> reader;
+	};
+
+	mutex lock;
+	vector<BranchTableRead> reads;
+};
+
 struct FlushedInlinedTableInfo {
 	DuckLakeInlinedTableInfo inlined_table;
 	idx_t flush_snapshot_id;
@@ -284,9 +312,8 @@ public:
 	void AppendInlinedData(TableIndex table_id, unique_ptr<DuckLakeInlinedData> collection);
 	void SetRequiresNewInlinedTable(bool requires_new);
 	bool GetRequiresNewInlinedTable() const;
-	//! A read of an inlined data table that a branch registered, the transaction holds the table until it ends
-	void SetReadBranchInlinedTable();
-	bool GetReadBranchInlinedTable() const;
+	//! Records for the transaction of the client a read of an inlined data table that a branch registered
+	void NoteBranchTableRead(const Identifier &table_name);
 	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name, set<idx_t> new_deletes);
 	void DeleteFromLocalInlinedData(DuckLakeTableEntry &table, set<idx_t> new_deletes);
 	void AddColumnToLocalInlinedData(TableIndex table_id, const LogicalType &new_column_type,
@@ -490,8 +517,8 @@ private:
 	                                                    const DuckLakeBranchInfo &committed,
 	                                                    const DuckLakeSnapshot &target_head, idx_t newest_snapshot_id,
 	                                                    bool dry_run, bool changes_made);
-	//! An attach whose chain holds the branch and whose open transaction read an inlined data table of a branch
-	string OpenReadOfBranch(idx_t branch_id) const;
+	//! The attach through which a transaction of the client that has not ended read the inlined data table
+	string BranchTableReader(const Identifier &table_name) const;
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none
@@ -562,8 +589,6 @@ private:
 	idx_t local_catalog_id;
 	//! Set when this transaction inlines into a table that does not yet have an inlined-data table
 	atomic<bool> requires_new_inlined_table {false};
-	//! Set when a statement of this transaction read an inlined data table that a branch registered
-	atomic<bool> read_branch_inlined_table {false};
 	//! Schema cache entries referenced by this transaction's catalog entries. These pins keep transaction-local
 	//! parent references valid even if another transaction invalidates the global object-cache entry.
 	unique_ptr<DuckLakeSchemaPinState> schema_pins;
