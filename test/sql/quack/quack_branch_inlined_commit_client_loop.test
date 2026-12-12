@@ -481,8 +481,6 @@ SELECT list(i ORDER BY i) FROM dev.t
 ----
 [1, 2, 3, 43, 420]
 
-include test/template/branch_write_invariants.test_template
-
 statement ok
 CALL truncate_duckdb_logs()
 
@@ -662,3 +660,5 @@ query II
 SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FROM dev.t
 ----
 true	[1, 2, 43, 420]
+
+include test/template/branch_write_invariants.test_template
