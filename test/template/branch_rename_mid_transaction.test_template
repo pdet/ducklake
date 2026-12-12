@@ -193,7 +193,7 @@ CALL ducklake_rename_branch('dl', 'dev', 'ours')
 statement ok con2
 CALL ducklake_rename_branch('dl', 'dev', 'Dev')
 
-# a read by the new name answers the rows of the row of the call, the commit ends on the changed spelling
+# a read by the new name reads the branch of the call, the commit ends on the changed spelling
 query I con1
 SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'ours')
 ----
