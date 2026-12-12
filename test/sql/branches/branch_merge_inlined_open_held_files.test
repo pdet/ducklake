@@ -34,15 +34,23 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
 
+# a second attach of dev without inlining writes its deletes of file rows to a delete file
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev0 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
 # dev inlines a row of t and deletes twice from the data file of f, its delete file holds both snapshots
 statement ok
 INSERT INTO dev.t VALUES (40)
 
 statement ok
-DELETE FROM dev.f WHERE k = 1
+DELETE FROM dev0.f WHERE k = 1
 
 statement ok
-DELETE FROM dev.f WHERE k = 2
+DELETE FROM dev0.f WHERE k = 2
+
+statement ok
+DETACH dev0
 
 # main has moved one snapshot since the fork, so a merge writes that delete file again
 query III

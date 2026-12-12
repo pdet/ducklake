@@ -237,7 +237,7 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 ORDER BY snapshot_id
 ----
 16	created_branch:"three"
-17	deleted_from_table:3,inlined_insert:3
+17	inlined_insert:3,inlined_delete:3
 18	merged_branch:"three"
 
 query IIII
@@ -245,12 +245,12 @@ SELECT * FROM meta.ducklake_inlined_data_3_6
 ----
 1	17	100	0
 
-query II
-SELECT file_count, delete_file_count FROM ducklake_table_info('dl') WHERE table_name = 'f'
+query III
+SELECT row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_3"
 ----
-1	1
+1	17	0
 
-# the version is a row of main under the row id of the row it replaces, which the delete file of the commit ends
+# the version is a row of main under the row id of the row it replaces, which the deletion row of the commit ends
 query II
 SELECT rowid, k FROM dl.f WHERE k > 19 OR rowid = 1
 ----
