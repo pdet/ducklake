@@ -1387,6 +1387,21 @@ static void CountInlinedRows(const vector<Identifier> &inlined_table_names, Duck
 	}
 }
 
+//! The text of an aggregated bound: a TIMESTAMPTZ by its UTC instant, the cast of a session prints it by its zone
+static string InlinedBoundText(const string &aggregate, const string &bound_expr, const LogicalType &type) {
+	auto bound = aggregate + "(" + bound_expr + ")";
+	string instant;
+	if (type.id() == LogicalTypeId::TIMESTAMP_TZ) {
+		instant = "make_timestamp(epoch_us(" + bound + "))";
+	} else if (type.id() == LogicalTypeId::TIMESTAMP_TZ_NS) {
+		instant = "make_timestamp_ns(epoch_ns(" + bound + "))";
+	} else {
+		return bound + "::VARCHAR";
+	}
+	// an infinite value has no instant and keeps the text of its cast
+	return "COALESCE(" + instant + "::VARCHAR || '+00', " + bound + "::VARCHAR)";
+}
+
 bool DuckLakeTransactionState::TryMergeInlinedStats(TableIndex table_id,
                                                     const vector<DuckLakeColumnSchemaEntry> &columns,
                                                     const vector<Identifier> &inlined_table_names,
@@ -1428,8 +1443,9 @@ bool DuckLakeTransactionState::TryMergeInlinedStats(TableIndex table_id,
 			// text bounds are in binary order, whatever the default collation of the session that runs the query
 			auto bound_expr =
 			    source_type.id() == LogicalTypeId::VARCHAR ? DuckLakeUtil::WithBinaryCollation(col_expr) : col_expr;
-			select_list += StringUtil::Format(", MIN(%s)::VARCHAR, MAX(%s)::VARCHAR, COUNT(%s), %s", bound_expr,
-			                                  bound_expr, col_expr, nan_expr);
+			select_list +=
+			    StringUtil::Format(", %s, %s, COUNT(%s), %s", InlinedBoundText("MIN", bound_expr, source_type),
+			                       InlinedBoundText("MAX", bound_expr, source_type), col_expr, nan_expr);
 		}
 		auto sql = DuckLakeMetadataManager::ReadInlinedDataAggregatesSql(
 		    inlined_table_name, select_list, context.InlinedColNames(), context.SupportsRowVisibility());
