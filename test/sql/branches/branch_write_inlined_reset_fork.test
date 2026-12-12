@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_inlined_reset_fork.test
-# description: a reset or a drop that deletes branch rows drops the inlined tables of every row it deletes
+# description: a reset, a drop or a creation that deletes branch rows drops the inlined tables of every row it deletes
 # group: [branches]
 
 require ducklake

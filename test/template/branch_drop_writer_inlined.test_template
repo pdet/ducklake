@@ -1,4 +1,4 @@
-# A drop of a branch against writers of it that inline rows or end them, each order leaves no table of the branch
+# A drop of a branch against writers that inline rows, end them or inline file deletions, each order leaves no row of it
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',

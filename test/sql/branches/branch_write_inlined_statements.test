@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_inlined_statements.test
-# description: the commits of a branch that write or end inlined rows name its branch, its own tables and no row of main
+# description: a commit of a branch that writes or ends inlined rows or inlines a file deletion names no row of main
 # group: [branches]
 
 require ducklake
