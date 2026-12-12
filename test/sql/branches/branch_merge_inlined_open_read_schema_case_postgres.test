@@ -129,3 +129,15 @@ SELECT list(i ORDER BY i) FROM up.t
 
 statement ok
 DETACH dev_up
+
+statement ok
+DETACH low
+
+statement ok
+DETACH up
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA "merge_open_read_case" CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA "MERGE_OPEN_READ_CASE" CASCADE')
