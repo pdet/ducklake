@@ -67,7 +67,7 @@ SELECT count(*) FROM ducklake_merge_branch('dl', 'dev')
 
 # the NaN is recorded and its column has no bounds any more, the other column of a widens
 query IITT
-SELECT column_id, contains_nan, min_value, max_value FROM meta.ducklake_table_column_stats
+SELECT column_id, CAST(contains_nan AS BOOLEAN), min_value, max_value FROM meta.ducklake_table_column_stats
 WHERE table_id = 1 ORDER BY column_id
 ----
 1	NULL	1	41
