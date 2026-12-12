@@ -12,7 +12,6 @@ struct DuckLakeBranchData : public TableFunctionData {
 
 	DuckLakeCatalog &catalog;
 	string name;
-	//! The name ducklake_rename_branch gives the branch
 	string new_name;
 	//! The snapshot the new branch of ducklake_create_branch continues from
 	idx_t parent_branch_snapshot = DConstants::INVALID_INDEX;
@@ -29,7 +28,7 @@ static void RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog
 	}
 }
 
-//! Refuses a branch function on an attach of a branch, by default with the words of a creation and a drop
+//! Refuses a branch function on an attach of a branch
 static void RefuseBranchAttach(const DuckLakeCatalog &catalog, const string &action = "creating or dropping branches",
                                const string &hint = "create and drop branches on an attach of main") {
 	if (catalog.OnBranch()) {
