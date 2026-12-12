@@ -155,3 +155,37 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 1
 ----
 15	{branches_renamed=[dev -> newest]}
 16	{branches_created=[dev]}
+
+# a transaction renames dev, another connection renames it away and gives its old name to the branch of the id 3
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'dev', 'ours')
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'dev', 'away')
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'latest', 'dev')
+
+# the listing gives the new name to the row of the call, a read by that name ends as the commit of the rename would
+query I con1
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')
+----
+[main, feature, dev, newest, ours]
+
+statement error con1
+SELECT * FROM dl.t AT (VERSION => 'ours')
+----
+Transaction conflict - attempting to rename branch with name dev - but another transaction has renamed it
+
+statement ok con1
+ROLLBACK
+
+# both branches take their names back
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'latest')
+
+statement ok
+CALL ducklake_rename_branch('dl', 'away', 'dev')

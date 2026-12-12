@@ -8,6 +8,7 @@
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_transaction_changes.hpp"
 #include "storage/ducklake_transaction_manager.hpp"
+#include "storage/ducklake_transaction_state.hpp"
 #include "storage/ducklake_variant_stats.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "common/ducklake_util.hpp"
@@ -9489,7 +9490,8 @@ optional_idx DuckLakeMetadataManager::ResolveSnapshotTagName(const string &name)
 }
 
 optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_t newest_snapshot_id,
-                                                        bool ask_tags_again) {
+                                                        bool ask_tags_again,
+                                                        optional_ptr<const DuckLakeBranchInfo> renamed) {
 	auto &catalog = transaction.GetCatalog();
 	// a branch row without a name reads as an empty name, which names no branch
 	if (!catalog.SupportsBranching() || name.empty()) {
@@ -9508,6 +9510,10 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 			return optional_idx();
 		} else {
 			branch_id = branch->branch_id;
+		}
+		if (renamed && branch_id != renamed->branch_id) {
+			// another row holds the name of the row this transaction renames, the read ends as the commit would
+			DuckLakeTransactionState::CheckRenamedBranchRow(branches, *renamed);
 		}
 	}
 	auto &attached_chain = catalog.AttachedChain();
@@ -9537,7 +9543,7 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 		auto branch = DuckLakeBranchChain::FindBranch(branches, branch_id);
 		if (!branch || !StringUtil::CIEquals(branch->name, name)) {
 			// the name left its row behind the first listing, the rows of now answer it
-			return ResolveBranchName(name, newest_snapshot_id, ask_tags_again);
+			return ResolveBranchName(name, newest_snapshot_id, ask_tags_again, renamed);
 		}
 		if (!head) {
 			throw InvalidInputException("Branch \"%s\" holds no snapshot", name);

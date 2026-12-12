@@ -34,7 +34,7 @@ statement ok con1
 CALL ducklake_rename_branch('dl', 'dev', 'mine')
 
 statement ok con2
-INSERT INTO dl.t VALUES (17)
+INSERT INTO dl.t VALUES (21)
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -55,10 +55,10 @@ SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%d
 1
 
 query II
-SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 17 ORDER BY snapshot_id
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 21 ORDER BY snapshot_id
 ----
-17	{tables_inserted_into=[1]}
-18	{branches_renamed=[dev -> mine]}
+21	{tables_inserted_into=[1]}
+22	{branches_renamed=[dev -> mine]}
 
 # a drop of the branch between them
 statement ok con1
@@ -170,17 +170,17 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 1	feature	0	2
 3	kept	0	2
 5	theirs	0	13
-7	WANTED	0	21
+7	WANTED	0	25
 
 query II
-SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 19 ORDER BY snapshot_id
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 23 ORDER BY snapshot_id
 ----
-19	{branches_dropped=[mine]}
-20	{branches_renamed=[newest -> ducklake_x_pkey]}
-21	{branches_renamed=[ducklake_x_pkey -> theirs]}
-22	{branches_created=[WANTED]}
-23	{branches_renamed=[latest -> Free]}
-24	{branches_renamed=[Free -> kept]}
+23	{branches_dropped=[mine]}
+24	{branches_renamed=[newest -> ducklake_x_pkey]}
+25	{branches_renamed=[ducklake_x_pkey -> theirs]}
+26	{branches_created=[WANTED]}
+27	{branches_renamed=[latest -> Free]}
+28	{branches_renamed=[Free -> kept]}
 
 # a branch listing waits in the server while it is the first one counted, and returns the rows it began with
 statement ok

@@ -569,6 +569,21 @@ DuckLakeTransactionState::FindContinuingBranch(const vector<DuckLakeBranchInfo> 
 	return entry->second;
 }
 
+void DuckLakeTransactionState::CheckRenamedBranchRow(const vector<DuckLakeBranchInfo> &branches,
+                                                     const DuckLakeBranchInfo &branch) {
+	auto committed = DuckLakeBranchChain::FindBranch(branches, branch.branch_id);
+	if (!committed) {
+		ThrowNameConflict(branch.name, "rename branch", "dropped it already");
+	}
+	if (committed->name.empty()) {
+		// a reset leaves the row of the id without a name
+		ThrowNameConflict(branch.name, "rename branch", "reset it already");
+	}
+	if (committed->name != branch.name) {
+		ThrowNameConflict(branch.name, "rename branch", "renamed it");
+	}
+}
+
 void DuckLakeTransactionState::CheckResetBranchRow(const vector<DuckLakeBranchInfo> &branches,
                                                    const DuckLakeBranchInfo &branch) {
 	auto committed = DuckLakeBranchChain::FindBranch(branches, branch.branch_id);
@@ -617,17 +632,7 @@ void DuckLakeTransactionState::CheckBranchConflicts(
 	}
 	for (auto &rename : renamed_branches) {
 		auto &branch = rename.branch;
-		auto committed = DuckLakeBranchChain::FindBranch(branches, branch.branch_id);
-		if (!committed) {
-			ThrowNameConflict(branch.name, "rename branch", "dropped it already");
-		}
-		if (committed->name.empty()) {
-			// a reset leaves the row of the id without a name
-			ThrowNameConflict(branch.name, "rename branch", "reset it already");
-		}
-		if (committed->name != branch.name) {
-			ThrowNameConflict(branch.name, "rename branch", "renamed it");
-		}
+		CheckRenamedBranchRow(branches, branch);
 		if (DuckLakeBranchChain::FindBranch(branches, rename.new_name, {branch})) {
 			auto conflict = StringUtil::Format("given the name \"%s\" to another branch", rename.new_name);
 			ThrowNameConflict(branch.name, "rename branch", conflict.c_str());
