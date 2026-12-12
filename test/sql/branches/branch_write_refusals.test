@@ -487,3 +487,47 @@ statement error
 CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet')
 ----
 Cannot write to "dev", which is attached in read-only mode
+
+# a catalog migrated from 1.0 holds a table with a column that carries a name of the inlined data tables
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v10.db' AS old (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_v10_files',
+    METADATA_CATALOG 'old_meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE old.t (i INTEGER, _ducklake_row_id INTEGER)
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v10.db' AS old (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_v10_files',
+    METADATA_CATALOG 'old_meta', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_create_branch('old', 'dev')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v10.db' AS old_dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_v10_files',
+    METADATA_CATALOG 'old_meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v10.db' AS old_dev0 (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_v10_files',
+    METADATA_CATALOG 'old_meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# above limit 0 a reset of the limit of that table validates its columns in front of the refusal, as on main
+statement error
+ALTER TABLE old_dev.t RESET (data_inlining_row_limit)
+----
+Cannot enable data inlining for table "t". Column "_ducklake_row_id" conflicts with a reserved DuckLake internal column
+
+statement error
+ALTER TABLE old_dev0.t RESET (data_inlining_row_limit)
+----
+<REGEX>:.*does not support changing options yet: options are shared by every branch, change them on an attach of main.*
+
+# neither statement wrote a snapshot or an option
+query II
+SELECT (SELECT count(*) FROM old_meta.ducklake_snapshot WHERE branch_id <> 0),
+       (SELECT count(*) FROM old_meta.ducklake_metadata WHERE scope = 'table')
+----
+0	0
