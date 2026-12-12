@@ -337,11 +337,15 @@ statement ok
 ROLLBACK
 
 # the refused calls and the rolled back transactions wrote nothing
-query II
-SELECT (SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')),
-    (SELECT list(branch_name ORDER BY branch_id) FROM meta.ducklake_branch)
+query I
+SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')
 ----
-9	[main, Feature, v1]
+9
+
+query I
+SELECT list(branch_name ORDER BY branch_id) FROM meta.ducklake_branch
+----
+[main, Feature, v1]
 
 # a name with blanks, quotes, a comma, a dot, a line break, an arrow and a placeholder is stored and recorded as typed
 statement ok

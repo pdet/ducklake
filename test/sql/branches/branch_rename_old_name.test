@@ -45,11 +45,16 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pinned (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', SNAPSHOT_VERSION 'dev')
 
-query IIII
+query III
 SELECT (SELECT list(i ORDER BY i) FROM dl.v_dev), (SELECT list(i ORDER BY i) FROM dl.m_dev()),
-    (SELECT list(i ORDER BY i) FROM v_session), (SELECT list(i ORDER BY i) FROM pinned.t)
+    (SELECT list(i ORDER BY i) FROM v_session)
 ----
-[1]	[1]	[1]	[1]
+[1]	[1]	[1]
+
+query I
+SELECT list(i ORDER BY i) FROM pinned.t
+----
+[1]
 
 query I
 EXECUTE q_dev
@@ -97,11 +102,16 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 1	feature	0	2
 2	dev	0	7
 
-query IIII
+query III
 SELECT (SELECT list(i ORDER BY i) FROM dl.v_dev), (SELECT list(i ORDER BY i) FROM dl.m_dev()),
-    (SELECT list(i ORDER BY i) FROM v_session), (SELECT list(i ORDER BY i) FROM pinned.t)
+    (SELECT list(i ORDER BY i) FROM v_session)
 ----
-[1, 2]	[1, 2]	[1, 2]	[1, 2]
+[1, 2]	[1, 2]	[1, 2]
+
+query I
+SELECT list(i ORDER BY i) FROM pinned.t
+----
+[1, 2]
 
 query I
 EXECUTE q_dev

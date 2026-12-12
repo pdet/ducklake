@@ -239,10 +239,15 @@ CALL ducklake_rename_branch('dl', 'old', 'Old')
 statement ok
 CALL ducklake_rename_branch('dl', 'feature', 'FEATURE')
 
-query II
-SELECT (SELECT list(i ORDER BY i) FROM at_old.t), (SELECT list(i ORDER BY i) FROM at_dev.t)
+query I
+SELECT list(i ORDER BY i) FROM at_old.t
 ----
-[1]	[1, 2]
+[1]
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 2]
 
 query II
 SELECT (SELECT list(i ORDER BY i) FROM at_old.t AT (VERSION => 'old')),
@@ -462,10 +467,15 @@ SELECT list(i ORDER BY i) FROM at_main.t
 statement ok
 CALL ducklake_rename_branch('dl', 'trunk', 'dev')
 
-query II
-SELECT (SELECT list(i ORDER BY i) FROM at_main.t), (SELECT list(i ORDER BY i) FROM dl.t)
+query I
+SELECT list(i ORDER BY i) FROM at_main.t
 ----
-[1, 2, 3]	[1, 2, 3]
+[1, 2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
 
 statement ok
 DETACH at_main
@@ -481,11 +491,15 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev')
 
-query II
-SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT list(branch_name ORDER BY branch_id)
-    FROM ducklake_branches('dl'))
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
 ----
-[1, 2]	[main, feature, old, Bare]
+[1, 2]
+
+query I
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')
+----
+[main, feature, old, Bare]
 
 statement ok
 COMMIT
@@ -702,11 +716,15 @@ FROM (SELECT rowid AS r, meta, files FROM lake_state ORDER BY r DESC LIMIT 2)
 ----
 1	1
 
-query II
-SELECT (SELECT list(i ORDER BY i) FROM at_last.t),
-    (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('later'))
+query I
+SELECT list(i ORDER BY i) FROM at_last.t
 ----
-[1, 2, 3, 33]	1
+[1, 2, 3, 33]
+
+query I
+SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('later')
+----
+1
 
 statement ok
 DETACH at_latest

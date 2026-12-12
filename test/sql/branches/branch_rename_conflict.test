@@ -562,10 +562,15 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 3
 39	{tables_inserted_into=[2]}
 40	{merge_adjacent=[1], branches_renamed=[written -> mine]}
 
-query II
-SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT branch_name FROM meta.ducklake_branch WHERE branch_id = 9)
+query I
+SELECT list(i ORDER BY i) FROM dl.t
 ----
-[1, 2, 3, 4, 5, 6]	mine
+[1, 2, 3, 4, 5, 6]
+
+query I
+SELECT branch_name FROM meta.ducklake_branch WHERE branch_id = 9
+----
+mine
 
 # a commit of the branch between the call and the commit of its rename, the two take no key in common and both land
 statement ok con1

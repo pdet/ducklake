@@ -282,11 +282,15 @@ statement ok
 ROLLBACK
 
 # no refused transaction wrote a snapshot or changed a row
-query II
-SELECT (SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')),
-    (SELECT list(branch_name ORDER BY branch_id) FROM meta.ducklake_branch)
+query I
+SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')
 ----
-5	[main, dev, other]
+5
+
+query I
+SELECT list(branch_name ORDER BY branch_id) FROM meta.ducklake_branch
+----
+[main, dev, other]
 
 # inside its transaction the listing shows the new name on the row of the branch, at its place by id
 statement ok
@@ -575,10 +579,15 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 1
 ----
 12	{merge_adjacent=[1], branches_renamed=[feature -> dev]}
 
-query II
-SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(branch_name ORDER BY branch_id) FROM meta.ducklake_branch)
+query I
+SELECT list(i ORDER BY i) FROM dl.t
 ----
-[1, 2, 3, 4]	[main, dev, other, third]
+[1, 2, 3, 4]
+
+query I
+SELECT list(branch_name ORDER BY branch_id) FROM meta.ducklake_branch
+----
+[main, dev, other, third]
 
 # behind the drop of a tag of its name the branch answers the old name before the rename and the new one behind it
 statement ok
