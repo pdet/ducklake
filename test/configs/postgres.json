@@ -162,9 +162,10 @@
       ]
     },
     {
-      "reason": "A drop or a reset of a branch waits for the open merge call of another connection, which read the inlined data table of the branch",
+      "reason": "A statement that drops or alters the inlined data table of a branch waits for the open merge call of another connection, which read the table",
       "paths": [
-        "test/sql/branches/branch_merge_inlined_branch_ends.test"
+        "test/sql/branches/branch_merge_inlined_branch_ends.test",
+        "test/sql/branches/branch_merge_inlined_failed_table_read.test"
       ]
     }
   ]

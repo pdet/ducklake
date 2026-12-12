@@ -4316,8 +4316,6 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	auto ended_branches = deleted_branches;
 	auto ended_branch_keys = dropped_branch_keys;
 	for (auto &merge : branch_merges) {
-		// a refusal of the tables the branch registered ends the commit as the plan of the merge does
-		merge_refused = true;
 		try {
 			ReadMergedInlinedTables(merge, inlined_tables, context.registered_inlined_table_exists,
 			                        context.conflict_query_executor);
@@ -4326,12 +4324,12 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			CheckMergedInlinedReads(merge, context.inlined_table_reader);
 		} catch (const std::exception &ex) {
 			if (IsMergeRefusal(ErrorData(ex))) {
-				// a refusal rests on rows read behind the listing, a drop or a reset since then is told first
+				// a refusal of the tables is final, a drop or a reset since the listing is told first
+				merge_refused = true;
 				RecheckBranchConflicts(context);
 			}
 			throw;
 		}
-		merge_refused = false;
 		batch_queries += WriteBranchMerge(merge, stats, context, inlined_tables, commit_state);
 		ended_branches.insert(merge.branch.branch_id);
 		ended_branch_keys[merge.branch.branch_id] = merge.head + 1;
