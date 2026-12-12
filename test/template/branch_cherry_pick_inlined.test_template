@@ -195,7 +195,7 @@ CALL ducklake_cherry_pick('lake', 'dev', 14)
 ----
 main	t	0	12	0
 
-# main holds its own rows and the rows of the three commits, and no row that dev or main inlined before
+# main holds its own rows and the rows of the three commits, not the row dev inlined and not the row main deleted
 query IIII
 SELECT count(*), sum(i), count(*) FILTER (v = 'upd'), count(*) FILTER (i IN (50, 100)) FROM lake.t
 ----
@@ -308,7 +308,7 @@ CREATE TABLE chain_reads AS SELECT regexp_extract(query, 'ducklake_inlined_data_
     contains(query, 'COUNT(*)') AS asks_for_a_row
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, '_ducklake_branch_id = 1')
 
-# the superseded table is asked once for a row of the commit, the tables of main and of dev behind it are read
+# the superseded table is asked once for a row of the commit, the tables main and dev hold for the new column are read
 query TII
 SELECT table_name, count(*) FILTER (asks_for_a_row), count(*) FILTER (NOT asks_for_a_row) FROM chain_reads
 WHERE table_name <> 'ducklake_inlined_data_2_3' GROUP BY ALL ORDER BY ALL
