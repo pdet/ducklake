@@ -291,7 +291,7 @@ CALL postgres_execute('pg', 'SELECT setval(''branch_name_rename_rc.listing_began
 
 concurrentloop threadid 0 2
 
-# the call lists held under the id 3 and is refused at the head of held, it lists again and is told the rename first
+# the call lists held under the id 3 and is refused at its head, it lists again and is told the rename first
 onlyif threadid=0
 statement error
 CALL ducklake_reset_branch('dl', 'held', version => 2)
@@ -321,7 +321,7 @@ CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''branch_name_rename_r
 
 endloop
 
-# a transaction renames theirs, the first listing of its read by the new name waits while two renames move that name
+# a transaction renames theirs, the first listing of its read by ours waits while two renames move the old name
 concurrentloop threadid 0 2
 
 onlyif threadid=0

@@ -169,7 +169,7 @@ CALL ducklake_rename_branch('dl', 'dev', 'away')
 statement ok con2
 CALL ducklake_rename_branch('dl', 'latest', 'dev')
 
-# the listing gives the new name to the row of the call, a read by that name ends as the commit of the rename would
+# the listing gives the new name to the row of the call, a read by that name ends as its commit would
 query I con1
 SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')
 ----
