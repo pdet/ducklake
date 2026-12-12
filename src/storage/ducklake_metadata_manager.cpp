@@ -7170,35 +7170,32 @@ WHERE inlined_data.%s >= %d AND inlined_data.%s <= {SNAPSHOT_ID};)",
 	                                              start_snapshot.snapshot_id, snapshot_column));
 }
 
-unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot,
-                                                                           DuckLakeSnapshot end_snapshot,
-                                                                           const Identifier &inlined_table_name,
-                                                                           const vector<string> &columns_to_read) {
-	auto &catalog = transaction.GetCatalog();
+unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataInsertions(
+    DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot, const Identifier &inlined_table_name,
+    const vector<string> &columns_to_read, optional_ptr<const DuckLakeBranchChain> read_chain) {
+	auto &chain = ReadChain(read_chain);
 	auto col_names = InlinedColNames();
-	if (catalog.OnBranch()) {
+	if (chain.OnBranch()) {
 		// the versions born in the view from the start snapshot on, ended ones included
 		return Query(end_snapshot, StringUtil::Format(R"(
 SELECT %s
 FROM {METADATA_CATALOG}.%s inlined_data
 WHERE %s AND inlined_data.%s >= %d;)",
 		                                              GetProjection(columns_to_read), inlined_table_name,
-		                                              InlinedBirthView(catalog.AttachedChain(), col_names),
-		                                              col_names.begin_snapshot, start_snapshot.snapshot_id));
+		                                              InlinedBirthView(chain, col_names), col_names.begin_snapshot,
+		                                              start_snapshot.snapshot_id));
 	}
 	return ReadInlinedDataChanges(start_snapshot, end_snapshot, inlined_table_name, columns_to_read,
 	                              col_names.begin_snapshot);
 }
 
-unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataDeletions(DuckLakeSnapshot start_snapshot,
-                                                                          DuckLakeSnapshot end_snapshot,
-                                                                          const Identifier &inlined_table_name,
-                                                                          const vector<string> &columns_to_read) {
-	auto &catalog = transaction.GetCatalog();
+unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataDeletions(
+    DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot, const Identifier &inlined_table_name,
+    const vector<string> &columns_to_read, optional_ptr<const DuckLakeBranchChain> read_chain) {
+	auto &chain = ReadChain(read_chain);
 	auto col_names = InlinedColNames();
-	if (catalog.OnBranch()) {
+	if (chain.OnBranch()) {
 		// the versions whose end in the view lies from the start snapshot on, with that end under the 1.x name
-		auto &chain = catalog.AttachedChain();
 		auto kind = InlinedRowKind(inlined_table_name, col_names);
 		return Query(end_snapshot,
 		             StringUtil::Format(R"(

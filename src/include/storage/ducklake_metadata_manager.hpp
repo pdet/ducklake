@@ -862,14 +862,15 @@ public:
 	unordered_map<idx_t, idx_t> GetNextColumnIds();
 	virtual unique_ptr<QueryResult> ReadInlinedData(DuckLakeSnapshot snapshot, const Identifier &inlined_table_name,
 	                                                const vector<string> &columns_to_read);
-	virtual unique_ptr<QueryResult> ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot,
-	                                                          DuckLakeSnapshot end_snapshot,
-	                                                          const Identifier &inlined_table_name,
-	                                                          const vector<string> &columns_to_read);
-	virtual unique_ptr<QueryResult> ReadInlinedDataDeletions(DuckLakeSnapshot start_snapshot,
-	                                                         DuckLakeSnapshot end_snapshot,
-	                                                         const Identifier &inlined_table_name,
-	                                                         const vector<string> &columns_to_read);
+	//! The inlined change readers read the chain they are given, the attached chain when they are given none
+	virtual unique_ptr<QueryResult>
+	ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
+	                          const Identifier &inlined_table_name, const vector<string> &columns_to_read,
+	                          optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
+	virtual unique_ptr<QueryResult>
+	ReadInlinedDataDeletions(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
+	                         const Identifier &inlined_table_name, const vector<string> &columns_to_read,
+	                         optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
 	virtual unique_ptr<QueryResult> ReadAllInlinedDataForFlush(DuckLakeSnapshot snapshot,
 	                                                           const Identifier &inlined_table_name,
 	                                                           const DuckLakeTableEntry &table,
