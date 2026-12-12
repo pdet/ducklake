@@ -1,0 +1,131 @@
+# name: test/sql/branches/branch_merge_inlined_open_read_schema_case_postgres.test
+# description: on Postgres a read of a branch in a schema that differs in case alone refuses no merge in the other lake
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS "merge_open_read_case" CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS "MERGE_OPEN_READ_CASE" CASCADE')
+
+# both schemas stand before a lake attaches, a name that is not found as written is looked up without its case
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA "merge_open_read_case"')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA "MERGE_OPEN_READ_CASE"')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_low',
+    METADATA_SCHEMA 'merge_open_read_case', METADATA_CATALOG 'meta_low', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS up (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_up',
+    METADATA_SCHEMA 'MERGE_OPEN_READ_CASE', METADATA_CATALOG 'meta_up', DATA_INLINING_ROW_LIMIT 10)
+
+# each lake holds t with an inlined row of main and a branch dev with the id 1
+foreach lake low up
+
+statement ok
+CREATE TABLE {lake}.t (i INTEGER)
+
+statement ok
+INSERT INTO {lake}.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('{lake}', 'dev')
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_low',
+    METADATA_SCHEMA 'merge_open_read_case', METADATA_CATALOG 'meta_dev_low', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_up (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_up',
+    METADATA_SCHEMA 'MERGE_OPEN_READ_CASE', METADATA_CATALOG 'meta_dev_up', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev_low.t VALUES (40)
+
+statement ok
+INSERT INTO dev_up.t VALUES (50)
+
+statement ok
+DETACH dev_low
+
+# the table of dev has one name in both lakes
+query T
+SELECT table_name FROM meta_low.merge_open_read_case.ducklake_branch_inlined_data_tables
+----
+ducklake_inlined_data_1_2_1
+
+query T
+SELECT table_name FROM meta_up."MERGE_OPEN_READ_CASE".ducklake_branch_inlined_data_tables
+----
+ducklake_inlined_data_1_2_1
+
+# a read of dev in the upper case schema holds no table of the lake in the lower case schema, whose merge lands
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM dev_up.t
+----
+[1, 50]
+
+statement ok
+CALL ducklake_merge_branch('low', 'dev')
+
+statement ok
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM low.t
+----
+[1, 40]
+
+# the same read refuses the merge of dev in its own lake until it ends
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM dev_up.t
+----
+[1, 50]
+
+statement error
+CALL ducklake_merge_branch('up', 'dev')
+----
+Cannot merge branch "dev", this transaction has read through "dev_up", an attach of the branch, commit or roll back that read first
+
+statement ok
+ROLLBACK
+
+statement ok
+CALL ducklake_merge_branch('up', 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM up.t
+----
+[1, 50]
+
+statement ok
+DETACH dev_up

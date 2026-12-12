@@ -667,7 +667,8 @@
         "test/sql/branches/branch_merge_inlined_main_commits.test",
         "test/sql/branches/branch_merge_inlined_branch_commits.test",
         "test/sql/branches/branch_merge_inlined_retried.test",
-        "test/sql/branches/branch_merge_inlined_branch_ends.test"
+        "test/sql/branches/branch_merge_inlined_branch_ends.test",
+        "test/sql/branches/branch_merge_inlined_open_read_schema_case_postgres.test"
       ]
     }
   ]
