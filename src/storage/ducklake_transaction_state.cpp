@@ -1548,7 +1548,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				                     other.changes.altered_views, other.renamed_views);
 			};
 			checks.tables_deleted_inlined_rows = snapshot.tables_deleted_inlined_rows;
-			// a flush of main moves no row and no deletion of the branch, it meets the ends on rows of main alone
+			// a flush of main rehomes the ends a branch made on rows of main and moves nothing else of a branch
 			checks.flush_meets_every_inlined_delete = false;
 			// a branch merges files it added itself, which lie above every branch main created since the fork
 			checks.branches_read_merged_files = false;
