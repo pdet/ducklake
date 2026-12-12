@@ -1,0 +1,48 @@
+# name: test/sql/stats/sqlite_recomputed_bounds_timestamptz_first_day.test
+# description: A dropped data file recomputes the bounds beside an inlined TIMESTAMPTZ below the first printable day
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require icu
+
+require sqlite_scanner
+
+statement ok
+SET TimeZone = 'UTC'
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_recomputed_bounds_timestamptz_first_day.db' AS ducklake
+    (DATA_PATH '{TEST_DIR}/sqlite_recomputed_bounds_timestamptz_first_day', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE ducklake.t (id INTEGER, ts TIMESTAMPTZ)
+
+statement ok
+INSERT INTO ducklake.t SELECT i, TIMESTAMPTZ '2020-01-01 00:00:00+00' FROM range(20) g(i)
+
+statement ok
+INSERT INTO ducklake.t VALUES (100, TIMESTAMPTZ '2020-01-01 00:00:00+00')
+
+# a SQLite catalog holds the value as text, and this text names an instant one hour below that first day
+statement ok
+UPDATE __ducklake_metadata_ducklake.ducklake_inlined_data_1_1 SET ts = '290309-12-22 (BC) 00:00:00+01'
+
+# the delete drops the whole file, and the bound of such an instant keeps the text of the cast
+query I
+DELETE FROM ducklake.t WHERE id < 20
+----
+20
+
+query ITT
+SELECT column_id, min_value, max_value FROM __ducklake_metadata_ducklake.ducklake_table_column_stats ORDER BY column_id
+----
+1	100	100
+2	290309-12-21 (BC) 23:00:00+00	290309-12-21 (BC) 23:00:00+00
+
+query I
+SELECT id FROM ducklake.t
+----
+100

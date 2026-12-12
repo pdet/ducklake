@@ -1392,13 +1392,16 @@ static string InlinedBoundText(const string &aggregate, const string &bound_expr
 	auto bound = aggregate + "(" + bound_expr + ")";
 	string instant;
 	if (type.id() == LogicalTypeId::TIMESTAMP_TZ) {
-		instant = "make_timestamp(epoch_us(" + bound + "))";
+		// a TIMESTAMP below the first whole day of its range has no text
+		auto first_day = Value::MinimumValue(LogicalType::TIMESTAMP).GetValue<timestamp_t>();
+		instant = StringUtil::Format("CASE WHEN epoch_us(%s) >= %d THEN make_timestamp(epoch_us(%s)) END", bound,
+		                             Timestamp::GetEpochMicroSeconds(first_day), bound);
 	} else if (type.id() == LogicalTypeId::TIMESTAMP_TZ_NS) {
 		instant = "make_timestamp_ns(epoch_ns(" + bound + "))";
 	} else {
 		return bound + "::VARCHAR";
 	}
-	// an infinite value has no instant and keeps the text of its cast
+	// a value without an instant to print, as an infinite one, keeps the text of its cast
 	return "COALESCE(" + instant + "::VARCHAR || '+00', " + bound + "::VARCHAR)";
 }
 
