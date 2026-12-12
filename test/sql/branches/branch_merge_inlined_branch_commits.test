@@ -142,7 +142,7 @@ SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'two')
 ----
 9	10
 
-# behind the call two updates a row it bore at its snapshot 11 and deletes the other at 12
+# behind the call two updates a row it bore at its snapshot 10 and deletes the other at 11
 statement ok con2
 UPDATE two.t SET i = 500 WHERE i = 50
 
@@ -202,3 +202,75 @@ SELECT (SELECT min(i) FROM dl.t), (SELECT max(i) FROM dl.t)
 
 statement ok
 DETACH two
+
+# f is table 3 with a data file of main, three is branch 3 and has no snapshot when its merge is called
+statement ok
+CREATE TABLE dl.f (k INTEGER)
+
+statement ok
+INSERT INTO dl.f SELECT range FROM range(20)
+
+statement ok
+CALL ducklake_create_branch('dl', 'three')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS three (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'three', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_merge_branch('dl', 'three')
+----
+0
+
+# behind the call the first commit of three updates a row of the data file and inlines its new version
+statement ok con2
+UPDATE three.f SET k = 100 WHERE k = 1
+
+statement ok con1
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 15
+ORDER BY snapshot_id
+----
+16	created_branch:"three"
+17	deleted_from_table:3,inlined_insert:3
+18	merged_branch:"three"
+
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_3_6
+----
+1	17	100	0
+
+query II
+SELECT file_count, delete_file_count FROM ducklake_table_info('dl') WHERE table_name = 'f'
+----
+1	1
+
+# the version is a row of main under the row id of the row it replaces, which the delete file of the commit ends
+query II
+SELECT rowid, k FROM dl.f WHERE k > 19 OR rowid = 1
+----
+1	100
+
+query III
+SELECT count(*), sum(k), count(DISTINCT rowid) FROM dl.f
+----
+20	289	20
+
+query II
+SELECT (SELECT sum(k) FROM dl.f AT (VERSION => 16)), (SELECT sum(k) FROM dl.f AT (VERSION => 17))
+----
+190	289
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 3
+----
+3	21	20
+
+statement ok
+DETACH three
+
