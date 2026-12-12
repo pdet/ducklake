@@ -428,6 +428,22 @@ static DuckLakeTableEntry &GetPickedTable(DuckLakeTransaction &transaction, cons
 	return table;
 }
 
+//! Fails for a commit with rows in an inlined data table that a schema change of its lineage superseded before it
+static void VerifyPickedInlinedTables(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
+                                      const DuckLakeTableEntry &table) {
+	auto &metadata_manager = transaction.GetMetadataManager();
+	// the scans of the commit read the tables that hold the columns of the table entry and leave these out
+	for (auto &inlined_table :
+	     metadata_manager.ListInlinedDataTables(table.GetTableId(), commit.snapshot, commit.chain, true)) {
+		if (metadata_manager.InlinedTableChangedAt(inlined_table.table_name, commit.snapshot, commit.chain)) {
+			DuckLakeTransaction::ThrowCannotCherryPick(
+			    commit, StringUtil::Format("its rows of table \"%s\" lie in an inlined data table of another "
+			                               "schema version",
+			                               table.name.GetIdentifierName()));
+		}
+	}
+}
+
 //! A scan of the table that returns its columns when asked for them and the given virtual columns behind them
 static unique_ptr<LogicalOperator> PlanScan(Binder &binder, DuckLakeTableEntry &table, TableFunction scan_function,
                                             unique_ptr<FunctionData> bind_data, bool table_columns,
@@ -678,6 +694,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	vector<unique_ptr<LogicalOperator>> steps;
 	for (auto &table_id : tables) {
 		auto &table = GetPickedTable(transaction, *commit, table_id);
+		VerifyPickedInlinedTables(transaction, *commit, table);
 		PlanPickedTable(context, binder, transaction, commit, table, changes.inserted_tables.count(table_id) > 0,
 		                changes.tables_deleted_from.count(table_id) > 0, steps);
 	}
