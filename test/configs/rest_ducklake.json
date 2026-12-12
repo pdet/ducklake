@@ -1206,7 +1206,8 @@
         "test/sql/branches/branch_merge_inlined_failed_batch.test",
         "test/sql/branches/branch_merge_inlined_open_held_files.test",
         "test/sql/branches/branch_merge_inlined_main_commits.test",
-        "test/sql/branches/branch_merge_inlined_branch_commits.test"
+        "test/sql/branches/branch_merge_inlined_branch_commits.test",
+        "test/sql/branches/branch_merge_inlined_retried.test"
       ]
     }
   ]
