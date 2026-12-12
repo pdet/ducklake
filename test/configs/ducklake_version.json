@@ -650,7 +650,8 @@
         "test/sql/branches/branch_merge_inlined_columns.test",
         "test/sql/branches/branch_merge_inlined_by_hand.test",
         "test/sql/branches/branch_merge_inlined_rename.test",
-        "test/sql/branches/branch_merge_inlined_skipped_stats.test"
+        "test/sql/branches/branch_merge_inlined_skipped_stats.test",
+        "test/sql/branches/branch_merge_inlined_open_read.test"
       ]
     }
   ]

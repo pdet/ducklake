@@ -487,6 +487,8 @@ private:
 	                                                    const DuckLakeBranchInfo &committed,
 	                                                    const DuckLakeSnapshot &target_head, idx_t newest_snapshot_id,
 	                                                    bool dry_run, bool changes_made);
+	//! The name of an attach of the branch that the transaction of the client is open on, empty without one
+	string OpenAttachOfBranch(idx_t branch_id) const;
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none

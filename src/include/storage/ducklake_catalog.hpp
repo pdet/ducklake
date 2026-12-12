@@ -227,6 +227,10 @@ public:
 	bool OwnsMetadataDatabase() const {
 		return metadata_type != "rest";
 	}
+	//! Whether the other DuckLake attaches the metadata database this one attaches
+	bool SharesMetadataDatabaseWith(const DuckLakeCatalog &other) const {
+		return other.MetadataType() == MetadataType() && other.MetadataPath() == MetadataPath();
+	}
 	bool IsInitialized() const {
 		return initialized;
 	}

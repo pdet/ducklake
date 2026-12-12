@@ -2513,8 +2513,32 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		throw InvalidInputException("Cannot merge branch \"%s\", a branch is merged in a transaction of its own",
 		                            committed.name);
 	}
+	// the commit drops the tables of the branch, which PostgreSQL lets wait for a read of this client without end
+	auto open_attach = OpenAttachOfBranch(committed.branch_id);
+	if (!open_attach.empty()) {
+		throw InvalidInputException("Cannot merge branch \"%s\", this transaction has read through \"%s\", an "
+		                            "attach of the branch, commit or roll back that read first",
+		                            committed.name, open_attach);
+	}
 	state->merged_branches.push_back(committed);
 	return snapshots;
+}
+
+string DuckLakeTransaction::OpenAttachOfBranch(idx_t branch_id) const {
+	auto context_ref = context.lock();
+	auto &meta_transaction = MetaTransaction::Get(*context_ref);
+	for (const auto &database : DatabaseManager::Get(*context_ref).GetDatabases(*context_ref)) {
+		auto &catalog = database->GetCatalog();
+		if (catalog.GetCatalogType() != "ducklake" || !meta_transaction.TryGetTransaction(*database)) {
+			continue;
+		}
+		const auto &other = catalog.Cast<DuckLakeCatalog>();
+		if (other.AttachedBranchId() == branch_id && other.SharesMetadataDatabaseWith(ducklake_catalog) &&
+		    other.MetadataSchemaName() == ducklake_catalog.MetadataSchemaName()) {
+			return database->GetName().GetIdentifierName();
+		}
+	}
+	return string();
 }
 
 vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
