@@ -122,10 +122,15 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_inline (DATA_PATH '{DATA_PATH}/{BA
 statement ok
 INSERT INTO dl_inline.t VALUES (5)
 
-query II
-SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_5), (SELECT list(i ORDER BY i) FROM dl.t)
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_1_5
 ----
-2	[1, 2, 3, 5, 40]
+2
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 5, 40]
 
 query I
 SELECT count(*) FROM meta.ducklake_inlined_data_tables

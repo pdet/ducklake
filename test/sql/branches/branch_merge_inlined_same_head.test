@@ -60,8 +60,12 @@ SELECT * FROM meta.ducklake_inlined_data_visibility
 ----
 1	3	0	3	0	4
 
-query III
-SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 3)),
-       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables)
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 3))
 ----
-[1, 2, 3, 41]	[1, 2, 3, 40]	0
+[1, 2, 3, 41]	[1, 2, 3, 40]
+
+query I
+SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+----
+0

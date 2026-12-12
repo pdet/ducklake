@@ -46,17 +46,18 @@ statement ok
 INSERT INTO meta.ducklake_branch VALUES (7, 'hand', 0, 3)
 
 statement ok
+CREATE TEMP TABLE fork_of_hand AS SELECT schema_version, next_catalog_id, next_file_id
+FROM meta.ducklake_snapshot WHERE snapshot_id = 3 AND branch_id = 0
+
+statement ok
 INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
-    branch_id) SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, 7 FROM meta.ducklake_snapshot
-    WHERE snapshot_id = 3 AND branch_id = 0
+    branch_id) SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, 7 FROM fork_of_hand
 
 statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (4, 'inlined_delete:1', NULL, NULL, NULL, 7)
 
 statement ok
-INSERT INTO meta.ducklake_inlined_data_visibility
-SELECT 1, _ducklake_row_id, _ducklake_branch_id, _ducklake_begin_snapshot, 7, 4
-FROM meta.ducklake_inlined_data_1_1 WHERE i = 2
+INSERT INTO meta.ducklake_inlined_data_visibility VALUES (1, 1, 0, 2, 7, 4)
 
 # main ends one of its inlined rows at its snapshot 4
 statement ok
@@ -98,17 +99,18 @@ statement ok
 INSERT INTO meta.ducklake_branch VALUES (20, 'held', 0, 5)
 
 statement ok
+CREATE TEMP TABLE fork_of_held AS SELECT schema_version, next_catalog_id, next_file_id
+FROM meta.ducklake_snapshot WHERE snapshot_id = 5 AND branch_id = 0
+
+statement ok
 INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
-    branch_id) SELECT 6, NOW(), schema_version, next_catalog_id, next_file_id, 20 FROM meta.ducklake_snapshot
-    WHERE snapshot_id = 5 AND branch_id = 0
+    branch_id) SELECT 6, NOW(), schema_version, next_catalog_id, next_file_id, 20 FROM fork_of_held
 
 statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (6, 'inlined_delete:1', NULL, NULL, NULL, 20)
 
 statement ok
-INSERT INTO meta.ducklake_inlined_data_visibility
-SELECT 1, _ducklake_row_id, _ducklake_branch_id, _ducklake_begin_snapshot, 20, 6
-FROM meta.ducklake_inlined_data_1_1 WHERE i = 1
+INSERT INTO meta.ducklake_inlined_data_visibility VALUES (1, 0, 0, 2, 20, 6)
 
 # main flushes its inlined rows at its snapshot 6
 statement ok
