@@ -3128,6 +3128,16 @@ WHERE idt.table_id = %d)",
 	                          InlinedTableRegistrations(row_visibility, chain, table_id.index), table_id.index);
 }
 
+//! The last schema change of a table up to the read snapshot in the view of a chain, as a scalar subquery
+static string LastSchemaChangeSql(TableIndex table_id, bool row_visibility, const DuckLakeBranchChain &chain) {
+	return StringUtil::Format(R"((
+	SELECT MAX(sv.schema_version)
+	FROM {METADATA_CATALOG}.ducklake_schema_versions sv
+	WHERE sv.table_id = %d AND sv.begin_snapshot <= {SNAPSHOT_ID}%s
+))",
+	                          table_id.index, BirthChainFilter(row_visibility, chain, "sv"));
+}
+
 string DuckLakeMetadataManager::GetInlinedTablesBeforeSchemaChangeSql(TableIndex table_id, bool row_visibility,
                                                                       const DuckLakeBranchChain &chain) {
 	if (!row_visibility || !chain.OnBranch()) {
@@ -3145,13 +3155,9 @@ WHERE table_id = %d AND schema_version < (
 	return StringUtil::Format(R"(
 SELECT idt.table_name
 FROM %s idt
-WHERE idt.table_id = %d AND idt.schema_version < (
-	SELECT MAX(sv.schema_version)
-	FROM {METADATA_CATALOG}.ducklake_schema_versions sv
-	WHERE sv.table_id = %d AND sv.begin_snapshot <= {SNAPSHOT_ID}%s
-))",
+WHERE idt.table_id = %d AND idt.schema_version < %s)",
 	                          InlinedTableRegistrations(row_visibility, chain, table_id.index), table_id.index,
-	                          table_id.index, BirthChainFilter(row_visibility, chain, "sv"));
+	                          LastSchemaChangeSql(table_id, row_visibility, chain));
 }
 
 string DuckLakeMetadataManager::GetInlinedTableColumnsSql(optional_idx table_id, bool row_visibility,
@@ -3262,14 +3268,10 @@ vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::ListInlinedDataTables(
 	bool row_visibility = transaction.GetCatalog().SupportsRowVisibility();
 	// each registration of the chain comes with the last schema change of the table in the view of the chain
 	auto result = Query(snapshot, StringUtil::Format(R"(
-SELECT DISTINCT idt.table_name, idt.schema_version, (
-	SELECT MAX(sv.schema_version)
-	FROM {METADATA_CATALOG}.ducklake_schema_versions sv
-	WHERE sv.table_id = %d AND sv.begin_snapshot <= {SNAPSHOT_ID}%s
-) AS last_schema_change
+SELECT DISTINCT idt.table_name, idt.schema_version, %s AS last_schema_change
 FROM %s idt
 WHERE idt.table_id = %d)",
-	                                                 table_id.index, BirthChainFilter(row_visibility, chain, "sv"),
+	                                                 LastSchemaChangeSql(table_id, row_visibility, chain),
 	                                                 InlinedTableRegistrations(row_visibility, chain, table_id.index),
 	                                                 table_id.index));
 	result->ThrowIfError("Failed to get inlined data tables from DuckLake: ");
