@@ -282,12 +282,59 @@ CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''branch_name_rename_r
 
 endloop
 
-# both renames committed through the view that holds the listing
-query II
-SELECT branch_id, branch_name FROM ducklake_branches('dl') WHERE branch_id IN (1, 3) ORDER BY branch_id
+# the next branch listing is the first one counted again
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''branch_name_rename_rc.listing_began'', 1, false),
+    setval(''branch_name_rename_rc.listing_released'', 1, false)')
+
+concurrentloop threadid 0 2
+
+# the call lists held under the id 3 and is refused at the head of held, it lists again and is told the rename first
+onlyif threadid=0
+statement error
+CALL ducklake_reset_branch('dl', 'held', version => 2)
 ----
-1	Feature
-3	held
+attempting to reset branch with name held - but another transaction has renamed it
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called FROM branch_name_rename_rc.listing_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''the call never listed the branches'';
+END $w$')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_rename_branch('dl', 'held', 'settled')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''branch_name_rename_rc.listing_released''); END $r$')
+
+endloop
+
+# the three renames committed through the view, the refused reset left the row its id and its fork and no snapshot
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	Feature	0	2
+3	settled	0	2
+5	theirs	0	13
+7	WANTED	0	25
+
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 29 ORDER BY snapshot_id
+----
+29	{branches_renamed=[kept -> held]}
+30	{branches_renamed=[feature -> Feature]}
+31	{branches_renamed=[held -> settled]}
 
 statement ok
 DETACH dl
