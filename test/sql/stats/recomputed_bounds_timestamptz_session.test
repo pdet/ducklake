@@ -23,14 +23,14 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/reco
 foreach tbl rewritten dropped
 
 statement ok
-CREATE TABLE ducklake.${tbl} (id INTEGER, ts TIMESTAMPTZ, ts_open TIMESTAMPTZ)
+CREATE TABLE ducklake.{tbl} (id INTEGER, ts TIMESTAMPTZ, ts_open TIMESTAMPTZ)
 
 statement ok
-INSERT INTO ducklake.${tbl} SELECT i, TIMESTAMPTZ '1800-01-01 00:00:00+00', TIMESTAMPTZ '1800-01-01 00:00:00+00'
+INSERT INTO ducklake.{tbl} SELECT i, TIMESTAMPTZ '1800-01-01 00:00:00+00', TIMESTAMPTZ '1800-01-01 00:00:00+00'
 FROM range(20) g(i)
 
 statement ok
-INSERT INTO ducklake.${tbl} VALUES
+INSERT INTO ducklake.{tbl} VALUES
     (100, TIMESTAMPTZ '1850-01-01 00:00:00+00', TIMESTAMPTZ '1850-01-01 00:00:00+00'),
     (101, TIMESTAMPTZ '1850-01-01 00:00:10+00', 'infinity'::TIMESTAMPTZ)
 
@@ -75,12 +75,12 @@ foreach tbl rewritten dropped
 
 # a filter between a bound and the instant its session text names reads its row
 query I
-SELECT id FROM ducklake.${tbl} WHERE ts > TIMESTAMPTZ '1850-01-01 00:00:09+00'
+SELECT id FROM ducklake.{tbl} WHERE ts > TIMESTAMPTZ '1850-01-01 00:00:09+00'
 ----
 101
 
 query II
-SELECT epoch(max(ts)) = epoch(TIMESTAMPTZ '1850-01-01 00:00:10+00'), max(ts_open)::VARCHAR FROM ducklake.${tbl}
+SELECT epoch(max(ts)) = epoch(TIMESTAMPTZ '1850-01-01 00:00:10+00'), max(ts_open)::VARCHAR FROM ducklake.{tbl}
 ----
 true	infinity
 

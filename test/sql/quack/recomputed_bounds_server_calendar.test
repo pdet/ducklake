@@ -23,13 +23,13 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
 foreach tbl rewritten dropped
 
 statement ok
-CREATE TABLE lake.${tbl} (id INTEGER, ts TIMESTAMPTZ)
+CREATE TABLE lake.{tbl} (id INTEGER, ts TIMESTAMPTZ)
 
 statement ok
-INSERT INTO lake.${tbl} SELECT i, TIMESTAMPTZ '2020-01-01 00:00:00+00' FROM range(1, 21) g(i)
+INSERT INTO lake.{tbl} SELECT i, TIMESTAMPTZ '2020-01-01 00:00:00+00' FROM range(1, 21) g(i)
 
 statement ok
-INSERT INTO lake.${tbl} VALUES (21, TIMESTAMPTZ '2026-06-01 00:00:00+00')
+INSERT INTO lake.{tbl} VALUES (21, TIMESTAMPTZ '2026-06-01 00:00:00+00')
 
 endloop
 
@@ -52,12 +52,12 @@ CALL quack_query_by_name('__ducklake_metadata_lake', 'RESET GLOBAL Calendar')
 foreach tbl rewritten dropped
 
 query I
-SELECT id FROM lake.${tbl} WHERE ts > TIMESTAMPTZ '2026-01-01 00:00:00+00'
+SELECT id FROM lake.{tbl} WHERE ts > TIMESTAMPTZ '2026-01-01 00:00:00+00'
 ----
 21
 
 query I
-SELECT epoch(max(ts)) = epoch(TIMESTAMPTZ '2026-06-01 00:00:00+00') FROM lake.${tbl}
+SELECT epoch(max(ts)) = epoch(TIMESTAMPTZ '2026-06-01 00:00:00+00') FROM lake.{tbl}
 ----
 true
 
