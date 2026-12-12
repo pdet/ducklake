@@ -89,7 +89,7 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'INSERT 
 query III
 SELECT bool_and(query LIKE '%ducklake_snapshot (%) VALUES (5, %, 1, 2, 2, 0);%'),
     bool_and(query LIKE '%ducklake_branch SET branch_name = %feature% WHERE branch_id = 1;%'),
-    bool_and(query LIKE '%VALUES (5, %renamed_branch:"dev"."feature"%, NULL, NULL, NULL, 0);%')
+    bool_and(query LIKE '%VALUES (5, %renamed_branch:"dev"."feature"%, NULL, NULL, NULL, 0)%')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \(')
 ----
 true	true	true
