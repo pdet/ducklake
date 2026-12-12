@@ -654,7 +654,8 @@
         "test/sql/branches/branch_merge_inlined_open_read.test",
         "test/sql/branches/branch_merge_inlined_rules_mixed.test",
         "test/sql/branches/branch_merge_inlined_change_feed.test",
-        "test/sql/branches/branch_merge_inlined_bounds.test"
+        "test/sql/branches/branch_merge_inlined_bounds.test",
+        "test/sql/branches/branch_merge_inlined_open_attach.test"
       ]
     }
   ]
