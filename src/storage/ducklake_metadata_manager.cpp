@@ -9502,6 +9502,10 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 	if (!StringUtil::CIEquals(name, "main")) {
 		branches = LoadBranches();
 		auto branch = DuckLakeBranchChain::FindBranch(branches, name);
+		if (renamed && (!branch || branch->branch_id != renamed->branch_id)) {
+			// the name left the row this transaction renames, the read ends as its commit would
+			DuckLakeTransactionState::CheckRenamedBranchRow(branches, *renamed);
+		}
 		if (catalog.OnBranch() && StringUtil::CIEquals(name, catalog.AttachedBranchName()) &&
 		    DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId())) {
 			// the name of the attach reads its head while the row of its id stands
@@ -9510,10 +9514,6 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 			return optional_idx();
 		} else {
 			branch_id = branch->branch_id;
-		}
-		if (renamed && branch_id != renamed->branch_id) {
-			// another row holds the name of the row this transaction renames, the read ends as the commit would
-			DuckLakeTransactionState::CheckRenamedBranchRow(branches, *renamed);
 		}
 	}
 	auto &attached_chain = catalog.AttachedChain();
