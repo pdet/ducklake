@@ -123,11 +123,16 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'lat
 5	7	NULL
 6	8	NULL
 
-# the end on a row of main meets the flush of main
+# the flush wrote the end of held to a deletion row of its file, which no flush meets
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'held', dry_run => true)
 ----
-6	7	snapshot 6 of main - attempting to delete from table with index "1" - but another transaction has flushed the inlined data
+6	7	NULL
+
+query III
+SELECT row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" WHERE branch_id = 20
+----
+0	6	20
 
 statement ok
 CALL ducklake_merge_branch('dl', 'late')

@@ -50,15 +50,18 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_mix (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'mix')
 
-# 15 to 19 of dev each delete a row of the file of one table
-foreach tbl del ins flu alt free
+# 15 to 18 of dev each delete a row of the file of one table
+foreach tbl del ins alt free
 
 statement ok
 DELETE FROM at_dev.{tbl} WHERE i = 3
 
 endloop
 
-# 16 of mix inlines a row, 17 ends it and deletes a row of the file in one snapshot
+# 16 of mix deletes a row of the file of flu, 17 inlines a row, 18 ends it and deletes a row of the file of own
+statement ok
+DELETE FROM at_mix.flu WHERE i = 3
+
 statement ok
 INSERT INTO at_mix.own VALUES (900)
 
@@ -87,45 +90,56 @@ ALTER TABLE dl.alt ADD COLUMN w INTEGER
 statement ok
 CALL ducklake_flush_inlined_data('dl', table_name => 'own')
 
-# a delete of the same file, an insert, a flush and a change of the columns refuse the deletion rows of dev
+# a delete of the same file, an insert and a change of the columns refuse the deletion rows of dev
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
 15	22	snapshot 17 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
 16	23	snapshot 18 of main - attempting to delete from table with index "2" - but another transaction has inserted into it
-17	24	snapshot 19 of main - attempting to delete from table with index "3" - but another transaction has flushed the inlined data
-18	25	snapshot 20 of main - attempting to delete from table with index "4" - but another transaction has altered it
-19	26	NULL
+17	24	snapshot 20 of main - attempting to delete from table with index "4" - but another transaction has altered it
+18	25	NULL
 
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev')
 ----
 its snapshot 15 meets snapshot 17 of main - attempting to delete from file with index "0"
 
-# a snapshot that ends an own inlined row as well does not meet the flush of main, its deletion row moves
+# a flush of main moves no deletion row of a branch and meets none, beside an end on an own row or without
 query IITT
 SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'mix', dry_run => true)
 ----
-16	22	{inlined_insert=[6]}	NULL
-17	23	{inlined_delete=[6]}	NULL
+16	22	{inlined_delete=[3]}	NULL
+17	23	{inlined_insert=[6]}	NULL
+18	24	{inlined_delete=[6]}	NULL
 
 query II
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'mix')
 ----
 16	22
 17	23
+18	24
+
+query III
+SELECT row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_3" ORDER BY ALL
+----
+3	22	0
 
 query III
 SELECT row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_6" ORDER BY ALL
 ----
-3	23	0
+3	24	0
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i = 3) FROM dl.flu
+----
+20	0
 
 query II
 SELECT count(*), count(*) FILTER (WHERE i IN (3, 900)) FROM dl.own
 ----
 20	0
 
-query I
-SELECT count(*) FROM dl.own AT (VERSION => 22)
+query II
+SELECT (SELECT count(*) FROM dl.flu AT (VERSION => 21)), (SELECT count(*) FROM dl.own AT (VERSION => 23))
 ----
-22
+21	22

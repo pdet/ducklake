@@ -394,10 +394,12 @@ void DuckLakeTransactionState::CheckChangeConflicts(const TransactionChangeInfor
 	for (auto &table_id : changes.tables_deleted_inlined) {
 		ConflictCheck(table_id, other_changes.dropped_tables, "delete from table", "dropped it");
 		ConflictCheck(table_id, other_changes.altered_tables, "delete from table", "altered it");
-		if (checks.tables_deleted_inlined_rows.find(table_id) != checks.tables_deleted_inlined_rows.end()) {
+		bool deleted_rows =
+		    checks.tables_deleted_inlined_rows.find(table_id) != checks.tables_deleted_inlined_rows.end();
+		if (deleted_rows) {
 			ConflictCheck(table_id, other_changes.tables_deleted_inlined, "delete from table", "deleted from it");
 		}
-		if (checks.tables_ended_own_inlined_rows.find(table_id) == checks.tables_ended_own_inlined_rows.end()) {
+		if (deleted_rows || checks.flush_meets_every_inlined_delete) {
 			ConflictCheck(table_id, other_changes.tables_flushed_inlined, "delete from table",
 			              "flushed the inlined data");
 		}
@@ -989,8 +991,6 @@ struct MergeSideSnapshot {
 	//! The tables in which a column lost its NULL values and those whose inlined rows were ended
 	set<TableIndex> tables_set_not_null;
 	set<TableIndex> tables_deleted_inlined_rows;
-	//! The tables in which inlined rows were ended that the branch of the snapshot bore
-	set<TableIndex> tables_ended_own_inlined_rows;
 	//! The data files that were deleted from or ended
 	set<DataFileIndex> files;
 	//! Whether the other side deleted from or compacted a table this snapshot deleted from
@@ -1426,13 +1426,10 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	auto inlined_row_ends =
 	    read(DuckLakeMetadataManager::MergedInlinedRowEndsQuery(source), "the inlined row ends of the branch");
 	for (auto &row : *inlined_row_ends) {
-		auto &side = side_snapshot(source, row.GetValue<idx_t>(1));
-		TableIndex table_id(row.GetValue<idx_t>(0));
-		if (row.GetValue<idx_t>(2) == source) {
-			// main reads no row that was born on the branch, so it can neither end nor flush one
-			side.tables_ended_own_inlined_rows.insert(table_id);
-		} else {
-			side.tables_deleted_inlined_rows.insert(table_id);
+		// main reads no row that was born on the branch, so it can neither end nor flush one
+		if (row.GetValue<idx_t>(2) != source) {
+			side_snapshot(source, row.GetValue<idx_t>(1))
+			    .tables_deleted_inlined_rows.insert(TableIndex(row.GetValue<idx_t>(0)));
 		}
 	}
 	// the data files each side deleted from or ended, the inlined deletions of main apart as a commit reads them
@@ -1551,11 +1548,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				                     other.changes.altered_views, other.renamed_views);
 			};
 			checks.tables_deleted_inlined_rows = snapshot.tables_deleted_inlined_rows;
-			for (auto &table_id : snapshot.tables_ended_own_inlined_rows) {
-				if (snapshot.tables_deleted_inlined_rows.find(table_id) == snapshot.tables_deleted_inlined_rows.end()) {
-					checks.tables_ended_own_inlined_rows.insert(table_id);
-				}
-			}
+			// a flush of main moves no row and no deletion of the branch, it meets the ends on rows of main alone
+			checks.flush_meets_every_inlined_delete = false;
 			// a branch merges files it added itself, which lie above every branch main created since the fork
 			checks.branches_read_merged_files = false;
 			try {
