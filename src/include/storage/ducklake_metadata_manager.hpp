@@ -591,7 +591,8 @@ public:
 	                                                    const DuckLakeBranchChain &chain);
 	//! The columns of each inlined data table at its schema version, in the lineage once the versions carry a branch
 	static string GetInlinedTableColumnsSql(optional_idx table_id, bool row_visibility,
-	                                        const DuckLakeBranchChain &chain, bool schema_versions_branch);
+	                                        const DuckLakeBranchChain &chain, bool schema_versions_branch,
+	                                        bool nested_columns = false);
 	//! The inserts of the given rows, in batches
 	static string InsertValuesSql(const string &table_name, const vector<string> &values);
 	//! The inserts of the given rows into the given table, in batches

@@ -3612,8 +3612,11 @@ WHERE idt.table_id = %d AND idt.schema_version < (
 }
 
 string DuckLakeMetadataManager::GetInlinedTableColumnsSql(optional_idx table_id, bool row_visibility,
-                                                          const DuckLakeBranchChain &chain,
-                                                          bool schema_versions_branch) {
+                                                          const DuckLakeBranchChain &chain, bool schema_versions_branch,
+                                                          bool nested_columns) {
+	// a nested column is a row for each of its fields, each names its parent
+	string parent_column = nested_columns ? ", col.parent_column" : "";
+	string root_filter = nested_columns ? "" : " AND col.parent_column IS NULL";
 	string table_filter;
 	string column_filter;
 	if (table_id.IsValid()) {
@@ -3631,14 +3634,14 @@ WITH inlined AS (
 	LEFT JOIN {METADATA_CATALOG}.ducklake_schema_versions sv
 		ON sv.table_id = idt.table_id AND sv.schema_version = idt.schema_version%s%s
 )
-SELECT inlined.table_name, col.column_name, col.column_type, col.column_id
+SELECT inlined.table_name, col.column_name, col.column_type, col.column_id%s
 FROM inlined
-JOIN {METADATA_CATALOG}.ducklake_column col ON col.table_id = inlined.table_id AND col.parent_column IS NULL%s
+JOIN {METADATA_CATALOG}.ducklake_column col ON col.table_id = inlined.table_id%s%s
 WHERE %s
 )",
 	    BirthChainFilter(row_visibility, chain, "t"), InlinedTableRegistrations(row_visibility, chain, table_id),
-	    BirthChainFilter(row_visibility && schema_versions_branch, chain, "sv"), table_filter, column_filter,
-	    LiveRowFilter(row_visibility, chain, "col", "column", "inlined.snapshot_id"));
+	    BirthChainFilter(row_visibility && schema_versions_branch, chain, "sv"), table_filter, parent_column,
+	    root_filter, column_filter, LiveRowFilter(row_visibility, chain, "col", "column", "inlined.snapshot_id"));
 }
 
 void DuckLakeMetadataManager::VerifyInlinedTableName(const Identifier &inlined_table_name, TableIndex table_id,

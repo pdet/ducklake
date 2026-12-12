@@ -1662,32 +1662,43 @@ void DuckLakeTransactionState::CheckMergedInlinedColumns(
     bool row_visibility, const std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string)> &executor) {
 	auto head_snapshot = target_snapshot;
 	head_snapshot.snapshot_id = merge.head;
-	// the top level columns of a table by id, name and type, in their order
-	auto read_columns = [&](const DuckLakeSnapshot &snapshot, TableIndex table_id,
-	                        const DuckLakeBranchChain &read_chain) {
-		auto columns =
-		    executor(snapshot, DuckLakeMetadataManager::GetTableColumnSchemaSql(table_id, row_visibility, read_chain));
+	auto read = [&](const DuckLakeSnapshot &snapshot, string query) {
+		auto columns = executor(snapshot, std::move(query));
 		columns->ThrowIfError("Failed to read the columns of a table for a merge from DuckLake: ");
-		vector<string> result;
-		for (auto &row : *columns) {
-			if (row.IsNull(3)) {
-				result.push_back(StringUtil::Format("%d %s %s", row.GetValue<idx_t>(0), row.GetValue<string>(1),
-				                                    row.GetValue<string>(2)));
-			}
-		}
-		return result;
+		return columns;
 	};
-	set<TableIndex> checked_tables;
-	for (auto &table : merge.inlined_tables) {
-		if (!table.holds_rows || !checked_tables.insert(table.table_id).second) {
+	// a column by its id, its name, its type and its parent, a nested column counts with every field
+	auto column_key = [](const QueryResultRow &row, idx_t id, idx_t name, idx_t type, idx_t parent) {
+		return StringUtil::Format("%d %s %s %s", row.GetValue<idx_t>(id), row.GetValue<string>(name),
+		                          row.GetValue<string>(type), row.IsNull(parent) ? "" : row.GetValue<string>(parent));
+	};
+	map<TableIndex, set<string>> target_columns;
+	map<TableIndex, map<string, set<string>>> bound_columns;
+	for (const auto &table : merge.inlined_tables) {
+		if (!table.holds_rows) {
 			continue;
 		}
-		// the rows have the columns the branch reads, the table of main those main reads
-		if (read_columns(head_snapshot, table.table_id, chain) !=
-		    read_columns(target_snapshot, table.table_id, DuckLakeBranchChain::Main())) {
+		auto table_id = table.table_id;
+		if (target_columns.find(table_id) == target_columns.end()) {
+			// the table of main that takes the rows is current, so its columns are those main reads
+			auto target_rows = read(target_snapshot, DuckLakeMetadataManager::GetTableColumnSchemaSql(
+			                                             table_id, row_visibility, DuckLakeBranchChain::Main()));
+			auto &columns = target_columns[table_id];
+			for (const auto &row : *target_rows) {
+				columns.insert(column_key(row, 0, 1, 2, 3));
+			}
+			// each table the branch registered was bound at the columns of its schema version
+			auto bound_rows = read(head_snapshot, DuckLakeMetadataManager::GetInlinedTableColumnsSql(
+			                                          table_id.index, row_visibility, chain, row_visibility, true));
+			auto &bound = bound_columns[table_id];
+			for (const auto &row : *bound_rows) {
+				bound[row.GetValue<string>(0)].insert(column_key(row, 3, 1, 2, 4));
+			}
+		}
+		if (bound_columns[table_id][table.table_name.GetIdentifierName()] != target_columns[table_id]) {
 			throw NotImplementedException("Cannot merge branch \"%s\" yet, its inlined rows of table %d do not have "
 			                              "the columns main reads the table with",
-			                              merge.branch.name, table.table_id.index);
+			                              merge.branch.name, table_id.index);
 		}
 	}
 }

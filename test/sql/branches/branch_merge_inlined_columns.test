@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_inlined_columns.test
-# description: a merge refuses inlined rows of a branch that reads other columns of their table than main, behind the conflicts
+# description: a merge refuses a table of the branch that was bound at other columns than main reads, behind the conflicts
 # group: [branches]
 
 require ducklake
@@ -14,12 +14,21 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
 
-# t is table 1 with three inlined rows of main, dev is branch 1 and continues from snapshot 2
+# t is table 1, altered at schema version 2, n is table 2 with a nested column, dev is branch 1 from snapshot 5
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
 statement ok
-INSERT INTO dl.t VALUES (1), (2), (3)
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN c INTEGER
+
+statement ok
+CREATE TABLE dl.n (s STRUCT(a INTEGER))
+
+statement ok
+INSERT INTO dl.n VALUES ({'a': 1})
 
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
@@ -29,15 +38,30 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
-INSERT INTO dev.t VALUES (40)
+INSERT INTO dev.t VALUES (40, 4)
+
+statement ok
+INSERT INTO dev.n VALUES ({'a': 7})
 
 statement ok
 DETACH dev
 
-# by hand dev reads a second column of t from its snapshot 3 on, no branch attach changes a schema
+query IIITI
+SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+----
+1	6	1	ducklake_inlined_data_1_2_1	2
+1	7	2	ducklake_inlined_data_2_5_1	5
+
+# by hand dev registers a second table of t under schema version 1, where t had one column
 statement ok
-INSERT INTO meta.ducklake_column SELECT * REPLACE (2 AS column_id, 3 AS begin_snapshot, 2 AS column_order,
-    'c' AS column_name, 1 AS branch_id) FROM meta.ducklake_column WHERE table_id = 1 AND column_id = 1
+CREATE TABLE meta.ducklake_inlined_data_1_1_1 (_ducklake_row_id BIGINT, _ducklake_begin_snapshot BIGINT, i INTEGER,
+    _ducklake_branch_id BIGINT)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_1_1 VALUES (90, 6, 90, 1)
+
+statement ok
+INSERT INTO meta.ducklake_branch_inlined_data_tables VALUES (1, 6, 1, 'ducklake_inlined_data_1_1_1', 1)
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', dry_run => true)
@@ -49,26 +73,47 @@ CALL ducklake_merge_branch('dl', 'dev')
 ----
 Cannot merge branch "dev" yet, its inlined rows of table 1 do not have the columns main reads the table with
 
-query II
-SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables)
-----
-[1, 2, 3]	1
-
-# without the column the branch merges
 statement ok
-DELETE FROM meta.ducklake_column WHERE column_id = 2
+DELETE FROM meta.ducklake_branch_inlined_data_tables WHERE table_name = 'ducklake_inlined_data_1_1_1'
 
+statement ok
+DROP TABLE meta.ducklake_inlined_data_1_1_1
+
+# by hand main reads a second field of the nested column from its snapshot 6 on, and lists no change of n
+statement ok
+INSERT INTO meta.ducklake_column VALUES (3, 6, 2, 3, 'b', 'int32', NULL, NULL, true, 1, 'literal', 'duckdb', 0)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+Cannot merge branch "dev" yet, its inlined rows of table 2 do not have the columns main reads the table with
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev" yet, its inlined rows of table 2 do not have the columns main reads the table with
+
+statement ok
+DELETE FROM meta.ducklake_column WHERE table_id = 2 AND column_id = 3
+
+# without either the branch merges
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
 ----
-3	4	NULL
+6	7	NULL
+7	8	NULL
 
 query I
 SELECT list(i ORDER BY i) FROM dl.t
 ----
-[1, 2, 3, 40]
+[1, 40]
 
-# late is branch 2, main alters the table behind its fork: the plan names the conflict, the columns are not compared
+query I
+SELECT list(s.a ORDER BY s.a) FROM dl.n
+----
+[1, 7]
+
+# late is branch 2, main alters t behind its fork: the plan names the conflict, the columns are not compared
 statement ok
 CALL ducklake_create_branch('dl', 'late')
 
@@ -77,15 +122,15 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TE
     METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
-INSERT INTO late.t VALUES (50)
+INSERT INTO late.t VALUES (50, 5)
 
 statement ok
 DETACH late
 
 statement ok
-ALTER TABLE dl.t ADD COLUMN c INTEGER
+ALTER TABLE dl.t ADD COLUMN d INTEGER
 
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'late', dry_run => true)
 ----
-6	8	snapshot 7 of main - attempting to insert into table with index "1" - but another transaction has altered it
+10	12	snapshot 11 of main - attempting to insert into table with index "1" - but another transaction has altered it
