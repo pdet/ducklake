@@ -1,0 +1,107 @@
+# name: test/sql/branches/branch_merge_inlined_open_chain_concurrent.test
+# description: a merge of a branch whose continuing branch another connection dropped behind a read through its attach
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with an inlined row of main and f is table 2 with a data file
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CREATE TABLE dl.f (j INTEGER)
+
+statement ok
+INSERT INTO dl.f SELECT range FROM range(20)
+
+# dev is branch 1, it continues from snapshot 4 and inlines a row into a table of its own at 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (40)
+
+# kid continues from that snapshot of dev, only a row written by hand names a parent other than main
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (50, 'kid', 1, 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+# a transaction reads the table of dev through the attach of kid, another connection drops kid behind that read
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM kid.t
+----
+[1, 40]
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'kid')
+
+# no branch continues from dev any more, the merge would drop the table that read holds
+statement error con1
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", this transaction has read through "kid", an attach of the branch, commit or roll back that read first
+
+statement ok con1
+ROLLBACK
+
+statement ok
+DETACH kid
+
+# next continues from dev as kid did, a transaction that read a data file through its attach holds no table of dev
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (51, 'next', 1, 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS next (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'next', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT sum(j) FROM next.f
+----
+190
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'next')
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 40]
+
+statement ok
+DETACH next
+
+statement ok
+DETACH dev

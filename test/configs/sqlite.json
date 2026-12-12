@@ -279,7 +279,8 @@
         "test/sql/branches/branch_write_inlined_retry.test",
         "test/sql/branches/branch_write_inlined_two_branches.test",
         "test/sql/branches/branch_merge_reset_concurrent.test",
-        "test/sql/branches/branch_merge_inlined_open_attach.test"
+        "test/sql/branches/branch_merge_inlined_open_attach.test",
+        "test/sql/branches/branch_merge_inlined_open_chain_concurrent.test"
       ]
     }
   ]
