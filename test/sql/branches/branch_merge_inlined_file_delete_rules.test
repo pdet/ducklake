@@ -143,3 +143,63 @@ query II
 SELECT (SELECT count(*) FROM dl.flu AT (VERSION => 21)), (SELECT count(*) FROM dl.own AT (VERSION => 23))
 ----
 21	22
+
+# table 7 with two data files and an inlined row of main, side forks main at 29 and deletes a row of the first file
+statement ok
+CREATE TABLE dl.two (i INTEGER)
+
+statement ok
+INSERT INTO dl.two SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.two SELECT 100 + range FROM range(20)
+
+statement ok
+INSERT INTO dl.two VALUES (500)
+
+statement ok
+CALL ducklake_create_branch('dl', 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'side')
+
+statement ok
+DELETE FROM at_side.two WHERE i = 3
+
+statement ok
+DETACH at_side
+
+# 31 of main deletes a row of the second file inlined and 32 ends its inlined row
+statement ok
+DELETE FROM dl.two WHERE i = 107
+
+statement ok
+DELETE FROM dl.two WHERE i = 500
+
+# an inlined delete of main from another file or of an inlined row meets no deletion row of a branch
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'side', dry_run => true)
+----
+30	33	{inlined_delete=[7]}	NULL
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'side')
+----
+30	33
+
+query III
+SELECT row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_7" ORDER BY ALL
+----
+3	33	0
+7	31	0
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i IN (3, 107, 500)) FROM dl.two
+----
+38	0
+
+query II
+SELECT (SELECT count(*) FROM dl.two AT (VERSION => 30)), (SELECT count(*) FROM dl.two AT (VERSION => 32))
+----
+41	39
