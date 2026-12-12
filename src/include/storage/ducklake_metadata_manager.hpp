@@ -728,8 +728,7 @@ public:
 	//! A query that returns a row if the inlined data table holds any row
 	static string InlinedTableHasRowsQuery(const Identifier &table_name);
 	static string DropInlinedTableSql(idx_t table_id, idx_t schema_version, const Identifier &table_name);
-	//! The inlined data table of the branch of a commit that takes new rows of a table, the current one it
-	//! registered or one the batch registers and creates
+	//! The inlined data table that takes new rows of a table, the current one or one the batch creates
 	Identifier InlinedTableForNewRows(DuckLakeSnapshot &commit_snapshot, TableIndex table_id,
 	                                  const DuckLakeTableSchemaVersions &schema_versions,
 	                                  optional_ptr<const DuckLakeTableInfo> new_inlined_table,

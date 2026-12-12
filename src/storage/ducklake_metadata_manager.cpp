@@ -1634,7 +1634,7 @@ string DuckLakeMetadataManager::MergedInlinedAggregatesQuery(const Identifier &t
 }
 
 bool DuckLakeMetadataManager::BranchHoldsInlinedRows(const DuckLakeInlinedTables &inlined_tables, idx_t branch_id) {
-	for (auto &query : BranchInlinedRowsQueries(inlined_tables.payloads, branch_id)) {
+	for (const auto &query : BranchInlinedRowsQueries(inlined_tables.payloads, branch_id)) {
 		auto result = Query(string(query));
 		result->ThrowIfError("Failed to read the inlined rows of a branch from DuckLake: ");
 		for (auto &row : *result) {

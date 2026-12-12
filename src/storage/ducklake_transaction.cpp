@@ -2494,7 +2494,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
 	auto &snapshots = merge.snapshots;
 	bool conflicts = false;
-	for (auto &snapshot : snapshots) {
+	for (const auto &snapshot : snapshots) {
 		conflicts = conflicts || !snapshot.conflict.empty();
 	}
 	if (!conflicts) {

@@ -1630,7 +1630,7 @@ void DuckLakeTransactionState::ReadMergedInlinedTables(DuckLakeBranchMerge &merg
 	}
 	// a registration that stands twice names its table once
 	set<Identifier> table_names(registered->second.begin(), registered->second.end());
-	for (auto &table_name : table_names) {
+	for (const auto &table_name : table_names) {
 		DuckLakeMergedInlinedTable table;
 		table.table_name = table_name;
 		optional_idx registrar;
@@ -3277,7 +3277,7 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
                                                   const DuckLakeCommitContext &context,
                                                   const DuckLakeInlinedTables &inlined_tables,
                                                   DuckLakeCommitState &commit_state) {
-	for (auto &query :
+	for (const auto &query :
 	     DuckLakeMetadataManager::BranchInlinedRowsQueries(inlined_tables.payloads, merge.branch.branch_id)) {
 		auto inlined_rows = context.conflict_query_executor(query);
 		inlined_rows->ThrowIfError("Failed to read the inlined rows of a merged branch from DuckLake: ");
@@ -4582,7 +4582,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	for (auto &table_id : refreshed_record_counts) {
 		// no other transaction changed the table, so the inlined tables of the snapshot are the registered ones
 		auto inlined_table_names = context.get_inlined_table_names(table_id);
-		for (auto &payload : merged_inlined_targets[table_id]) {
+		for (const auto &payload : merged_inlined_targets[table_id]) {
 			// a table the merge created in this batch is none of them
 			if (std::find(inlined_table_names.begin(), inlined_table_names.end(), payload) ==
 			    inlined_table_names.end()) {
