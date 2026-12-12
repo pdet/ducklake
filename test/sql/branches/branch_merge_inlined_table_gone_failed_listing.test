@@ -72,7 +72,7 @@ SET memory_limit = '100MB'
 statement error con1
 COMMIT
 ----
-failed to get snapshot and snapshot changes for conflict resolution
+<REGEX>:(?s).*for conflict resolution:.*(could not|failed to) allocate.*
 
 # the refusal was final before the second listing ran, no attempt followed its error
 query I
