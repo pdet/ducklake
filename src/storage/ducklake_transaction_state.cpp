@@ -1387,7 +1387,7 @@ static void CountInlinedRows(const vector<Identifier> &inlined_table_names, Duck
 	}
 }
 
-//! The text of an aggregated bound: a TIMESTAMPTZ by its UTC instant, the cast of a session prints it by its zone
+//! The text of an aggregated bound: a TIMESTAMPTZ by its UTC instant, a session casts it by its zone and calendar
 static string InlinedBoundText(const string &aggregate, const string &bound_expr, const LogicalType &type) {
 	auto bound = aggregate + "(" + bound_expr + ")";
 	string instant;

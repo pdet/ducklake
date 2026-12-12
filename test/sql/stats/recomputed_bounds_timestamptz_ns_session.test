@@ -1,0 +1,54 @@
+# name: test/sql/stats/recomputed_bounds_timestamptz_ns_session.test
+# description: A dropped data file recomputes TIMESTAMPTZ_NS bounds by their instants with their nanoseconds
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require icu
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+SET TimeZone = 'UTC'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/recomputed_bounds_timestamptz_ns_session',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE ducklake.t (id INTEGER, ts TIMESTAMPTZ_NS)
+
+statement ok
+INSERT INTO ducklake.t SELECT i, '2020-01-01 00:00:00+00'::TIMESTAMPTZ_NS FROM range(20) g(i)
+
+statement ok
+INSERT INTO ducklake.t VALUES (100, '1850-01-01 00:00:00.000000001+00'::TIMESTAMPTZ_NS),
+    (101, '1850-01-01 00:00:10+00'::TIMESTAMPTZ_NS)
+
+# New York ran 4:56:02 behind UTC before 1883, the cast of a session prints that offset without its seconds
+statement ok
+SET TimeZone = 'America/New_York'
+
+# the delete drops the whole file, so the bounds are recomputed from the inlined rows
+query I
+DELETE FROM ducklake.t WHERE id < 20
+----
+20
+
+statement ok
+SET TimeZone = 'UTC'
+
+query ITT
+SELECT column_id, min_value, max_value FROM __ducklake_metadata_ducklake.ducklake_table_column_stats
+WHERE column_id = 2
+----
+2	1850-01-01 00:00:00.000000001+00	1850-01-01 00:00:10+00
+
+query I
+SELECT id FROM ducklake.t WHERE ts > '1850-01-01 00:00:09+00'::TIMESTAMPTZ_NS
+----
+101

@@ -1,0 +1,76 @@
+# name: test/sql/stats/recomputed_bounds_timestamptz_session.test
+# description: A dropped data file recomputes TIMESTAMPTZ bounds by their instants in any zone and calendar of a session
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require icu
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+SET TimeZone = 'UTC'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/recomputed_bounds_timestamptz_session',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# a data file with 20 rows of 2020 and two inlined rows of 1850, one of them without an end
+statement ok
+CREATE TABLE ducklake.t (id INTEGER, ts TIMESTAMPTZ, ts_open TIMESTAMPTZ)
+
+statement ok
+INSERT INTO ducklake.t SELECT i, TIMESTAMPTZ '2020-01-01 00:00:00+00', TIMESTAMPTZ '2020-01-01 00:00:00+00'
+FROM range(20) g(i)
+
+statement ok
+INSERT INTO ducklake.t VALUES
+    (100, TIMESTAMPTZ '1850-01-01 00:00:00+00', TIMESTAMPTZ '1850-01-01 00:00:00+00'),
+    (101, TIMESTAMPTZ '1850-01-01 00:00:10+00', 'infinity'::TIMESTAMPTZ)
+
+# New York ran 4:56:02 behind UTC before 1883, the cast of a session prints that offset without its seconds
+statement ok
+SET TimeZone = 'America/New_York'
+
+# and it prints the year of the session calendar, which is read back as a year of the Gregorian one
+statement ok
+SET Calendar = 'islamic'
+
+# the delete drops the whole file, so the bounds are recomputed from the inlined rows
+query I
+DELETE FROM ducklake.t WHERE id < 20
+----
+20
+
+statement ok
+SET Calendar = 'gregorian'
+
+statement ok
+SET TimeZone = 'UTC'
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 't')
+----
+0
+
+query ITT
+SELECT column_id, min_value, max_value FROM __ducklake_metadata_ducklake.ducklake_table_column_stats
+WHERE column_id > 1 ORDER BY column_id
+----
+2	1850-01-01 00:00:00+00	1850-01-01 00:00:10+00
+3	1850-01-01 00:00:00+00	infinity
+
+# a filter between a bound and the instant its session text names reads its row
+query I
+SELECT id FROM ducklake.t WHERE ts > TIMESTAMPTZ '1850-01-01 00:00:09+00'
+----
+101
+
+query II
+SELECT epoch(min(ts)) = epoch(TIMESTAMPTZ '1850-01-01 00:00:00+00'), max(ts_open)::VARCHAR FROM ducklake.t
+----
+true	infinity
