@@ -4324,7 +4324,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			CheckMergedInlinedReads(merge, context.inlined_table_reader);
 		} catch (const std::exception &ex) {
 			ErrorData error(ex);
-			// a refusal of the tables and a severe error are final, any other error of a read is tried again
+			// a refusal of the tables and a severe error are final, another error keeps the retry rules of a commit
 			merge_refused = IsMergeRefusal(error) || IsSevereError(error);
 			if (IsMergeRefusal(error)) {
 				// a drop or a reset of the branch since the listing is told in the place of the refusal
