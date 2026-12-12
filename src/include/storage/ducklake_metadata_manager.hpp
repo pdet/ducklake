@@ -705,7 +705,9 @@ public:
 	virtual bool ListsInlinedDeletionTables() const {
 		return false;
 	}
-	virtual unordered_set<string> ListInlinedDeletionTables();
+	unordered_set<string> ListInlinedDeletionTables();
+	//! The tables of the metadata schema whose names begin with the prefix, asked of the server where it lists them
+	virtual unordered_set<string> ListMetadataTables(const string &prefix);
 	static unordered_set<string> ReadTableNames(QueryResult &result);
 	//! The statement that reads the registered inlined data tables
 	static string InlinedDataTablesQuery();
@@ -1034,7 +1036,7 @@ public:
 	                                           idx_t branch_id);
 	//! The inlined data table of main that takes the inlined rows a merge moves for a table
 	Identifier MergedInlinedTarget(DuckLakeSnapshot &commit_snapshot, TableIndex table_id, string &batch_query);
-	//! Whether a registered inlined data table exists, true where the server alone can tell
+	//! Whether a registered inlined data table exists
 	bool RegisteredInlinedTableExists(const Identifier &table_name);
 	//! The statement that counts the data files of a table that main reads at its head
 	static string LiveDataFileCountQuery(TableIndex table_id);

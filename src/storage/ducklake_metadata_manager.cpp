@@ -1621,8 +1621,9 @@ vector<string> DuckLakeMetadataManager::BranchInlinedRowsQueries(const vector<Id
 string DuckLakeMetadataManager::MergedInlinedTableProbe(const Identifier &table_name, idx_t branch_id, idx_t fork) {
 	DuckLakeInlinedColNames col_names(true);
 	return StringUtil::Format("SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s), EXISTS (SELECT 1 FROM "
-	                          "{METADATA_CATALOG}.%s WHERE %s <> %llu OR %s <= %llu);",
-	                          table_name, table_name, col_names.branch_id, branch_id, col_names.begin_snapshot, fork);
+	                          "{METADATA_CATALOG}.%s WHERE %s IS NULL OR %s <> %llu OR %s IS NULL OR %s <= %llu);",
+	                          table_name, table_name, col_names.branch_id, col_names.branch_id, branch_id,
+	                          col_names.begin_snapshot, col_names.begin_snapshot, fork);
 }
 
 string DuckLakeMetadataManager::MergedInlinedAggregatesQuery(const Identifier &table_name, const string &select_list,
@@ -7343,14 +7344,18 @@ unordered_set<string> DuckLakeMetadataManager::ReadTableNames(QueryResult &resul
 	return tables;
 }
 
-unordered_set<string> DuckLakeMetadataManager::ListInlinedDeletionTables() {
+unordered_set<string> DuckLakeMetadataManager::ListMetadataTables(const string &prefix) {
 	unordered_set<string> tables;
 	for (auto &name : GetMetadataTableNames()) {
-		if (StringUtil::StartsWith(name, INLINED_DELETION_TABLE_PREFIX)) {
+		if (StringUtil::StartsWith(name, prefix)) {
 			tables.insert(name);
 		}
 	}
 	return tables;
+}
+
+unordered_set<string> DuckLakeMetadataManager::ListInlinedDeletionTables() {
+	return ListMetadataTables(INLINED_DELETION_TABLE_PREFIX);
 }
 
 string DuckLakeMetadataManager::InlinedDataTablesQuery() {
@@ -7455,8 +7460,8 @@ static bool MetadataTableExists(DuckLakeTransaction &transaction, const Identifi
 
 bool DuckLakeMetadataManager::RegisteredInlinedTableExists(const Identifier &table_name) {
 	if (ListsInlinedDeletionTables()) {
-		// the listing of the client can miss a table another connection created
-		return true;
+		// the server lists its tables, the catalog of the client can miss one another connection created
+		return ListMetadataTables("ducklake_inlined_data_").count(table_name.GetIdentifierName()) > 0;
 	}
 	return MetadataTableExists(transaction, table_name);
 }

@@ -452,12 +452,6 @@
         "test/sql/branches/branch_write_concurrent_main.test",
         "test/sql/branches/branch_write_concurrent_branches.test"
       ]
-    },
-    {
-      "reason": "The client of this catalog cannot tell that a registered inlined data table is missing, the merge then fails on the table with the error of the server",
-      "paths": [
-        "test/sql/branches/branch_merge_inlined_missing_table.test"
-      ]
     }
   ]
 }

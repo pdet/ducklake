@@ -159,12 +159,6 @@
         "test/sql/branches/branch_keyed_tables.test",
         "test/sql/branches/branch_merge_statements.test"
       ]
-    },
-    {
-      "reason": "The client of this catalog cannot tell that a registered inlined data table is missing, the merge then fails on the table with the error of the server",
-      "paths": [
-        "test/sql/branches/branch_merge_inlined_missing_table.test"
-      ]
     }
   ]
 }

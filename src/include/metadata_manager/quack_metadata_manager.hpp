@@ -46,7 +46,7 @@ public:
 	bool ListsInlinedDeletionTables() const override {
 		return true;
 	}
-	unordered_set<string> ListInlinedDeletionTables() override;
+	unordered_set<string> ListMetadataTables(const string &prefix) override;
 
 protected:
 	string MetadataExistsQuery() const override;

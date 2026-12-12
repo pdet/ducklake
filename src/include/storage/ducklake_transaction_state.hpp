@@ -35,7 +35,7 @@ struct DuckLakeCommitContext {
 	std::function<bool(TableIndex)> inlined_file_deletion_table_exists;
 	//! The inlined tables of the catalog, cleared for deleted branches, and the tables the given branches registered
 	std::function<DuckLakeInlinedTables(const vector<idx_t> &)> list_inlined_tables;
-	//! Whether a registered inlined data table exists, true where the server alone can tell
+	//! Whether a registered inlined data table exists
 	std::function<bool(const Identifier &)> registered_inlined_table_exists = [](const Identifier &) {
 		return true;
 	};
