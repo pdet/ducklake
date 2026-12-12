@@ -159,6 +159,12 @@
         "test/sql/branches/branch_keyed_tables.test",
         "test/sql/branches/branch_merge_statements.test"
       ]
+    },
+    {
+      "reason": "A drop or a reset of a branch waits for the open merge call of another connection, which read the inlined data table of the branch",
+      "paths": [
+        "test/sql/branches/branch_merge_inlined_branch_ends.test"
+      ]
     }
   ]
 }
