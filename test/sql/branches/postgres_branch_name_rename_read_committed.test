@@ -17,6 +17,8 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS pg
 
+include test/template/gate_wait.test_template
+
 statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_name_rename_rc CASCADE')
 
@@ -319,15 +321,94 @@ CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''branch_name_rename_r
 
 endloop
 
-# the three renames committed through the view, the refused reset left the row its id and its fork and no snapshot
+# a transaction renames theirs, the first listing of its read by the new name waits while two renames move that name
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL ducklake_rename_branch('dl', 'theirs', 'ours')
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_called.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed.csv', 1, {wait})
+
+endloop
+
+# the read finds theirs under the id 5, its second listing does not, the name asked again is on another row
+onlyif threadid=0
+statement error
+SELECT * FROM dl.t AT (VERSION => 'ours')
+----
+Transaction conflict - attempting to rename branch with name theirs - but another transaction has renamed it
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_called.csv', 1, {wait})
+
+endloop
+
+# the listing of the read is the first one counted behind the call of the rename
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''branch_name_rename_rc.listing_began'', 1, false),
+    setval(''branch_name_rename_rc.listing_released'', 1, false)')
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed.csv'
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called FROM branch_name_rename_rc.listing_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''the reader never listed the branches'';
+END $w$')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_rename_branch('dl', 'theirs', 'moved')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_rename_branch('dl', 'WANTED', 'theirs')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''branch_name_rename_rc.listing_released''); END $r$')
+
+endloop
+
+# the five renames committed through the view, the refused reset left the row its id and its fork and no snapshot
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
 ----
 0	main	NULL	NULL
 1	Feature	0	2
 3	settled	0	2
-5	theirs	0	13
-7	WANTED	0	25
+5	moved	0	13
+7	theirs	0	25
 
 query II
 SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 29 ORDER BY snapshot_id
@@ -335,6 +416,8 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 2
 29	{branches_renamed=[kept -> held]}
 30	{branches_renamed=[feature -> Feature]}
 31	{branches_renamed=[held -> settled]}
+32	{branches_renamed=[theirs -> moved]}
+33	{branches_renamed=[WANTED -> theirs]}
 
 statement ok
 DETACH dl
