@@ -671,6 +671,15 @@ SELECT count(*), count(DISTINCT begin_snapshot) FROM meta."ducklake_inlined_dele
 ----
 2	2
 
+# the rows of both commits are dated above the fork of the branch
+query III
+SELECT row_id, branch_id,
+       begin_snapshot > (SELECT parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id = 10)
+FROM meta."ducklake_inlined_delete_2" ORDER BY row_id
+----
+0	10	true
+1	10	true
+
 statement ok con_drop
 COMMIT
 
@@ -705,6 +714,15 @@ DELETE FROM dc.f WHERE i = 101
 
 statement ok
 DELETE FROM dc.f WHERE i = 200
+
+# the rows of both commits, one a data file, are dated above the fork of the branch
+query IIII
+SELECT dense_rank() OVER (ORDER BY file_id), row_id, branch_id,
+       begin_snapshot > (SELECT parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id = 11)
+FROM meta."ducklake_inlined_delete_2" ORDER BY ALL
+----
+1	0	11	true
+2	0	11	true
 
 statement ok con_drop
 CALL ducklake_drop_branch('dl', 'dc')
