@@ -674,7 +674,8 @@
         "test/sql/branches/branch_merge_inlined_branch_reset.test",
         "test/sql/branches/branch_merge_inlined_table_gone_failed_listing.test",
         "test/sql/branches/postgres_branch_merge_inlined_held_tables.test",
-        "test/sql/branches/branch_merge_inlined_json.test"
+        "test/sql/branches/branch_merge_inlined_json.test",
+        "test/sql/branches/branch_merge_inlined_stats_types.test"
       ]
     }
   ]

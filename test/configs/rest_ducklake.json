@@ -1215,7 +1215,8 @@
         "test/sql/branches/branch_merge_inlined_failed_table_read.test",
         "test/sql/branches/branch_merge_inlined_branch_reset.test",
         "test/sql/branches/branch_merge_inlined_table_gone_failed_listing.test",
-        "test/sql/branches/branch_merge_inlined_json.test"
+        "test/sql/branches/branch_merge_inlined_json.test",
+        "test/sql/branches/branch_merge_inlined_stats_types.test"
       ]
     }
   ]
