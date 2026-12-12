@@ -1,0 +1,62 @@
+# name: test/sql/branches/branch_merge_inlined_open_detach_concurrent.test
+# description: a merge is refused by a read through an attach of its branch that another connection detached behind it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with an inlined row of main, dev is branch 1 and inlines a row into a table of its own
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (40)
+
+# a transaction reads the table of dev through its attach, another connection detaches the attach behind it
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 40]
+
+statement ok con2
+DETACH dev
+
+# the transaction holds its read until it ends, the merge would drop the table that was read
+statement error con1
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", this transaction has read through "dev", an attach of the branch, commit or roll back that read first
+
+statement ok con1
+ROLLBACK
+
+# behind the end of that read the merge lands
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 40]
