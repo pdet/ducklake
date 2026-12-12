@@ -799,14 +799,11 @@ DELETE FROM dev.t WHERE i IN (1, 46)
 ----
 2
 
-# the delete of the file row is one delete file of dev on the file main flushed
-query I
-SELECT count(*)
-FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
-JOIN meta.ducklake_file_visibility f ON f.data_file_id = d.data_file_id AND NOT f.is_delete
-WHERE v.branch_id = 1 AND NOT v.is_delete AND f.branch_id = 0
+# the delete of the file row is a deletion row of dev on the file main flushed, the commit creates the deletion table
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY ALL
 ----
-1
+11	0	14	1
 
 query I
 UPDATE dev.t SET i = i + 2000 WHERE i IN (2, 47)
@@ -817,6 +814,23 @@ query I
 MERGE INTO dev.t USING (SELECT unnest([3, 48]) AS i) src ON t.i = src.i WHEN MATCHED THEN UPDATE SET i = t.i + 3000
 ----
 2
+
+# the update and the merge wrote a deletion row each for the file row they matched, no delete file of dev names the file
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY ALL
+----
+11	0	14	1
+11	1	15	1
+11	2	16	1
+
+query II
+SELECT (SELECT count(*)
+        FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+        JOIN meta.ducklake_file_visibility f ON f.data_file_id = d.data_file_id AND NOT f.is_delete
+        WHERE v.branch_id = 1 AND NOT v.is_delete AND f.branch_id = 0),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = {dev} AND begin_snapshot <= {fork})
+----
+0	0
 
 query II
 SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FROM dev.t

@@ -47,8 +47,6 @@
 
 namespace duckdb {
 
-static const char *const INLINED_DELETION_TABLE_PREFIX = "ducklake_inlined_delete_";
-
 DuckLakeMetadataManager::DuckLakeMetadataManager(DuckLakeTransaction &transaction) : transaction(transaction) {
 }
 
@@ -2582,7 +2580,7 @@ DuckLakeMetadataManager::V2_0InlinedCompanion DuckLakeMetadataManager::ProbeV2_0
 
 //! The table id a deletion table carries in its name
 static optional_idx InlinedDeletionTableId(const string &name) {
-	auto digits = name.substr(string(INLINED_DELETION_TABLE_PREFIX).size());
+	auto digits = name.substr(string(DuckLakeMetadataManager::INLINED_DELETION_TABLE_PREFIX).size());
 	idx_t table_id;
 	if (digits.empty() || digits.find_first_not_of("0123456789") != string::npos ||
 	    !TryCast::Operation<string_t, idx_t>(string_t(digits), table_id)) {
@@ -7198,14 +7196,14 @@ string DuckLakeMetadataManager::InlinedDeletionView(const string &alias, const s
 
 string
 DuckLakeMetadataManager::WriteNewInlinedFileDeletesSql(const vector<DuckLakeInlinedFileDeletionInfo> &new_deletes,
-                                                       bool &created_new_table, bool row_visibility) {
+                                                       bool &created_new_table, bool row_visibility, idx_t branch_id) {
 	created_new_table = false;
 	string batch_queries;
 	if (new_deletes.empty()) {
 		return batch_queries;
 	}
 	auto branch_column = row_visibility ? ", branch_id BIGINT DEFAULT 0" : "";
-	auto branch_value = row_visibility ? ", 0" : "";
+	auto branch_value = row_visibility ? ", " + to_string(branch_id) : string();
 	set<idx_t> created_tables;
 	for (auto &entry : new_deletes) {
 		auto table_name = InlinedFileDeletionTableName(entry.table_id);
@@ -7235,8 +7233,9 @@ DuckLakeMetadataManager::WriteNewInlinedFileDeletesSql(const vector<DuckLakeInli
 string DuckLakeMetadataManager::WriteNewInlinedFileDeletesSqlBatch(
     const vector<DuckLakeInlinedFileDeletionInfo> &new_deletes) {
 	bool created_new_table = false;
-	auto batch_queries =
-	    WriteNewInlinedFileDeletesSql(new_deletes, created_new_table, transaction.GetCatalog().SupportsRowVisibility());
+	auto &catalog = transaction.GetCatalog();
+	auto batch_queries = WriteNewInlinedFileDeletesSql(new_deletes, created_new_table, catalog.SupportsRowVisibility(),
+	                                                   catalog.AttachedBranchId());
 	if (created_new_table) {
 		// We create a table here, flag we need to clear our cache at commit
 		MarkPendingCacheClear();
