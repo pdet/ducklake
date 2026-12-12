@@ -4742,22 +4742,28 @@ DuckLakeMetadataManager::GetSourcesOfMergedFiles(TableIndex table_id, const map<
 	}
 	auto result = Query(StringUtil::Format(R"(
 SELECT data.end_snapshot, data.data_file_id, data.row_id_start, data.record_count,
-       data.partial_max, changes.changes_made
+       data.partial_max, changes.changes_made, data.mapping_id, data.begin_snapshot,
+       (SELECT CASE WHEN COUNT(*) = COUNT(DISTINCT sv.begin_snapshot)
+                    THEN MAX(CASE WHEN sv.begin_snapshot <= data.end_snapshot THEN sv.begin_snapshot END) END
+        FROM {METADATA_CATALOG}.ducklake_schema_versions sv WHERE sv.table_id = %d%s)
 FROM %s data
 JOIN {METADATA_CATALOG}.ducklake_snapshot_changes changes ON changes.snapshot_id = data.end_snapshot%s
 WHERE data.table_id = %d AND data.end_snapshot IN (%s))",
-	                                       DataFiles(table_id), MainSnapshotFilter(), table_id.index,
-	                                       GenerateIDList(merge_snapshots)));
+	                                       table_id.index, SchemaVersionsLineageFilter("sv"), DataFiles(table_id),
+	                                       MainSnapshotFilter(), table_id.index, GenerateIDList(merge_snapshots)));
 	result->ThrowIfError("Failed to get the sources of merged files from DuckLake: ");
 	struct MergeSource {
 		idx_t file_id;
 		idx_t first_row;
 		idx_t row_count;
 		bool dates_rows;
+		bool mapped;
+		idx_t begin_snapshot;
 	};
 	// the files each snapshot ended, in the order of their row id ranges
 	map<idx_t, vector<MergeSource>> ended_files;
 	set<idx_t> rewrite_snapshots;
+	map<idx_t, idx_t> schema_begins;
 	for (auto &row : *result) {
 		auto end_snapshot = row.GetValue<idx_t>(0);
 		if (ended_files.find(end_snapshot) == ended_files.end()) {
@@ -4765,10 +4771,15 @@ WHERE data.table_id = %d AND data.end_snapshot IN (%s))",
 			if (changes.tables_rewrite_delete.count(table_id)) {
 				rewrite_snapshots.insert(end_snapshot);
 			}
+			// no begin where two schema versions of the table share one
+			if (!row.IsNull(8)) {
+				schema_begins.emplace(end_snapshot, row.GetValue<idx_t>(8));
+			}
 		}
 		auto &ended = ended_files[end_snapshot];
 		if (!row.IsNull(2) && !row.IsNull(3)) {
-			ended.push_back({row.GetValue<idx_t>(1), row.GetValue<idx_t>(2), row.GetValue<idx_t>(3), !row.IsNull(4)});
+			ended.push_back({row.GetValue<idx_t>(1), row.GetValue<idx_t>(2), row.GetValue<idx_t>(3), !row.IsNull(4),
+			                 !row.IsNull(6), row.GetValue<idx_t>(7)});
 		}
 	}
 	for (auto &entry : ended_files) {
@@ -4779,7 +4790,8 @@ WHERE data.table_id = %d AND data.end_snapshot IN (%s))",
 		auto &merged_file = entry.second;
 		auto &sources = sources_of_merged_file[entry.first];
 		// a snapshot that only merged the table ended nothing but sources of its merges
-		if (rewrite_snapshots.count(merged_file.begin_snapshot)) {
+		auto schema_begin = schema_begins.find(merged_file.begin_snapshot);
+		if (rewrite_snapshots.count(merged_file.begin_snapshot) || schema_begin == schema_begins.end()) {
 			continue;
 		}
 		auto &ended = ended_files[merged_file.begin_snapshot];
@@ -4789,8 +4801,10 @@ WHERE data.table_id = %d AND data.end_snapshot IN (%s))",
 		// files that writers added have row id ranges of their own, the sources are whole if they fill the range
 		auto next_row = merged_file.first_row;
 		auto first_source = source;
+		// an added file and one as old as the schema of its table can hold what the merge wrote otherwise
 		for (; next_row < merged_file.end_row && source != ended.end() && source->first_row == next_row &&
-		       !source->dates_rows && source->row_count > 0;
+		       !source->dates_rows && !source->mapped && source->begin_snapshot > schema_begin->second &&
+		       source->row_count > 0;
 		     source++) {
 			next_row += source->row_count;
 		}

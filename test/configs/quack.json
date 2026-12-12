@@ -306,7 +306,8 @@
       "paths": [
         "test/sql/sorted_table/set_sorted_by_idempotent.test",
         "test/sql/branches/branch_time_travel_below_merge.test",
-        "test/sql/time_travel/time_travel_below_merge.test"
+        "test/sql/time_travel/time_travel_below_merge.test",
+        "test/sql/time_travel/time_travel_below_merge_shared_schema_begin.test"
       ]
     },
     {

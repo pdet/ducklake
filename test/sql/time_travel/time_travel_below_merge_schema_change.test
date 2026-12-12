@@ -1,0 +1,264 @@
+# name: test/sql/time_travel/time_travel_below_merge_schema_change.test
+# description: a scan below a merge reads the sources unless every one of them is younger than the schema of the table
+# group: [time_travel]
+
+require ducklake
+
+require parquet
+
+require icu
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET TimeZone = 'UTC'
+
+# two files, then a default that FLOAT cannot hold, then the type change, then the merge
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+SET VARIABLE t_files = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN x INTEGER DEFAULT 16777217
+
+statement ok
+SET VARIABLE t_default = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok
+ALTER TABLE dl.t ALTER x TYPE FLOAT
+
+statement ok
+SET VARIABLE t_float = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+# the merged file holds the default as a FLOAT, every version below the merge reads the two sources
+query III
+SELECT count(DISTINCT filename), list(i ORDER BY i), list(x ORDER BY i) FROM dl.t AT (VERSION => getvariable('t_default'))
+----
+2	[1, 2]	[16777217, 16777217]
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.t AT (VERSION => getvariable('t_files'))
+----
+2	[1, 2]
+
+query III
+SELECT count(DISTINCT filename), list(i ORDER BY i), list(x ORDER BY i) FROM dl.t AT (VERSION => getvariable('t_float'))
+----
+2	[1, 2]	[16777216.0, 16777216.0]
+
+# the column first, then the files: the merge wrote what its sources hold
+statement ok
+CREATE TABLE dl.p (i INTEGER)
+
+statement ok
+ALTER TABLE dl.p ADD COLUMN y INTEGER DEFAULT 7
+
+statement ok
+INSERT INTO dl.p VALUES (1, 8)
+
+statement ok
+INSERT INTO dl.p VALUES (2, 9)
+
+statement ok
+SET VARIABLE p_files = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok
+INSERT INTO dl.p VALUES (3, 10)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+query III
+SELECT count(DISTINCT filename), list(i ORDER BY i), list(y ORDER BY i) FROM dl.p AT (VERSION => getvariable('p_files'))
+----
+1	[1, 2]	[8, 9]
+
+# a file older than the column beside one that is younger: the merge wrote the default into the rows of the older
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+statement ok
+INSERT INTO dl.u VALUES (2)
+
+statement ok
+ALTER TABLE dl.u ADD COLUMN y INTEGER DEFAULT 7
+
+statement ok
+SET VARIABLE u_column = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok
+INSERT INTO dl.u VALUES (3, 8)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+query III
+SELECT count(DISTINCT filename), list(i ORDER BY i), list(y ORDER BY i) FROM dl.u AT (VERSION => getvariable('u_column'))
+----
+2	[1, 2]	[7, 7]
+
+# the schema of another table is none of this one
+statement ok
+CREATE TABLE dl.w (i INTEGER)
+
+statement ok
+INSERT INTO dl.w VALUES (1)
+
+statement ok
+INSERT INTO dl.w VALUES (2)
+
+statement ok
+SET VARIABLE w_files = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok
+CREATE TABLE dl.other (j INTEGER)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.w AT (VERSION => getvariable('w_files'))
+----
+1	[1, 2]
+
+# two files and their column in one transaction, then the type change: the merge wrote the default as a FLOAT
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.c VALUES (1)
+
+statement ok
+INSERT INTO dl.c VALUES (2)
+
+statement ok
+ALTER TABLE dl.c ADD COLUMN x FLOAT DEFAULT 0.1
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dl.c ALTER x TYPE DOUBLE
+
+statement ok
+SET VARIABLE c_double = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+query III
+SELECT count(DISTINCT filename), list(i ORDER BY i), list(x ORDER BY i) FROM dl.c AT (VERSION => getvariable('c_double'))
+----
+2	[1, 2]	[0.1, 0.1]
+
+# a table created with its first file: that file is as old as the schema, so the catalog does not say what it holds
+statement ok
+CREATE TABLE dl.s AS SELECT 1 AS i
+
+statement ok
+INSERT INTO dl.s VALUES (2)
+
+statement ok
+SET VARIABLE s_files = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok
+INSERT INTO dl.s VALUES (3)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.s AT (VERSION => getvariable('s_files'))
+----
+2	[1, 2]
+
+# two files written as TIMESTAMP and retyped in their transaction, merged in UTC and read in another time zone
+statement ok
+CREATE TABLE dl.z (x TIMESTAMP)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.z VALUES (TIMESTAMP '2025-01-15 12:00:00')
+
+statement ok
+INSERT INTO dl.z VALUES (TIMESTAMP '2025-01-16 12:00:00')
+
+statement ok
+ALTER TABLE dl.z ALTER x TYPE TIMESTAMPTZ
+
+statement ok
+COMMIT
+
+statement ok
+SET VARIABLE z_files = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok
+INSERT INTO dl.z VALUES (TIMESTAMPTZ '2025-01-17 12:00:00+00')
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+query II
+SELECT count(DISTINCT filename), list(x::VARCHAR ORDER BY x) FROM dl.z AT (VERSION => getvariable('z_files'))
+----
+2	['2025-01-15 12:00:00-08', '2025-01-16 12:00:00-08']
+
+statement ok
+SET TimeZone = 'UTC'
+
+# two files added by name: an added file can take a value from its path
+statement ok
+CREATE TABLE dl.a (i INTEGER)
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_a1.parquet'
+
+statement ok
+COPY (SELECT 2 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_a2.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 'a', '{DATA_PATH}/{BASE_TEST_NAME}_a1.parquet')
+
+statement ok
+CALL ducklake_add_data_files('dl', 'a', '{DATA_PATH}/{BASE_TEST_NAME}_a2.parquet')
+
+statement ok
+SET VARIABLE a_files = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok
+INSERT INTO dl.a VALUES (3)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.a AT (VERSION => getvariable('a_files'))
+----
+2	[1, 2]

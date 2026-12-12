@@ -1088,7 +1088,9 @@
     {
       "reason": "The REST server lists the files of a scan for its client and does not know the snapshot of the client transaction, so a scan below a merge reads the sources",
       "paths": [
-        "test/sql/time_travel/time_travel_below_merge_open_transaction.test"
+        "test/sql/time_travel/time_travel_below_merge_open_transaction.test",
+        "test/sql/time_travel/time_travel_below_merge_schema_change.test",
+        "test/sql/time_travel/time_travel_below_merge_shared_schema_begin.test"
       ]
     }
   ]

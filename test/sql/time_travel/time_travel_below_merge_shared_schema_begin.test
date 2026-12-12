@@ -1,0 +1,44 @@
+# name: test/sql/time_travel/time_travel_below_merge_shared_schema_begin.test
+# description: a scan below a merge reads the sources of a table whose schema versions share a begin snapshot
+# group: [time_travel]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# two files at the snapshots 2 and 3, the merge at 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.t AT (VERSION => 3)
+----
+1	[1, 2]
+
+# a second schema version at the snapshot of the first, as an older migration left them
+statement ok
+INSERT INTO meta.ducklake_schema_versions
+SELECT * REPLACE (schema_version + 1 AS schema_version) FROM meta.ducklake_schema_versions
+
+# the catalog no longer says under which schema the merge wrote
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.t AT (VERSION => 3)
+----
+2	[1, 2]
