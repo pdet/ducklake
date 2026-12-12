@@ -47,8 +47,6 @@
 
 namespace duckdb {
 
-static const char *const INLINED_DELETION_TABLE_PREFIX = "ducklake_inlined_delete_";
-
 DuckLakeMetadataManager::DuckLakeMetadataManager(DuckLakeTransaction &transaction) : transaction(transaction) {
 }
 
@@ -2119,7 +2117,7 @@ DuckLakeMetadataManager::V2_0InlinedCompanion DuckLakeMetadataManager::ProbeV2_0
 
 //! The table id a deletion table carries in its name
 static optional_idx InlinedDeletionTableId(const string &name) {
-	auto digits = name.substr(string(INLINED_DELETION_TABLE_PREFIX).size());
+	auto digits = name.substr(string(DuckLakeMetadataManager::INLINED_DELETION_TABLE_PREFIX).size());
 	idx_t table_id;
 	if (digits.empty() || digits.find_first_not_of("0123456789") != string::npos ||
 	    !TryCast::Operation<string_t, idx_t>(string_t(digits), table_id)) {

@@ -396,7 +396,9 @@ bool PostgresMetadataManager::IsRetryableCommitError(const string &message) cons
 			return true;
 		}
 	}
-	return false;
+	// another commit created the inlined deletion table first, the commit sent again finds it
+	auto deletion_table = server_error.find(INLINED_DELETION_TABLE_PREFIX);
+	return deletion_table != string::npos && server_error.find("already exists", deletion_table) != string::npos;
 }
 
 unordered_set<string> PostgresMetadataManager::ListInlinedDeletionTables() {
