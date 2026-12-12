@@ -1,0 +1,133 @@
+# name: test/sql/branches/branch_merge_inlined_open_held_files.test
+# description: a merge that is refused at its commit by a held read removes the delete file it wrote for that commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with an inlined row of main and f is table 2 with a data file, dev is branch 1 from snapshot 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CREATE TABLE dl.f (k INTEGER)
+
+statement ok
+INSERT INTO dl.f SELECT range FROM range(20)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines a row of t and deletes twice from the data file of f, its delete file holds both snapshots
+statement ok
+INSERT INTO dev.t VALUES (40)
+
+statement ok
+DELETE FROM dev.f WHERE k = 1
+
+statement ok
+DELETE FROM dev.f WHERE k = 2
+
+# main has moved one snapshot since the fork, so a merge writes that delete file again
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+5	6	0
+6	7	1
+7	8	0
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# a transaction of the attach that began in front of the call reads the table of dev behind the call
+statement ok
+BEGIN
+
+query I
+SELECT sum(k) FROM dev.f
+----
+187
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 40]
+
+# the commit wrote the delete file for its snapshots before it asked for the read, the refusal removes it
+statement error
+COMMIT
+----
+Cannot merge branch "dev", this transaction has read through "dev", an attach of the branch, commit or roll back that read first
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') WHERE file NOT IN (SELECT file FROM files_before)
+----
+0
+
+query I
+SELECT count(*) FROM files_before WHERE file NOT IN (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0
+
+# nothing moved
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT count(*) FROM dl.f)
+----
+[1]	20
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT count(*) FROM dev.f)
+----
+[1, 40]	18
+
+query I
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')
+----
+[main, dev]
+
+query I
+SELECT id FROM dl.current_snapshot()
+----
+5
+
+# behind the end of that read the merge lands with one new file, the delete file for its snapshots
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') WHERE file NOT IN (SELECT file FROM files_before)
+----
+1
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT count(*) FROM dl.f)
+----
+[1, 40]	18
+
+query III
+SELECT (SELECT count(*) FROM dl.f AT (VERSION => 6)), (SELECT count(*) FROM dl.f AT (VERSION => 7)),
+       (SELECT count(*) FROM dl.f AT (VERSION => 8))
+----
+20	19	18

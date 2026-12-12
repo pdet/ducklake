@@ -1203,7 +1203,8 @@
         "test/sql/branches/branch_merge_inlined_open_detach_concurrent.test",
         "test/sql/branches/branch_merge_inlined_version_gap.test",
         "test/sql/branches/branch_merge_inlined_expire.test",
-        "test/sql/branches/branch_merge_inlined_failed_batch.test"
+        "test/sql/branches/branch_merge_inlined_failed_batch.test",
+        "test/sql/branches/branch_merge_inlined_open_held_files.test"
       ]
     }
   ]
