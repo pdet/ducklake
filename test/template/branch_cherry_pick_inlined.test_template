@@ -308,7 +308,7 @@ statement ok
 SET VARIABLE superseded = (SELECT count(*) FROM meta.ducklake_inlined_data_tables
     WHERE table_id = 2 AND schema_version < 4)
 
-# without that end the commit lands, its pick has one scan
+# with the rows by hand taken back the commit lands, its pick has one scan
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
