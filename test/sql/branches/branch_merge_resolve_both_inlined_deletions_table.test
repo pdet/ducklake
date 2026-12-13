@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_resolve_both_inlined_deletions_table.test
-# description: a data file with inlined deletions of both sides takes both by its table: a second data file or an alter of main keeps it
+# description: a data file with inlined deletions of both sides takes both by its table: a data file main ended or an alter of main keeps it
 # group: [branches]
 
 require ducklake
@@ -49,12 +49,12 @@ DELETE FROM dev.u WHERE i = 1
 statement ok
 DETACH dev
 
-# main at 7 replaces the row of data file 0 the branch deleted, at 8 it writes a delete file on data file 1
+# main at 7 replaces the row of data file 0 the branch deleted, at 8 it ends data file 1
 statement ok
 UPDATE dl.t SET i = 101 WHERE i = 1
 
 statement ok
-DELETE FROM dl.t WHERE i BETWEEN 25 AND 39
+DELETE FROM dl.t WHERE i BETWEEN 20 AND 39
 
 # main at 9 deletes another row of u inlined, at 10 it alters u
 statement ok
@@ -86,7 +86,7 @@ table	2	NULL	altered it	[main]
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
 ----
-Cannot merge branch "dev" yet, table 1 cannot take both: main holds a delete file added since snapshot 5 on data file 1, which snapshot 6 of the branch deleted from
+Cannot merge branch "dev" yet, table 1 cannot take both: main holds the end of data file 1 since snapshot 5, which snapshot 6 of the branch deleted from
 
 # both for u passes its data file and stops at the alter
 statement error
@@ -104,7 +104,7 @@ SELECT source_snapshot, snapshot, conflict, resolved::VARCHAR FROM ducklake_merg
 query II
 SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.u)
 ----
-25	19
+20	19
 
 # no deletion row of the branch is left
 foreach table_id 1 2

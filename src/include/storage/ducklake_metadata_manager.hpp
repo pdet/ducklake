@@ -1087,6 +1087,12 @@ public:
 	static string MergedInlinedDeletionRowsQuery(const Identifier &deletion_table, const DuckLakeBranchMerge &merge);
 	//! The statement that deletes the inlined deletions of a branch on the rows its target deleted inlined as well
 	static string DeleteSharedInlinedDeletionsSql(const Identifier &deletion_table, idx_t branch_id, idx_t target);
+	//! The statement that deletes the inlined deletions of a branch at the given positions of data files
+	static string DeleteInlinedDeletionsSql(const Identifier &deletion_table, idx_t branch_id,
+	                                        const map<DataFileIndex, set<idx_t>> &positions);
+	//! The statement that reads the live delete file of a branch on each of the given data files
+	static string LiveDeleteFilesQuery(idx_t branch_id, const set<DataFileIndex> &data_files);
+	static vector<DuckLakeMergedDeleteFile> ReadLiveDeleteFiles(QueryResult &result);
 	//! The statement that reads the delete files a branch added, each with the live one of main on its data file
 	static string MergedDeleteFilesQuery(idx_t branch_id);
 	static vector<DuckLakeMergedDeleteFile> ReadMergedDeleteFiles(QueryResult &result);

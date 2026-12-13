@@ -1763,6 +1763,9 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		return DuckLakeDeleteFileWriter::MoveSnapshots(*GetConnection().context, *this, file, fork, offset,
 		                                               add_merged_file);
 	};
+	context.read_merged_delete_file = [&](const DuckLakeMergedDeleteFile &file) {
+		return DuckLakeDeleteFileWriter::ReadPositions(*GetConnection().context, file);
+	};
 	context.rewrite_merged_data_file = [&, add_merged_file](const DuckLakeMergedDataFile &file, idx_t fork,
 	                                                        idx_t offset) {
 		return DuckLakeInsert::MoveSnapshots(*GetConnection().context, *this, file, fork, offset, add_merged_file);
@@ -2510,7 +2513,16 @@ DuckLakeBranchMerge DuckLakeTransaction::MergeCommittedBranch(const vector<DuckL
 	merge.answers = answers;
 	DuckLakeTransactionState::PlanBranchMerge(
 	    merge, target_head, [&]() { return GetMetadataManager().ListInlinedTables(vector<idx_t>()); },
-	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
+	    [&](string query) { return GetMetadataManager().Query(std::move(query)); },
+	    [&](const DuckLakeMergedDeleteFile &file) {
+		    auto committed_file = file;
+		    committed_file.path = DuckLakeTransactionState::StoredFilePath(
+		        file.table_id, DuckLakePath {file.path, file.path_is_relative},
+		        [&](TableIndex table_id) { return ducklake_catalog.GetLoadedTableDataPath(target_head, table_id); },
+		        [&](string query) { return GetMetadataManager().Query(std::move(query)); }, ducklake_catalog.DataPath(),
+		        ducklake_catalog.Separator());
+		    return DuckLakeDeleteFileWriter::ReadPositions(*context.lock(), committed_file);
+	    });
 	bool conflicts = false;
 	for (const auto &snapshot : merge.snapshots) {
 		conflicts = conflicts || !snapshot.conflict.empty();

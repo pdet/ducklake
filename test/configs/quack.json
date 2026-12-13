@@ -132,6 +132,7 @@
         "test/sql/branches/postgres_branch_merge_inlined_held_read.test",
         "test/sql/branches/postgres_branch_merge_resolve_held_read.test",
         "test/sql/branches/postgres_branch_merge_resolve_both_inlined_deletions_held_read.test",
+        "test/sql/branches/postgres_branch_merge_resolve_both_inlined_deletions_delete_file_held_read.test",
         "test/sql/branches/postgres_branch_merge_resolve_held_call.test",
         "test/sql/branches/postgres_branch_merge_resolve_held_listing.test",
         "test/sql/branches/postgres_branch_read_committed.test",
@@ -410,6 +411,7 @@
         "test/sql/branches/branch_merge_replay_delete_files_retried.test",
         "test/sql/branches/branch_merge_resolve_both_commit.test",
         "test/sql/branches/branch_merge_resolve_both_inlined_deletions_commit.test",
+        "test/sql/branches/branch_merge_resolve_both_inlined_deletions_delete_file_commit.test",
         "test/sql/branches/branch_merge_resolve_commit_attempts.test",
         "test/sql/branches/branch_merge_inlined_retried.test"
       ]

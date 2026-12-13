@@ -69,7 +69,8 @@ ALTER TABLE dl.c ADD COLUMN j INTEGER
 statement ok
 DELETE FROM dl.d WHERE i = 5
 
-# a rule on rows takes both answers, an alter of main takes main, and the deletion row is a conflict of its file
+# a rule on rows takes both answers, an alter of main takes main, and the deletion row is a conflict of its file,
+# which takes both since main deleted another row of that file
 query TIITTTIITT
 SELECT unit, table_id, data_file_id, rule, branch_change, main_change, first_source_snapshot, main_snapshot,
     answers::VARCHAR, tables_in_same_snapshots::VARCHAR
@@ -77,7 +78,7 @@ FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
 ----
 table	1	NULL	attempting to insert into table with index "1" - but another transaction has deleted from it	inlined_insert	deleted_from_table	9	10	[main, both]	[2]
 table	3	NULL	attempting to insert into table with index "3" - but another transaction has altered it	inlined_insert	altered_table	10	11	[main]	[]
-data file	4	3	attempting to delete from file with index "3" - but another transaction has deleted from it	NULL	NULL	11	12	[main]	[]
+data file	4	3	attempting to delete from file with index "3" - but another transaction has deleted from it	NULL	NULL	11	12	[main, both]	[]
 
 # main for a table needs main for the table of its snapshot that the branch wrote a file of
 statement error
@@ -86,12 +87,14 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
 ----
 table 1 cannot take main alone: snapshot 9 of the branch also changed table 2, which has no answer 'main'
 
-# both fails the test of the files for a deletion row on a file main deleted from, and beside an alter of main
-statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+# both passes the deletion row beside the delete file of main, which holds another row, and fails beside an alter of main
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
     resolve_tables => MAP {1: 'both', 3: 'main', 4: 'both'})
 ----
-table 4 cannot take both: main holds a delete file added since snapshot 8 on data file 3
+9	13	NULL	{both=[1]}
+10	14	NULL	{main=[3]}
+11	15	NULL	{both=[4]}
 
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true,

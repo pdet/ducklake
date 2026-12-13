@@ -59,6 +59,8 @@ struct DuckLakeCommitContext {
 	    };
 	//! Whether expiring snapshots is the only change of the transaction
 	bool only_expires_snapshots = false;
+	//! Reads the positions of a committed delete file at its resolved path, each with the snapshot stored for it
+	std::function<map<idx_t, optional_idx>(const DuckLakeMergedDeleteFile &)> read_merged_delete_file;
 	//! Writes a delete file of a merged branch again with its snapshots above the fork moved by the offset
 	std::function<DuckLakeDeleteFile(const DuckLakeMergedDeleteFile &, idx_t, idx_t)> rewrite_merged_delete_file;
 	//! Writes a data file of a merged branch again with the snapshots of its rows above the fork moved by the offset
@@ -345,9 +347,16 @@ public:
 	                                             const vector<DuckLakeBranchInfo> &branches,
 	                                             const DuckLakeSnapshot &target_head) const;
 	//! Reads the snapshots a merge replays, how far they move on main and the conflict each meets there
-	static void PlanBranchMerge(DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head,
-	                            const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
-	                            const std::function<unique_ptr<QueryResult>(string)> &executor);
+	static void
+	PlanBranchMerge(DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head,
+	                const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
+	                const std::function<unique_ptr<QueryResult>(string)> &executor,
+	                const std::function<map<idx_t, optional_idx>(const DuckLakeMergedDeleteFile &)> &read_delete_file);
+	//! The path a reader takes for a file of a table, from the path its row stores
+	static string StoredFilePath(TableIndex table_id, const DuckLakePath &path,
+	                             const std::function<string(TableIndex)> &known_path,
+	                             const std::function<unique_ptr<QueryResult>(string)> &executor,
+	                             const string &data_path, const string &separator);
 	//! Reads the inlined data tables a merged branch registered and refuses the rows no merge moves
 	static void ReadMergedInlinedTables(DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables,
 	                                    const std::function<bool(const Identifier &)> &table_exists,

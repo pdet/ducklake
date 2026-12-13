@@ -1960,6 +1960,55 @@ string DuckLakeMetadataManager::DeleteSharedInlinedDeletionsSql(const Identifier
 	                          deletion_table, branch_id, deletion_table, target);
 }
 
+string DuckLakeMetadataManager::DeleteInlinedDeletionsSql(const Identifier &deletion_table, idx_t branch_id,
+                                                          const map<DataFileIndex, set<idx_t>> &positions) {
+	vector<string> files;
+	for (auto &entry : positions) {
+		files.push_back(
+		    StringUtil::Format("(file_id = %llu AND row_id IN (%s))", entry.first.index, GenerateIDList(entry.second)));
+	}
+	return StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND (%s);\n", deletion_table,
+	                          branch_id, StringUtil::Join(files, " OR "));
+}
+
+string DuckLakeMetadataManager::LiveDeleteFilesQuery(idx_t branch_id, const set<DataFileIndex> &data_files) {
+	return StringUtil::Format(R"(
+SELECT file.delete_file_id, file.table_id, file.data_file_id, event.snapshot_id, file.path, file.path_is_relative,
+       file.format, file.file_size_bytes, file.footer_size, file.encryption_key
+FROM {METADATA_CATALOG}.ducklake_delete_file file
+JOIN {METADATA_CATALOG}.ducklake_delete_file_visibility event
+  ON event.delete_file_id = file.delete_file_id AND event.branch_id = %llu AND event.is_delete = FALSE
+WHERE file.data_file_id IN (%s)
+  AND NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_delete_file_visibility ended
+                  WHERE ended.delete_file_id = file.delete_file_id AND ended.branch_id = %llu
+                    AND ended.is_delete = TRUE)
+ORDER BY file.delete_file_id;)",
+	                          branch_id, GenerateIDList(data_files), branch_id);
+}
+
+vector<DuckLakeMergedDeleteFile> DuckLakeMetadataManager::ReadLiveDeleteFiles(QueryResult &result) {
+	vector<DuckLakeMergedDeleteFile> files;
+	for (auto &row : result) {
+		DuckLakeMergedDeleteFile file;
+		file.delete_file_id = DataFileIndex(row.GetValue<idx_t>(0));
+		file.table_id = TableIndex(row.GetValue<idx_t>(1));
+		file.data_file_id = DataFileIndex(row.GetValue<idx_t>(2));
+		file.begin_snapshot = row.GetValue<idx_t>(3);
+		file.path = row.GetValue<string>(4);
+		file.path_is_relative = row.GetValue<bool>(5);
+		if (!row.IsNull(6)) {
+			file.format = DeleteFileFormatFromString(row.GetValue<string>(6));
+		}
+		file.file_size_bytes = row.GetValue<idx_t>(7);
+		if (!row.IsNull(8)) {
+			file.footer_size = row.GetValue<idx_t>(8);
+		}
+		ReadEncryptionKey(row, 9, file.encryption_key);
+		files.push_back(std::move(file));
+	}
+	return files;
+}
+
 static string SQLStringOrNull(const string &str);
 
 //! The assignment that moves a snapshot column of a merged branch, a snapshot the two branches share stays
