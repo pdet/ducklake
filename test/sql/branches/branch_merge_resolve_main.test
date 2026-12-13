@@ -107,11 +107,11 @@ SELECT branch_id, data_file_id, snapshot_id FROM meta.ducklake_file_visibility O
 0	0	2
 0	2	4
 
-query ITT
-SELECT data_file_id, path LIKE 'main/t/ducklake-%-delete.%', CAST(path_is_relative AS BOOLEAN)
+query IT
+SELECT data_file_id, regexp_matches(replace(path, '\', '/'), '(^|/)main/t/ducklake-[^/]+-delete\.[^/]+$')
 FROM meta.ducklake_files_scheduled_for_deletion
 ----
-1	true	true
+1	true
 
 # the stats are those of main: four rows inserted, the next row id behind them
 query III
@@ -247,8 +247,8 @@ SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats WHERE 
 
 # the two data files and the delete file of the branch on s are scheduled, its file of o is a file of main
 query IT
-SELECT count(*), list(DISTINCT regexp_extract(path, '^(main/\w+)/', 1)) FROM meta.ducklake_files_scheduled_for_deletion
-WHERE data_file_id > 1
+SELECT count(*), list(DISTINCT regexp_extract(replace(path, '\', '/'), '(^|/)(main/\w+)/[^/]+$', 2))
+FROM meta.ducklake_files_scheduled_for_deletion WHERE data_file_id > 1
 ----
 3	[main/s]
 

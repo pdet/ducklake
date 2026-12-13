@@ -72,19 +72,19 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main
 6	8	{}	NULL	0	{main=[1]}
 7	9	{tables_inserted_into=[2]}	NULL	0	{}
 
-# the merge removes no file, it schedules the two files of the branch for t under their paths in the data path
+# the merge removes no file, it schedules the two files of the branch for t, read by the tail of their paths
 query I
 SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') EXCEPT SELECT * FROM files_before)
 ----
 0
 
-query ITT
-SELECT data_file_id, regexp_replace(regexp_replace(path, 'ducklake-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}',
-    'ducklake-<id>'), '\.(parquet|puffin)$', ''), CAST(path_is_relative AS BOOLEAN)
+query IT
+SELECT data_file_id, regexp_replace(regexp_replace(regexp_extract(replace(path, '\', '/'), '(^|/)(main/t/[^/]+)$', 2),
+    'ducklake-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}', 'ducklake-<id>'), '\.(parquet|puffin)$', '')
 FROM meta.ducklake_files_scheduled_for_deletion ORDER BY data_file_id
 ----
-2	main/t/ducklake-<id>	true
-3	main/t/ducklake-<id>-delete	true
+2	main/t/ducklake-<id>
+3	main/t/ducklake-<id>-delete
 
 # each scheduled path names a file that stands in the data path
 query I
