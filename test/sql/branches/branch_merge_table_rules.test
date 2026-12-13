@@ -49,8 +49,17 @@ statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'ins_inl_del')
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'del_inl_ins')
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'try_inl_ins')
+
+statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 foreach name ins_drop ins_alter ins_del ins_inl_del
 
@@ -104,6 +113,15 @@ DELETE FROM dev.del_alter_ins WHERE i = 1
 
 statement ok
 DETACH dev
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'ins_inl_del')
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'del_inl_ins')
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'try_inl_ins')
 
 statement ok
 DROP TABLE dl.ins_drop

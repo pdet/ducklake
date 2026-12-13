@@ -311,7 +311,7 @@ FROM ducklake_merge_conflicts('dl', 'dev') WHERE first_source_snapshot >= 28
 ----
 9	t	deleted_from_table	28	35	2	[main, both]	[]	3	2	1
 
-# an inlined insert of a branch, a list written by hand, takes no answer: a row for each snapshot, without a table
+# an inlined insert of a branch, a list written by hand, takes the answers of an insert: one row of its table
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = replace(changes_made, 'inserted_into_table:9',
     'inlined_insert:9') WHERE branch_id = 1 AND snapshot_id IN (28, 31)
@@ -321,12 +321,31 @@ SELECT unit, table_id, rule, first_source_snapshot, main_snapshot, snapshots, an
     left_out_snapshots, left_out_data_files, left_out_delete_files
 FROM ducklake_merge_conflicts('dl', 'dev') WHERE first_source_snapshot >= 28
 ----
-other	NULL	attempting to insert into table with index "9" - but another transaction has deleted from it	28	35	1	[]	NULL	NULL	NULL	NULL
-other	NULL	attempting to insert into table with index "9" - but another transaction has deleted from it	31	35	1	[]	NULL	NULL	NULL	NULL
+table	9	attempting to insert into table with index "9" - but another transaction has deleted from it	28	35	2	[main, both]	[]	3	2	1
 
-# main is no answer for a table the branch did more to than insert, delete or try to delete rows, in each of its
-# rows: lists written by hand
-foreach change altered_table inlined_insert inlined_delete merge_adjacent dropped_table
+# an inlined insert or delete of a branch beside a delete is a change of rows, main stays an answer: lists by hand
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:2,inlined_insert:2'
+WHERE branch_id = 1 AND snapshot_id = 21
+
+query IT
+SELECT count(*), list_contains(answers, 'main') FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 2
+GROUP BY ALL
+----
+8	true
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:2,inlined_delete:2'
+WHERE branch_id = 1 AND snapshot_id = 21
+
+query IT
+SELECT count(*), list_contains(answers, 'main') FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 2
+GROUP BY ALL
+----
+9	true
+
+# main is no answer for a table the branch did more to than change rows, in each of its rows: lists written by hand
+foreach change altered_table merge_adjacent dropped_table
 
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:2,{change}:2'

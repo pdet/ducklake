@@ -54,8 +54,14 @@ statement ok
 CALL ducklake_flush_inlined_data('dl', table_name => 'h')
 
 statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'h')
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'n')
+
+statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch inserts into d, o twice and t and deletes from a data file of the other tables, each in its own snapshot
 statement ok
@@ -79,6 +85,12 @@ INSERT INTO dev.t VALUES (9)
 
 statement ok
 DETACH dev
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'h')
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'n')
 
 # main drops d and alters a
 statement ok
@@ -246,7 +258,7 @@ statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = CASE snapshot_id WHEN 30 THEN 'deleted_from_table:3'
     WHEN 31 THEN 'rewrite_delete:4' ELSE 'inlined_delete:6' END WHERE branch_id = 0 AND snapshot_id IN (30, 31, 32)
 
-# a conflict that takes no answer stays refused with its text: the second insert into o, listed by hand as inlined
+# an inlined insert takes the answer as an insert into a file does: the second insert into o, listed by hand as inlined
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inlined_insert:8' WHERE branch_id = 1 AND snapshot_id = 29
 
@@ -255,7 +267,7 @@ SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run
     resolve_tables => MAP {8: 'both'}) WHERE source_snapshot IN (28, 29)
 ----
 28	NULL
-29	snapshot 33 of main - attempting to insert into table with index "8" - but another transaction has deleted from it
+29	NULL
 
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:8'
@@ -306,8 +318,14 @@ statement ok
 CALL ducklake_create_branch('dl', 'dev2')
 
 statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'h')
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'n')
+
+statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev2')
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 BEGIN
@@ -323,6 +341,12 @@ COMMIT
 
 statement ok
 DETACH dev2
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'h')
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'n')
 
 statement ok
 DELETE FROM dl.f WHERE i = 3
@@ -342,14 +366,26 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev2', dry_run => true, resolve_table
 
 # the branch inserts into n and main deletes inlined from its data file: both is an answer, the branch deleted nothing
 statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'h')
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'n')
+
+statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev2')
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev2.n VALUES (20)
 
 statement ok
 DETACH dev2
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'h')
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'n')
 
 statement ok
 DELETE FROM dl.n WHERE i = 3
