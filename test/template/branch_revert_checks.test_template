@@ -1,4 +1,4 @@
-# Macros that compare the feed of a revert with the inverse of its commit and list its file events, needs lake and meta
+# Macros that count the rows by which the feed of a revert is not the inverse of the feed of its commit, needs lake
 
 # the feed of snapshot x with every change turned around, a row it deleted gets a new row id when it stands again
 statement ok
@@ -22,14 +22,3 @@ CREATE MACRO not_inverse(tbl, x, y) AS (
     WITH inverse AS MATERIALIZED (FROM inverse_of(tbl, x)), written AS MATERIALIZED (FROM written_by(tbl, y))
     SELECT (SELECT count(*) FROM (FROM inverse EXCEPT ALL FROM written))
            + (SELECT count(*) FROM (FROM written EXCEPT ALL FROM inverse)))
-
-# the data files and delete files that a snapshot began and ended
-statement ok
-CREATE MACRO file_events(y) AS TABLE
-    SELECT CASE WHEN is_delete THEN 'end' ELSE 'add' END AS event, 'data file' AS file, data_file_id AS file_id,
-           table_id
-    FROM meta.ducklake_file_visibility WHERE snapshot_id = y
-    UNION ALL
-    SELECT CASE WHEN is_delete THEN 'end' ELSE 'add' END, 'delete file', delete_file_id, table_id
-    FROM meta.ducklake_delete_file_visibility WHERE snapshot_id = y
-    ORDER BY file_id, event

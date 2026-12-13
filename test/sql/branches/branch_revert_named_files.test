@@ -35,17 +35,29 @@ SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 2
 ----
 inserted_into_table:1
 
+query II
+SELECT (SELECT next_file_id FROM meta.ducklake_id_counter), (SELECT count(*) FROM meta.ducklake_table_column_stats)
+----
+4	2
+
 # the revert of the snapshot that added the file removes its four rows
 query TTIII
 CALL ducklake_revert('lake', 2)
 ----
 main	f	0	0	4
 
-# it ends the added file by an event, the file stays where its owner put it
-query TTII
-FROM file_events(4)
+# no file of the table has deletions, so its commit reads the column statistics again, which takes a file id
+query II
+SELECT (SELECT next_file_id FROM meta.ducklake_id_counter), (SELECT count(*) FROM meta.ducklake_table_column_stats)
 ----
-end	data file	2	1
+5	2
+
+# it ends the added file by an event, the file stays where its owner put it
+query TII
+SELECT CASE WHEN is_delete THEN 'end' ELSE 'add' END, data_file_id, table_id FROM meta.ducklake_file_visibility
+WHERE snapshot_id = 4 ORDER BY data_file_id
+----
+end	2	1
 
 query IIT
 SELECT (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_ext.parquet')), rowid, id FROM lake.f ORDER BY rowid
@@ -89,10 +101,11 @@ CALL ducklake_revert('lake', 7)
 main	g	39	0	0
 
 # as a file of the lake, the removed file is not registered again
-query TTII
-FROM file_events(8)
+query TII
+SELECT CASE WHEN is_delete THEN 'end' ELSE 'add' END, data_file_id, table_id FROM meta.ducklake_file_visibility
+WHERE snapshot_id = 8 ORDER BY data_file_id
 ----
-add	data file	8	2
+add	8	2
 
 # the rows stand again under new row ids
 query IIIII

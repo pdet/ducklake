@@ -319,6 +319,29 @@ Cannot revert snapshot 2 of branch "main": it inserted row 3 of table "t", which
 statement ok
 ROLLBACK
 
+# a revert that a statement prepared or explained leaves the later statements of its transaction free to revert
+statement ok
+BEGIN
+
+statement ok
+PREPARE fixed AS SELECT * FROM ducklake_revert('lake', 2)
+
+statement ok
+EXPLAIN CALL ducklake_revert('lake', 2)
+
+query TTIII
+CALL ducklake_revert('lake', 3)
+----
+main	t	0	1	1
+
+query TTIII
+EXECUTE fixed
+----
+main	t	0	0	1
+
+statement ok
+ROLLBACK
+
 # on a lake that requires a commit message a revert in autocommit is refused whatever its commit holds
 statement ok
 CALL lake.set_option('require_commit_message', true)
