@@ -685,8 +685,13 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		                                other_change));
 	}
 	auto changes = SnapshotChangeInformation::ParseChangesMade(commit->changes_made);
-	auto tables = changes.inserted_tables;
-	tables.insert(changes.tables_deleted_from.begin(), changes.tables_deleted_from.end());
+	// a commit writes and removes rows of a table in data files, inlined or both
+	auto inserted_tables = changes.inserted_tables;
+	inserted_tables.insert(changes.tables_inserted_inlined.begin(), changes.tables_inserted_inlined.end());
+	auto deleted_tables = changes.tables_deleted_from;
+	deleted_tables.insert(changes.tables_deleted_inlined.begin(), changes.tables_deleted_inlined.end());
+	auto tables = inserted_tables;
+	tables.insert(deleted_tables.begin(), deleted_tables.end());
 	if (tables.empty()) {
 		ThrowChangedNoRows(*commit);
 	}
@@ -695,8 +700,8 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	for (auto &table_id : tables) {
 		auto &table = GetPickedTable(transaction, *commit, table_id);
 		VerifyPickedInlinedTables(transaction, *commit, table);
-		PlanPickedTable(context, binder, transaction, commit, table, changes.inserted_tables.count(table_id) > 0,
-		                changes.tables_deleted_from.count(table_id) > 0, steps);
+		PlanPickedTable(context, binder, transaction, commit, table, inserted_tables.count(table_id) > 0,
+		                deleted_tables.count(table_id) > 0, steps);
 	}
 	return binder.UnionOperators(std::move(steps), CherryPickStepTypes().size());
 }

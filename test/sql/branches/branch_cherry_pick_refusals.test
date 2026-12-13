@@ -185,16 +185,18 @@ CALL ducklake_cherry_pick('lake', 'dev', 27)
 ----
 it holds the change rewrite_delete:1, only inserts, updates and deletes of rows are picked
 
+# the two inlined kinds are taken, a list by hand that names one holds no row of the commit
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 28)
 ----
-it holds the change inlined_insert:1, only inserts, updates and deletes of rows are picked
+Cannot cherry pick snapshot 28 of branch "dev": it changed no rows
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 29)
 ----
-it holds the change inlined_delete:1, only inserts, updates and deletes of rows are picked
+Cannot cherry pick snapshot 29 of branch "dev": it changed no rows
 
+# the two kinds of a flush are not taken
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 30)
 ----
@@ -236,10 +238,11 @@ CALL ducklake_cherry_pick('lake', 'dev', 37)
 ----
 it holds the change altered_table:1, only inserts, updates and deletes of rows are picked
 
+# an inlined entry behind an entry of a file kind is taken as well, the list by hand of 38 holds no row in either table
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 38)
 ----
-Cannot cherry pick snapshot 38 of branch "dev": it holds the change inlined_insert:2, only inserts
+Cannot cherry pick snapshot 38 of branch "dev": it changed no rows
 
 # a snapshot whose row an expiry removed keeps its changes row, 39 has no snapshot row and 40 follows it
 statement ok
