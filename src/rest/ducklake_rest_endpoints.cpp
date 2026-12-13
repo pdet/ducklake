@@ -803,7 +803,8 @@ public:
 	    : request(request), transaction(*request.transaction), catalog(*request.catalog),
 	      context(*request.connection.context) {
 		if (catalog.OnBranch()) {
-			throw NotImplementedException("Committing to a branch through a DuckLake REST server is not supported yet");
+			// a catalog at a branch that is attached read only takes no commit
+			catalog.VerifyWritable();
 		}
 		// the client wrote the files of the transaction, and cleans them up itself
 		transaction.SetFilesOwnedByClient();

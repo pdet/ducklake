@@ -653,36 +653,36 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake/tables/2/scan
 ----
 404	Catalog
 
-# the snapshots of both lineages, the file events and the rows of main ahead of the refused requests
+# the snapshots, the file events and the rows of main ahead of the commits to the branch
 statement ok rest_db:rest_server_con
 CREATE MACRO lake_state() AS (SELECT md5(string_agg(row_text, chr(10) ORDER BY row_text)) FROM (
-    SELECT s::VARCHAR AS row_text FROM __ducklake_metadata_rest_lake.ducklake_snapshot s
-    UNION ALL SELECT f::VARCHAR FROM __ducklake_metadata_rest_lake.ducklake_file_visibility f
+    SELECT s::VARCHAR AS row_text FROM __ducklake_metadata_rest_lake.ducklake_snapshot s WHERE branch_id = 0
+    UNION ALL SELECT f::VARCHAR FROM __ducklake_metadata_rest_lake.ducklake_file_visibility f WHERE branch_id = 0
     UNION ALL SELECT t::VARCHAR FROM rest_lake.t t
     UNION ALL SELECT p::VARCHAR FROM rest_lake.p p))
 
 statement ok rest_db:rest_server_con
 SET VARIABLE state_before = lake_state()
 
-# a commit to the branch is refused, alone and in a group
+# a commit to the branch names its id and is a snapshot of the branch, alone and in a group
 statement ok
-SET VARIABLE body = (SELECT body FROM commits WHERE snapshot_id = 8)
+SET VARIABLE body = (SELECT json_merge_patch(body, '{"branch_id": 1}') FROM commits WHERE snapshot_id = 8)
 
 query II
-SELECT status, response->>'$.error.message'
+SELECT status, response->>'$.snapshot.snapshot_id'
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit', getvariable('body'))
 ----
-501	Committing to a branch through a DuckLake REST server is not supported yet
+200	12
 
 query II
-SELECT status, response->>'$.error.message'
+SELECT status, response->>'$.snapshot.snapshot_id'
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/group-commit',
     getvariable('body'))
 ----
-501	Committing to a branch through a DuckLake REST server is not supported yet
+200	13
 
 statement ok
-CREATE TABLE outcomes (status INTEGER, message VARCHAR)
+CREATE TABLE outcomes (status INTEGER, snapshot_id VARCHAR)
 
 # the server holds the two group commits back until both wait, so that they form a group
 statement ok rest_db:rest_server_con
@@ -691,10 +691,10 @@ SET ducklake_debug_rest_commit_hold=2
 concurrentloop i 0 2
 
 statement ok
-SET VARIABLE body = (SELECT body FROM commits WHERE snapshot_id = 8)
+SET VARIABLE body = (SELECT json_merge_patch(body, '{"branch_id": 1}') FROM commits WHERE snapshot_id = 8)
 
 statement ok
-INSERT INTO outcomes SELECT status, response->>'$.error.message'
+INSERT INTO outcomes SELECT status, response->>'$.snapshot.snapshot_id'
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/group-commit',
     getvariable('body'))
 
@@ -704,9 +704,9 @@ statement ok rest_db:rest_server_con
 SET ducklake_debug_rest_commit_hold=0
 
 query III
-SELECT count(*), status, message FROM outcomes GROUP BY ALL
+SELECT count(*), status, snapshot_id FROM outcomes GROUP BY ALL
 ----
-2	501	Committing to a branch through a DuckLake REST server is not supported yet
+2	200	14
 
 # a compaction of the branch is refused
 foreach compaction merge_adjacent rewrite_delete flush_inlined_data
@@ -719,11 +719,11 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/compactio
 
 endloop
 
-# nothing was written, the snapshots of dev and the rows of main are what they were
+# the commits wrote three snapshots of dev and nothing else was written, main is what it was
 query II rest_db:rest_server_con
 SELECT lake_state() = getvariable('state_before'), list(snapshot_id ORDER BY snapshot_id)
 FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE branch_id = 1
 ----
-true	[9, 10, 11]
+true	[9, 10, 11, 12, 13, 14]
 
 include test/template/rest_teardown.test_template

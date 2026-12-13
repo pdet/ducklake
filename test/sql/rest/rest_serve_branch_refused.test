@@ -202,11 +202,11 @@ FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dev/snapshots/latest', '
 ----
 200	3
 
-# the prefix of the branch refuses a commit and a compaction, the writable attachment runs neither
+# the prefix of the branch refuses a schema change and a compaction, the writable attachment runs neither
 query II
-SELECT status, response::VARCHAR LIKE '%Committing to a branch through a DuckLake REST server is not supported yet%'
+SELECT status, response::VARCHAR LIKE '%A DuckLake attached at a branch does not support schema changes yet%'
     FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/dev/transactions/commit',
-    '{"requests": [{"create_schema": {"placeholder_id": -1, "schema_name": "s"}}]}')
+    '{"branch_id": 1, "requests": [{"create_schema": {"placeholder_id": -1, "schema_name": "s"}}]}')
 ----
 501	true
 
