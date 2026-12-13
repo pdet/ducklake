@@ -336,10 +336,30 @@ ORDER BY snapshot_id
 39	created_branch:"dev6",dropped_branch:"dev6"
 40	inline_flush:2
 
-query II
-SELECT count(*), count(*) FILTER (v = 'upd') FROM lake.t
+# the feed of main behind the template is the feed of dev for the one commit that landed here, row ids included
+statement ok
+INSERT INTO picks VALUES (35, 'dev', 10)
+
+statement ok
+CREATE TABLE feed_own AS SELECT snapshot_id AS s, change_type, rowid AS row_id, i, v
+    FROM lake.table_changes('t', 35, 40)
+
+query III
+SELECT (SELECT count(*) FROM feed_own), (SELECT count(*) FROM feed_src JOIN picks USING (branch, x) WHERE s > 34),
+    (SELECT count(*) FROM (
+        (SELECT branch, x, change_type, row_id, i, v FROM feed_src JOIN picks USING (branch, x) WHERE s > 34
+         EXCEPT SELECT branch, x, change_type, row_id, i, v FROM feed_own JOIN picks USING (s))
+        UNION ALL
+        (SELECT branch, x, change_type, row_id, i, v FROM feed_own JOIN picks USING (s)
+         EXCEPT SELECT branch, x, change_type, row_id, i, v FROM feed_src JOIN picks USING (branch, x))))
 ----
-54	8
+2	2	0
+
+# main holds the updated rows of the picks that landed under the row ids of their branches
+query IT
+SELECT count(*), list(rowid ORDER BY rowid) FILTER (v = 'upd') FROM lake.t
+----
+54	[3, 4, 5, 6, 13, 14, 43, 44]
 
 query IIT
 SELECT rowid, i, v FROM lake.s WHERE i IN (3, 100) ORDER BY rowid
