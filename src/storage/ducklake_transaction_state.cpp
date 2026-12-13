@@ -2373,20 +2373,16 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			}
 		}
 		// the rows the live delete file of main on a data file holds, each with the snapshot that deleted it
-		map<idx_t, map<idx_t, optional_idx>> other_file_deletions;
+		map<idx_t, map<idx_t, idx_t>> other_file_deletions;
 		if (!file_pairs.empty()) {
 			auto live_files =
 			    read(DuckLakeMetadataManager::LiveDeleteFilesQuery(target, file_pairs), "the delete files of main");
 			for (const auto &delete_file : DuckLakeMetadataManager::ReadLiveDeleteFiles(*live_files)) {
-				// a file without stored snapshots holds the deletions of one commit: that of its newest snapshot, or
-				// the commit of its event where that commit wrote the file
-				auto file_snapshot = delete_file.partial_max;
-				if (!file_snapshot.IsValid() && delete_file.written_by_event) {
-					file_snapshot = delete_file.begin_snapshot;
-				}
 				auto &positions = other_file_deletions[delete_file.data_file_id.index];
 				for (const auto &position : read_delete_file(delete_file)) {
-					positions[position.first] = position.second.IsValid() ? position.second : file_snapshot;
+					// a row without a stored snapshot is dated by the event of its file, as a scan of main dates it
+					positions[position.first] =
+					    position.second.IsValid() ? position.second.GetIndex() : delete_file.begin_snapshot;
 				}
 			}
 		}
@@ -2394,9 +2390,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			if (other_file_deletions.find(file.index) != other_file_deletions.end()) {
 				continue;
 			}
-			// a commit of main behind the read of its files took the delete file away, a commit attempt leaves it to
-			// its batch as above
-			if (!merge.commit_attempt && keeps_both_out(file, MergeBothObstacle::Kind::FILE_CHANGE, files.at(file))) {
+			// a commit of main behind the read of its files ended the delete file with its data file
+			if (keeps_both_out(file, MergeBothObstacle::Kind::FILE_CHANGE, files.at(file))) {
 				return obstacle;
 			}
 		}
@@ -2420,16 +2415,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			auto file_deletions = other_file_deletions.find(file.index);
 			if (file_deletions != other_file_deletions.end()) {
 				auto file_deletion = file_deletions->second.find(own_deletion.first.second);
-				if (file_deletion != file_deletions->second.end() && !file_deletion->second.IsValid()) {
-					// the delete file does not tell which commit deleted the row
-					if (keeps_both_out(file, MergeBothObstacle::Kind::FILE_CHANGE, files.at(file))) {
-						return obstacle;
-					}
-					continue;
-				}
-				if (file_deletion != file_deletions->second.end() &&
-				    file_deletion->second.GetIndex() <= target_head.snapshot_id) {
-					other_snapshots.emplace_back(file_deletion->second.GetIndex(), true);
+				if (file_deletion != file_deletions->second.end() && file_deletion->second <= target_head.snapshot_id) {
+					other_snapshots.emplace_back(file_deletion->second, true);
 					shared_file_deletions[file].insert(own_deletion.first.second);
 				}
 			}

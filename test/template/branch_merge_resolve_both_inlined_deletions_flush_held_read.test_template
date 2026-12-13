@@ -1,0 +1,103 @@
+# A merge with both whose main flushes its inlined deletions between two reads of them in the commit, needs the
+# statement gate and {schema}
+
+# the commit of a merge with both for t has read that main deleted inlined, then main flushes as its snapshot 5
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both'})
+----
+3	5	NULL	{both=[1]}
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_1.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv', 1, {wait})
+
+endloop
+
+# the attempt that lost the deletions of main to the flush leaves the table to its batch, which fails on the key of
+# snapshot 5, and the next attempt compares with the delete file the flush wrote
+onlyif threadid=0
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_1.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+CALL truncate_duckdb_logs()
+
+onlyif threadid=1
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# two attempts sent a batch
+query I
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+2
+
+# the merge landed above the flush: the deletion of the branch moved, that of main stands in its delete file
+query IIII
+SELECT * FROM postgres_query('pg', 'SELECT file_id, row_id, begin_snapshot, branch_id
+    FROM {schema}.ducklake_inlined_delete_1 ORDER BY begin_snapshot')
+----
+0	1	6	0
+
+query II
+SELECT * FROM postgres_query('pg', 'SELECT data_file_id, delete_count FROM {schema}.ducklake_delete_file')
+----
+0	1
+
+query IITI
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t),
+    (SELECT list(i ORDER BY i) FROM dl.t WHERE i < 11), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+7	18	[0, 2, 3, 4, 5, 6, 7, 8, 10]	1
+
+statement ok
+DETACH dl
