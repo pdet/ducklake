@@ -1,0 +1,102 @@
+# name: test/sql/branches/branch_merge_attempt_file_gone.test
+# description: a merge whose branch replaced a delete file behind its call, with the old file cleaned up, is tried again
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 with the data file 0 of 40 rows, u is table 2, snapshots 1 to 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(40)
+
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+# the creation is snapshot 4, dev continues from 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev deletes at 4 and at 5, its second delete file holds the snapshots of both deletions
+statement ok
+DELETE FROM dev.t WHERE i < 5
+
+statement ok
+DELETE FROM dev.t WHERE i >= 35
+
+# main writes u at 5, so a merge writes the delete file of dev again with moved snapshots
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+4	6
+5	7
+
+# behind the call dev deletes at 6, which replaces its delete file, and a cleanup removes the replaced file
+statement ok con2
+DELETE FROM dev.t WHERE i = 20
+
+statement ok con2
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the first attempt cannot open the file its snapshot names, dev has committed since, so the commit is tried again
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the commit read the head of dev twice and sent one batch
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query,
+        'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id = 1;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
+
+statement ok
+DETACH dev
+
+# the three snapshots of dev are snapshots of main
+query III
+SELECT old_snapshot_id, new_snapshot_id, merge_snapshot_id FROM meta.ducklake_snapshot_remap ORDER BY old_snapshot_id
+----
+4	6	9
+5	7	9
+6	8	9
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t AT (VERSION => 6)),
+    (SELECT count(*) FROM dl.t AT (VERSION => 7)), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+29	35	30	1
+
+statement ok
+DETACH dl

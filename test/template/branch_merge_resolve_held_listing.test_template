@@ -1,4 +1,4 @@
-# A merge with answers whose branch leaves behind the listing of its commit, needs the listing gate and {batches}
+# A merge with answers whose branch leaves behind the listing of its commit, needs the listing gate, {listings} and {batches}
 
 # t has the id 1
 statement ok
@@ -100,7 +100,7 @@ endloop
 statement ok
 CALL disable_logging()
 
-# every attempt lists the branches, the commit listed them twice and read the head once, none followed its refusal
+# every attempt lists the branches, the commit read the head once, its listings depend on the level
 query III
 SELECT count(*) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%'
         AND query LIKE '%FROM %ducklake_branch;%'),
@@ -109,7 +109,7 @@ SELECT count(*) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent
     count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
 ----
-2	1	{batches}
+{listings}	1	{batches}
 
 query IIII
 {branch_rows}
@@ -213,7 +213,7 @@ SELECT count(*) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent
     count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
 ----
-2	1	{batches}
+{listings}	1	{batches}
 
 query IIII
 {branch_rows}
@@ -322,7 +322,7 @@ SELECT count(*) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent
     count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
 ----
-2	1	{batches}
+{listings}	1	{batches}
 
 query IIII
 {branch_rows}

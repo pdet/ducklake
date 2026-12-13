@@ -675,7 +675,6 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 		if (IsMergeRefusal(ErrorData(ex))) {
 			// a refusal of the plan rests on rows read behind the listing, a drop or a reset since then is told first
 			RecheckBranchConflicts(context);
-			ThrowIfMergeMetCommit(context);
 		}
 		throw;
 	}
@@ -846,7 +845,7 @@ void DuckLakeTransactionState::RecheckBranchConflicts(const DuckLakeCommitContex
 	}
 }
 
-void DuckLakeTransactionState::ThrowIfMergeMetCommit(const DuckLakeCommitContext &context) {
+string DuckLakeTransactionState::MergeMetCommit(const DuckLakeCommitContext &context) const {
 	auto moved = [&](idx_t branch_id) {
 		auto read = merge_heads.find(branch_id);
 		if (read == merge_heads.end()) {
@@ -871,16 +870,14 @@ void DuckLakeTransactionState::ThrowIfMergeMetCommit(const DuckLakeCommitContext
 	};
 	for (auto &merged : merged_branches) {
 		for (auto branch_id : {merged.branch_id, merged.parent_id.GetIndex()}) {
-			if (!moved(branch_id)) {
-				continue;
+			if (moved(branch_id)) {
+				return StringUtil::Format("Transaction conflict - attempting to merge branch \"%s\" - but another "
+				                          "transaction has committed on %s while the merge was planned",
+				                          merged.name, branch_id == merged.branch_id ? "the branch" : "main");
 			}
-			// the reads of the attempt saw two states, what it found is true of neither
-			merge_met_commit = true;
-			throw TransactionException("Transaction conflict - attempting to merge branch \"%s\" - but another "
-			                           "transaction has committed on %s while the merge was planned",
-			                           merged.name, branch_id == merged.branch_id ? "the branch" : "main");
 		}
 	}
+	return string();
 }
 
 vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const DuckLakeCommitContext &context,
@@ -1068,10 +1065,7 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 					                            merge.branch.name, file.path);
 				}
 			}
-		} catch (const std::exception &ex) {
-			if (IsMergeRefusal(ErrorData(ex))) {
-				ThrowIfMergeMetCommit(context);
-			}
+		} catch (...) {
 			// what the rewrite of a file finds is final, its text holds a path
 			merge_refused = true;
 			throw;
@@ -5389,7 +5383,6 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			if (IsMergeRefusal(error)) {
 				// a drop or a reset of the branch since the listing is told in the place of the refusal
 				RecheckBranchConflicts(context);
-				ThrowIfMergeMetCommit(context);
 			}
 			throw;
 		}
@@ -6138,7 +6131,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		try {
 			can_retry = false;
 			merge_refused = false;
-			merge_met_commit = false;
+			merge_heads.clear();
 			context.verify_branch_writes();
 			if (i > 0 || files_owned_by_client || attempt_changes.HasRefChanges()) {
 				// a retry, a commit of catalog-wide names or one from the older snapshot of a client checks first
@@ -6267,8 +6260,14 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			// a refusal of a merge is final, a name or a path in its text can hold a word of a conflict
 			bool retryable = !merge_refused && (retryable_metadata_error ||
 			                                    (can_retry && DuckLakeTransaction::RetryOnError(error_without_query)));
-			// an attempt of a merge that a commit met is tried again whatever it found
-			retryable = retryable || merge_met_commit;
+			if (!retryable && !commit_sent && !IsSevereError(error)) {
+				// an attempt of a merge that a commit met read two states, it is tried again whatever it found
+				auto met_commit = MergeMetCommit(context);
+				if (!met_commit.empty()) {
+					error = ErrorData(ExceptionType::TRANSACTION, met_commit);
+					retryable = true;
+				}
+			}
 			// a rejection is an answer of the catalog: it rolled back, so nothing was published
 			bool rejected = retryable || context.is_catalog_rejection(error.RawMessage());
 			bool publication_unknown = commit_sent && (!rejected || CommitMayHaveBeenPublished(error));
