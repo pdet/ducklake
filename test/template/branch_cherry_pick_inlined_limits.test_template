@@ -187,7 +187,7 @@ SET VARIABLE main_rows = (SELECT md5(string_agg(rowid || ' ' || i || ' ' || v, '
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 8)
 ----
-of branch "dev": it deletes row 7 of table "t", which the attached branch holds with other values
+snapshot 8 of branch "dev": it deletes row 7 of table "t", which the attached branch holds with other values
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 9)
@@ -197,13 +197,13 @@ Cannot cherry pick snapshot 9 of branch "dev": it deletes row 8 of table "t", wh
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 11)
 ----
-of branch "dev": it updates row 10 of table "t", which the attached branch holds with other values
+snapshot 11 of branch "dev": it updates row 10 of table "t", which the attached branch holds with other values
 
 # through the attach of main at the limit 0 the commits of u are refused the same way
 statement error
 CALL ducklake_cherry_pick('lake0', 'dev', 15)
 ----
-of branch "dev": it deletes row 8 of table "u", which the attached branch holds with other values
+snapshot 15 of branch "dev": it deletes row 8 of table "u", which the attached branch holds with other values
 
 statement error
 CALL ducklake_cherry_pick('lake0', 'dev', 16)

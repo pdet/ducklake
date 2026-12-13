@@ -246,12 +246,12 @@ SET VARIABLE main_rows = (SELECT md5(string_agg(rowid || ' ' || i || ' ' || v, '
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 10)
 ----
-of branch "dev": it updates row 7 of table "t", which the attached branch holds with other values
+snapshot 10 of branch "dev": it updates row 7 of table "t", which the attached branch holds with other values
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 11)
 ----
-of branch "dev": it deletes row 7 of table "t", which the attached branch holds with other values
+snapshot 11 of branch "dev": it deletes row 7 of table "t", which the attached branch holds with other values
 
 # in one transaction the update lands, its second change and its delete on the version the pick before each wrote
 statement ok
