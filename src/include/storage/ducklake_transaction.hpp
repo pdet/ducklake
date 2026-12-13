@@ -405,7 +405,10 @@ public:
 	//! Moves the name of a branch to a new branch at the snapshot of the AT clause in its lineage, at the expected head
 	void ResetBranch(const string &name, const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
 	//! The snapshots a merge of the branch gives main, the commit of the transaction merges unless it is a dry run
-	vector<DuckLakeMergedSnapshot> MergeBranch(const string &name, bool dry_run, bool changes_made);
+	vector<DuckLakeMergedSnapshot> MergeBranch(const string &name, bool dry_run, bool changes_made,
+	                                           const map<TableIndex, DuckLakeMergeAnswer> &answers);
+	//! The plan of a merge of the branch with every conflict it meets on main, nothing is merged
+	DuckLakeBranchMerge MergeConflicts(const string &name);
 	//! Whether the transaction changed or is to change anything besides the branches it merges
 	bool ChangesMadeBesidesMerges() const;
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
@@ -502,6 +505,10 @@ private:
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTagsInternal(bool with_snapshot_time = true);
 	//! The snapshot of a name under which this transaction changed a tag or a branch, unset when it changed neither
 	optional_idx ResolveChangedSnapshotName(const string &name);
+	//! The plan of a merge of the branch at the snapshot its caller read before taking the tag lock, queued for a call
+	DuckLakeBranchMerge PlanMerge(const string &name, bool collect_conflicts, bool queue, bool changes_made,
+	                              const DuckLakeSnapshot &target_head,
+	                              const map<TableIndex, DuckLakeMergeAnswer> &answers);
 	//! Fails when the expiry of this transaction removes the snapshot, the action names what was to be done with it
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
 	//! Queues a branch that continues from the snapshot of its parent
@@ -512,11 +519,11 @@ private:
 	//! Reads the head and the target of a listed branch over its chain and queues its reset, or refuses it
 	void ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed,
 	                          const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
-	//! Plans the merge of a listed branch at the head of main and queues it unless it is a dry run, or refuses it
-	vector<DuckLakeMergedSnapshot> MergeCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
-	                                                    const DuckLakeBranchInfo &committed,
-	                                                    const DuckLakeSnapshot &target_head, idx_t newest_snapshot_id,
-	                                                    bool dry_run, bool changes_made);
+	//! Plans the merge of a listed branch at the head of main and queues it for a call, or refuses it
+	DuckLakeBranchMerge MergeCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
+	                                         const DuckLakeBranchInfo &committed, bool collect_conflicts, bool queue,
+	                                         bool changes_made, const DuckLakeSnapshot &target_head,
+	                                         const map<TableIndex, DuckLakeMergeAnswer> &answers);
 	//! The attach through which a transaction of the client that has not ended read the inlined data table
 	string BranchTableReader(const Identifier &table_name) const;
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
