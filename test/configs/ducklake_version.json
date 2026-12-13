@@ -487,6 +487,7 @@
         "test/sql/branches/branch_merge_resolve_inlined.test",
         "test/sql/branches/branch_merge_resolve_inlined_main_row_end.test",
         "test/sql/branches/branch_merge_resolve_inlined_main_row_end_commit.test",
+        "test/sql/branches/branch_merge_resolve_inlined_mixed_kinds.test",
         "test/sql/branches/branch_merge_resolve_inlined_rules.test",
         "test/sql/branches/branch_merge_resolve_inlined_statements.test",
         "test/sql/branches/branch_merge_resolve_main.test",

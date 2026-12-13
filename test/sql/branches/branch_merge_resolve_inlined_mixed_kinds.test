@@ -1,0 +1,107 @@
+# name: test/sql/branches/branch_merge_resolve_inlined_mixed_kinds.test
+# description: a statement of a branch that lists a file kind and an inlined kind of one table takes both and main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 with the data files 0 and 1 of 20 rows each, snapshot 3 is the fork
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.t SELECT 100 + range FROM range(20)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the limit counts for each data file: eleven rows of file 0 go to a delete file, one row of file 1 is inlined
+statement ok
+DELETE FROM dev.t WHERE i < 11 OR i = 100
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.t SELECT 200 + range FROM range(20)
+
+# each kind of the one snapshot is a row of the list with both answers
+query TITTTIIT
+SELECT unit, table_id, rule, branch_change, main_change, first_source_snapshot, main_snapshot, answers::VARCHAR
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY branch_change
+----
+table	1	attempting to delete from table with index "1" - but another transaction has inserted into it	deleted_from_table	inserted_into_table	4	5	[main, both]
+table	1	attempting to delete from table with index "1" - but another transaction has inserted into it	inlined_delete	inserted_into_table	4	5	[main, both]
+
+# both keeps the deletions of both kinds beside the rows main inserted
+query IITT
+SELECT source_snapshot, snapshot, changes::VARCHAR, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both'})
+----
+4	6	{tables_deleted_from=[1], inlined_delete=[1]}	{both=[1]}
+
+query III
+SELECT count(*), count(*) FILTER (WHERE i < 11 OR i = 100), (SELECT count(*) FROM dl.t AT (VERSION => 5)) FROM dl.t
+----
+48	0	60
+
+# fix continues from 7 and updates six rows of each of the two files: twelve new rows in a file, twelve inlined deletions
+statement ok
+CALL ducklake_create_branch('dl', 'fix')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fix (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'fix', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+UPDATE fix.t SET i = i + 1000 WHERE (i >= 11 AND i < 17) OR (i >= 101 AND i < 107)
+
+statement ok
+DETACH fix
+
+# main deletes five rows of its third file
+statement ok
+DELETE FROM dl.t WHERE i >= 215
+
+query TITTTIIT
+SELECT unit, table_id, rule, branch_change, main_change, first_source_snapshot, main_snapshot, answers::VARCHAR
+FROM ducklake_merge_conflicts('dl', 'fix')
+----
+table	1	attempting to insert into table with index "1" - but another transaction has deleted from it	inserted_into_table	deleted_from_table	8	9	[main, both]
+
+# main leaves out the file of the new rows and the inlined deletions of the one snapshot
+query IITT
+SELECT source_snapshot, snapshot, changes::VARCHAR, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'fix',
+    resolve_tables => MAP {1: 'main'})
+----
+8	10	{}	{main=[1]}
+
+query III
+SELECT count(*), count(*) FILTER (WHERE i >= 1000), count(*) FILTER (WHERE (i >= 11 AND i < 17) OR (i >= 101 AND i < 107))
+FROM dl.t
+----
+43	0	12
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id <> 0
+----
+0
+
+statement ok
+DETACH dl
