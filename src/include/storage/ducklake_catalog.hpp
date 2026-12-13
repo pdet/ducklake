@@ -230,7 +230,7 @@ public:
 	bool IsInitialized() const {
 		return initialized;
 	}
-	//! The configured inlining limit, 0 on an attach at a branch, which inlines no file deletions
+	//! The inlining limit of the options and the setting
 	idx_t DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	//! Returns the inlining limit (0 if the table is not eligible)
 	idx_t GetInliningLimit(ClientContext &context, DuckLakeTableEntry &table);
@@ -530,8 +530,6 @@ public:
 
 private:
 	void DropSchema(ClientContext &context, DropInfo &info) override;
-	//! The inlining limit of the options and the setting
-	idx_t ConfiguredInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	unique_ptr<DuckLakeCatalogSet> LoadSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot);
 	//! Look up (or load) the ObjectCache entry for a given snapshot.
 	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCacheEntry(DuckLakeTransaction &transaction,

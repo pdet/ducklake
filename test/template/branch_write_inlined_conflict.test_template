@@ -61,6 +61,11 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
 
+# a second attach of dev writes its deletes to delete files
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev0 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
 # dev inlines eight rows of its own, its commit creates the table of dev for t
 statement ok
 INSERT INTO dev.t VALUES (41), (42), (43), (44), (45), (46), (47), (48)
@@ -78,20 +83,51 @@ SELECT count(*) FILTER (WHERE q LIKE '%ducklake_snapshot_changes c WHERE%') AS c
                         AND q NOT LIKE '%c.snapshot_id > % AND c.branch_id = 1 %') AS other_reads,
        count(*) FILTER (WHERE q LIKE '%INSERT INTO %ducklake_snapshot_changes %') AS batches
 FROM (SELECT regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS q
-      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev')
+      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog IN ('dev', 'dev0'))
 
 # the log of the later commit of each round
 statement ok
 CREATE TEMP TABLE attempts (round BIGINT, conflict_reads BIGINT, other_reads BIGINT, batches BIGINT)
 
+# the reads of the deletion table of t in the later commit of a round, and those that name another branch than dev
+statement ok
+CREATE MACRO deletion_reads() AS TABLE
+SELECT count(*) AS reads, count(*) FILTER (WHERE q NOT LIKE '%"ducklake_inlined_delete_1" WHERE branch_id = 1 AND %')
+FROM (SELECT regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS q
+      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog IN ('dev', 'dev0'))
+WHERE q LIKE '%SELECT DISTINCT file_id FROM %ducklake_inlined_delete_1%'
+
+statement ok
+CREATE TEMP TABLE file_reads (round BIGINT, reads BIGINT, other_reads BIGINT)
+
 # a checksum of the rows a commit of dev writes or moves, one row per capture
 statement ok
 CREATE TEMP TABLE kept (checksum VARCHAR, files BIGINT)
 
-# in the last two rounds the later writer has no retry
-loop round 0 8
+# the rows of the deletion table of t, one row per capture
+statement ok
+CREATE TEMP TABLE kept_deletions (content VARCHAR)
+
+# in the rounds 6, 7, 10 and 11 the later writer has no retry
+loop round 0 12
 
 onlyif round=6
+statement ok con2
+SET SESSION ducklake_max_retry_count = 0
+
+onlyif round=8
+statement ok con2
+RESET SESSION ducklake_max_retry_count
+
+onlyif round=10
+statement ok con1
+SET SESSION ducklake_max_retry_count = 0
+
+onlyif round=11
+statement ok con1
+RESET SESSION ducklake_max_retry_count
+
+onlyif round=11
 statement ok con2
 SET SESSION ducklake_max_retry_count = 0
 
@@ -126,7 +162,7 @@ DELETE FROM dev.t WHERE i = 41 + {round}
 
 onlyif round>3&&round<6
 statement ok con2
-DELETE FROM dev.t WHERE i = 996 + {round}
+DELETE FROM dev0.t WHERE i = 996 + {round}
 
 # round 6, an end of an own row on con1 and an inlined insert on con2
 onlyif round=6
@@ -144,19 +180,38 @@ DELETE FROM dev.t WHERE i = 48
 
 onlyif round=7
 statement ok con2
-DELETE FROM dev.t WHERE i = 1002
+DELETE FROM dev0.t WHERE i = 1002
 
-# main inlines a row into t, ends it and writes a delete file on the data file, each above the snapshot the writers hold
+# rounds 8 to 11, an end of an own row on con1 and a deletion row on the data file dev inherits on con2
+onlyif round=8
+statement ok con1
+DELETE FROM dev.t WHERE i = 41
+
+onlyif round>8
+statement ok con1
+DELETE FROM dev.t WHERE i = 44
+
+onlyif round>7
+statement ok con2
+DELETE FROM dev.t WHERE i = 995 + {round}
+
+# main inlines a row into t, ends it and deletes from the data file, each above the snapshot the writers hold
 statement ok
 INSERT INTO dl.t VALUES (900 + {round})
 
 statement ok
 DELETE FROM dl.t WHERE i = 900 + {round}
 
+# up to round 7 its delete on the data file is a delete file, from round 8 on a deletion row
+onlyif round<8
 statement ok
 DELETE FROM dl0.t WHERE i = 1019 - {round}
 
-# in the even rounds below 6 con2 commits first, in the other rounds con1 commits first
+onlyif round>7
+statement ok
+DELETE FROM dl.t WHERE i = 1019 - {round}
+
+# in the even rounds below 6 and in the rounds 9 and 10 con2 commits first, in the other rounds con1 commits first
 onlyif round=0
 statement ok con2
 COMMIT
@@ -181,9 +236,26 @@ onlyif round=5
 statement ok con2
 COMMIT
 
-onlyif round>5
+onlyif round>5&&round<9
 statement ok con1
 COMMIT
+
+onlyif round=9
+statement ok con2
+COMMIT
+
+onlyif round=10
+statement ok con2
+COMMIT
+
+onlyif round=11
+statement ok con1
+COMMIT
+
+onlyif round>7
+statement ok
+INSERT INTO kept_deletions SELECT COALESCE(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR), '')
+FROM meta."ducklake_inlined_delete_1" t
 
 statement ok
 INSERT INTO kept (checksum)
@@ -254,11 +326,33 @@ COMMIT
 ----
 {own_key_text}
 
+# a deletion row behind an end of an own row of the table meets no rule and lands
+onlyif round=8
+statement ok con2
+COMMIT
+
+# an end behind a deletion row of the table meets the deletion, with a retry and without one
+onlyif round>8&&round<11
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to delete from table with index "1" - but another transaction has deleted from it
+
+# without a retry the deletion row behind the end ends on the key of its snapshot
+onlyif round=11
+statement error con2
+COMMIT
+----
+{own_key_text}
+
 statement ok
 CALL disable_logging()
 
 statement ok
 INSERT INTO attempts SELECT {round}, * FROM commit_log()
+
+statement ok
+INSERT INTO file_reads SELECT {round}, * FROM deletion_reads()
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -299,6 +393,20 @@ FROM (SELECT rowid, * FROM kept ORDER BY rowid DESC LIMIT 2)
 ----
 1	-1
 
+onlyif round>7
+statement ok
+INSERT INTO kept_deletions SELECT COALESCE(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR), '')
+FROM meta."ducklake_inlined_delete_1" t
+
+# an end that failed and a deletion row that failed left no snapshot, no end, no file and no row in the deletion table
+onlyif round>8
+query III
+SELECT count(DISTINCT checksum), count(DISTINCT files),
+       (SELECT count(DISTINCT content) FROM (FROM kept_deletions ORDER BY rowid DESC LIMIT 2))
+FROM (FROM kept ORDER BY rowid DESC LIMIT 2)
+----
+1	1	1
+
 endloop
 
 # each later commit read the changes of branch 1 once behind its failed attempt and no change of another branch
@@ -313,19 +421,42 @@ SELECT round, conflict_reads, other_reads, batches FROM attempts ORDER BY round
 5	1	0	2
 6	1	0	1
 7	1	0	1
+8	1	0	2
+9	1	0	1
+10	1	0	1
+11	1	0	1
+
+# a later commit that deleted from the data file read the deletion rows of branch 1 once the deletion table existed
+query III
+SELECT round, reads, other_reads FROM file_reads ORDER BY round
+----
+0	0	0
+1	0	0
+2	0	0
+3	0	0
+4	0	0
+5	0	0
+6	0	0
+7	0	0
+8	1	0
+9	0	0
+10	0	0
+11	1	0
 
 # dev reads the rows of the commits that landed, each row id once
 query II
-SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i < 1003) FROM dev.t
+SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i < 1008) FROM dev.t
 ----
-true	[1, 2, 41, 44, 50, 53, 420, 1002]
+true	[1, 2, 50, 53, 420, 1002, 1006, 1007]
 
 query IIIIII
 SELECT table_id, row_id, row_branch_id, row_snapshot, branch_id, end_snapshot
 FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 1 ORDER BY ALL
 ----
+1	22	1	4	1	15
 1	23	1	4	1	6
 1	24	1	4	1	7
+1	25	1	4	1	19
 1	26	1	4	1	9
 1	27	1	4	1	12
 1	28	1	4	1	13
@@ -338,6 +469,18 @@ FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USI
 WHERE v.branch_id = 1 AND NOT v.is_delete
 ----
 1	2
+
+# its three deletion rows stand beside the four of main in the table main created
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY ALL
+----
+0	3	16	1
+0	4	17	1
+0	5	18	1
+0	8	47	0
+0	9	44	0
+0	10	41	0
+0	11	38	0
 
 # every snapshot of dev with its changes
 query IT
@@ -356,16 +499,22 @@ WHERE s.branch_id = 1 ORDER BY s.snapshot_id
 12	inlined_delete:1
 13	inlined_delete:1
 14	inlined_delete:1
+15	inlined_delete:1
+16	inlined_delete:1
+17	inlined_delete:1
+18	inlined_delete:1
+19	inlined_delete:1
 
-# no row of the table of dev names another branch or a snapshot at or below the fork
-query II
+# no row of the table of dev names another branch or a snapshot at or below the fork, nor does a deletion row of dev
+query III
 SELECT (SELECT count(*) FROM meta."{dev_t}" WHERE _ducklake_branch_id <> {dev}),
-       (SELECT count(*) FROM meta."{dev_t}" WHERE _ducklake_begin_snapshot <= {fork})
+       (SELECT count(*) FROM meta."{dev_t}" WHERE _ducklake_begin_snapshot <= {fork}),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = {dev} AND begin_snapshot <= {fork})
 ----
-0	0
+0	0	0
 
 # main reads none of it
 query II
 SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 1000) FROM dl.t
 ----
-14	[1, 2]
+10	[1, 2]

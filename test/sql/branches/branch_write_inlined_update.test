@@ -262,14 +262,16 @@ SELECT * FROM meta."{dev_t}" WHERE _ducklake_begin_snapshot = 5
 ----
 4	5	1005	1
 
-# the delete half is one delete file of dev on the data file of main
-query III
-SELECT count(*), min(v.branch_id), min(f.branch_id)
-FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
-JOIN meta.ducklake_file_visibility f ON f.data_file_id = d.data_file_id AND NOT f.is_delete
-WHERE NOT v.is_delete
+# the delete half is a deletion row of dev on the data file of main, the lake holds no delete file
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY ALL
 ----
-1	1	0
+0	4	5	1
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+0
 
 query I
 SELECT count(*) FROM meta.ducklake_data_file
@@ -279,13 +281,13 @@ SELECT count(*) FROM meta.ducklake_data_file
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 5
 ----
-5	deleted_from_table:1,inlined_insert:1
+5	inlined_insert:1,inlined_delete:1
 
 query III
 SELECT c.next_catalog_id, c.next_file_id, s.next_row_id
 FROM meta.ducklake_id_counter c, meta.ducklake_table_stats s WHERE s.table_id = 1
 ----
-2	5	21
+2	4	21
 
 query II
 SELECT rowid, i FROM dev.t WHERE i > 20 ORDER BY rowid
@@ -310,7 +312,7 @@ query III
 SELECT c.next_catalog_id, c.next_file_id, s.next_row_id
 FROM meta.ducklake_id_counter c, meta.ducklake_table_stats s WHERE s.table_id = 1
 ----
-2	6	22
+2	5	22
 
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 6
