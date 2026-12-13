@@ -1,0 +1,180 @@
+# name: test/sql/branches/branch_merge_resolve_both_inlined_deletions_lists.test
+# description: what the change list of a commit has to tell before a row both sides deleted inlined counts as agreement
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a to e are the tables 1 to 5 with the data files 0 to 4 of 20 rows, snapshots 1 to 10
+foreach name a b c d e
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name a b c d e
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(20)
+
+endloop
+
+# the creation is snapshot 11, dev continues from 10
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev at 11 deletes row 5 of a, at 12 replaces row 5 of b with MERGE INTO
+statement ok
+DELETE FROM dev.a WHERE i = 5
+
+statement ok
+MERGE INTO dev.b USING (SELECT 5 AS i) s ON b.i = s.i WHEN MATCHED THEN UPDATE SET i = 500
+
+# dev at 13 and 14 deletes the rows 5 and 1 of c, at 15 and 16 row 5 of d and of e
+statement ok
+DELETE FROM dev.c WHERE i = 5
+
+statement ok
+DELETE FROM dev.c WHERE i = 1
+
+statement ok
+DELETE FROM dev.d WHERE i = 5
+
+statement ok
+DELETE FROM dev.e WHERE i = 5
+
+statement ok
+DETACH dev
+
+# main at 12 deletes row 5 of a and writes a data file of a in one commit
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.a WHERE i = 5
+
+statement ok
+INSERT INTO dl.a SELECT 100 + range FROM range(20)
+
+statement ok
+COMMIT
+
+# main at 13 and 14 deletes row 5 of b and of c, at 15 and 16 the rows 5 and 9 of d
+foreach name b c d
+
+statement ok
+DELETE FROM dl.{name} WHERE i = 5
+
+endloop
+
+statement ok
+DELETE FROM dl.d WHERE i = 9
+
+# main at 17 deletes row 5 of e, at 18 it inserts, at 19 it expires snapshot 17
+statement ok
+DELETE FROM dl.e WHERE i = 5
+
+statement ok
+INSERT INTO dl.e VALUES (200)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [17])
+
+# by hand: the list of snapshot 15 of main is gone
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 15
+
+# the data files of c and of e take both: each of their rows was only deleted by both sides
+query TIIT
+SELECT unit, table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+WHERE unit = 'data file' ORDER BY table_id
+----
+data file	1	0	[main]
+data file	2	1	[main]
+data file	3	2	[main, both]
+data file	4	3	[main]
+data file	5	4	[main, both]
+
+# a data file written by the commit of main that deleted the row
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main', 3: 'both', 4: 'main', 5: 'both'})
+----
+Cannot merge branch "dev", table 1 cannot take both: snapshot 11 of the branch and snapshot 12 of main both deleted position 5 of data file 0, and snapshot 12 of main also inserted into the table
+
+# a row replaced by MERGE INTO
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both', 3: 'both', 4: 'main', 5: 'both'})
+----
+Cannot merge branch "dev", table 2 cannot take both: snapshot 12 of the branch and snapshot 13 of main both deleted position 5 of data file 1, and snapshot 12 of the branch also inserted into the table
+
+# a commit without its list
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both', 4: 'both', 5: 'both'})
+----
+Cannot merge branch "dev", table 4 cannot take both: snapshot 15 of the branch and snapshot 15 of main both deleted position 5 of data file 3, and main holds no change list of snapshot 15
+
+# by hand: the list of snapshot 13 of the branch is emptied, it does not name the deletion of c any more
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = NULL WHERE branch_id = 1 AND snapshot_id = 13
+
+query TIIT
+SELECT unit, table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+WHERE table_id = 3
+----
+data file	3	2	[]
+
+# a list that does not name the deletion does not show that its commit only deleted
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both', 4: 'main', 5: 'both'})
+----
+Cannot merge branch "dev", table 3 cannot take both: snapshot 13 of the branch and snapshot 14 of main both deleted position 5 of data file 2, and snapshot 13 of the branch lists no inlined deletion from the table
+
+# with the list as its commit wrote it the deletions of c agree again; an expired snapshot keeps its list, those of e agree
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inlined_delete:3' WHERE branch_id = 1 AND snapshot_id = 13
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both', 4: 'main', 5: 'both'})
+----
+11	20	NULL	{main=[1]}
+12	21	NULL	{main=[2]}
+13	22	NULL	{both=[3]}
+14	23	NULL	{both=[3]}
+15	24	NULL	{main=[4]}
+16	25	NULL	{both=[5]}
+
+# each shared row is deleted once, at the snapshot of main
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_3" ORDER BY row_id
+----
+2	1	23	0
+2	5	14	0
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_5"
+----
+4	5	17	0
+
+query ITIT
+SELECT (SELECT count(*) FROM dl.c), (SELECT list(i ORDER BY i) FROM dl.c WHERE i < 8),
+    (SELECT count(*) FROM dl.e), (SELECT list(i ORDER BY i) FROM dl.e WHERE i < 8 OR i > 18)
+----
+18	[0, 2, 3, 4, 6, 7]	20	[0, 1, 2, 3, 4, 6, 7, 19, 200]
+
+statement ok
+DETACH dl

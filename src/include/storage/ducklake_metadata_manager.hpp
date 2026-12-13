@@ -1083,9 +1083,8 @@ public:
 	//! The statement that reads the data files with inlined deletions of a branch above a snapshot, newest first
 	static string MergedInlinedFileChangesQuery(const Identifier &deletion_table, idx_t branch_id,
 	                                            idx_t after_snapshot);
-	//! The statement that reads the rows a merged branch and its target both deleted inlined, each with both snapshots
-	static string SharedInlinedDeletionsQuery(const Identifier &deletion_table, const DuckLakeBranchMerge &merge,
-	                                          idx_t target_head);
+	//! The statement that reads the inlined deletions of a merged branch and those of its target since the fork
+	static string MergedInlinedDeletionRowsQuery(const Identifier &deletion_table, const DuckLakeBranchMerge &merge);
 	//! The statement that deletes the inlined deletions of a branch on the rows its target deleted inlined as well
 	static string DeleteSharedInlinedDeletionsSql(const Identifier &deletion_table, idx_t branch_id, idx_t target);
 	//! The statement that reads the delete files a branch added, each with the live one of main on its data file

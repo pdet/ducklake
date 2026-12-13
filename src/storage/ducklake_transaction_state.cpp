@@ -1157,10 +1157,15 @@ string SharedDeletionDoubt(const vector<MergeSideSnapshot> &side, idx_t snapshot
 		}
 		// an update deletes a row and inserts its new version in one commit
 		auto &changes = snapshot.changes;
-		bool inserted = changes.inserted_tables.find(table_id) != changes.inserted_tables.end() ||
-		                changes.tables_inserted_inlined.find(table_id) != changes.tables_inserted_inlined.end();
-		return inserted ? StringUtil::Format("snapshot %d of %s also inserted into the table", snapshot_id, owner)
-		                : string();
+		if (changes.inserted_tables.find(table_id) != changes.inserted_tables.end() ||
+		    changes.tables_inserted_inlined.find(table_id) != changes.tables_inserted_inlined.end()) {
+			return StringUtil::Format("snapshot %d of %s also inserted into the table", snapshot_id, owner);
+		}
+		// a list that does not name the deletion does not tell what else its commit did
+		if (changes.tables_deleted_inlined.find(table_id) == changes.tables_deleted_inlined.end()) {
+			return StringUtil::Format("snapshot %d of %s lists no inlined deletion from the table", snapshot_id, owner);
+		}
+		return string();
 	}
 	return StringUtil::Format("%s holds no change list of snapshot %d", owner, snapshot_id);
 }
@@ -2257,7 +2262,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		bool rows_read =
 		    compacted_files_read && std::includes(own_files.begin(), own_files.end(), file_ids.begin(), file_ids.end());
 		auto missing_files = rows_read ? compacted_files : files_without_row(file_ids);
-		bool inlined_pair = false;
+		set<DataFileIndex> inlined_pairs;
 		for (const auto &file : files) {
 			if (other_files.find(file.first.index) != other_files.end()) {
 				obstacle.kind = MergeBothObstacle::Kind::FILE_CHANGE;
@@ -2265,7 +2270,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				if (own_event_files.find(file.first) == own_event_files.end() &&
 				    missing_files.find(file.first) == missing_files.end()) {
 					// inlined deletions alone on both sides stand together where no row is in doubt
-					inlined_pair = true;
+					inlined_pairs.insert(file.first);
 					continue;
 				}
 				obstacle.kind = MergeBothObstacle::Kind::INLINED_DELETION;
@@ -2278,33 +2283,62 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			obstacle.source_snapshot = file.second;
 			return obstacle;
 		}
-		if (!inlined_pair) {
+		if (inlined_pairs.empty()) {
 			return obstacle;
 		}
+		// the deletions of both sides come from one read, the rows of main by file and position
 		auto table = DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id);
-		auto shared_rows =
-		    read(DuckLakeMetadataManager::SharedInlinedDeletionsQuery(table, merge, target_head.snapshot_id),
-		         "the rows both sides deleted inlined");
-		bool shared = false;
-		for (auto &row : *shared_rows) {
-			shared = true;
-			auto own_snapshot = row.GetValue<idx_t>(2);
-			auto other_snapshot = row.GetValue<idx_t>(3);
-			auto doubt = SharedDeletionDoubt(own, own_snapshot, table_id, "the branch");
-			if (doubt.empty()) {
-				doubt = SharedDeletionDoubt(others, other_snapshot, table_id, "main");
-			}
-			if (doubt.empty()) {
-				// two commits that each only deleted the row agree, main keeps its date
+		auto deletion_rows = read(DuckLakeMetadataManager::MergedInlinedDeletionRowsQuery(table, merge),
+		                          "the inlined deletions of both sides");
+		map<pair<idx_t, idx_t>, vector<idx_t>> other_rows;
+		vector<pair<pair<idx_t, idx_t>, idx_t>> own_rows;
+		set<DataFileIndex> other_row_files;
+		for (auto &row : *deletion_rows) {
+			auto position = make_pair(row.GetValue<idx_t>(1), row.GetValue<idx_t>(2));
+			auto snapshot_id = row.GetValue<idx_t>(3);
+			if (row.GetValue<idx_t>(0) == source) {
+				own_rows.emplace_back(position, snapshot_id);
 				continue;
 			}
-			obstacle.kind = MergeBothObstacle::Kind::SHARED_DELETION;
-			obstacle.data_file_id = DataFileIndex(row.GetValue<idx_t>(0));
-			obstacle.position = row.GetValue<idx_t>(1);
-			obstacle.source_snapshot = own_snapshot;
-			obstacle.main_snapshot = other_snapshot;
-			obstacle.doubt = std::move(doubt);
-			return obstacle;
+			other_row_files.insert(DataFileIndex(position.first));
+			if (snapshot_id <= target_head.snapshot_id) {
+				// a commit of main behind the head the plan read is left to the plan of the next attempt
+				other_rows[position].push_back(snapshot_id);
+			}
+		}
+		for (const auto &file : inlined_pairs) {
+			if (other_row_files.find(file) == other_row_files.end()) {
+				// a flush of main behind the read of its files took the deletions this read was to compare
+				obstacle.kind = MergeBothObstacle::Kind::INLINED_DELETION;
+				obstacle.data_file_id = file;
+				obstacle.source_snapshot = files.at(file);
+				return obstacle;
+			}
+		}
+		bool shared = false;
+		for (const auto &own_row : own_rows) {
+			auto other_row = other_rows.find(own_row.first);
+			if (other_row == other_rows.end()) {
+				continue;
+			}
+			shared = true;
+			for (const auto &other_snapshot : other_row->second) {
+				auto doubt = SharedDeletionDoubt(own, own_row.second, table_id, "the branch");
+				if (doubt.empty()) {
+					doubt = SharedDeletionDoubt(others, other_snapshot, table_id, "main");
+				}
+				if (doubt.empty()) {
+					// two commits that each only deleted the row agree, main keeps its date
+					continue;
+				}
+				obstacle.kind = MergeBothObstacle::Kind::SHARED_DELETION;
+				obstacle.data_file_id = DataFileIndex(own_row.first.first);
+				obstacle.position = own_row.first.second;
+				obstacle.source_snapshot = own_row.second;
+				obstacle.main_snapshot = other_snapshot;
+				obstacle.doubt = std::move(doubt);
+				return obstacle;
+			}
 		}
 		if (shared && passed.find(table_id) != passed.end()) {
 			merge.shared_deletion_tables.insert(table_id);

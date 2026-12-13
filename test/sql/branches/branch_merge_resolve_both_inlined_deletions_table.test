@@ -101,12 +101,20 @@ SELECT source_snapshot, snapshot, conflict, resolved::VARCHAR FROM ducklake_merg
 6	11	NULL	{main=[1]}
 7	12	NULL	{main=[2]}
 
-query IIII
-SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.u),
-    (SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id <> 0),
-    (SELECT count(*) FROM meta."ducklake_inlined_delete_2" WHERE branch_id <> 0)
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.u)
 ----
-25	19	0	0
+25	19
+
+# no deletion row of the branch is left
+foreach table_id 1 2
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_{table_id}" WHERE branch_id <> 0
+----
+0
+
+endloop
 
 statement ok
 DETACH dl

@@ -109,19 +109,25 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 5 
 7	{inlined_delete=[1]}
 8	{branches_merged=[dev], tables_resolved_both=[1]}
 
-# the count of the catalog and the scan agree, at the head and at every replayed snapshot
-query IIT
-SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM (SELECT i FROM dl.t)),
-    (SELECT list(i ORDER BY i) FROM dl.t WHERE i < 10)
+# the count of the catalog and the rows of a scan agree, at the head and at every replayed snapshot
+query IT
+SELECT (SELECT count(*) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.t)
 ----
-16	16	[0, 3, 4, 6, 7, 8]
+16	[0, 3, 4, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
 
-query IIIIII
-SELECT (SELECT count(*) FROM dl.t AT (VERSION => 5)), (SELECT count(*) FROM dl.t AT (VERSION => 5) WHERE i = 1),
-    (SELECT count(*) FROM dl.t AT (VERSION => 6)), (SELECT count(*) FROM dl.t AT (VERSION => 6) WHERE i = 2),
-    (SELECT count(*) FROM dl.t AT (VERSION => 7)), (SELECT count(*) FROM dl.t AT (VERSION => 4) WHERE i = 5)
+query IIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 4)), (SELECT count(*) FROM dl.t AT (VERSION => 5)),
+    (SELECT count(*) FROM dl.t AT (VERSION => 6)), (SELECT count(*) FROM dl.t AT (VERSION => 7))
 ----
-18	1	17	1	16	1
+19	18	17	16
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4) WHERE i < 10),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5) WHERE i < 10),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6) WHERE i < 10),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7) WHERE i < 10)
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8]	[0, 1, 2, 3, 4, 6, 7, 8]	[0, 2, 3, 4, 6, 7, 8]	[0, 3, 4, 6, 7, 8]
 
 # the feed reports each deleted row once, the shared one at the commit of main
 query IIT
@@ -136,17 +142,29 @@ SELECT snapshot_id, i, change_type FROM ducklake_table_changes('dl', 'main', 't'
 statement ok
 CALL ducklake_flush_inlined_data('dl')
 
-query II
-SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM meta."ducklake_inlined_delete_1")
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1"
 ----
-16	0
+0
 
-query IIIIII
-SELECT (SELECT count(*) FROM dl.t AT (VERSION => 4)), (SELECT count(*) FROM dl.t AT (VERSION => 5)),
-    (SELECT count(*) FROM dl.t AT (VERSION => 6)), (SELECT count(*) FROM dl.t AT (VERSION => 7)),
-    (SELECT count(*) FROM dl.t AT (VERSION => 4) WHERE i = 5), (SELECT count(*) FROM dl.t AT (VERSION => 5) WHERE i = 5)
+query IT
+SELECT (SELECT count(*) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.t)
 ----
-19	18	17	16	1	0
+16	[0, 3, 4, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 4)), (SELECT count(*) FROM dl.t AT (VERSION => 5)),
+    (SELECT count(*) FROM dl.t AT (VERSION => 6)), (SELECT count(*) FROM dl.t AT (VERSION => 7))
+----
+19	18	17	16
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4) WHERE i < 10),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5) WHERE i < 10),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6) WHERE i < 10),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7) WHERE i < 10)
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8]	[0, 1, 2, 3, 4, 6, 7, 8]	[0, 2, 3, 4, 6, 7, 8]	[0, 3, 4, 6, 7, 8]
 
 query IIT
 SELECT snapshot_id, i, change_type FROM ducklake_table_changes('dl', 'main', 't', 3, 8) ORDER BY snapshot_id, i

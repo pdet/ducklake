@@ -43,6 +43,11 @@ DETACH at_dev
 statement ok
 DELETE FROM dl.t WHERE i = 9
 
+# a second attach of main commits beside the transaction of the merge, which holds its own attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_main (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'main_meta', DATA_INLINING_ROW_LIMIT 10)
+
 # the data files of the branch are read five statements behind the read of its head, no commit here writes them
 set variable gated ducklake_data_file
 
@@ -109,7 +114,7 @@ SELECT read_paused()
 
 onlyif threadid=1
 statement ok
-DELETE FROM dl.t WHERE i = 1
+DELETE FROM at_main.t WHERE i = 1
 
 onlyif threadid=1
 statement ok
@@ -119,6 +124,9 @@ endloop
 
 statement ok
 CALL disable_logging()
+
+statement ok
+DETACH at_main
 
 # two attempts sent a batch, the second read the row both sides deleted and deletes the deletion of the branch on it
 query II
