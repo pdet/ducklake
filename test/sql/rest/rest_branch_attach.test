@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_branch_attach.test
-# description: A REST client attaches at the branch that the catalog under its prefix is attached at, read only
+# description: A REST client attaches at the branch that the catalog under its prefix is attached at
 # group: [rest]
 
 include test/template/rest_setup.test_template
@@ -127,21 +127,17 @@ ducklake_branch
 statement ok rest_db:rest_server_con
 CALL truncate_duckdb_logs()
 
-# the client reads what the attachment of the server at the branch reads, and it is read only
+# the client reads what the attachment of the server at the branch reads, it is writable and attaches as READ_WRITE
 query II
 SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT readonly FROM duckdb_databases() WHERE database_name = 'dev')
 ----
-[43]	true
+[43]	false
 
-statement error
-INSERT INTO dev.t VALUES (45)
-----
-which is attached in read-only mode
-
-statement error
+statement ok
 ATTACH 'ducklake:rest:{rest_server_dev}' AS writer (BRANCH 'dev', READ_WRITE)
-----
-A DuckLake attached at a branch does not support writes through a REST catalog yet
+
+statement ok
+DETACH writer
 
 # the catalog is named by the option as well, and the branch in another case
 statement ok
@@ -191,7 +187,7 @@ ATTACH OR REPLACE 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
 query II
 SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT readonly FROM duckdb_databases() WHERE database_name = 'dev')
 ----
-[43]	true
+[43]	false
 
 # with the URL of the attachment and another branch the attachment is kept
 statement ok
