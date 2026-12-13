@@ -324,14 +324,17 @@ TransactionChangeInformation WithoutTableRules(TransactionChangeInformation chan
 	return changes;
 }
 
-//! The changes of a commit without what it did to the rows of the given tables, in files and inlined
-TransactionChangeInformation WithoutRowChanges(TransactionChangeInformation changes, const set<TableIndex> &tables) {
+//! The changes of a commit without its row changes of the given tables, an end on an inlined row of main stays
+TransactionChangeInformation WithoutRowChanges(TransactionChangeInformation changes, const set<TableIndex> &tables,
+                                               const set<TableIndex> &ended_main_rows) {
 	for (auto &table_id : tables) {
 		changes.tables_inserted_into.erase(table_id);
 		changes.tables_inserted_inlined.erase(table_id);
 		changes.tables_deleted_from.erase(table_id);
 		changes.tables_delete_attempted.erase(table_id);
-		changes.tables_deleted_inlined.erase(table_id);
+		if (ended_main_rows.find(table_id) == ended_main_rows.end()) {
+			changes.tables_deleted_inlined.erase(table_id);
+		}
 	}
 	return changes;
 }
@@ -2048,7 +2051,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			table_changes.AddSnapshot(snapshot, changes, rest);
 		}
 		if (answered) {
-			replayed = WithoutRowChanges(changes, answered_tables);
+			replayed = WithoutRowChanges(changes, answered_tables, snapshot.tables_deleted_inlined_rows);
 		}
 		auto &checked = answered ? replayed : changes;
 		for (auto &other : others) {
