@@ -86,10 +86,10 @@ SELECT * FROM meta.ducklake_inlined_data_1_1 WHERE _ducklake_begin_snapshot > 3 
 query ITI
 SELECT * FROM meta.ducklake_inlined_data_tables WHERE table_id = 2
 ----
-2	ducklake_inlined_data_2_4	4
+2	ducklake_inlined_data_2_2	2
 
 query IIII
-SELECT * FROM meta.ducklake_inlined_data_2_4
+SELECT * FROM meta.ducklake_inlined_data_2_2
 ----
 0	7	7	0
 

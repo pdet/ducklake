@@ -7039,8 +7039,9 @@ Identifier DuckLakeMetadataManager::MergedInlinedTarget(DuckLakeSnapshot &commit
 	auto schema_versions = GetTableSchemaVersions(table_id, commit_snapshot);
 	// the replayed commits of the branch raised the schema version, a merge raises none of its own
 	bool new_schema_version = true;
+	// as in a commit with schema changes, a new inlined table registers at a version row of its table
 	return InlinedTableForNewRows(commit_snapshot, table_id, schema_versions, nullptr, vector<DuckLakeTableInfo>(),
-	                              false, false, new_schema_version, batch_query);
+	                              true, false, new_schema_version, batch_query);
 }
 
 string DuckLakeMetadataManager::WriteNewInlinedData(DuckLakeSnapshot &commit_snapshot,
