@@ -846,34 +846,29 @@ void DuckLakeTransactionState::RecheckBranchConflicts(const DuckLakeCommitContex
 }
 
 string DuckLakeTransactionState::MergeMetCommit(const DuckLakeCommitContext &context) const {
-	auto moved = [&](idx_t branch_id) {
-		auto read = merge_heads.find(branch_id);
-		if (read == merge_heads.end()) {
-			return false;
-		}
-		try {
-			auto result = context.conflict_query_executor(DuckLakeMetadataManager::NewestOwnSnapshotQuery(branch_id));
-			result->ThrowIfError("Failed to read the newest snapshot of a branch from DuckLake: ");
-			for (auto &row : *result) {
-				// a branch without a snapshot of its own stands where it stood
-				if (!row.IsNull(0) && row.GetValue<idx_t>(0) != read->second) {
-					return true;
+	try {
+		for (auto &merged : merged_branches) {
+			for (auto branch_id : {merged.branch_id, merged.parent_id.GetIndex()}) {
+				auto read = merge_heads.find(branch_id);
+				if (read == merge_heads.end()) {
+					continue;
+				}
+				auto result =
+				    context.conflict_query_executor(DuckLakeMetadataManager::NewestOwnSnapshotQuery(branch_id));
+				result->ThrowIfError("Failed to read the newest snapshot of a branch from DuckLake: ");
+				for (auto &row : *result) {
+					// a branch without a snapshot of its own stands where it stood
+					if (!row.IsNull(0) && row.GetValue<idx_t>(0) != read->second) {
+						return StringUtil::Format(
+						    "Transaction conflict - attempting to merge branch \"%s\" - but another transaction "
+						    "has committed on %s while the merge was planned",
+						    merged.name, branch_id == merged.branch_id ? "the branch" : "main");
+					}
 				}
 			}
-		} catch (const std::exception &) {
-			// a second read that fails keeps the error of the attempt in front of it
-			return false;
 		}
-		return false;
-	};
-	for (auto &merged : merged_branches) {
-		for (auto branch_id : {merged.branch_id, merged.parent_id.GetIndex()}) {
-			if (moved(branch_id)) {
-				return StringUtil::Format("Transaction conflict - attempting to merge branch \"%s\" - but another "
-				                          "transaction has committed on %s while the merge was planned",
-				                          merged.name, branch_id == merged.branch_id ? "the branch" : "main");
-			}
-		}
+	} catch (const std::exception &) {
+		// a second read that fails keeps the error of the attempt in front of it
 	}
 	return string();
 }
@@ -5376,7 +5371,8 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			CheckMergedInlinedReads(merge, context.inlined_table_reader);
 		} catch (const std::exception &ex) {
 			ErrorData error(ex);
-			// a refusal of the tables and a severe error are final, another error keeps the retry rules of a commit
+			// a refusal of the tables and a severe error are not retried by their text, another error keeps the
+			// retry rules of a commit
 			merge_refused = IsMergeRefusal(error) || IsSevereError(error);
 			if (IsMergeRefusal(error)) {
 				// a drop or a reset of the branch since the listing is told in the place of the refusal
