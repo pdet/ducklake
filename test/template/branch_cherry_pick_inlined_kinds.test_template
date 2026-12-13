@@ -195,11 +195,11 @@ WHERE branch_id <> 2 AND snapshot_id > 6 ORDER BY ALL
 # the feed of an attach of dev for its commits, each table read in a statement of its own
 statement ok
 CREATE TABLE feed_dev AS SELECT snapshot_id AS x, change_type, rowid AS row_id, i, v
-    FROM dev.table_changes('t', 7, 17)
+    FROM dev.table_changes('t', 7, 18)
 
 statement ok
 CREATE TABLE feed_dev_u AS SELECT snapshot_id AS x, change_type, rowid AS row_id, i, v
-    FROM dev.table_changes('u', 7, 17)
+    FROM dev.table_changes('u', 7, 18)
 
 query ITIIIII
 SELECT x, change_type, count(*), min(row_id), max(row_id), min(i), max(i) FROM feed_dev GROUP BY ALL ORDER BY ALL
@@ -220,6 +220,7 @@ SELECT x, change_type, count(*), min(row_id), max(row_id), min(i), max(i) FROM f
 16	update_postimage	2	57	58	127	128
 16	update_preimage	2	57	58	127	128
 17	delete	1	20	20	20	20
+18	insert	1	103	103	201	201
 
 query ITIII
 SELECT x, change_type, count(*), min(i), max(i) FROM feed_dev_u GROUP BY ALL ORDER BY ALL
@@ -437,18 +438,18 @@ ORDER BY snapshot_id
 19	inserted_into_table:2,inlined_delete:1
 20	inlined_insert:1
 
-# the feed of main for its first nine picks is the feed of dev for the nine commits
+# the feed of main for its ten picks is the feed of dev for the ten commits
 statement ok
 CREATE TABLE picks AS SELECT * FROM (VALUES (11, 9), (12, 7), (13, 8), (14, 10), (15, 11), (16, 13), (17, 15),
-    (18, 16), (19, 17)) p(s, x)
+    (18, 16), (19, 17), (20, 18)) p(s, x)
 
 statement ok
 CREATE TABLE feed_main AS SELECT snapshot_id AS s, change_type, rowid AS row_id, i, v
-    FROM lake.table_changes('t', 11, 19)
+    FROM lake.table_changes('t', 11, 20)
 
 statement ok
 CREATE TABLE feed_main_u AS SELECT snapshot_id AS s, change_type, rowid AS row_id, i, v
-    FROM lake.table_changes('u', 11, 19)
+    FROM lake.table_changes('u', 11, 20)
 
 query III
 SELECT (SELECT count(*) FROM feed_main), (SELECT count(*) FROM feed_dev WHERE x NOT IN (12, 14)),
@@ -459,7 +460,7 @@ SELECT (SELECT count(*) FROM feed_main), (SELECT count(*) FROM feed_dev WHERE x 
         (SELECT x, change_type, i, v FROM feed_main JOIN picks USING (s)
          EXCEPT SELECT x, change_type, i, v FROM feed_dev)))
 ----
-78	78	0
+79	79	0
 
 query III
 SELECT (SELECT count(*) FROM feed_main_u), (SELECT count(*) FROM feed_dev_u),
@@ -484,6 +485,7 @@ SELECT s, change_type, min(row_id), max(row_id) FROM feed_main WHERE change_type
 ----
 12	insert	105	105
 16	insert	106	135
+20	insert	148	148
 
 # main holds each row once, the rows of dev but for those of the four refused commits and its own two changes
 statement ok
