@@ -573,7 +573,7 @@ onlyif threadid=0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 20)
 ----
-<REGEX>:.*Failed to read inlined data from DuckLake.*
+<REGEX>:.*Failed to read inlined data from DuckLake.*relation "public.ducklake_inlined_data_2_2" does not exist.*
 
 onlyif threadid=0
 statement ok
