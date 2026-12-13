@@ -860,11 +860,9 @@ string DuckLakeTransactionState::MergeMetCommit(const DuckLakeCommitContext &con
 					return true;
 				}
 			}
-		} catch (const std::exception &ex) {
-			// a severe error of the second read is thrown, any other keeps the error in front of it
-			if (IsSevereError(ErrorData(ex))) {
-				throw;
-			}
+		} catch (const std::exception &) {
+			// a second read that fails keeps the error of the attempt in front of it
+			return false;
 		}
 		return false;
 	};
@@ -990,7 +988,7 @@ void DuckLakeTransactionState::RemoveMergedFiles() {
 
 void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &context,
                                                   const DuckLakeSnapshot &commit_snapshot) {
-	// an attempt that did not commit planned for another head of main, a file of it that cannot be removed is final
+	// an attempt that did not commit planned for another head of main, a file of it that cannot be removed ends it
 	merge_refused = true;
 	RemoveMergedFiles();
 	merge_refused = false;
@@ -1066,7 +1064,7 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 				}
 			}
 		} catch (...) {
-			// what the rewrite of a file finds is final, its text holds a path
+			// what the rewrite of a file finds is not retried by its text, which holds a path
 			merge_refused = true;
 			throw;
 		}
@@ -6257,7 +6255,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			retryable_metadata_error =
 			    retryable_metadata_error || context.is_retryable_metadata_error(error.RawMessage());
 			auto error_without_query = context.commit_error_without_query(error.RawMessage());
-			// a refusal of a merge is final, a name or a path in its text can hold a word of a conflict
+			// a refusal of a merge is not retried by its text, a name or a path in it can hold a word of a conflict
 			bool retryable = !merge_refused && (retryable_metadata_error ||
 			                                    (can_retry && DuckLakeTransaction::RetryOnError(error_without_query)));
 			if (!retryable && !commit_sent && !IsSevereError(error)) {
