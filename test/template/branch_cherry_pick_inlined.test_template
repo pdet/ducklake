@@ -10,7 +10,7 @@ INSERT INTO lake.t SELECT k, 'r' || k FROM range(30) r(k)
 statement ok
 INSERT INTO lake.t VALUES (50, 'main a')
 
-# and a row of s in a table that a rename superseded, the table of the rename is empty when a new column supersedes it
+# and two rows of s in a table that a rename superseded, a new column then supersedes the empty table of the rename
 statement ok
 CREATE TABLE lake.s (i INTEGER, v VARCHAR)
 
@@ -18,7 +18,7 @@ statement ok
 INSERT INTO lake.s SELECT k, 's' || k FROM range(30) r(k)
 
 statement ok
-INSERT INTO lake.s VALUES (50, 'old layout')
+INSERT INTO lake.s VALUES (50, 'old layout'), (49, 'old gone')
 
 statement ok
 ALTER TABLE lake.s RENAME COLUMN v TO vv
@@ -26,8 +26,23 @@ ALTER TABLE lake.s RENAME COLUMN v TO vv
 statement ok
 ALTER TABLE lake.s ADD COLUMN w INTEGER
 
+# snapshot 9 inlines a row under the new column and ends the second row of the superseded table before the fork
+statement ok
+BEGIN
+
 statement ok
 INSERT INTO lake.s VALUES (51, 'new layout', 1)
+
+statement ok
+DELETE FROM lake.s WHERE i = 49
+
+statement ok
+COMMIT
+
+query IIIII
+SELECT row_id, row_branch_id, row_snapshot, branch_id, end_snapshot FROM meta.ducklake_inlined_data_visibility
+----
+31	0	6	0	9
 
 # a DuckDB file drops the empty table of the rename, the other catalogs keep it registered until main flushes
 query ITI
@@ -242,7 +257,12 @@ SELECT (SELECT min(row_id) FROM feed_dev_t WHERE x = 12), (SELECT max(row_id) FR
 ----
 32	61	75	104
 
-# the commit over s lands, the table of s that the rename superseded is left out of its read
+# an end of snapshot 17 of dev on the row of the superseded table, by hand, as no statement of a branch writes it
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility (table_id, row_id, row_branch_id, row_snapshot, branch_id,
+    end_snapshot) VALUES (2, 30, 0, 6, 1, 17)
+
+# the commit over s lands beside that end and the end main wrote before the fork, the superseded table is left out
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 15)
 ----
@@ -259,12 +279,7 @@ SELECT count(*), sum(i), count(*) FILTER (vv = 'upd'), count(*) FILTER (i IN (50
 ----
 51	6963	12	0
 
-# an end of snapshot 17 of dev on the row of the superseded table, by hand, as no statement of a branch writes it
-statement ok
-INSERT INTO meta.ducklake_inlined_data_visibility (table_id, row_id, row_branch_id, row_snapshot, branch_id,
-    end_snapshot) VALUES (2, 30, 0, 6, 1, 17)
-
-# the pick of 17 is refused whole, the columns of main do not read the table that holds the row
+# the pick of 17 is refused whole, the columns of main do not read the table that holds the row its end names
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 17)
 ----
