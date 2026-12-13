@@ -564,6 +564,8 @@
         "test/sql/branches/branch_revert_commits.test",
         "test/sql/branches/branch_revert_files.test",
         "test/sql/branches/branch_revert_kinds.test",
+        "test/sql/branches/branch_revert_later_commits.test",
+        "test/sql/branches/branch_revert_later_commits_stand.test",
         "test/sql/branches/branch_revert_named_files.test",
         "test/sql/branches/branch_revert_oracle.test"
       ]
