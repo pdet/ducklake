@@ -707,5 +707,7 @@ SELECT count(*) - getvariable('file_rows') FROM glob('{DATA_PATH}/{BASE_TEST_NAM
 ----
 0
 
+include test/template/branch_write_invariants.test_template
+
 statement ok
 DETACH lake

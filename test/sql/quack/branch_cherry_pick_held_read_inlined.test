@@ -438,5 +438,7 @@ SELECT getvariable('data_files'), count(*) - getvariable('data_files') - getvari
 ----
 5	0
 
+include test/template/branch_write_invariants.test_template
+
 statement ok
 DETACH lake
