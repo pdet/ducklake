@@ -2290,25 +2290,27 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		auto table = DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id);
 		auto deletion_rows = read(DuckLakeMetadataManager::MergedInlinedDeletionRowsQuery(table, merge),
 		                          "the inlined deletions of both sides");
-		map<pair<idx_t, idx_t>, vector<idx_t>> other_rows;
-		vector<pair<pair<idx_t, idx_t>, idx_t>> own_rows;
-		set<DataFileIndex> other_row_files;
+		map<pair<idx_t, idx_t>, vector<idx_t>> other_deletions;
+		vector<pair<pair<idx_t, idx_t>, idx_t>> own_deletions;
+		map<idx_t, idx_t> oldest_other_deletions;
 		for (auto &row : *deletion_rows) {
 			auto position = make_pair(row.GetValue<idx_t>(1), row.GetValue<idx_t>(2));
 			auto snapshot_id = row.GetValue<idx_t>(3);
 			if (row.GetValue<idx_t>(0) == source) {
-				own_rows.emplace_back(position, snapshot_id);
+				own_deletions.emplace_back(position, snapshot_id);
 				continue;
 			}
-			other_row_files.insert(DataFileIndex(position.first));
+			auto oldest = oldest_other_deletions.emplace(position.first, snapshot_id).first;
+			oldest->second = MinValue(oldest->second, snapshot_id);
 			if (snapshot_id <= target_head.snapshot_id) {
 				// a commit of main behind the head the plan read is left to the plan of the next attempt
-				other_rows[position].push_back(snapshot_id);
+				other_deletions[position].push_back(snapshot_id);
 			}
 		}
 		for (const auto &file : inlined_pairs) {
-			if (other_row_files.find(file) == other_row_files.end()) {
-				// a flush of main behind the read of its files took the deletions this read was to compare
+			auto oldest = oldest_other_deletions.find(file.index);
+			if (oldest == oldest_other_deletions.end() || oldest->second != other_inlined_files.at(file.index)) {
+				// a flush of main takes all its deletions, the oldest one the earlier read saw is gone with them
 				obstacle.kind = MergeBothObstacle::Kind::INLINED_DELETION;
 				obstacle.data_file_id = file;
 				obstacle.source_snapshot = files.at(file);
@@ -2316,14 +2318,14 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			}
 		}
 		bool shared = false;
-		for (const auto &own_row : own_rows) {
-			auto other_row = other_rows.find(own_row.first);
-			if (other_row == other_rows.end()) {
+		for (const auto &own_deletion : own_deletions) {
+			auto other_deletion = other_deletions.find(own_deletion.first);
+			if (other_deletion == other_deletions.end()) {
 				continue;
 			}
 			shared = true;
-			for (const auto &other_snapshot : other_row->second) {
-				auto doubt = SharedDeletionDoubt(own, own_row.second, table_id, "the branch");
+			for (const auto &other_snapshot : other_deletion->second) {
+				auto doubt = SharedDeletionDoubt(own, own_deletion.second, table_id, "the branch");
 				if (doubt.empty()) {
 					doubt = SharedDeletionDoubt(others, other_snapshot, table_id, "main");
 				}
@@ -2332,9 +2334,9 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 					continue;
 				}
 				obstacle.kind = MergeBothObstacle::Kind::SHARED_DELETION;
-				obstacle.data_file_id = DataFileIndex(own_row.first.first);
-				obstacle.position = own_row.first.second;
-				obstacle.source_snapshot = own_row.second;
+				obstacle.data_file_id = DataFileIndex(own_deletion.first.first);
+				obstacle.position = own_deletion.first.second;
+				obstacle.source_snapshot = own_deletion.second;
 				obstacle.main_snapshot = other_snapshot;
 				obstacle.doubt = std::move(doubt);
 				return obstacle;

@@ -79,7 +79,7 @@ SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t),
 ----
 7	18	{inlined_delete=[1]}
 
-# own continues from 7 and deletes row 2 inlined at 8, main deletes row 10 inlined at 8
+# the creation of own is snapshot 8: own continues from 7 and deletes row 2 inlined at 8, main deletes row 10 at 9
 statement ok
 CALL ducklake_create_branch('dl', 'own')
 
