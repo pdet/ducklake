@@ -875,7 +875,8 @@
         "test/sql/quack/branch_write_ended_commit_files.test",
         "test/sql/quack/quack_branch_commit_client_loop.test",
         "test/sql/branches/branch_write_beside_main_read_committed_postgres.test",
-        "test/sql/quack/branch_write_delete_fallback_date.test"
+        "test/sql/quack/branch_write_delete_fallback_date.test",
+        "test/sql/branches/branch_revert_open_transaction_sqlite.test"
       ]
     },
     {
@@ -1127,9 +1128,11 @@
         "test/sql/branches/branch_revert_later_commits.test",
         "test/sql/branches/branch_revert_later_commits_stand.test",
         "test/sql/branches/branch_revert_named_files.test",
+        "test/sql/branches/branch_revert_open_transaction.test",
         "test/sql/branches/branch_revert_oracle.test",
         "test/sql/branches/branch_revert_refusals.test",
-        "test/sql/branches/branch_revert_refusals_table.test"
+        "test/sql/branches/branch_revert_refusals_table.test",
+        "test/sql/branches/branch_revert_statement.test"
       ]
     }
   ]

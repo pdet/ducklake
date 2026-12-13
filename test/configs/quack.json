@@ -73,7 +73,8 @@
         "test/sql/concurrent/id_counter_concurrent_sqlite.test",
         "test/sql/retry/retry_conflict_read_branch_events_sqlite.test",
         "test/sql/retry/branch_shared_ids_recompute_row_counter_sqlite.test",
-        "test/sql/branches/branchless_commit_texts_sqlite.test"
+        "test/sql/branches/branchless_commit_texts_sqlite.test",
+        "test/sql/branches/branch_revert_open_transaction_sqlite.test"
       ]
     },
     {
