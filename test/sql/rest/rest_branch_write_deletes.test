@@ -1,0 +1,88 @@
+# name: test/sql/rest/rest_branch_write_deletes.test
+# description: A REST client at a branch deletes from a data file whose rows main deleted inline ahead of the branch
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+# u holds a file of four rows, main deletes two of them inline at its 2 and 3, dev and other continue from the 3
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.u AS SELECT unnest([1, 2, 3, 4]) AS i
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 10)
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.u WHERE i = 1
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.u WHERE i = 2
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'other', version => 3)
+
+include test/template/rest_branch_setup.test_template
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_other (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'other')
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+# the client deletes a third row at dev, the attachment of the server at other deletes the same row
+statement ok
+DELETE FROM dev.u WHERE i = 3
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake_other.u WHERE i = 3
+
+# the delete file of each branch holds the two rows that main deleted and the third, dated up to its snapshot 4
+query IIII rest_db:rest_server_con
+SELECT v.branch_id, v.snapshot_id, f.delete_count, f.partial_max
+FROM __ducklake_metadata_rest_lake.ducklake_delete_file f
+JOIN __ducklake_metadata_rest_lake.ducklake_delete_file_visibility v USING (delete_file_id) ORDER BY ALL
+----
+1	4	3	4
+2	4	3	4
+
+# main flushes its inlined deletions into a delete file of its own, each branch reads the delete file that it wrote
+statement ok rest_db:rest_server_con
+CALL ducklake_flush_inlined_data('rest_lake')
+
+# the client reads what the direct attach reads, the rows that main deleted stay deleted
+query I
+SELECT list(i ORDER BY i) FROM dev.u
+----
+[4]
+
+query III rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.u), (SELECT list(i ORDER BY i) FROM rest_lake_other.u),
+    (SELECT list(i ORDER BY i) FROM rest_lake.u)
+----
+[4]	[4]	[3, 4]
+
+# the feed of each branch has the deletes of main at their snapshots and its own at its snapshot
+query III
+SELECT snapshot_id, change_type, i FROM dev.table_changes('u', 2, 4) ORDER BY ALL
+----
+2	delete	1
+3	delete	2
+4	delete	3
+
+query III rest_db:rest_server_con
+SELECT snapshot_id, change_type, i FROM rest_lake_other.table_changes('u', 2, 4) ORDER BY ALL
+----
+2	delete	1
+3	delete	2
+4	delete	3
+
+statement ok
+DETACH dev
+
+include test/template/rest_teardown.test_template
