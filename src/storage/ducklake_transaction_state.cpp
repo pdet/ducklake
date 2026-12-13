@@ -4342,7 +4342,6 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 		inlined_rows->ThrowIfError("Failed to read the inlined rows of a merged branch from DuckLake: ");
 		for (auto &row : *inlined_rows) {
 			if (row.GetValue<bool>(0)) {
-				ThrowIfMergeMetCommit(context);
 				// the text holds the name of the branch
 				merge_refused = true;
 				throw NotImplementedException("Cannot merge branch \"%s\" yet, an inlined data table of main "

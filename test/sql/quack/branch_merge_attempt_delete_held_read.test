@@ -1,0 +1,144 @@
+# name: test/sql/quack/branch_merge_attempt_delete_held_read.test
+# description: on Quack a merge whose branch deletes from a data file main deleted from while the commit reads is told the conflict
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/gate_wait.test_template
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t has the id 1 and forty rows in one data file, u has the id 2, snapshots 1 to 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(40)
+
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+# dev has the id 1 and continues from snapshot 3 of main, its creation is snapshot 4 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'dev_meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev writes a data file of u as its snapshot 4
+statement ok
+INSERT INTO at_dev.u SELECT range FROM range(20)
+
+# main deletes fifteen rows of t as its snapshot 5, the first delete file on the data file
+statement ok
+DELETE FROM dl.t WHERE i < 15
+
+# the data files of the branch are read five statements behind the read of its head, no commit here writes them
+set variable gated ducklake_data_file
+
+include test/template/quack_read_gate.test_template
+
+# the commit of a merge of dev reads the head of dev, then dev deletes from the data file of t as its snapshot 5
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+4	6
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_called_1.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_1.csv', 1, {wait})
+
+endloop
+
+# the attempt that met the commit of dev is tried again, the next one meets the two deletes
+onlyif threadid=0
+statement error
+COMMIT
+----
+its snapshot 5 meets snapshot 5 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_called_1.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+CALL truncate_duckdb_logs()
+
+onlyif threadid=1
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_1.csv'
+
+onlyif threadid=1
+statement ok
+SELECT read_paused()
+
+onlyif threadid=1
+statement ok
+DELETE FROM at_dev.t WHERE i >= 25
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the commit read the head of dev twice and sent no batch
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query,
+        'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id = 1;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+2	0
+
+statement ok
+DETACH at_dev
+
+# nothing landed: main and the branch stand as they were
+query III
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+5	25	2
+
+statement ok
+DETACH dl

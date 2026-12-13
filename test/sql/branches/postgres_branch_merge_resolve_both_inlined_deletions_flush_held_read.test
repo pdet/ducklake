@@ -69,3 +69,23 @@ include test/template/branch_merge_resolve_both_inlined_deletions_flush_held_rea
 
 statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_both_flush_held_read_rc CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_both_flush_held_read_nr CASCADE')
+
+# at READ COMMITTED without a retry: the attempt that met the flush is the last one
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_no_retry_files',
+    METADATA_SCHEMA 'branch_merge_both_flush_held_read_nr', META_ISOLATION_LEVEL 'READ COMMITTED',
+    DATA_INLINING_ROW_LIMIT 10)
+
+set variable schema branch_merge_both_flush_held_read_nr
+
+include test/template/branch_merge_resolve_both_inlined_deletions_flush_setup.test_template
+
+include test/template/branch_read_gate_statement.test_template
+
+include test/template/branch_merge_resolve_both_inlined_deletions_flush_no_retry.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_both_flush_held_read_nr CASCADE')
