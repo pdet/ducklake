@@ -2457,17 +2457,22 @@ static std::function<unique_ptr<QueryResult>(string)> PickedSnapshotsReader(Duck
 void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit) {
 	auto &metadata_manager = GetMetadataManager();
 	auto snapshot_id = commit.snapshot.snapshot_id;
+	if (commit.revert && snapshot_id > GetSnapshot().snapshot_id) {
+		// the attach reads no commit above the snapshot of its transaction
+		ThrowNoSnapshotOfBranch(snapshot_id, commit.branch_name);
+	}
 	if (!metadata_manager.ReadPickedCommit(commit)) {
 		ThrowNoSnapshotOfBranch(snapshot_id, commit.branch_name);
 	}
 	if (commit.snapshot_expired) {
 		ThrowCannotCherryPick(commit, "the snapshot was expired");
 	}
-	if (ducklake_catalog.AttachedChain().Contains(commit.snapshot.branch_id, snapshot_id)) {
+	if (!commit.revert && ducklake_catalog.AttachedChain().Contains(commit.snapshot.branch_id, snapshot_id)) {
 		ThrowCannotCherryPick(commit, "the attached branch holds it already");
 	}
 	if (snapshot_id == 0) {
 		// the first snapshot of a lineage has none before it
+		commit.snapshots_found = true;
 		return;
 	}
 	// an expiry of the snapshot before a commit can remove files the commit emptied, so its feed is whole no longer
@@ -2479,10 +2484,19 @@ void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit) {
 		ThrowCannotCherryPick(commit,
 		                      StringUtil::Format("snapshot %d, the snapshot before it, was expired", snapshot_id - 1));
 	}
+	commit.snapshots_found = true;
 }
 
 void DuckLakeTransaction::CheckPickedBranchRow(const DuckLakePickedCommit &commit) {
-	DuckLakeTransactionState::CheckPickedBranchRow(GetMetadataManager().LoadBranches(), commit);
+	if (!commit.revert) {
+		DuckLakeTransactionState::CheckPickedBranchRow(GetMetadataManager().LoadBranches(), commit);
+		return;
+	}
+	if (commit.snapshots_found) {
+		// a revert names no branch, an expiry since its read removes a snapshot row it found
+		DuckLakeTransactionState::CheckPickedSnapshotsExist(PickedSnapshotsReader(GetMetadataManager(), commit),
+		                                                    {commit});
+	}
 }
 
 void DuckLakeTransaction::SetPickQuery(idx_t query) {

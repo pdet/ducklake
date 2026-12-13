@@ -228,6 +228,11 @@ public:
 	DuckLakeCherryPickFunction();
 };
 
+class DuckLakeRevertFunction : public TableFunction {
+public:
+	DuckLakeRevertFunction();
+};
+
 class DuckLakeOptionsFunction : public DuckLakeBaseMetadataFunction {
 public:
 	DuckLakeOptionsFunction();

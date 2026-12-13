@@ -557,6 +557,13 @@
         "test/sql/branches/branch_write_rewrite_same_id.test",
         "test/sql/branches/branch_write_rewrite_lookup_statements.test"
       ]
+    },
+    {
+      "reason": "Reverts snapshots with ducklake_revert, which needs DuckLake 2.0",
+      "paths": [
+        "test/sql/branches/branch_revert_files.test",
+        "test/sql/branches/branch_revert_oracle.test"
+      ]
     }
   ]
 }

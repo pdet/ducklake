@@ -1117,6 +1117,13 @@
         "test/sql/branches/branch_statement_texts.test",
         "test/sql/retry/id_counter_conflict_branch_functions.test"
       ]
+    },
+    {
+      "reason": "Reverts snapshots, which a REST client cannot",
+      "paths": [
+        "test/sql/branches/branch_revert_files.test",
+        "test/sql/branches/branch_revert_oracle.test"
+      ]
     }
   ]
 }

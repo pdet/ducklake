@@ -382,9 +382,9 @@ public:
 	//! Binds the one cherry pick or revert a statement may hold, resolves its chain and returns the commit unread
 	shared_ptr<DuckLakePickedCommit> BindPickedCommit(ClientContext &context, const string &branch_name,
 	                                                  idx_t snapshot_id, bool revert);
-	//! Reads the bound commit and the snapshot before it over the chain of its branch, fails unless it is picked
+	//! Reads the bound commit and the snapshot before it over its chain, fails unless it is picked or reverted
 	void ReadPickedCommit(DuckLakePickedCommit &commit);
-	//! Fails with a conflict when the branch of the bound commit was dropped or reset since
+	//! Fails with a conflict when the branch of a cherry pick or a snapshot row a revert found is gone since
 	void CheckPickedBranchRow(const DuckLakePickedCommit &commit);
 	//! Sets the query whose statement holds a cherry pick, MAXIMUM_QUERY_ID while the steps of that pick are planned
 	void SetPickQuery(idx_t query);

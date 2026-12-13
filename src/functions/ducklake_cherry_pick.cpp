@@ -139,7 +139,7 @@ public:
 		}
 		auto &transaction = DuckLakeTransaction::Get(context, catalog);
 		if (changed_rows == 0) {
-			// the rows were listed behind the branches, a drop or a reset of the branch since then is told first
+			// the rows were listed behind the branch of a pick and the snapshots of a revert, a loss is told first
 			transaction.CheckPickedBranchRow(commit);
 			ThrowChangedNoRows(commit);
 		}
@@ -722,7 +722,7 @@ static unique_ptr<LogicalOperator> BindPick(ClientContext &context, TableFunctio
 	try {
 		child = PlanPickedCommit(context, *input.binder, transaction, commit);
 	} catch (InvalidInputException &) {
-		// a refusal rests on rows read behind the listing, a drop or a reset of the branch since then is told first
+		// a refusal rests on rows read behind the branch of a pick or the snapshots of a revert, a loss is told first
 		transaction.CheckPickedBranchRow(*commit);
 		throw;
 	}
@@ -758,6 +758,20 @@ static unique_ptr<LogicalOperator> CherryPickBind(ClientContext &context, TableF
 	return BindPick(context, input, bind_index, return_names, catalog, branch_name, input.inputs[2], false);
 }
 
+static unique_ptr<LogicalOperator> RevertBind(ClientContext &context, TableFunctionBindInput &input,
+                                              TableIndex bind_index, vector<Identifier> &return_names) {
+	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(
+	    context, input, DatabaseModificationType::INSERT_DATA | DatabaseModificationType::DELETE_DATA,
+	    "reverting snapshots");
+	RefuseReadCommitted(context, catalog, "reverting snapshots", "revert");
+	if (catalog.OnBranch()) {
+		// a revert reads its commit in the lineage of main alone
+		catalog.ThrowUnsupportedOnBranch("reverting snapshots");
+	}
+	// the commit stands in the lineage of the attach, which names no branch
+	return BindPick(context, input, bind_index, return_names, catalog, string(), input.inputs[1], true);
+}
+
 DuckLakeCherryPickFunction::DuckLakeCherryPickFunction()
     : TableFunction("ducklake_cherry_pick",
                     FunctionSignature()
@@ -766,6 +780,15 @@ DuckLakeCherryPickFunction::DuckLakeCherryPickFunction()
                         .AddPositionalOnly("snapshot_id", LogicalType::BIGINT),
                     nullptr, nullptr, nullptr) {
 	bind_operator = CherryPickBind;
+}
+
+DuckLakeRevertFunction::DuckLakeRevertFunction()
+    : TableFunction("ducklake_revert",
+                    FunctionSignature()
+                        .AddPositionalOnly("catalog", LogicalType::VARCHAR)
+                        .AddPositionalOnly("snapshot_id", LogicalType::BIGINT),
+                    nullptr, nullptr, nullptr) {
+	bind_operator = RevertBind;
 }
 
 } // namespace duckdb

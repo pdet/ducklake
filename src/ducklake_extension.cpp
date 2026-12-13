@@ -107,6 +107,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 	DuckLakeCherryPickFunction cherry_pick;
 	loader.RegisterFunction(cherry_pick);
 
+	DuckLakeRevertFunction revert;
+	loader.RegisterFunction(revert);
+
 	auto table_changes = DuckLakeTableInsertionsFunction::GetDuckLakeTableChanges();
 	loader.RegisterFunction(*table_changes);
 	loader.RegisterFunction(DuckLakeListFilesFunction());
