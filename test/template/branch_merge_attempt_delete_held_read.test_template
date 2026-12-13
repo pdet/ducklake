@@ -1,0 +1,95 @@
+# A merge whose branch deletes from a data file main deleted from while the commit reads, needs a read gate and
+# {schema}, {head_reads}, {batches}
+
+# the commit of a merge of dev has read the head of dev, then dev deletes from the data file as its snapshot 6
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+5	7
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_1.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=0
+statement error
+COMMIT
+----
+its snapshot 6 meets snapshot 6 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_1.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+CALL truncate_duckdb_logs()
+
+onlyif threadid=1
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+DELETE FROM at_dev.t WHERE i >= 25
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# how often the commit read the head of dev, and how many batches it sent
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query,
+        'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id = 1;')) = {head_reads},
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')) = {batches}
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+true	true
+
+statement ok
+DETACH at_dev
+
+# nothing landed: main and the branch stand as they were
+query III
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+6	25	2
+
+statement ok
+DETACH dl

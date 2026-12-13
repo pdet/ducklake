@@ -1,5 +1,5 @@
 # A merge with both whose main flushes its inlined deletions between two reads of them in the commit, needs the
-# statement gate and {schema}
+# statement gate, {schema} and {batches}
 
 # the commit of a merge with both for t has read that main deleted inlined, then main flushes as its snapshot 5
 concurrentloop threadid 0 2
@@ -27,8 +27,7 @@ SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv', 1, {wait})
 
 endloop
 
-# the attempt that lost the deletions of main to the flush leaves the table to its batch, which fails on the key of
-# snapshot 5, and the next attempt compares with the delete file the flush wrote
+# the attempt that met the flush is tried again, and the next one compares with the delete file the flush wrote
 onlyif threadid=0
 statement ok
 COMMIT
@@ -74,12 +73,12 @@ endloop
 statement ok
 CALL disable_logging()
 
-# two attempts sent a batch
+# an attempt that read one state sent its batch and lost it on a key, one that saw the flush sent none
 query I
-SELECT count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')) = {batches}
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
 ----
-2
+true
 
 # the merge landed above the flush: the deletion of the branch moved, that of main stands in its delete file
 query IIII

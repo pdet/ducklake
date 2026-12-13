@@ -36,6 +36,8 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 
 set variable schema branch_merge_both_flush_held_read_rr
 
+set variable batches 2
+
 include test/template/branch_merge_resolve_both_inlined_deletions_flush_setup.test_template
 
 include test/template/branch_read_gate_statement.test_template
@@ -48,13 +50,16 @@ CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_both_flush_held_read_rr CA
 statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_both_flush_held_read_rc CASCADE')
 
-# every statement reads the rows of the moment: the held read finds the deletions of main gone
+# every statement reads the rows of the moment: the read of the deletions finds those of main gone, the attempt
+# reads the head of main again and is tried again
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_read_committed_files',
     METADATA_SCHEMA 'branch_merge_both_flush_held_read_rc', META_ISOLATION_LEVEL 'READ COMMITTED',
     DATA_INLINING_ROW_LIMIT 10)
 
 set variable schema branch_merge_both_flush_held_read_rc
+
+set variable batches 1
 
 include test/template/branch_merge_resolve_both_inlined_deletions_flush_setup.test_template
 

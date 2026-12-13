@@ -328,6 +328,8 @@ public:
 	                          const map<idx_t, optional_ptr<const DuckLakeBranchInfo>> &continuing) const;
 	//! Checks the branch changes again by the branch rows as they stand now, for a refusal that rests on later reads
 	void RecheckBranchConflicts(const DuckLakeCommitContext &context) const;
+	//! Fails with a conflict that is retried where main or a merged branch committed since the attempt read its head
+	void ThrowIfMergeMetCommit(const DuckLakeCommitContext &context);
 	//! Fails when a new branch continues from a snapshot that was expired, or dropped with its branch, meanwhile
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
 	//! The id of the first branch this commit creates
@@ -345,7 +347,7 @@ public:
 	//! The branches this commit merges with what the merge of each does on main at its head
 	vector<DuckLakeBranchMerge> ReadBranchMerges(const DuckLakeCommitContext &context,
 	                                             const vector<DuckLakeBranchInfo> &branches,
-	                                             const DuckLakeSnapshot &target_head) const;
+	                                             const DuckLakeSnapshot &target_head);
 	//! Reads the snapshots a merge replays, how far they move on main and the conflict each meets there
 	static void
 	PlanBranchMerge(DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head,
@@ -583,6 +585,10 @@ public:
 	optional_idx merged_schema_version;
 	//! Whether the commit attempt ended with a refusal of a merge, a text that no rule for a retry reads
 	bool merge_refused = false;
+	//! Whether a commit landed between the reads of the commit attempt of a merge, such an attempt is tried again
+	bool merge_met_commit = false;
+	//! The newest snapshot of main and of each merged branch as the commit attempt read it, by the id of the branch
+	map<idx_t, idx_t> merge_heads;
 	//! The id that the commit attempt gives the first branch it creates
 	idx_t next_branch_id = DConstants::INVALID_INDEX;
 	//! The snapshot key that the commit attempt takes for every branch it drops or retires, by the id of the branch

@@ -659,6 +659,7 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
                                                     const DuckLakeSnapshot &latest_snapshot) {
 	branch_merges.clear();
 	merged_chains.clear();
+	merge_heads.clear();
 	if (new_branches.empty() && dropped_branches.empty() && merged_branches.empty()) {
 		return;
 	}
@@ -674,6 +675,7 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 		if (IsMergeRefusal(ErrorData(ex))) {
 			// a refusal of the plan rests on rows read behind the listing, a drop or a reset since then is told first
 			RecheckBranchConflicts(context);
+			ThrowIfMergeMetCommit(context);
 		}
 		throw;
 	}
@@ -844,15 +846,54 @@ void DuckLakeTransactionState::RecheckBranchConflicts(const DuckLakeCommitContex
 	}
 }
 
+void DuckLakeTransactionState::ThrowIfMergeMetCommit(const DuckLakeCommitContext &context) {
+	auto moved = [&](idx_t branch_id) {
+		auto read = merge_heads.find(branch_id);
+		if (read == merge_heads.end()) {
+			return false;
+		}
+		try {
+			auto result = context.conflict_query_executor(DuckLakeMetadataManager::NewestOwnSnapshotQuery(branch_id));
+			result->ThrowIfError("Failed to read the newest snapshot of a branch from DuckLake: ");
+			for (auto &row : *result) {
+				// a branch without a snapshot of its own stands where it stood
+				if (!row.IsNull(0) && row.GetValue<idx_t>(0) != read->second) {
+					return true;
+				}
+			}
+		} catch (const std::exception &ex) {
+			// a severe error of the second read is thrown, any other keeps the error in front of it
+			if (IsSevereError(ErrorData(ex))) {
+				throw;
+			}
+		}
+		return false;
+	};
+	for (auto &merged : merged_branches) {
+		for (auto branch_id : {merged.branch_id, merged.parent_id.GetIndex()}) {
+			if (!moved(branch_id)) {
+				continue;
+			}
+			// the reads of the attempt saw two states, what it found is true of neither
+			merge_met_commit = true;
+			throw TransactionException("Transaction conflict - attempting to merge branch \"%s\" - but another "
+			                           "transaction has committed on %s while the merge was planned",
+			                           merged.name, branch_id == merged.branch_id ? "the branch" : "main");
+		}
+	}
+}
+
 vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const DuckLakeCommitContext &context,
                                                                        const vector<DuckLakeBranchInfo> &branches,
-                                                                       const DuckLakeSnapshot &target_head) const {
+                                                                       const DuckLakeSnapshot &target_head) {
 	vector<DuckLakeBranchMerge> merges;
 	for (auto &merged : merged_branches) {
 		auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchHeadQuery(merged.branch_id));
 		result->ThrowIfError("Failed to read the newest snapshot of a merged branch from DuckLake: ");
 		auto merge = DuckLakeMetadataManager::ReadBranchMerge(
 		    *DuckLakeBranchChain::FindBranch(branches, merged.branch_id), *result);
+		merge_heads[merged.branch_id] = merge.head;
+		merge_heads[merge.branch.parent_id.GetIndex()] = target_head.snapshot_id;
 		auto call = merge_calls.find(merged.branch_id);
 		if (call != merge_calls.end()) {
 			if (merge.head != call->second.head) {
@@ -1027,7 +1068,10 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 					                            merge.branch.name, file.path);
 				}
 			}
-		} catch (...) {
+		} catch (const std::exception &ex) {
+			if (IsMergeRefusal(ErrorData(ex))) {
+				ThrowIfMergeMetCommit(context);
+			}
 			// what the rewrite of a file finds is final, its text holds a path
 			merge_refused = true;
 			throw;
@@ -2365,10 +2409,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			if (oldest != oldest_other_deletions.end() && oldest->second == other_inlined_files.at(file.index)) {
 				continue;
 			}
-			// a flush of main takes all its deletions, the oldest one the earlier read saw is gone with them: that
-			// commit stands behind the head of a commit attempt, whose batch then fails on its key
-			if (!merge.commit_attempt &&
-			    keeps_both_out(file, MergeBothObstacle::Kind::INLINED_DELETION, files.at(file))) {
+			// a flush of main takes all its deletions, the oldest one the earlier read saw is gone with them
+			if (keeps_both_out(file, MergeBothObstacle::Kind::INLINED_DELETION, files.at(file))) {
 				return obstacle;
 			}
 		}
@@ -4300,6 +4342,7 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 		inlined_rows->ThrowIfError("Failed to read the inlined rows of a merged branch from DuckLake: ");
 		for (auto &row : *inlined_rows) {
 			if (row.GetValue<bool>(0)) {
+				ThrowIfMergeMetCommit(context);
 				// the text holds the name of the branch
 				merge_refused = true;
 				throw NotImplementedException("Cannot merge branch \"%s\" yet, an inlined data table of main "
@@ -5347,6 +5390,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			if (IsMergeRefusal(error)) {
 				// a drop or a reset of the branch since the listing is told in the place of the refusal
 				RecheckBranchConflicts(context);
+				ThrowIfMergeMetCommit(context);
 			}
 			throw;
 		}
@@ -6095,6 +6139,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		try {
 			can_retry = false;
 			merge_refused = false;
+			merge_met_commit = false;
 			context.verify_branch_writes();
 			if (i > 0 || files_owned_by_client || attempt_changes.HasRefChanges()) {
 				// a retry, a commit of catalog-wide names or one from the older snapshot of a client checks first
@@ -6223,6 +6268,8 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			// a refusal of a merge is final, a name or a path in its text can hold a word of a conflict
 			bool retryable = !merge_refused && (retryable_metadata_error ||
 			                                    (can_retry && DuckLakeTransaction::RetryOnError(error_without_query)));
+			// an attempt of a merge that a commit met is tried again whatever it found
+			retryable = retryable || merge_met_commit;
 			// a rejection is an answer of the catalog: it rolled back, so nothing was published
 			bool rejected = retryable || context.is_catalog_rejection(error.RawMessage());
 			bool publication_unknown = commit_sent && (!rejected || CommitMayHaveBeenPublished(error));
