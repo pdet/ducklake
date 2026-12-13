@@ -684,6 +684,29 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	return binder.UnionOperators(std::move(steps), CherryPickStepTypes().size());
 }
 
+//! Binds the commit of a cherry pick or a revert behind the gates of its function and plans its steps
+static unique_ptr<LogicalOperator> BindPick(ClientContext &context, TableFunctionBindInput &input,
+                                            TableIndex bind_index, vector<Identifier> &return_names,
+                                            DuckLakeCatalog &catalog, const string &branch_name, const Value &snapshot,
+                                            bool revert) {
+	DuckLakeTableFunctionUtil::VerifySnapshotIdentifier(snapshot);
+	auto snapshot_id = snapshot.DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
+	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	auto commit = transaction.BindPickedCommit(context, branch_name, snapshot_id, revert);
+	unique_ptr<LogicalOperator> child;
+	try {
+		child = PlanPickedCommit(context, *input.binder, transaction, commit);
+	} catch (InvalidInputException &) {
+		// a refusal rests on rows read behind the listing, a drop or a reset of the branch since then is told first
+		transaction.CheckPickedBranchRow(*commit);
+		throw;
+	}
+	return_names = {"schema_name", "table_name", "rows_inserted", "rows_updated", "rows_deleted"};
+	auto pick = make_uniq<DuckLakeLogicalCherryPick>(bind_index, catalog, std::move(commit));
+	pick->SetChild(std::move(child));
+	return std::move(pick);
+}
+
 static unique_ptr<LogicalOperator> CherryPickBind(ClientContext &context, TableFunctionBindInput &input,
                                                   TableIndex bind_index, vector<Identifier> &return_names) {
 	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(
@@ -700,21 +723,7 @@ static unique_ptr<LogicalOperator> CherryPickBind(ClientContext &context, TableF
 		                            "META_ISOLATION_LEVEL to cherry pick");
 	}
 	auto branch_name = DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch");
-	DuckLakeTableFunctionUtil::VerifySnapshotIdentifier(input.inputs[2]);
-	auto snapshot_id = input.inputs[2].DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
-	auto commit = transaction.BindPickedCommit(context, branch_name, snapshot_id);
-	unique_ptr<LogicalOperator> child;
-	try {
-		child = PlanPickedCommit(context, *input.binder, transaction, commit);
-	} catch (InvalidInputException &) {
-		// a refusal rests on rows read behind the listing, a drop or a reset of the branch since then is told first
-		transaction.CheckPickedBranchRow(*commit);
-		throw;
-	}
-	return_names = {"schema_name", "table_name", "rows_inserted", "rows_updated", "rows_deleted"};
-	auto pick = make_uniq<DuckLakeLogicalCherryPick>(bind_index, catalog, std::move(commit));
-	pick->SetChild(std::move(child));
-	return std::move(pick);
+	return BindPick(context, input, bind_index, return_names, catalog, branch_name, input.inputs[2], false);
 }
 
 DuckLakeCherryPickFunction::DuckLakeCherryPickFunction()

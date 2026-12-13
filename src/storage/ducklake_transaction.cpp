@@ -2396,37 +2396,47 @@ static bool IsRunningQuery(ClientContext &context, idx_t query) {
 	return query != MAXIMUM_QUERY_ID && query == context.transaction.GetActiveQuery();
 }
 
-//! Fails for a statement that holds a cherry pick and a call of the function
-[[noreturn]] static void ThrowPickBeside(const string &function_name) {
+//! Fails for a statement that holds a cherry pick or a revert and a call of the function
+[[noreturn]] static void ThrowPickBeside(const string &pick_function, const string &function_name) {
 	// the function moves rows or files of a table while the pick checks and removes its rows, in no order
-	throw BinderException("ducklake_cherry_pick: not beside %s, call it in a statement of its own", function_name);
+	throw BinderException("%s: not beside %s, call it in a statement of its own", pick_function, function_name);
 }
 
 shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::BindPickedCommit(ClientContext &context,
-                                                                       const string &branch_name, idx_t snapshot_id) {
+                                                                       const string &branch_name, idx_t snapshot_id,
+                                                                       bool revert) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
+	auto result = make_shared_ptr<DuckLakePickedCommit>();
+	auto &commit = *result;
+	commit.revert = revert;
 	if (!state->bound_pick.expired()) {
 		// the picks of one statement would run in no order
-		throw BinderException("ducklake_cherry_pick: one call per statement, call it again for the next commit");
+		throw BinderException("%s: one call per statement, call it again for the next commit", commit.FunctionName());
 	}
 	for (auto &entry : state->queries_without_pick) {
 		if (IsRunningQuery(context, entry.second)) {
-			ThrowPickBeside(entry.first);
+			ThrowPickBeside(commit.FunctionName(), entry.first);
 		}
 	}
 	state->pick_query = context.transaction.GetActiveQuery();
-	auto pending = DuckLakeBranchChain::FindBranch(state->new_branches, branch_name);
-	if (pending) {
-		throw InvalidInputException("Branch \"%s\" is %s by this transaction and can be picked from after its commit",
-		                            pending->name, state->ResetsBranch(branch_name) ? "reset" : "created");
+	state->pick_function = commit.FunctionName();
+	if (revert) {
+		// a revert names no branch, its commit stands in the lineage of the attach
+		commit.branch_name = "main";
+		commit.chain = ducklake_catalog.AttachedChain();
+	} else {
+		auto pending = DuckLakeBranchChain::FindBranch(state->new_branches, branch_name);
+		if (pending) {
+			throw InvalidInputException(
+			    "Branch \"%s\" is %s by this transaction and can be picked from after its commit", pending->name,
+			    state->ResetsBranch(branch_name) ? "reset" : "created");
+		}
+		vector<DuckLakeBranchInfo> branches;
+		auto &branch = LoadNamedBranch(branch_name, branches);
+		commit.branch_name = branch.name;
+		// the snapshot cache answers for the attached chain, so the chain of the branch is read past it
+		commit.chain = DuckLakeBranchChain::Resolve(branches, branch.branch_id);
 	}
-	vector<DuckLakeBranchInfo> branches;
-	auto &branch = LoadNamedBranch(branch_name, branches);
-	auto result = make_shared_ptr<DuckLakePickedCommit>();
-	auto &commit = *result;
-	commit.branch_name = branch.name;
-	// the snapshot cache answers for the attached chain, so the chain of the branch is read past it
-	commit.chain = DuckLakeBranchChain::Resolve(branches, branch.branch_id);
 	commit.snapshot.snapshot_id = snapshot_id;
 	commit.snapshot.branch_id = commit.chain.OwnerOf(snapshot_id);
 	state->bound_pick = result;
@@ -2478,15 +2488,15 @@ void DuckLakeTransaction::VerifyNoBoundPick(ClientContext &context) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	if (IsRunningQuery(context, state->pick_query)) {
 		// the pick bound its scans ahead of the other write, and the later delete files of a table replace the earlier
-		throw BinderException(
-		    "ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own");
+		throw BinderException("%s: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own",
+		                      state->pick_function);
 	}
 }
 
 void DuckLakeTransaction::BindWithoutPick(ClientContext &context, const string &function_name) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	if (IsRunningQuery(context, state->pick_query)) {
-		ThrowPickBeside(function_name);
+		ThrowPickBeside(state->pick_function, function_name);
 	}
 	state->queries_without_pick[function_name] = context.transaction.GetActiveQuery();
 }
@@ -2494,6 +2504,10 @@ void DuckLakeTransaction::BindWithoutPick(ClientContext &context, const string &
 void DuckLakeTransaction::AddPickedCommit(const DuckLakePickedCommit &commit) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	state->picked_commits.push_back(commit);
+	if (commit.revert) {
+		// the commit of a revert keeps the author, message and extra info of its own transaction
+		return;
+	}
 	lock_guard<mutex> info_guard(commit_info_lock);
 	if (state->commit_info.is_commit_info_set) {
 		return;

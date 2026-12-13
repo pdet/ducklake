@@ -379,9 +379,9 @@ public:
 	void ResetBranch(const string &name, const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
-	//! Binds the one cherry pick a statement may hold, resolves the chain of its branch and returns the commit unread
+	//! Binds the one cherry pick or revert a statement may hold, resolves its chain and returns the commit unread
 	shared_ptr<DuckLakePickedCommit> BindPickedCommit(ClientContext &context, const string &branch_name,
-	                                                  idx_t snapshot_id);
+	                                                  idx_t snapshot_id, bool revert);
 	//! Reads the bound commit and the snapshot before it over the chain of its branch, fails unless it is picked
 	void ReadPickedCommit(DuckLakePickedCommit &commit);
 	//! Fails with a conflict when the branch of the bound commit was dropped or reset since
@@ -392,7 +392,7 @@ public:
 	void VerifyNoBoundPick(ClientContext &context);
 	//! Notes that the running query bound a function, fails in the statement of a cherry pick
 	void BindWithoutPick(ClientContext &context, const string &function_name);
-	//! Records a pick, whose commit takes the author, message and extra info of the picked commit if it has none
+	//! Records a pick or a revert, a commit takes the author, message and extra info of a picked commit if it has none
 	void AddPickedCommit(const DuckLakePickedCommit &commit);
 	//! Whether this transaction picked a commit, whose snapshots every attempt of its commit reads
 	bool HasPickedCommits();

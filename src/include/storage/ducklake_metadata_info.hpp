@@ -716,8 +716,10 @@ struct DuckLakeSnapshotCommit {
 	bool is_commit_info_set = false;
 };
 
-//! A commit of a branch as a cherry pick reads it in the lineage of the name
+//! A commit as a cherry pick reads it in the lineage of a named branch or a revert in the lineage of its attach
 struct DuckLakePickedCommit {
+	//! Whether the commit is undone on the lineage that holds it, a cherry pick writes it to another one
+	bool revert = false;
 	//! The stored name of the branch and the chain it reads
 	string branch_name;
 	DuckLakeBranchChain chain = DuckLakeBranchChain::Main();
@@ -730,6 +732,15 @@ struct DuckLakePickedCommit {
 	//! The change list, author, message and extra info of the commit
 	string changes_made;
 	DuckLakeSnapshotCommit commit_info;
+
+	//! The function that holds the commit, as its texts name it
+	const char *FunctionName() const {
+		return revert ? "ducklake_revert" : "ducklake_cherry_pick";
+	}
+	//! What that function does with the commit, as its texts name it
+	const char *Operation() const {
+		return revert ? "revert" : "cherry pick";
+	}
 };
 
 //! A column or a nested field of a table as its column row holds it
