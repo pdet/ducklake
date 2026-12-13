@@ -234,7 +234,7 @@ CREATE TABLE rows_dev AS SELECT rowid AS row_id, i, v FROM dev.t
 statement ok
 SET VARIABLE sib_rows = (SELECT md5(string_agg(i || ' ' || v, ',' ORDER BY i)) FROM sib.t)
 
-# the changes rows and the snapshots of the branches as they stand in front of the picks
+# the changes rows of the branches as they stand in front of the picks
 statement ok
 SET VARIABLE branch_rows = (SELECT md5(string_agg(c::VARCHAR, chr(10) ORDER BY c::VARCHAR))
     FROM meta.ducklake_snapshot_changes c WHERE branch_id <> 0)
@@ -497,7 +497,6 @@ SELECT (SELECT count(*) FROM rows_main), (SELECT count(DISTINCT row_id) FROM row
     (SELECT list(i ORDER BY i) FROM (SELECT i, v FROM rows_dev EXCEPT SELECT i, v FROM rows_main))
 ----
 76	76	[28, 60, 200, 201, 300, 301]	[22, 201]
-
 
 # the rows of the fork stand under their row ids, main holds the row of t the refused commit over two tables deleted
 query II
