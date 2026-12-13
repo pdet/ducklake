@@ -223,7 +223,61 @@ CALL ducklake_cherry_pick('lake', 'dev', 11)
 ----
 of branch "dev": it deletes row 7 of table "t", which the attached branch holds with other values
 
-# a refused pick wrote no snapshot and no row
+# in one transaction the update lands, its second change and its delete on the version the pick before each wrote
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+main	t	0	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+main	t	0	1	0
+
+query IT
+SELECT rowid, v FROM lake.t WHERE i = 7
+----
+7	upd again
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+main	t	0	0	1
+
+query I
+SELECT count(*) FROM lake.t WHERE i = 7
+----
+0
+
+statement ok
+ROLLBACK
+
+# a refused pick behind a pick that landed ends the transaction
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+main	t	0	0	2
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 12)
+----
+Cannot cherry pick snapshot 12 of branch "dev": it deletes row 60 of table "t", which the attached branch does not hold
+
+statement error
+SELECT count(*) FROM lake.t
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+ROLLBACK
+
+# a refused pick and a transaction that was rolled back wrote no snapshot and no row
 query I
 SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
 ----
