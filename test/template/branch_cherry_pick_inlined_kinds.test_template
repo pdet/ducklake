@@ -112,6 +112,15 @@ DELETE FROM dev.t WHERE i = 20
 statement ok
 COMMIT
 
+# 18 inlines a second row and 19 updates it
+statement ok
+INSERT INTO dev.t VALUES (201, 'small b')
+
+query I
+UPDATE dev.t SET v = 'small c' WHERE i = 201
+----
+1
+
 # sib and main delete rows of the first file of t under the numbers of the commits of dev, each inlines a row version
 statement ok
 DELETE FROM sib.t WHERE i = 21
@@ -150,6 +159,8 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 15	inserted_into_table:1,inlined_delete:1
 16	deleted_from_table:1,inlined_insert:1,inlined_delete:1
 17	inserted_into_table:2,inlined_delete:1
+18	inlined_insert:1
+19	inlined_insert:1,inlined_delete:1
 
 query IIT
 SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
@@ -365,6 +376,22 @@ CALL ducklake_cherry_pick('lake', 'dev', 17)
 main	t	0	0	1
 main	u	30	0	0
 
+# the second small insert lands, the update of its row is refused as the end of the first one is
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 18)
+----
+main	t	1	0	0
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 19)
+----
+Cannot cherry pick snapshot 19 of branch "dev": it updates row 103 of table "t", which the attached branch does not hold
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+20
+
 # each pick is one commit of main with the kinds of what main wrote under the limit of its attach
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
@@ -379,8 +406,9 @@ ORDER BY snapshot_id
 17	inserted_into_table:1,inlined_delete:1
 18	deleted_from_table:1,inlined_insert:1
 19	inserted_into_table:2,inlined_delete:1
+20	inlined_insert:1
 
-# the feed of main for its picks is the feed of dev for the nine commits that landed
+# the feed of main for its first nine picks is the feed of dev for the nine commits
 statement ok
 CREATE TABLE picks AS SELECT * FROM (VALUES (11, 9), (12, 7), (13, 8), (14, 10), (15, 11), (16, 13), (17, 15),
     (18, 16), (19, 17)) p(s, x)
@@ -425,10 +453,10 @@ SELECT count(*) FROM (SELECT x, change_type, row_id, i FROM feed_main JOIN picks
 query ITII
 SELECT s, change_type, min(row_id), max(row_id) FROM feed_main WHERE change_type = 'insert' GROUP BY ALL ORDER BY ALL
 ----
-12	insert	104	104
-16	insert	105	134
+12	insert	105	105
+16	insert	106	135
 
-# main holds each row once, the rows of dev but for those of the two refused commits and its own two changes
+# main holds each row once, the rows of dev but for those of the three refused commits and its own two changes
 statement ok
 CREATE TABLE rows_main AS SELECT rowid AS row_id, i, v FROM lake.t
 
@@ -437,7 +465,8 @@ SELECT (SELECT count(*) FROM rows_main), (SELECT count(DISTINCT row_id) FROM row
     (SELECT list(i ORDER BY i) FROM (SELECT i, v FROM rows_main EXCEPT SELECT i, v FROM rows_dev)),
     (SELECT list(i ORDER BY i) FROM (SELECT i, v FROM rows_dev EXCEPT SELECT i, v FROM rows_main))
 ----
-75	75	[60, 200, 300, 301]	[22]
+76	76	[60, 200, 201, 300, 301]	[22, 201]
+
 
 # the rows of the fork stand under their row ids
 query I
@@ -462,9 +491,9 @@ query II
 SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE snapshot_id > 6
 GROUP BY branch_id ORDER BY branch_id
 ----
-0	[7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+0	[7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
 1	[7, 8, 9]
-2	[7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+2	[7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
 
 query I
 SELECT md5(string_agg(c::VARCHAR, chr(10) ORDER BY c::VARCHAR)) = getvariable('branch_rows')
