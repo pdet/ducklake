@@ -860,6 +860,20 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const DuckLak
 	           RESTWriteValue<RESTListCodec<RESTUInt64Codec>>(writer, value.snapshot_filter_excluded));
 	RESTWriteOptional<RESTUInt64Codec>(writer, result, "delete_snapshot_filter_max", value.delete_snapshot_filter_max,
 	                                   !RESTIsNull(value.delete_snapshot_filter_max));
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "delete_file_id", value.delete_file_id,
+	                                   !RESTIsNull(value.delete_file_id));
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "delete_file_begin_snapshot", value.delete_file_begin_snapshot,
+	                                   !RESTIsNull(value.delete_file_begin_snapshot));
+	if (!value.inherited_inlined_deletions.empty()) {
+		auto entries = writer.CreateArray();
+		for (auto &entry : value.inherited_inlined_deletions) {
+			auto item = writer.CreateObject();
+			item.Add("row_id", RESTWriteValue<RESTUInt64Codec>(writer, entry.first));
+			item.Add("snapshot_id", RESTWriteValue<RESTUInt64Codec>(writer, entry.second));
+			entries.Append(item);
+		}
+		result.Add("inherited_inlined_deletions", entries);
+	}
 	RESTWriteOptional<RESTUInt64Codec>(writer, result, "mapping_id", value.mapping_id, !RESTIsNull(value.mapping_id));
 	RESTWriteOptional<RESTUInt64Codec>(writer, result, "partition_id", value.partition_id,
 	                                   !RESTIsNull(value.partition_id));
@@ -893,6 +907,14 @@ DuckLakeFileListEntry DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTUInt64Codec>(in, "snapshot_filter_min", result.snapshot_filter_min);
 	RESTReadOptional<RESTListCodec<RESTUInt64Codec>>(in, "snapshot_filter_excluded", result.snapshot_filter_excluded);
 	RESTReadOptional<RESTUInt64Codec>(in, "delete_snapshot_filter_max", result.delete_snapshot_filter_max);
+	RESTReadOptional<RESTUInt64Codec>(in, "delete_file_id", result.delete_file_id);
+	RESTReadOptional<RESTUInt64Codec>(in, "delete_file_begin_snapshot", result.delete_file_begin_snapshot);
+	for (auto &item : in.TryGet("inherited_inlined_deletions").Items()) {
+		using map_t = decltype(result.inherited_inlined_deletions);
+		auto key = RESTUInt64Codec::template Get<typename map_t::key_type>(item.Get("row_id"));
+		result.inherited_inlined_deletions.emplace(
+		    key, RESTUInt64Codec::template Get<typename map_t::mapped_type>(item.Get("snapshot_id")));
+	}
 	RESTReadOptional<RESTUInt64Codec>(in, "mapping_id", result.mapping_id);
 	RESTReadOptional<RESTUInt64Codec>(in, "partition_id", result.partition_id);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeFilePartition>>>(in, "partition_values",

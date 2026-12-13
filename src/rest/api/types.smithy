@@ -624,6 +624,18 @@ structure FileListEntry {
     /// Only apply the deletes of the delete file that are dated up to this snapshot.
     delete_snapshot_filter_max: UInt64
 
+    /// The id of the delete file. Set for a catalog at a branch.
+    delete_file_id: UInt64
+
+    /// The snapshot that added the delete file. Set for a catalog at a branch.
+    /// A delete of the branch dates the deleted rows that carry no snapshot with it.
+    delete_file_begin_snapshot: UInt64
+
+    /// The deleted rows of the file that branches the served branch continues from deleted inline in the catalog,
+    /// with the snapshot that deleted them. A delete file that a client writes for the branch holds them as well.
+    @cppMap(keyField: "row_id", valueField: "snapshot_id")
+    inherited_inlined_deletions: InlinedFileDeletionsEntryList
+
     /// The name map of the file.
     mapping_id: UInt64
 
