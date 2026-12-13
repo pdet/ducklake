@@ -125,9 +125,9 @@ public:
 			auto deleted = row[ROWS_DELETED_COLUMN].GetValue<idx_t>();
 			if (deleted != row[ROWS_CHECKED_COLUMN].GetValue<idx_t>()) {
 				// a write beside the call is refused, only a commit that changes the feed between its reads ends here
-				throw InvalidInputException("ducklake_cherry_pick: the rows it removes from table \"%s\" changed while "
-				                            "the call ran, call it again in a statement of its own",
-				                            row[1].ToString());
+				throw InvalidInputException("%s: the rows it removes from table \"%s\" changed while the call ran, "
+				                            "call it again in a statement of its own",
+				                            commit.FunctionName(), row[1].ToString());
 			}
 			row.pop_back();
 			// the delete of a table also removed the old versions of the rows the commit updated
@@ -158,14 +158,14 @@ public:
 	void BuildPipelines(Pipeline &current, MetaPipeline &meta_pipeline) override {
 		if (meta_pipeline.HasRecursiveCTE()) {
 			// the recursive term of a recursive CTE runs its operators once per iteration and in no order
-			throw InvalidInputException(
-			    "ducklake_cherry_pick: a statement runs the call once, call it in a statement of its own");
+			throw InvalidInputException("%s: a statement runs the call once, call it in a statement of its own",
+			                            commit.FunctionName());
 		}
 		PhysicalOperator::BuildPipelines(current, meta_pipeline);
 	}
 
 	string GetName() const override {
-		return "DUCKLAKE_CHERRY_PICK";
+		return commit.revert ? "DUCKLAKE_REVERT" : "DUCKLAKE_CHERRY_PICK";
 	}
 };
 
@@ -233,7 +233,7 @@ public:
 	}
 
 	string GetName() const override {
-		return "DUCKLAKE_CHERRY_PICK";
+		return commit->revert ? "DUCKLAKE_REVERT" : "DUCKLAKE_CHERRY_PICK";
 	}
 };
 
@@ -313,10 +313,13 @@ public:
 			                               gstate.local_row.GetIndex(), table_name));
 		}
 		if (gstate.refused_row.IsValid()) {
+			// a pick names what the commit does to the row, a revert what the commit did to it
+			auto updated = commit.revert ? "updated" : "updates";
+			auto removed = commit.revert ? "inserted" : "deletes";
 			DuckLakeTransaction::ThrowCannotCherryPick(
 			    commit,
 			    StringUtil::Format("it %s row %d of table \"%s\", which the attached branch %s",
-			                       gstate.refused_row_updated ? "updates" : "deletes", gstate.refused_row.GetIndex(),
+			                       gstate.refused_row_updated ? updated : removed, gstate.refused_row.GetIndex(),
 			                       table_name, gstate.refused_row_held ? "holds with other values" : "does not hold"));
 		}
 		return SinkFinalizeType::READY;
@@ -331,7 +334,7 @@ public:
 	}
 
 	string GetName() const override {
-		return "DUCKLAKE_CHERRY_PICK_CHECK";
+		return commit.revert ? "DUCKLAKE_REVERT_CHECK" : "DUCKLAKE_CHERRY_PICK_CHECK";
 	}
 };
 
@@ -354,7 +357,7 @@ public:
 	}
 
 	string GetName() const override {
-		return "DUCKLAKE_CHERRY_PICK_CHECK";
+		return commit->revert ? "DUCKLAKE_REVERT_CHECK" : "DUCKLAKE_CHERRY_PICK_CHECK";
 	}
 };
 
@@ -665,8 +668,8 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	string other_change;
 	if (SnapshotChangeInformation::FindChangeNotPicked(commit->changes_made, other_change)) {
 		DuckLakeTransaction::ThrowCannotCherryPick(
-		    *commit, StringUtil::Format("it holds the change %s, only inserts, updates and deletes of rows are picked",
-		                                other_change));
+		    *commit, StringUtil::Format("it holds the change %s, only inserts, updates and deletes of rows are %s",
+		                                other_change, commit->revert ? "reverted" : "picked"));
 	}
 	auto changes = SnapshotChangeInformation::ParseChangesMade(commit->changes_made);
 	auto tables = changes.inserted_tables;

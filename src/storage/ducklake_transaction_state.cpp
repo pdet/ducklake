@@ -205,9 +205,9 @@ void ConflictCheck(const set<T> &indexes, const char *action, std::initializer_l
 }
 
 [[noreturn]] void ThrowPickConflict(const DuckLakePickedCommit &commit, const char *conflict_action) {
-	throw TransactionException("Transaction conflict - attempting to cherry pick snapshot %d of branch %s"
+	throw TransactionException("Transaction conflict - attempting to %s snapshot %d of branch %s"
 	                           " - but another transaction has %s",
-	                           commit.snapshot.snapshot_id, commit.branch_name, conflict_action);
+	                           commit.Operation(), commit.snapshot.snapshot_id, commit.branch_name, conflict_action);
 }
 
 void NameConflictCheck(const string &name, const case_insensitive_set_t &conflict_set, const char *action,

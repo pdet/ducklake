@@ -2387,8 +2387,8 @@ void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> 
 }
 
 void DuckLakeTransaction::ThrowCannotCherryPick(const DuckLakePickedCommit &commit, const string &reason) {
-	throw InvalidInputException("Cannot cherry pick snapshot %d of branch \"%s\": %s", commit.snapshot.snapshot_id,
-	                            commit.branch_name, reason);
+	throw InvalidInputException("Cannot %s snapshot %d of branch \"%s\": %s", commit.Operation(),
+	                            commit.snapshot.snapshot_id, commit.branch_name, reason);
 }
 
 //! Whether the query runs, MAXIMUM_QUERY_ID stands for none, as no query runs while a client describes a statement
@@ -2465,7 +2465,8 @@ void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit) {
 	auto existing = DuckLakeTransactionState::ExistingSnapshots(
 	    [&](string query) {
 		    auto result = metadata_manager.Query(query);
-		    result->ThrowIfError("Failed to read the snapshots of a cherry pick from DuckLake: ");
+		    result->ThrowIfError(
+		        StringUtil::Format("Failed to read the snapshots of a %s from DuckLake: ", commit.Operation()));
 		    return result;
 	    },
 	    snapshots);
