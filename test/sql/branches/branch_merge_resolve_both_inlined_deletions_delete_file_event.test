@@ -1,0 +1,123 @@
+# name: test/sql/branches/branch_merge_resolve_both_inlined_deletions_delete_file_event.test
+# description: what the plan needs of the delete file of main: a live file, and for a file without stored snapshots an event of the commit that wrote it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with the data files 0 and 1 of 40 rows each, snapshots 1 to 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(40)
+
+statement ok
+INSERT INTO dl.t SELECT 40 + range FROM range(40)
+
+# u is table 2 with the data file 2 of 40 rows, snapshots 4 and 5
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(40)
+
+# the creation is snapshot 6, dev continues from 5 and deletes row 5 of t and of u inlined at 6 and 7
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+foreach name t u
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 5
+
+endloop
+
+statement ok
+DETACH dev
+
+# main at 7 writes a delete file on data file 1, at 8 it replaces fifteen rows of data file 0, row 5 among them
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 60 AND 74
+
+statement ok
+UPDATE dl.t SET i = i + 1000 WHERE i BETWEEN 0 AND 14
+
+# main at 9 writes a delete file on the data file of u with other rows than the branch deleted
+statement ok
+DELETE FROM dl.u WHERE i BETWEEN 20 AND 34
+
+# no delete file stores a snapshot: each holds the deletions of the commit of its event
+query III
+SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file ORDER BY data_file_id
+----
+0	15	NULL
+1	15	NULL
+2	15	NULL
+
+query I
+SELECT snapshot_id FROM meta.ducklake_delete_file_visibility ORDER BY snapshot_id
+----
+7
+8
+9
+
+# the commit of main that deleted row 5 of t also inserted into the table, u takes both
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+Cannot merge branch "dev", table 1 cannot take both: snapshot 6 of the branch and snapshot 8 of main both deleted position 5 of data file 0, and snapshot 8 of main also inserted into the table
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'main', 2: 'both'})
+----
+6	10	NULL	{main=[1]}
+7	11	NULL	{both=[2]}
+
+# by hand: the event of the delete file on data file 0 stands at snapshot 7, a commit that only deleted from t and
+# did not write that file
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET snapshot_id = 7 WHERE snapshot_id = 8
+
+# an event that does not tell which commit deleted the row keeps both from the table as a delete file of main did
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+Cannot merge branch "dev" yet, table 1 cannot take both: main holds a delete file added since snapshot 5 on data file 0, which snapshot 6 of the branch deleted from
+
+# by hand: the delete file of u gets an end, as when a commit of main replaces it while a plan reads
+statement ok
+SET VARIABLE u_delete_file = (SELECT delete_file_id FROM meta.ducklake_delete_file WHERE table_id = 2)
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility VALUES (0, 2, getvariable('u_delete_file'), 9, true)
+
+# a data file main changed since the fork without a live delete file on it keeps both from the table as well
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'both'})
+----
+Cannot merge branch "dev" yet, table 2 cannot take both: main holds a delete file added since snapshot 5 on data file 2, which snapshot 7 of the branch deleted from
+
+query TIT
+SELECT unit, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') WHERE unit = 'data file'
+ORDER BY data_file_id
+----
+data file	0	[main]
+data file	2	[main]
+
+statement ok
+DETACH dl

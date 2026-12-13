@@ -425,6 +425,8 @@ struct DuckLakeMergedDeleteFile {
 	optional_idx folded_begin_snapshot;
 	//! Whether the merge writes the data file again, its delete file then names the new file
 	bool data_file_moved = false;
+	//! Whether the commit of the add event wrote the file, its event then dates the deletions it stores no snapshot for
+	bool written_by_event = true;
 	//! The file the merge wrote in place of this one, without a name when the merge keeps the file
 	DuckLakeDeleteFile rewritten {};
 

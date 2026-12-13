@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_resolve_both_inlined_deletions_table.test
-# description: a data file with inlined deletions of both sides takes both by its table: a data file main ended or an alter of main keeps it
+# description: the list answers both for each data file by itself, a table takes it where every data file and every other row does
 # group: [branches]
 
 require ducklake
@@ -31,7 +31,17 @@ CREATE TABLE dl.u (i INTEGER)
 statement ok
 INSERT INTO dl.u SELECT range FROM range(20)
 
-# the creation is snapshot 6, dev continues from 5
+# x is table 3 with the data files 3 and 4 of 20 rows each, snapshots 6 to 8
+statement ok
+CREATE TABLE dl.x (i INTEGER)
+
+statement ok
+INSERT INTO dl.x SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.x SELECT 20 + range FROM range(20)
+
+# the creation is snapshot 9, dev continues from 8
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
@@ -39,7 +49,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
 
-# dev at 6 deletes a row of each data file of t inlined, at 7 a row of u
+# dev deletes inlined: at 9 a row of each data file of t, at 10 a row of u, at 11 a row of each data file of x
 statement ok
 DELETE FROM dev.t WHERE i IN (1, 21)
 
@@ -47,67 +57,88 @@ statement ok
 DELETE FROM dev.u WHERE i = 1
 
 statement ok
+DELETE FROM dev.x WHERE i IN (1, 21)
+
+statement ok
 DETACH dev
 
-# main at 7 replaces the row of data file 0 the branch deleted, at 8 it ends data file 1
+# main at 10 replaces the row of data file 0 the branch deleted, at 11 it writes a delete file on data file 1
 statement ok
 UPDATE dl.t SET i = 101 WHERE i = 1
 
 statement ok
-DELETE FROM dl.t WHERE i BETWEEN 20 AND 39
+DELETE FROM dl.t WHERE i BETWEEN 25 AND 39
 
-# main at 9 deletes another row of u inlined, at 10 it alters u
+# main at 12 deletes another row of u inlined, at 13 it alters u
 statement ok
 DELETE FROM dl.u WHERE i = 9
 
 statement ok
 ALTER TABLE dl.u ADD COLUMN j INTEGER
 
+# main at 14 replaces the row of data file 3 the branch deleted, at 15 it ends data file 4
+statement ok
+UPDATE dl.x SET i = 101 WHERE i = 1
+
+statement ok
+DELETE FROM dl.x WHERE i BETWEEN 20 AND 39
+
 query IIII
 SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1"
 ORDER BY branch_id, file_id
 ----
-0	1	7	0
-0	1	6	1
-1	1	6	1
+0	1	10	0
+0	1	9	1
+1	1	9	1
 
-# no data file of t takes both; the data file of u does, the alter of u is a row of its own without it
+# a data file answers by itself: data file 1 of t and the data file of u take both, the row in doubt, the ended file
+# and the alter of main are rows without it
 query TIITT
 SELECT unit, table_id, data_file_id, regexp_extract(rule, 'but another transaction has (.*)$', 1), answers::VARCHAR
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id, unit, data_file_id, rule
 ----
 data file	1	0	deleted from it	[main]
-data file	1	1	deleted from it	[main]
+data file	1	1	deleted from it	[main, both]
 table	1	NULL	inserted into it	[main]
 data file	2	2	deleted from it	[main, both]
 table	2	NULL	altered it	[main]
+data file	3	3	deleted from it	[main]
+data file	3	4	deleted from it	[main]
+table	3	NULL	inserted into it	[main]
 
-# what main holds on a data file is told ahead of a row in doubt on another one
+# the table of a data file that takes both does not take it beside a row in doubt on another data file
 statement error
-CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main', 3: 'main'})
 ----
-Cannot merge branch "dev" yet, table 1 cannot take both: main holds the end of data file 1 since snapshot 5, which snapshot 6 of the branch deleted from
+Cannot merge branch "dev", table 1 cannot take both: snapshot 9 of the branch and snapshot 10 of main both deleted position 1 of data file 0, and snapshot 10 of main also inserted into the table
 
 # both for u passes its data file and stops at the alter
 statement error
-CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both'})
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both', 3: 'main'})
 ----
-Cannot merge branch "dev" yet, table 2 cannot take both: snapshot 10 of main altered it
+Cannot merge branch "dev" yet, table 2 cannot take both: snapshot 13 of main altered it
+
+# what main holds on a data file is told ahead of a row in doubt on another one
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both'})
+----
+Cannot merge branch "dev" yet, table 3 cannot take both: main holds the end of data file 4 since snapshot 8, which snapshot 11 of the branch deleted from
 
 query IITT
 SELECT source_snapshot, snapshot, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
-    resolve_tables => MAP {1: 'main', 2: 'main'})
+    resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main'})
 ----
-6	11	NULL	{main=[1]}
-7	12	NULL	{main=[2]}
+9	16	NULL	{main=[1]}
+10	17	NULL	{main=[2]}
+11	18	NULL	{main=[3]}
 
-query II
-SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.u)
+query III
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.u), (SELECT count(*) FROM dl.x)
 ----
-20	19
+25	19	20
 
 # no deletion row of the branch is left
-foreach table_id 1 2
+foreach table_id 1 2 3
 
 query I
 SELECT count(*) FROM meta."ducklake_inlined_delete_{table_id}" WHERE branch_id <> 0

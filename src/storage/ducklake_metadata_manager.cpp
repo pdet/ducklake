@@ -1974,7 +1974,9 @@ string DuckLakeMetadataManager::DeleteInlinedDeletionsSql(const Identifier &dele
 string DuckLakeMetadataManager::LiveDeleteFilesQuery(idx_t branch_id, const set<DataFileIndex> &data_files) {
 	return StringUtil::Format(R"(
 SELECT file.delete_file_id, file.table_id, file.data_file_id, event.snapshot_id, file.path, file.path_is_relative,
-       file.format, file.file_size_bytes, file.footer_size, file.encryption_key
+       file.format, file.file_size_bytes, file.footer_size, file.encryption_key, file.partial_max,
+       (SELECT snapshot.next_file_id FROM {METADATA_CATALOG}.ducklake_snapshot snapshot
+        WHERE snapshot.branch_id = %llu AND snapshot.snapshot_id = event.snapshot_id)
 FROM {METADATA_CATALOG}.ducklake_delete_file file
 JOIN {METADATA_CATALOG}.ducklake_delete_file_visibility event
   ON event.delete_file_id = file.delete_file_id AND event.branch_id = %llu AND event.is_delete = FALSE
@@ -1983,7 +1985,7 @@ WHERE file.data_file_id IN (%s)
                   WHERE ended.delete_file_id = file.delete_file_id AND ended.branch_id = %llu
                     AND ended.is_delete = TRUE)
 ORDER BY file.delete_file_id;)",
-	                          branch_id, GenerateIDList(data_files), branch_id);
+	                          branch_id, branch_id, GenerateIDList(data_files), branch_id);
 }
 
 vector<DuckLakeMergedDeleteFile> DuckLakeMetadataManager::ReadLiveDeleteFiles(QueryResult &result) {
@@ -2004,6 +2006,11 @@ vector<DuckLakeMergedDeleteFile> DuckLakeMetadataManager::ReadLiveDeleteFiles(Qu
 			file.footer_size = row.GetValue<idx_t>(8);
 		}
 		ReadEncryptionKey(row, 9, file.encryption_key);
+		if (!row.IsNull(10)) {
+			file.partial_max = row.GetValue<idx_t>(10);
+		}
+		// a commit takes the ids of the files it writes below the next file id its snapshot records
+		file.written_by_event = !row.IsNull(11) && file.delete_file_id.index < row.GetValue<idx_t>(11);
 		files.push_back(std::move(file));
 	}
 	return files;
