@@ -206,7 +206,7 @@ SELECT * FROM ducklake_rest_serve('rest_lake_dev', prefix := 'rest_lake',
 statement error
 SELECT list(i ORDER BY i) FROM dl.t
 ----
-The Arrow stream has 15 columns instead of 14
+The Arrow stream has 18 columns instead of 14
 
 statement ok rest_db:rest_server_con
 SELECT * FROM ducklake_rest_serve('rest_lake',
@@ -239,7 +239,7 @@ SELECT changes FROM ducklake_snapshots('dev') WHERE snapshot_id = 3
 statement error
 SELECT list(i ORDER BY i) FROM dev.t
 ----
-The Arrow stream has 14 columns instead of 15
+The Arrow stream has 14 columns instead of 18
 
 statement ok
 COMMIT
