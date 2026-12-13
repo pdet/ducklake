@@ -301,15 +301,20 @@ FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dev/snapshots/latest', '
 ----
 200	3
 
-# two commits that name the id of the branch, one carries the held snapshot with a file and one has no changes
+# a commit that names the id of the branch and carries the held snapshot with a file of a table
+statement ok
+CREATE MACRO held_commit(branch_id, table_id) AS TABLE FROM ducklake_rest_request('{dev_server}', 'POST',
+    '/v1/dev/transactions/commit', json_object('snapshot', getvariable('held')::JSON, 'branch_id', branch_id,
+    'requests', [json_object('insert_files', json_object('table_id', table_id, 'files', [json_object('path',
+    '{TEST_DIR}/{BASE_TEST_NAME}_held.parquet', 'record_count', 1, 'file_size_bytes', 1)]))]))
+
+# three commits that name the id of the branch, with a file of t, without changes and with a file of no table
 statement ok
 CREATE MACRO held_commits(branch_id) AS TABLE SELECT status, response->>'$.error.message'
-FROM (FROM ducklake_rest_request('{dev_server}', 'POST', '/v1/dev/transactions/commit', json_object('snapshot',
-        getvariable('held')::JSON, 'branch_id', branch_id, 'requests', [json_object('insert_files', json_object(
-        'table_id', 1, 'files', [json_object('path', '{TEST_DIR}/{BASE_TEST_NAME}_held.parquet', 'record_count', 1,
-        'file_size_bytes', 1)]))]))
+FROM (FROM held_commit(branch_id, 1)
     UNION ALL FROM ducklake_rest_request('{dev_server}', 'POST', '/v1/dev/transactions/commit',
-        json_object('branch_id', branch_id, 'requests', [])))
+        json_object('branch_id', branch_id, 'requests', []))
+    UNION ALL FROM held_commit(branch_id, 99)) ORDER BY ALL
 
 # a dropped branch fails the requests that read its head and those that carry a snapshot
 statement ok rest_db:rest_server_con
@@ -326,12 +331,13 @@ FROM held_scan()
 ----
 400	The branch "dev" that DuckLake "dev" is attached at was dropped
 
-# a commit checks its branch ahead of the commit of its transaction, with changes and without
+# a commit checks its branch ahead of the commit of its transaction, a table that is not there fails ahead of the check
 query II
 FROM held_commits(1)
 ----
 400	The branch "dev" that DuckLake "dev" is attached at was dropped
 400	The branch "dev" that DuckLake "dev" is attached at was dropped
+404	Table with id 99 does not exist
 
 # the refusal is a JSON document for a request that asks for Arrow tables as well
 query II
@@ -360,6 +366,7 @@ FROM held_commits(1)
 ----
 400	The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
 400	The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+404	Table with id 99 does not exist
 
 statement ok rest_db:rest_server_con
 DETACH dev
@@ -399,6 +406,7 @@ FROM held_commits(2)
 ----
 400	The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
 400	The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+404	Table with id 99 does not exist
 
 # a branch that was reset is another branch, the catalog attached again at it is refused
 statement ok rest_db:rest_server_con
@@ -438,6 +446,7 @@ FROM held_commits(3)
 ----
 400	The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
 400	The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+404	Table with id 99 does not exist
 
 # no commit to a dropped or reset branch registered its file
 query I rest_db:rest_server_con
