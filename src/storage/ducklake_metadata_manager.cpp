@@ -2037,11 +2037,25 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 	return result;
 }
 
-string DuckLakeMetadataManager::LeaveOutBranchTablesSql(idx_t branch_id, const set<TableIndex> &tables) {
+string DuckLakeMetadataManager::LeaveOutBranchTablesSql(idx_t branch_id, const set<TableIndex> &tables,
+                                                        const DuckLakeInlinedTables &inlined_tables) {
 	string result;
-	for (auto &event_table : {"ducklake_file_visibility", "ducklake_delete_file_visibility"}) {
+	// the ends of the branch on its inlined rows of these tables go as the events of its files go
+	for (auto &event_table : {string("ducklake_file_visibility"), string("ducklake_delete_file_visibility"),
+	                          RowVisibilityTableName("inlined_data")}) {
 		result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND table_id IN (%s);\n",
 		                             event_table, branch_id, GenerateIDList(tables));
+	}
+	set<string> deletion_tables;
+	for (auto &table : inlined_tables.deletion_tables) {
+		deletion_tables.insert(table.GetIdentifierName());
+	}
+	for (auto &table_id : tables) {
+		auto table = InlinedFileDeletionTableName(table_id);
+		if (deletion_tables.find(table.GetIdentifierName()) != deletion_tables.end()) {
+			result +=
+			    StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu;\n", table, branch_id);
+		}
 	}
 	return result;
 }

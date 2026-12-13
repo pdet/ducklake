@@ -269,8 +269,10 @@ string SnapshotChangeInformation::WithoutRowChanges(const string &changes_made, 
 		auto start = pos;
 		auto entry = ParseChangeEntry(changes_made, pos);
 		bool row_change = entry.change_type == ChangeType::INSERTED_INTO_TABLE ||
+		                  entry.change_type == ChangeType::INSERTED_INTO_TABLE_INLINED ||
 		                  entry.change_type == ChangeType::DELETED_FROM_TABLE ||
-		                  entry.change_type == ChangeType::DELETE_ATTEMPTED_ON_TABLE;
+		                  entry.change_type == ChangeType::DELETE_ATTEMPTED_ON_TABLE ||
+		                  entry.change_type == ChangeType::DELETED_FROM_TABLE_INLINED;
 		if (!row_change || tables.find(TableIndex(StringUtil::ToUnsigned(entry.change_value))) == tables.end()) {
 			if (!result.empty()) {
 				result += ",";

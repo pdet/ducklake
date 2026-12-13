@@ -335,7 +335,8 @@ public:
 	//! The statements that delete the rows of the listed files and schedule each under its path in the data path
 	string DropBranchFilesSql(const DuckLakeBranchFiles &files, const DuckLakeCommitContext &context) const;
 	//! The statements that take what a merged branch wrote for the tables that take main out of the catalog
-	string LeftOutTablesSql(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context) const;
+	string LeftOutTablesSql(const DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables,
+	                        const DuckLakeCommitContext &context) const;
 	//! The next snapshot key of every branch this commit drops, fails when a reset finds a commit its call did not read
 	map<idx_t, idx_t> DroppedBranchKeys(const DuckLakeCommitContext &context,
 	                                    const vector<DuckLakeBranchInfo> &branches, bool &holds_snapshot) const;

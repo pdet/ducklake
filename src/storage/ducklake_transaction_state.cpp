@@ -260,7 +260,7 @@ void ConflictCheck(const set<TableIndex> &tables, const TableRule (&rules)[RULE_
 struct TableConflict {
 	TableIndex table_id;
 	reference<const TableRule> rule;
-	//! The place of the rule among the rules of the three arrays
+	//! The place of the rule among the rules of the arrays as they are collected
 	idx_t rule_order;
 	//! The change of the commit as a change list spells it
 	const char *change;
@@ -282,34 +282,56 @@ void CollectTableConflicts(const set<TableIndex> &tables, const char *change, co
 	}
 }
 
-//! Every rule of the three arrays that holds between what a commit and what others changed, none is thrown
+//! Every rule of the arrays that holds between what a commit and what others changed, none is thrown
 vector<TableConflict> CollectTableConflicts(const TransactionChangeInformation &changes,
                                             const SnapshotChangeInformation &other_changes) {
 	vector<TableConflict> conflicts;
 	idx_t rule_order = 0;
 	CollectTableConflicts(changes.tables_inserted_into, "inserted_into_table", INSERT_RULES, other_changes, rule_order,
 	                      conflicts);
+	CollectTableConflicts(changes.tables_inserted_inlined, "inlined_insert", INSERT_RULES, other_changes, rule_order,
+	                      conflicts);
 	CollectTableConflicts(changes.tables_deleted_from, "deleted_from_table", DELETE_RULES, other_changes, rule_order,
 	                      conflicts);
 	CollectTableConflicts(changes.tables_delete_attempted, "delete_attempted_on_table", DELETE_ATTEMPT_RULES,
 	                      other_changes, rule_order, conflicts);
+	CollectTableConflicts(changes.tables_deleted_inlined, "inlined_delete", DELETE_RULES, other_changes, rule_order,
+	                      conflicts);
 	return conflicts;
 }
 
-//! The changes of a commit without the three sets a merge lists by table, its inlined inserts stay
-TransactionChangeInformation WithoutTableRules(TransactionChangeInformation changes) {
-	changes.tables_inserted_into.clear();
-	changes.tables_deleted_from.clear();
-	changes.tables_delete_attempted.clear();
+//! The changes of a commit with its inlined deletes for the tables alone that a merge lists by table
+TransactionChangeInformation WithListedInlinedDeletes(TransactionChangeInformation changes,
+                                                      const set<TableIndex> &ended_main_rows) {
+	// an end on an inlined row of main keeps the rules of a commit, which have no answer
+	for (auto &table_id : ended_main_rows) {
+		changes.tables_deleted_inlined.erase(table_id);
+	}
 	return changes;
 }
 
-//! The changes of a commit without its inserts, deletes and attempted deletes of rows of the given tables
+//! The changes of a commit without the sets a merge lists by table
+TransactionChangeInformation WithoutTableRules(TransactionChangeInformation changes,
+                                               const set<TableIndex> &ended_main_rows) {
+	changes.tables_inserted_into.clear();
+	changes.tables_inserted_inlined.clear();
+	changes.tables_deleted_from.clear();
+	changes.tables_delete_attempted.clear();
+	set<TableIndex> unlisted;
+	std::set_intersection(changes.tables_deleted_inlined.begin(), changes.tables_deleted_inlined.end(),
+	                      ended_main_rows.begin(), ended_main_rows.end(), std::inserter(unlisted, unlisted.end()));
+	changes.tables_deleted_inlined = std::move(unlisted);
+	return changes;
+}
+
+//! The changes of a commit without what it did to the rows of the given tables, in files and inlined
 TransactionChangeInformation WithoutRowChanges(TransactionChangeInformation changes, const set<TableIndex> &tables) {
 	for (auto &table_id : tables) {
 		changes.tables_inserted_into.erase(table_id);
+		changes.tables_inserted_inlined.erase(table_id);
 		changes.tables_deleted_from.erase(table_id);
 		changes.tables_delete_attempted.erase(table_id);
+		changes.tables_deleted_inlined.erase(table_id);
 	}
 	return changes;
 }
@@ -1291,7 +1313,7 @@ struct MergedTableChanges {
 		}
 	}
 
-	//! Takes in the changes of a snapshot, the rest of them is what it did besides the three changes of rows
+	//! Takes in the changes of a snapshot, the rest of them is what it did besides the changes of rows
 	void AddSnapshot(const MergeSideSnapshot &snapshot, const TransactionChangeInformation &changes,
 	                 const TransactionChangeInformation &rest) {
 		auto snapshot_id = snapshot.snapshot_id;
@@ -1299,8 +1321,7 @@ struct MergedTableChanges {
 		changed = SnapshotTables(snapshot, changes);
 		AddOtherChange(snapshot_id, rest.dropped_tables, "dropped");
 		AddOtherChange(snapshot_id, rest.altered_tables, "altered");
-		AddOtherChange(snapshot_id, rest.tables_inserted_inlined, "inserted inlined data into");
-		AddOtherChange(snapshot_id, rest.tables_deleted_inlined, "deleted inlined data from");
+		AddOtherChange(snapshot_id, rest.tables_deleted_inlined, "ended an inlined row of main in");
 		AddOtherChange(snapshot_id, rest.tables_merge_adjacent, "compacted");
 		AddOtherChange(snapshot_id, snapshot.renamed_tables, "created or renamed");
 		AddOtherChange(snapshot_id, SnapshotTables(snapshot, rest), "changed more than the rows of");
@@ -2023,7 +2044,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		bool rest_kept = false;
 		if (collect) {
 			kept_table_rules.clear();
-			rest = WithoutTableRules(changes);
+			rest = WithoutTableRules(changes, snapshot.tables_deleted_inlined_rows);
 			table_changes.AddSnapshot(snapshot, changes, rest);
 		}
 		if (answered) {
@@ -2050,7 +2071,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			checks.branches_read_merged_files = false;
 			if (collect) {
 				// commits of main come oldest first, so a rule is kept with the first commit that shows it
-				table_conflicts = CollectTableConflicts(changes, other.changes);
+				table_conflicts = CollectTableConflicts(
+				    WithListedInlinedDeletes(changes, snapshot.tables_deleted_inlined_rows), other.changes);
 				for (const auto &found : table_conflicts) {
 					if (answered) {
 						conflict_tables.insert(found.table_id);
@@ -2346,7 +2368,7 @@ void DuckLakeTransactionState::CheckMergedInlinedColumns(
 	map<TableIndex, set<string>> target_columns;
 	map<TableIndex, map<string, set<string>>> bound_columns;
 	for (const auto &table : merge.inlined_tables) {
-		if (!table.holds_rows) {
+		if (!merge.MovesInlinedRows(table)) {
 			continue;
 		}
 		auto table_id = table.table_id;
@@ -2523,6 +2545,7 @@ string DuckLakeTransactionState::DropBranchFilesSql(const DuckLakeBranchFiles &f
 }
 
 string DuckLakeTransactionState::LeftOutTablesSql(const DuckLakeBranchMerge &merge,
+                                                  const DuckLakeInlinedTables &inlined_tables,
                                                   const DuckLakeCommitContext &context) const {
 	auto left_out = merge.LeftOutTables();
 	if (left_out.empty()) {
@@ -2536,7 +2559,7 @@ string DuckLakeTransactionState::LeftOutTablesSql(const DuckLakeBranchMerge &mer
 	for (auto listed : {&files.data_files, &files.delete_files}) {
 		listed->erase(std::remove_if(listed->begin(), listed->end(), of_other_table), listed->end());
 	}
-	return DuckLakeMetadataManager::LeaveOutBranchTablesSql(merge.branch.branch_id, left_out) +
+	return DuckLakeMetadataManager::LeaveOutBranchTablesSql(merge.branch.branch_id, left_out, inlined_tables) +
 	       DropBranchFilesSql(files, context);
 }
 
@@ -3768,7 +3791,7 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 	}
 	auto table_ids = altered_tables;
 	for (auto &inlined_table : merge.inlined_tables) {
-		if (inlined_table.holds_rows) {
+		if (merge.MovesInlinedRows(inlined_table)) {
 			table_ids.insert(inlined_table.table_id);
 		}
 	}
@@ -3915,7 +3938,7 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 			}
 		}
 		for (auto &inlined_table : merge.inlined_tables) {
-			if (inlined_table.table_id != table_id || !inlined_table.holds_rows) {
+			if (inlined_table.table_id != table_id || !merge.MovesInlinedRows(inlined_table)) {
 				continue;
 			}
 			// every version of a moved row is a row main gains, bounds that miss one of them are no bounds
@@ -3980,8 +4003,8 @@ string DuckLakeTransactionState::MergedInlinedRowsSql(const DuckLakeBranchMerge 
 	}
 	string result;
 	for (auto &table : merge.inlined_tables) {
-		if (!table.holds_rows) {
-			// a table without a row goes with the branch
+		if (!merge.MovesInlinedRows(table)) {
+			// a table without a row goes with the branch, and so does one of a table that takes main
 			continue;
 		}
 		auto payload = context.merged_inlined_target(commit_state.commit_snapshot, table.table_id, result);
@@ -4057,7 +4080,7 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 		}
 	}
 	// what the branch wrote for the tables that take main goes before anything of the branch moves
-	auto result = LeftOutTablesSql(merge, context);
+	auto result = LeftOutTablesSql(merge, inlined_tables, context);
 	result += MergedDataFilesSql(merge, context, commit_state);
 	// the delete files and the stats name the branch, so they come before its other rows move
 	result += MergedDeleteFilesSql(merge, context, commit_state);

@@ -126,7 +126,7 @@ struct SnapshotChangeInformation {
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
 	//! The change list with every expired snapshot above the given one moved by the offset
 	static string MoveExpiredSnapshots(const string &changes_made, idx_t after_snapshot, idx_t offset);
-	//! The change list without the inserts, deletes and attempted deletes of rows of the given tables
+	//! The change list without what it names for the rows of the given tables, in files and inlined
 	static string WithoutRowChanges(const string &changes_made, const set<TableIndex> &tables);
 };
 
