@@ -561,7 +561,10 @@
     {
       "reason": "Reverts snapshots with ducklake_revert, which needs DuckLake 2.0",
       "paths": [
+        "test/sql/branches/branch_revert_commits.test",
         "test/sql/branches/branch_revert_files.test",
+        "test/sql/branches/branch_revert_kinds.test",
+        "test/sql/branches/branch_revert_named_files.test",
         "test/sql/branches/branch_revert_oracle.test"
       ]
     }
