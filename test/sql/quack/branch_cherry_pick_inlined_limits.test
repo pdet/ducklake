@@ -1,0 +1,27 @@
+# name: test/sql/quack/branch_cherry_pick_inlined_limits.test
+# description: on Quack a cherry pick writes the inlined commits of a branch by the limits of main and of the table
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the branches commit through a metadata catalog of their own, a session of the server beside the one of lake
+set variable branch_meta meta_branches
+
+include test/template/branch_cherry_pick_inlined_limits.test_template
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake
