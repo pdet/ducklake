@@ -2420,8 +2420,9 @@ void DuckLakeTransactionState::ThrowMergeConflict(const DuckLakeBranchMerge &mer
 		string tail;
 		if (merge.commit_attempt) {
 			// the call left no conflict without an answer, so this one came behind it
-			if (snapshot.conflict_table.IsValid()) {
-				tail = StringUtil::Format(". Table %d had no conflict at the call", snapshot.conflict_table.index);
+			auto &table_id = snapshot.conflict_table;
+			if (table_id.IsValid() && merge.answers.find(table_id) == merge.answers.end()) {
+				tail = StringUtil::Format(". Table %d had no conflict at the call", table_id.index);
 			}
 			tail += ". Run the dry run again, in a new transaction";
 		}
