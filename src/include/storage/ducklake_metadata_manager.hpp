@@ -1103,7 +1103,7 @@ public:
 	static string MoveBranchRowsSql(const DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables);
 	//! The statements that delete what a branch wrote beside its files for the tables a merge leaves out
 	static string LeaveOutBranchTablesSql(idx_t branch_id, const set<TableIndex> &tables,
-	                                      const DuckLakeInlinedTables &inlined_tables);
+	                                      const set<TableIndex> &inlined, const DuckLakeInlinedTables &inlined_tables);
 	//! Whether the catalog holds any branch besides main, false before 2.0
 	bool HasBranches();
 	//! The resolved chain of every branch other than main, fails for a reset or dropped attach that read no head yet

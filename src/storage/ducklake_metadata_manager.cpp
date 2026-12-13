@@ -2038,13 +2038,17 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 }
 
 string DuckLakeMetadataManager::LeaveOutBranchTablesSql(idx_t branch_id, const set<TableIndex> &tables,
+                                                        const set<TableIndex> &inlined,
                                                         const DuckLakeInlinedTables &inlined_tables) {
 	string result;
-	// the ends of the branch on its inlined rows of these tables go as the events of its files go
-	for (auto &event_table : {string("ducklake_file_visibility"), string("ducklake_delete_file_visibility"),
-	                          RowVisibilityTableName("inlined_data")}) {
+	for (auto &event_table : {"ducklake_file_visibility", "ducklake_delete_file_visibility"}) {
 		result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND table_id IN (%s);\n",
 		                             event_table, branch_id, GenerateIDList(tables));
+	}
+	if (!inlined.empty()) {
+		// the ends of the branch on the rows it inlined into these tables go as the events of its files go
+		result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND table_id IN (%s);\n",
+		                             RowVisibilityTableName("inlined_data"), branch_id, GenerateIDList(inlined));
 	}
 	set<string> deletion_tables;
 	for (auto &table : inlined_tables.deletion_tables) {

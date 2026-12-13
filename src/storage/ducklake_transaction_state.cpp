@@ -2559,7 +2559,14 @@ string DuckLakeTransactionState::LeftOutTablesSql(const DuckLakeBranchMerge &mer
 	for (auto listed : {&files.data_files, &files.delete_files}) {
 		listed->erase(std::remove_if(listed->begin(), listed->end(), of_other_table), listed->end());
 	}
-	return DuckLakeMetadataManager::LeaveOutBranchTablesSql(merge.branch.branch_id, left_out, inlined_tables) +
+	// the tables among them that the branch registered an inlined data table for
+	set<TableIndex> inlined;
+	for (auto &table : merge.inlined_tables) {
+		if (left_out.find(table.table_id) != left_out.end()) {
+			inlined.insert(table.table_id);
+		}
+	}
+	return DuckLakeMetadataManager::LeaveOutBranchTablesSql(merge.branch.branch_id, left_out, inlined, inlined_tables) +
 	       DropBranchFilesSql(files, context);
 }
 
