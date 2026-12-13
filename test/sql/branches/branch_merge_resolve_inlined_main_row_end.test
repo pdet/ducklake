@@ -135,5 +135,67 @@ SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 11)), (SELECT list(i 
 ----
 [1, 2, 50, 100, 101, 102, 103, 104]	[1, 100, 101, 102, 103, 104]
 
+# main inlines a row at snapshot 14, flat is branch 3 from 14: it inlines a row at 15 and deletes it at 16
+statement ok
+INSERT INTO dl.t VALUES (7)
+
+statement ok
+SET VARIABLE seven = (SELECT rowid FROM dl.t WHERE i = 7)
+
+statement ok
+CALL ducklake_create_branch('dl', 'flat')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS flat (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'flat', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO flat.t VALUES (60)
+
+statement ok
+DELETE FROM flat.t WHERE i = 60
+
+statement ok
+DETACH flat
+
+# main flushes the table at snapshot 16, writes a data file at 17 and deletes fifteen rows of it at 18
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+INSERT INTO dl.t SELECT 200 + range FROM range(20)
+
+statement ok
+DELETE FROM dl.t WHERE i >= 205
+
+# by hand the snapshot 16 of flat ends the row of main with the value 7 as well, an end that stands behind the flush
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility VALUES (1, getvariable('seven'), 0, 14, 3, 16)
+
+query TITTTIIT
+SELECT unit, table_id, rule, branch_change, main_change, first_source_snapshot, main_snapshot, answers::VARCHAR
+FROM ducklake_merge_conflicts('dl', 'flat') ORDER BY first_source_snapshot
+----
+table	1	attempting to insert into table with index "1" - but another transaction has deleted from it	inlined_insert	deleted_from_table	15	18	[both]
+other	NULL	attempting to delete from table with index "1" - but another transaction has flushed the inlined data	NULL	NULL	16	16	[]
+
+# both answers the insert and leaves the end its conflict with the flush
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'flat', dry_run => true,
+    resolve_tables => MAP {1: 'both'})
+----
+15	19	NULL	{both=[1]}
+16	20	snapshot 16 of main - attempting to delete from table with index "1" - but another transaction has flushed the inlined data	{both=[1]}
+
+statement error
+CALL ducklake_merge_branch('dl', 'flat', resolve_tables => MAP {1: 'both'})
+----
+its snapshot 16 meets snapshot 16 of main - attempting to delete from table with index "1" - but another transaction has flushed the inlined data
+
+statement error
+CALL ducklake_merge_branch('dl', 'flat', resolve_tables => MAP {1: 'main'})
+----
+table 1 cannot take main: snapshot 16 of the branch ended an inlined row of main in it
+
 statement ok
 DETACH dl
