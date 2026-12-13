@@ -1,0 +1,151 @@
+# name: test/sql/branches/branch_merge_resolve_both_inlined_deletions_doubt.test
+# description: both is refused for a row both sides deleted inlined where one of the two commits also inserted into the table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a, b, c and d are the tables 1 to 4 with the data files 0 to 3 of 20 rows, snapshots 1 to 8
+foreach name a b c d
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name a b c d
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(20)
+
+endloop
+
+# the creation is snapshot 9, dev continues from 8
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev at 9 replaces row 5 of a, at 10 deletes row 5 of b, at 11 deletes row 5 of c and inserts another row
+statement ok
+UPDATE dev.a SET i = 105 WHERE i = 5
+
+statement ok
+DELETE FROM dev.b WHERE i = 5
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.c WHERE i = 5
+
+statement ok
+INSERT INTO dev.c VALUES (300)
+
+statement ok
+COMMIT
+
+# dev at 12 deletes the rows 5 and 6 of d
+statement ok
+DELETE FROM dev.d WHERE i IN (5, 6)
+
+statement ok
+DETACH dev
+
+# main at 10 deletes row 5 of a, at 11 replaces row 5 of b, at 12 and 13 deletes row 5 of c and of d
+statement ok
+DELETE FROM dl.a WHERE i = 5
+
+statement ok
+UPDATE dl.b SET i = 205 WHERE i = 5
+
+statement ok
+DELETE FROM dl.c WHERE i = 5
+
+statement ok
+DELETE FROM dl.d WHERE i = 5
+
+# only the data file of d takes both: its two commits each only deleted the row
+query TIIIIT
+SELECT unit, table_id, data_file_id, first_source_snapshot, main_snapshot, answers::VARCHAR
+FROM ducklake_merge_conflicts('dl', 'dev') WHERE unit = 'data file' ORDER BY table_id
+----
+data file	1	0	9	10	[main]
+data file	2	1	10	11	[main]
+data file	3	2	11	12	[main]
+data file	4	3	12	13	[main, both]
+
+# the rules on rows of the three other tables lose both with their data files
+query TITT
+SELECT unit, table_id, rule, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') WHERE unit = 'table'
+ORDER BY table_id, rule
+----
+table	1	attempting to insert into table with index "1" - but another transaction has deleted inlined data from it	[main]
+table	2	attempting to delete from table with index "2" - but another transaction has inserted into it	[main]
+table	3	attempting to insert into table with index "3" - but another transaction has deleted inlined data from it	[main]
+
+# the branch replaced the row main deleted
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main', 3: 'main', 4: 'both'})
+----
+Cannot merge branch "dev", table 1 cannot take both: snapshot 9 of the branch and snapshot 10 of main both deleted position 5 of data file 0, and snapshot 9 of the branch also inserted into the table
+
+# main replaced the row the branch deleted
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both', 3: 'main', 4: 'both'})
+----
+Cannot merge branch "dev", table 2 cannot take both: snapshot 10 of the branch and snapshot 11 of main both deleted position 5 of data file 1, and snapshot 11 of main also inserted into the table
+
+# a commit that deleted the row and inserted another one reads as one that replaced it
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both', 4: 'both'})
+----
+Cannot merge branch "dev", table 3 cannot take both: snapshot 11 of the branch and snapshot 12 of main both deleted position 5 of data file 2, and snapshot 11 of the branch also inserted into the table
+
+# the dry run refuses as the call does, the lowest table first
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'both'})
+----
+Cannot merge branch "dev", table 1 cannot take both: snapshot 9 of the branch and snapshot 10 of main both deleted position 5 of data file 0
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+13	2
+
+# the three tables take main, d takes both
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'both'})
+----
+9	14	NULL	{main=[1]}
+10	15	NULL	{main=[2]}
+11	16	NULL	{main=[3]}
+12	17	NULL	{both=[4]}
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_4" ORDER BY row_id
+----
+3	5	13	0
+3	6	17	0
+
+query IIIIII
+SELECT (SELECT count(*) FROM dl.a), (SELECT count(*) FROM dl.a WHERE i = 105), (SELECT count(*) FROM dl.b),
+    (SELECT count(*) FROM dl.b WHERE i = 205), (SELECT count(*) FROM dl.c), (SELECT count(*) FROM dl.d)
+----
+19	0	20	1	19	18
+
+statement ok
+DETACH dl

@@ -1,0 +1,133 @@
+# name: test/sql/branches/branch_merge_resolve_both_inlined_deletions_refused.test
+# description: both stays refused for a data file where one side holds more than inlined deletions
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a to e are the tables 1 to 5 with the data files 0 to 4 of 40 rows, snapshots 1 to 10
+foreach name a b c d e
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name a b c d e
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(40)
+
+endloop
+
+# the creation is snapshot 11, dev continues from 10
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev at 11 ends the data file of a, at 12 writes a delete file on the data file of b
+statement ok
+DELETE FROM dev.a
+
+statement ok
+DELETE FROM dev.b WHERE i < 15
+
+# dev at 13 to 15 deletes one row of c, d and e inlined
+foreach name c d e
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 1
+
+endloop
+
+# dev at 16 writes a delete file on the data file of e beside its inlined deletion
+statement ok
+DELETE FROM dev.e WHERE i BETWEEN 20 AND 34
+
+statement ok
+DETACH dev
+
+# main at 12, 13 and 14 deletes one other row of a, b and e inlined, at 15 it writes a delete file on the file of c
+foreach name a b e
+
+statement ok
+DELETE FROM dl.{name} WHERE i = 9
+
+endloop
+
+statement ok
+DELETE FROM dl.c WHERE i >= 25
+
+# main at 16 deletes a row of d inlined, at 17 its flush writes that deletion to a delete file
+statement ok
+DELETE FROM dl.d WHERE i = 9
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'd')
+
+query IIII
+SELECT (SELECT count(*) FROM meta."ducklake_inlined_delete_1"), (SELECT count(*) FROM meta."ducklake_inlined_delete_2"),
+    (SELECT count(*) FROM meta."ducklake_inlined_delete_4"), (SELECT count(*) FROM meta."ducklake_inlined_delete_5")
+----
+1	1	1	2
+
+# no data file takes both
+query TIIT
+SELECT unit, table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY table_id
+----
+data file	1	0	[main]
+data file	2	1	[main]
+data file	3	2	[main]
+data file	4	3	[main]
+data file	5	4	[main]
+
+# the end of a data file by the branch is no inlined deletion, though the branch holds no delete file on it
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main', 3: 'main', 4: 'main', 5: 'main'})
+----
+Cannot merge branch "dev" yet, table 1 cannot take both: main holds an inlined deletion made since snapshot 10 on data file 0, which snapshot 11 of the branch deleted from
+
+# a delete file of the branch beside an inlined deletion of main
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both', 3: 'main', 4: 'main', 5: 'main'})
+----
+Cannot merge branch "dev" yet, table 2 cannot take both: main holds an inlined deletion made since snapshot 10 on data file 1, which snapshot 12 of the branch deleted from
+
+# an inlined deletion of the branch beside a delete file of main
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both', 4: 'main', 5: 'main'})
+----
+Cannot merge branch "dev" yet, table 3 cannot take both: main holds a delete file added since snapshot 10 on data file 2, which snapshot 13 of the branch deleted from
+
+# an inlined deletion of main that its flush wrote to a delete file
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'both', 5: 'main'})
+----
+Cannot merge branch "dev" yet, table 4 cannot take both: main holds a delete file added since snapshot 10 on data file 3, which snapshot 14 of the branch deleted from
+
+# an inlined deletion and a delete file of the branch on one data file
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'main', 5: 'both'})
+----
+Cannot merge branch "dev" yet, table 5 cannot take both: main holds an inlined deletion made since snapshot 10 on data file 4, which snapshot 15 of the branch deleted from
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+17	2
+
+statement ok
+DETACH dl

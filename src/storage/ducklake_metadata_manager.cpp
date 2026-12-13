@@ -1941,6 +1941,28 @@ string DuckLakeMetadataManager::MergedInlinedFileChangesQuery(const Identifier &
 	                          deletion_table, branch_id, after_snapshot);
 }
 
+string DuckLakeMetadataManager::SharedInlinedDeletionsQuery(const Identifier &deletion_table,
+                                                            const DuckLakeBranchMerge &merge, idx_t target_head) {
+	// each side counts up to the head the plan read of it
+	return StringUtil::Format(R"(
+SELECT own.file_id, own.row_id, own.begin_snapshot, other.begin_snapshot
+FROM {METADATA_CATALOG}.%s own
+JOIN {METADATA_CATALOG}.%s other ON other.file_id = own.file_id AND other.row_id = own.row_id
+WHERE own.branch_id = %llu AND own.begin_snapshot <= %llu
+  AND other.branch_id = %llu AND other.begin_snapshot > %llu AND other.begin_snapshot <= %llu
+ORDER BY own.file_id, own.row_id, own.begin_snapshot, other.begin_snapshot;)",
+	                          deletion_table, deletion_table, merge.branch.branch_id, merge.head,
+	                          merge.branch.parent_id.GetIndex(), merge.branch.parent_branch_snapshot.GetIndex(),
+	                          target_head);
+}
+
+string DuckLakeMetadataManager::DeleteSharedInlinedDeletionsSql(const Identifier &deletion_table, idx_t branch_id,
+                                                                idx_t target) {
+	return StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND (file_id, row_id) IN "
+	                          "(SELECT file_id, row_id FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu);\n",
+	                          deletion_table, branch_id, deletion_table, target);
+}
+
 static string SQLStringOrNull(const string &str);
 
 //! The assignment that moves a snapshot column of a merged branch, a snapshot the two branches share stays

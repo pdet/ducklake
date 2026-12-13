@@ -395,9 +395,19 @@ SELECT table_id, main_change, answers FROM ducklake_merge_conflicts('dl', 'dev2'
 ----
 6	inlined_delete	[main, both]
 
-# an inlined deletion of the branch on that data file, written by hand and named by no list: the test reads the rows
+# an inlined deletion of the branch on that data file, written by hand and named by no list: the test reads the rows,
+# and a deletion of another row stands beside that of main
 statement ok
 INSERT INTO meta.ducklake_inlined_delete_6 VALUES (5, 0, 47, 2)
+
+query ITT
+SELECT table_id, main_change, answers FROM ducklake_merge_conflicts('dl', 'dev2') WHERE table_id = 6
+----
+6	inlined_delete	[main, both]
+
+# the row main deleted is in doubt: snapshot 47 of the branch, which the deletion written by hand names, inserted into n
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_6 VALUES (5, 2, 47, 2)
 
 query ITT
 SELECT table_id, main_change, answers FROM ducklake_merge_conflicts('dl', 'dev2') WHERE table_id = 6
@@ -408,7 +418,7 @@ statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev2', dry_run => true,
     resolve_tables => MAP {3: 'both', 5: 'both', 6: 'both'})
 ----
-Cannot merge branch "dev2" yet, table 6 cannot take both: main holds an inlined deletion made since snapshot 45 on data file 5, which snapshot 47 of the branch deleted from
+Cannot merge branch "dev2", table 6 cannot take both: snapshot 47 of the branch and snapshot 49 of main both deleted position 2 of data file 5, and snapshot 47 of the branch also inserted into the table
 
 statement ok
 DETACH dl

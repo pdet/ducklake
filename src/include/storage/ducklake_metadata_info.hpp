@@ -537,6 +537,8 @@ struct DuckLakeBranchMerge {
 	//! The tables the target dropped since the fork, each with the commit that dropped it, kept for the list and
 	//! for a merge with answers
 	map<TableIndex, idx_t> dropped_tables;
+	//! The tables that take both in which both sides deleted one row of a data file inlined, the target keeps its date
+	set<TableIndex> shared_deletion_tables;
 
 	//! The tables the call gives one answer
 	set<TableIndex> TablesWithAnswer(DuckLakeMergeAnswer given) const {

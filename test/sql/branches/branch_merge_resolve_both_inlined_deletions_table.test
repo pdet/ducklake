@@ -1,0 +1,112 @@
+# name: test/sql/branches/branch_merge_resolve_both_inlined_deletions_table.test
+# description: a data file with inlined deletions of both sides takes both by its table: a second data file or an alter of main keeps it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with the data files 0 and 1 of 20 rows each, snapshots 1 to 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.t SELECT 20 + range FROM range(20)
+
+# u is table 2 with the data file 2 of 20 rows, snapshots 4 and 5
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(20)
+
+# the creation is snapshot 6, dev continues from 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev at 6 deletes a row of each data file of t inlined, at 7 a row of u
+statement ok
+DELETE FROM dev.t WHERE i IN (1, 21)
+
+statement ok
+DELETE FROM dev.u WHERE i = 1
+
+statement ok
+DETACH dev
+
+# main at 7 replaces the row of data file 0 the branch deleted, at 8 it writes a delete file on data file 1
+statement ok
+UPDATE dl.t SET i = 101 WHERE i = 1
+
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 25 AND 39
+
+# main at 9 deletes another row of u inlined, at 10 it alters u
+statement ok
+DELETE FROM dl.u WHERE i = 9
+
+statement ok
+ALTER TABLE dl.u ADD COLUMN j INTEGER
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1"
+ORDER BY branch_id, file_id
+----
+0	1	7	0
+0	1	6	1
+1	1	6	1
+
+# no data file of t takes both; the data file of u does, the alter of u is a row of its own without it
+query TIITT
+SELECT unit, table_id, data_file_id, regexp_extract(rule, 'but another transaction has (.*)$', 1), answers::VARCHAR
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id, unit, data_file_id, rule
+----
+data file	1	0	deleted from it	[main]
+data file	1	1	deleted from it	[main]
+table	1	NULL	inserted into it	[main]
+data file	2	2	deleted from it	[main, both]
+table	2	NULL	altered it	[main]
+
+# what main holds on a data file is told ahead of a row in doubt on another one
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
+----
+Cannot merge branch "dev" yet, table 1 cannot take both: main holds a delete file added since snapshot 5 on data file 1, which snapshot 6 of the branch deleted from
+
+# both for u passes its data file and stops at the alter
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both'})
+----
+Cannot merge branch "dev" yet, table 2 cannot take both: snapshot 10 of main altered it
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main', 2: 'main'})
+----
+6	11	NULL	{main=[1]}
+7	12	NULL	{main=[2]}
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.u),
+    (SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id <> 0),
+    (SELECT count(*) FROM meta."ducklake_inlined_delete_2" WHERE branch_id <> 0)
+----
+25	19	0	0
+
+statement ok
+DETACH dl
