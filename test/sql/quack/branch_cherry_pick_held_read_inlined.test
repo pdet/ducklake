@@ -324,7 +324,7 @@ endloop
 statement ok
 FROM on_server(free_reads('ducklake_branch_inlined_data_tables'))
 
-# the five calls left no row and no snapshot of a pick
+# the first pick behind the template landed as snapshot 35, the five calls that ended left no snapshot of a pick
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 34
 ORDER BY snapshot_id
