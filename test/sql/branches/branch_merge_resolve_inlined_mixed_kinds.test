@@ -61,7 +61,7 @@ SELECT count(*), count(*) FILTER (WHERE i < 11 OR i = 100), (SELECT count(*) FRO
 ----
 48	0	60
 
-# fix continues from 7 and updates six rows of each of the two files: twelve new rows in a file, twelve inlined deletions
+# fix continues from 7 and updates six rows of each file: twelve new rows in a file, twelve inlined deletions
 statement ok
 CALL ducklake_create_branch('dl', 'fix')
 
@@ -93,7 +93,8 @@ SELECT source_snapshot, snapshot, changes::VARCHAR, resolved::VARCHAR FROM duckl
 8	10	{}	{main=[1]}
 
 query III
-SELECT count(*), count(*) FILTER (WHERE i >= 1000), count(*) FILTER (WHERE (i >= 11 AND i < 17) OR (i >= 101 AND i < 107))
+SELECT count(*), count(*) FILTER (WHERE i >= 1000),
+    count(*) FILTER (WHERE (i >= 11 AND i < 17) OR (i >= 101 AND i < 107))
 FROM dl.t
 ----
 43	0	12
