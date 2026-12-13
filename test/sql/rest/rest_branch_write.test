@@ -1,0 +1,185 @@
+# name: test/sql/rest/rest_branch_write.test
+# description: A REST client at a branch commits to the branch that the catalog under its prefix is attached at
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+# t holds a file of main, dev continues from it
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT 1 AS i
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+include test/template/rest_branch_setup.test_template
+
+# what the attachments of the server read, main and dev
+query II rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake.t), (SELECT list(i ORDER BY i) FROM rest_lake_dev.t)
+----
+[1]	[1]
+
+# the rows of main in the metadata catalog, read before and after the commits to the branch
+statement ok rest_db:rest_server_con
+CREATE TEMP MACRO main_rows() AS (SELECT md5(string_agg(r, chr(10) ORDER BY r)) FROM (
+    SELECT 'snapshot ' || t::VARCHAR AS r FROM __ducklake_metadata_rest_lake.ducklake_snapshot t WHERE branch_id = 0
+    UNION ALL SELECT 'changes ' || t::VARCHAR FROM __ducklake_metadata_rest_lake.ducklake_snapshot_changes t
+        WHERE branch_id = 0
+    UNION ALL SELECT 'file event ' || t::VARCHAR FROM __ducklake_metadata_rest_lake.ducklake_file_visibility t
+        WHERE branch_id = 0
+    UNION ALL SELECT 'delete file event ' || t::VARCHAR
+        FROM __ducklake_metadata_rest_lake.ducklake_delete_file_visibility t WHERE branch_id = 0
+    UNION ALL SELECT 'data file ' || t::VARCHAR FROM __ducklake_metadata_rest_lake.ducklake_data_file t
+        JOIN __ducklake_metadata_rest_lake.ducklake_file_visibility v
+        ON v.data_file_id = t.data_file_id AND v.branch_id = 0 AND NOT v.is_delete
+    UNION ALL SELECT 'delete file ' || t::VARCHAR FROM __ducklake_metadata_rest_lake.ducklake_delete_file t
+        JOIN __ducklake_metadata_rest_lake.ducklake_delete_file_visibility v
+        ON v.delete_file_id = t.delete_file_id AND v.branch_id = 0 AND NOT v.is_delete
+    UNION ALL SELECT 'file stats ' || t::VARCHAR FROM __ducklake_metadata_rest_lake.ducklake_file_column_stats t
+        JOIN __ducklake_metadata_rest_lake.ducklake_file_visibility v
+        ON v.data_file_id = t.data_file_id AND v.branch_id = 0 AND NOT v.is_delete
+    UNION ALL SELECT 'table stats ' || {'table_id': table_id, 'record_count': record_count,
+        'file_size_bytes': file_size_bytes}::VARCHAR FROM __ducklake_metadata_rest_lake.ducklake_table_stats
+        WHERE record_count IS DISTINCT FROM 0 OR file_size_bytes IS DISTINCT FROM 0
+    UNION ALL SELECT 'column stats ' || t::VARCHAR FROM __ducklake_metadata_rest_lake.ducklake_table_column_stats t))
+
+statement ok rest_db:rest_server_con
+SET VARIABLE main_rows = main_rows()
+
+# two clients at the branch, the second is attached read only
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS reader (BRANCH 'dev', READ_ONLY)
+
+# the server checks the branch of a commit, reads the conflicts of the branch and commits as an attach at the branch
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (2)
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+query I rest_db:rest_server_con
+SELECT regexp_extract(query, '\.(ducklake_[a-z_]+)', 1) FROM duckdb_logs_parsed('DuckLakeMetadata') ORDER BY timestamp
+----
+ducklake_branch
+ducklake_snapshot_changes
+ducklake_branch
+ducklake_id_counter
+ducklake_table_stats
+ducklake_snapshot
+
+# both clients and the attachment of the server read the row, it is a snapshot of the branch and main is what it was
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM reader.t)
+----
+[1, 2]	[1, 2]
+
+query III rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t), main_rows() = getvariable('main_rows'),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+        WHERE branch_id = 1)
+----
+[1, 2]	true	[2]
+
+# so is the row of a COPY FROM
+statement ok
+COPY (SELECT 3 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_rows.parquet'
+
+statement ok
+COPY dev.t FROM '{TEST_DIR}/{BASE_TEST_NAME}_rows.parquet'
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM reader.t)
+----
+[1, 2, 3]	[1, 2, 3]
+
+query III rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t), main_rows() = getvariable('main_rows'),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+        WHERE branch_id = 1)
+----
+[1, 2, 3]	true	[2, 3]
+
+# a transaction that is rolled back removes the file that it wrote
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (4)
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')
+----
+4
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')
+----
+3
+
+# the client that is attached read only refuses a write itself
+statement error
+INSERT INTO reader.t VALUES (4)
+----
+Cannot execute statement of type "INSERT" on database "reader" which is attached in read-only mode!
+
+# the branch is served pinned under a second prefix, a commit to it answers 400
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_pin (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'dev', SNAPSHOT_VERSION 3)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_pin_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake_pin',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT))
+
+set variable rest_server_pin <variable:rest_server_con:rest_pin_listen_uri>
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server_pin}', 'POST', '/v1/rest_lake_pin/transactions/commit', '{"requests": []}')
+----
+400	Cannot write to "rest_lake_pin", which is attached in read-only mode
+
+# a client of the pinned branch learns it at its commit and removes the file that it wrote
+statement ok
+ATTACH 'ducklake:rest:{rest_server_pin}' AS pin (BRANCH 'dev')
+
+statement error
+INSERT INTO pin.t VALUES (4)
+----
+Cannot write to "rest_lake_pin", which is attached in read-only mode
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')
+----
+3
+
+statement ok
+DETACH pin
+
+statement ok
+DETACH reader
+
+statement ok
+DETACH dev
+
+include test/template/rest_teardown.test_template
