@@ -509,18 +509,23 @@ void DuckLakeTransactionState::CheckPickedSnapshotsExist(const DuckLakeCommitCon
 	if (picked_commits.empty()) {
 		return;
 	}
+	CheckPickedSnapshotsExist(context.conflict_query_executor, picked_commits);
+}
+
+void DuckLakeTransactionState::CheckPickedSnapshotsExist(const std::function<unique_ptr<QueryResult>(string)> &executor,
+                                                         const vector<DuckLakePickedCommit> &commits) {
 	vector<vector<pair<idx_t, idx_t>>> snapshots;
 	vector<pair<idx_t, idx_t>> targets;
-	for (auto &commit : picked_commits) {
+	for (auto &commit : commits) {
 		snapshots.push_back(PickedSnapshots(commit));
 		targets.insert(targets.end(), snapshots.back().begin(), snapshots.back().end());
 	}
-	auto existing = ExistingSnapshots(context.conflict_query_executor, targets);
-	for (idx_t commit_idx = 0; commit_idx < picked_commits.size(); commit_idx++) {
+	auto existing = ExistingSnapshots(executor, targets);
+	for (idx_t commit_idx = 0; commit_idx < commits.size(); commit_idx++) {
 		// a drop of its branch removes the row of a commit, behind an expired snapshot its feed is whole no longer
 		for (idx_t i = 0; i < snapshots[commit_idx].size(); i++) {
 			if (existing.find(snapshots[commit_idx][i]) == existing.end()) {
-				ThrowPickConflict(picked_commits[commit_idx],
+				ThrowPickConflict(commits[commit_idx],
 				                  i == 0 ? "removed the snapshot" : "removed the snapshot before it");
 			}
 		}

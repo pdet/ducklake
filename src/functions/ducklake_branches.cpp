@@ -20,10 +20,10 @@ struct DuckLakeBranchData : public TableFunctionData {
 	optional_idx expected_snapshot_id;
 };
 
-//! Branches are managed on the DuckLake that a REST server serves
-static void RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog) {
+//! Refuses a REST client, the feature is managed on the DuckLake that its server serves
+static void RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog, const string &feature) {
 	if (DuckLakeTransaction::Get(context, catalog).GetMetadataManager().IsRemote()) {
-		throw NotImplementedException("DuckLake REST catalogs do not support branches");
+		throw NotImplementedException("DuckLake REST catalogs do not support %s", feature);
 	}
 }
 
@@ -36,11 +36,12 @@ static void RefuseBranchAttach(const DuckLakeCatalog &catalog) {
 }
 
 DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
-                                                             DatabaseModificationType modification) {
+                                                             DatabaseModificationType modification,
+                                                             const string &feature) {
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
-	RefuseRemoteCatalog(context, catalog);
+	RefuseRemoteCatalog(context, catalog, feature);
 	if (!catalog.SupportsBranching()) {
-		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
+		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), feature);
 	}
 	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog, modification);
 	return catalog;

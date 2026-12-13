@@ -364,10 +364,12 @@ public:
 //! Writes versions of the rows a commit updated under the row ids they have, returns their count
 class DuckLakeLogicalCherryPickUpdate : public DuckLakeLogicalPickOperator {
 public:
-	DuckLakeLogicalCherryPickUpdate(TableIndex table_index, DuckLakeTableEntry &table)
-	    : DuckLakeLogicalPickOperator(table_index, {LogicalType::BIGINT}), table(table) {
+	DuckLakeLogicalCherryPickUpdate(TableIndex table_index, shared_ptr<DuckLakePickedCommit> commit_p,
+	                                DuckLakeTableEntry &table)
+	    : DuckLakeLogicalPickOperator(table_index, {LogicalType::BIGINT}), commit(std::move(commit_p)), table(table) {
 	}
 
+	shared_ptr<DuckLakePickedCommit> commit;
 	DuckLakeTableEntry &table;
 
 public:
@@ -382,7 +384,7 @@ public:
 	}
 
 	string GetName() const override {
-		return "DUCKLAKE_CHERRY_PICK_UPDATE";
+		return commit->revert ? "DUCKLAKE_REVERT_UPDATE" : "DUCKLAKE_CHERRY_PICK_UPDATE";
 	}
 };
 
@@ -654,7 +656,7 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
 	}
 	if (removes_rows && writes_rows) {
 		// the written versions follow the delete, which must not read them under the row ids it deletes
-		auto update = make_uniq<DuckLakeLogicalCherryPickUpdate>(binder.GenerateTableIndex(), table);
+		auto update = make_uniq<DuckLakeLogicalCherryPickUpdate>(binder.GenerateTableIndex(), commit, table);
 		update->SetChild(ScanWrittenRows(context, binder, transaction, *commit, table, true));
 		steps.push_back(PlanStepResult(binder, table, std::move(update), ROWS_UPDATED_COLUMN));
 	}
@@ -730,6 +732,19 @@ static unique_ptr<LogicalOperator> BindPick(ClientContext &context, TableFunctio
 	return std::move(pick);
 }
 
+//! Refuses a cherry pick or a revert where the metadata catalog in use reads at READ COMMITTED
+static void RefuseReadCommitted(ClientContext &context, DuckLakeCatalog &catalog, const char *feature,
+                                const char *operation) {
+	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	if (transaction.GetMetadataManager().MetadataCatalogIsReadCommitted()) {
+		// a file listing of the commit is several statements there, each reads the rows of its own moment
+		throw NotImplementedException("A DuckLake whose metadata catalog reads at READ COMMITTED does not support "
+		                              "%s yet: attach it with a METADATA_CATALOG of its own and no "
+		                              "META_ISOLATION_LEVEL to %s",
+		                              feature, operation);
+	}
+}
+
 static unique_ptr<LogicalOperator> CherryPickBind(ClientContext &context, TableFunctionBindInput &input,
                                                   TableIndex bind_index, vector<Identifier> &return_names) {
 	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(
@@ -738,13 +753,7 @@ static unique_ptr<LogicalOperator> CherryPickBind(ClientContext &context, TableF
 		// a pick is a commit of main
 		catalog.ThrowUnsupportedOnBranch("cherry picking", "cherry pick on an attach of main");
 	}
-	auto &transaction = DuckLakeTransaction::Get(context, catalog);
-	if (transaction.GetMetadataManager().MetadataCatalogIsReadCommitted()) {
-		// a file listing of the commit is several statements there, each reads the rows of its own moment
-		throw NotImplementedException("A DuckLake whose metadata catalog reads at READ COMMITTED does not support "
-		                              "cherry picking yet: attach it with a METADATA_CATALOG of its own and no "
-		                              "META_ISOLATION_LEVEL to cherry pick");
-	}
+	RefuseReadCommitted(context, catalog, "cherry picking", "cherry pick");
 	auto branch_name = DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch");
 	return BindPick(context, input, bind_index, return_names, catalog, branch_name, input.inputs[2], false);
 }
