@@ -470,6 +470,27 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snaps
 ----
 7	renamed_branch:"dev"."feature"
 
+# ducklake_snapshots_since finds its base by the new name in a renaming transaction and lists the committed rename
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'feature', 'topic')
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots_since('dl', 'topic') WHERE snapshot_id = 7
+----
+7	{branches_renamed=[dev -> feature]}
+
+# the old name is no base there
+statement error
+FROM ducklake_shared_snapshot('dl', 'feature')
+----
+A branch with the name "feature" does not exist
+
+statement ok
+ROLLBACK
+
 # a rename and an insert of main are one snapshot with both entries, in either order
 statement ok
 BEGIN
