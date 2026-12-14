@@ -234,6 +234,16 @@ CALL ducklake_revert('lake', 2)
 ----
 Cannot revert snapshot 2 of branch "main": it holds the change replayed_from:"b", only inserts, updates and deletes of
 
+# so is a list with an empty entry, which is no kind of inlined rows on any metadata catalog
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1,,deleted_from_table:1'
+WHERE snapshot_id = 2
+
+statement error
+CALL ducklake_revert('lake', 2)
+----
+Cannot revert snapshot 2 of branch "main": it holds the change , only inserts, updates and deletes of rows are reverted
+
 # a commit without a list and a list that names no table changed no rows
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = NULL WHERE snapshot_id = 2

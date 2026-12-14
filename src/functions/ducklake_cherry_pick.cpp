@@ -684,9 +684,16 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	// a revert takes inlined rows where its transaction reads one state, the scans of a pick list no inlined data table
 	if (SnapshotChangeInformation::FindChangeNotPicked(commit->changes_made, commit->revert && !sees_commits,
 	                                                   other_change)) {
+		string reason = StringUtil::Format("only inserts, updates and deletes of rows are %s",
+		                                   commit->revert ? "reverted" : "picked");
+		string inlined_change;
+		if (commit->revert && !other_change.empty() &&
+		    !SnapshotChangeInformation::FindChangeNotPicked(other_change, true, inlined_change)) {
+			// the filter takes this entry with inlined rows, a flush between the reads of the call could move them
+			reason = "a commit with inlined rows is not reverted on this metadata catalog yet";
+		}
 		DuckLakeTransaction::ThrowCannotCherryPick(
-		    *commit, StringUtil::Format("it holds the change %s, only inserts, updates and deletes of rows are %s",
-		                                other_change, commit->revert ? "reverted" : "picked"));
+		    *commit, StringUtil::Format("it holds the change %s, %s", other_change, reason));
 	}
 	auto changes = SnapshotChangeInformation::ParseChangesMade(commit->changes_made);
 	// a commit writes and removes rows of a table in data files, inlined or both

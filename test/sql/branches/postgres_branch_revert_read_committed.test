@@ -250,3 +250,32 @@ statement error
 CALL ducklake_revert('shared', 2)
 ----
 <REGEX>:.*snapshots yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to revert\n
+
+# snapshot 7 inlines a row through an attach of the metadata catalog that own opened
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own_inlining (METADATA_CATALOG 'meta_own', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO own_inlining.t VALUES (7, 'g')
+
+query T
+SELECT changes_made FROM meta_own.ducklake_snapshot_changes WHERE snapshot_id = 7
+----
+inlined_insert:1
+
+# late names READ COMMITTED, a revert through it takes no inlined rows although the metadata catalog reads one state
+statement error
+CALL ducklake_revert('late', 7)
+----
+it holds the change inlined_insert:1, a commit with inlined rows is not reverted on this metadata catalog yet
+
+# own names no level and reverts the commit
+query TTIII
+CALL ducklake_revert('own', 7)
+----
+main	t	0	0	1
+
+query I
+SELECT list(i ORDER BY i) FROM own.t
+----
+[1, 2, 3, 4]
