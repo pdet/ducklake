@@ -14,7 +14,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     DATA_INLINING_ROW_LIMIT 10)
 
-# main holds the table 1 with two inlined rows, the file 0 and a tag
+# main holds the table 1 with two inlined rows, the file 1 and a tag
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
@@ -57,7 +57,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS keep (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'keep', DATA_INLINING_ROW_LIMIT 10)
 
-# dev inlines a row, inlines a deletion of a row of the file 0, tags its snapshot and ends the tag of main
+# dev inlines a row, inlines a deletion of a row of the file 1, tags its snapshot and ends the tag of main
 statement ok
 INSERT INTO dev.t VALUES (10)
 
