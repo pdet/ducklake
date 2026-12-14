@@ -54,8 +54,11 @@ statement ok
 DELETE FROM dev.m WHERE i BETWEEN 100 AND 110
 
 statement ok
+SET VARIABLE flushed = (SELECT path FROM meta.ducklake_data_file WHERE partial_max IS NOT NULL)
+
+statement ok
 SET VARIABLE removed = (SELECT data_file FROM ducklake_list_files('dl', 'm')
-    WHERE contains(data_file, (SELECT path FROM meta.ducklake_data_file WHERE partial_max IS NOT NULL)))
+    WHERE contains(data_file, getvariable('flushed')))
 
 statement ok
 CALL ducklake_remove_data_files('dev', 'm', [getvariable('removed')])
