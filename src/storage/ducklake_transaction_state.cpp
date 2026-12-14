@@ -1140,8 +1140,11 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 			// main holds every row the file held, it goes without a successor
 			continue;
 		}
-		// the successor is a file of main from where its predecessor lands, or from the oldest date it holds
+		// the successor is a file of main from the oldest date it holds
 		auto begin_snapshot = file.begin_snapshot + merge.snapshot_offset;
+		if (written_file.begin_snapshot.IsValid()) {
+			begin_snapshot = written_file.begin_snapshot.GetIndex();
+		}
 		if (file.replaced_begin_snapshot.IsValid()) {
 			begin_snapshot = MinValue(begin_snapshot, file.replaced_begin_snapshot.GetIndex());
 		}

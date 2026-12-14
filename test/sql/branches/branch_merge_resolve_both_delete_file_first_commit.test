@@ -1,0 +1,125 @@
+# name: test/sql/branches/branch_merge_resolve_both_delete_file_first_commit.test
+# description: a delete file of the branch that gives up every row of its first commit stands on main from the date of the rows it keeps, as a Parquet file and as a deletion vector file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t and u are the tables 1 and 2 with the data files 0 and 1 of 12 rows, snapshots 1 to 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(12)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(12)
+
+# the delete files of t are Parquet files, those of u deletion vector files
+statement ok
+CALL dl.set_option('write_deletion_vectors', false, table_name => 't')
+
+statement ok
+CALL dl.set_option('write_deletion_vectors', true, table_name => 'u')
+
+# the creation is snapshot 5, dev continues from 4 and writes a delete file for every delete
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev at 5 and 6 deletes the rows 1 and 3 of t, at 7 and 8 those of u: each second delete writes the file again
+foreach name t u
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 1
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 3
+
+endloop
+
+statement ok
+DETACH dev
+
+query IIIT
+SELECT data_file_id, delete_count, partial_max, format FROM meta.ducklake_delete_file ORDER BY data_file_id
+----
+0	2	6	parquet
+1	2	8	puffin
+
+# main at 6 and 7 deletes inlined the row of the first commit of dev on each table, and another
+statement ok
+DELETE FROM dl.t WHERE i IN (1, 7)
+
+statement ok
+DELETE FROM dl.u WHERE i IN (1, 7)
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+5	8	1	{both=[1]}
+6	9	0	{both=[1]}
+7	10	1	{both=[2]}
+8	11	0	{both=[2]}
+
+# each file keeps the row of its second commit and stands from where that commit landed
+query IIIT
+SELECT data_file_id, delete_count, partial_max, format FROM meta.ducklake_delete_file ORDER BY data_file_id
+----
+0	1	9	parquet
+1	1	11	puffin
+
+query III
+SELECT table_id, snapshot_id, branch_id FROM meta.ducklake_delete_file_visibility ORDER BY table_id
+----
+1	9	0
+2	11	0
+
+# row 3 is read where the first commit of dev landed and gone where the second landed
+query IIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 8) WHERE i = 3), (SELECT count(*) FROM dl.t AT (VERSION => 9) WHERE i = 3),
+    (SELECT count(*) FROM dl.u AT (VERSION => 10) WHERE i = 3), (SELECT count(*) FROM dl.u AT (VERSION => 11) WHERE i = 3)
+----
+1	0	1	0
+
+foreach name t u
+
+query I
+SELECT count(*) FROM dl.{name}
+----
+9
+
+endloop
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_changes('dl', 'main', 't', 5, 12) WHERE change_type = 'delete' ORDER BY ALL
+----
+6	1
+6	7
+9	3
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_changes('dl', 'main', 'u', 5, 12) WHERE change_type = 'delete' ORDER BY ALL
+----
+7	1
+7	7
+11	3
+
+statement ok
+DETACH dl

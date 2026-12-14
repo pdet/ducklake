@@ -480,6 +480,7 @@
         "test/sql/branches/branch_merge_resolve_both_delete_file_commit.test",
         "test/sql/branches/branch_merge_resolve_both_delete_file_doubt.test",
         "test/sql/branches/branch_merge_resolve_both_delete_file_encrypted.test",
+        "test/sql/branches/branch_merge_resolve_both_delete_file_first_commit.test",
         "test/sql/branches/branch_merge_resolve_both_delete_file_refused.test",
         "test/sql/branches/branch_merge_resolve_both_delete_files.test",
         "test/sql/branches/branch_merge_resolve_both_delete_files_carried.test",
