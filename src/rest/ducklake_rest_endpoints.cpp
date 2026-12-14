@@ -1356,6 +1356,13 @@ void DuckLakeRESTCommit::Configure(const RESTCommitTransactionRequest &parameter
 }
 
 void DuckLakeRESTCommit::ApplyRequests(const RESTCommitTransactionRequest &parameters) {
+	// a commit names the branch that its client is attached at, main when it names none
+	idx_t branch_id = parameters.branch_id.IsValid() ? parameters.branch_id.GetIndex() : 0;
+	if (branch_id != catalog.AttachedBranchId()) {
+		throw InvalidInputException("The DuckLake REST server serves another branch under \"%s\" than the one this "
+		                            "commit is for: detach the catalog and attach it again",
+		                            request.prefix);
+	}
 	auto &requests = parameters.requests;
 	for (idx_t i = 0; i < requests.size(); i++) {
 		next_request = nullptr;

@@ -173,6 +173,126 @@ SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')
 ----
 3
 
+# a client of main is attached, then the prefix of main is served at dev and the prefix of dev at main
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS main_client
+
+statement ok
+SET VARIABLE rest_port_value = regexp_extract('{rest_server}', ':([0-9]+)/', 1)
+
+set variable rest_port <variable:rest_port_value>
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_dev', prefix := 'rest_lake', port := {rest_port})
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake', prefix := 'rest_lake_dev', port := {rest_port})
+
+# the commit of the client of main names no branch and the commit of the client at dev names dev, both are refused
+statement error
+INSERT INTO main_client.t VALUES (4)
+----
+The DuckLake REST server serves another branch under "rest_lake" than the one this commit is for: detach the catalog and attach it again
+
+statement error
+INSERT INTO dev.t VALUES (4)
+----
+The DuckLake REST server serves another branch under "rest_lake_dev" than the one this commit is for: detach the catalog and attach it again
+
+# each client removed the file that it wrote, neither commit is a snapshot of main or of dev
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')
+----
+3
+
+query III rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t), main_rows() = getvariable('main_rows'),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+        WHERE branch_id = 1)
+----
+[1, 2, 3]	true	[2, 3]
+
+# each prefix is served at its own catalog again
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake', port := {rest_port})
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_dev', port := {rest_port})
+
+# other is a second branch
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'other')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE main_rows = main_rows()
+
+# the members a commit sends with a file of one row
+statement ok
+COPY (SELECT 5 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_raw.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+statement ok
+SET VARIABLE file_value = (SELECT json_object('path', filename, 'record_count', 1, 'file_size_bytes', size)
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_raw.parquet'))
+
+set variable file <variable:file_value>
+
+# the request that registers the file in a table
+statement ok
+CREATE MACRO file_in(table_id) AS '{"insert_files": {"table_id": ' || table_id || ', "files": [{file}]}}'
+
+# a commit without a client: the members ahead of its request, it answers its error or the id of its snapshot
+statement ok
+CREATE MACRO raw_commit(prefix, kind, members, request) AS TABLE
+SELECT status, coalesce(response->>'$.error.message', response->>'$.snapshot.snapshot_id') AS answer
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/' || prefix || '/transactions/' || kind,
+    '{' || members || '"requests": [' || request || ']}')
+
+# a commit to dev that names no branch, null or other is refused, and so is a commit to main that names dev
+foreach kind commit group-commit
+
+query III
+SELECT count(*), status, answer
+FROM (FROM raw_commit('rest_lake_dev', '{kind}', '', file_in(1))
+    UNION ALL FROM raw_commit('rest_lake_dev', '{kind}', '"branch_id": null, ', file_in(1))
+    UNION ALL FROM raw_commit('rest_lake_dev', '{kind}', '"branch_id": 2, ', file_in(1))
+    UNION ALL FROM raw_commit('rest_lake', '{kind}', '"branch_id": 1, ', file_in(1))) GROUP BY ALL ORDER BY ALL
+----
+1	400	The DuckLake REST server serves another branch under "rest_lake" than the one this commit is for: detach the catalog and attach it again
+3	400	The DuckLake REST server serves another branch under "rest_lake_dev" than the one this commit is for: detach the catalog and attach it again
+
+endloop
+
+# two group commits to dev wait until both are there, the one that names dev lands, the one that names other is refused
+statement ok
+CREATE TABLE outcomes (status INTEGER, answer VARCHAR)
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=2
+
+concurrentloop id 1 3
+
+statement ok
+INSERT INTO outcomes FROM raw_commit('rest_lake_dev', 'group-commit', '"branch_id": {id}, ', file_in(1))
+
+endloop
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=0
+
+query II
+SELECT status, answer FROM outcomes ORDER BY ALL
+----
+200	4
+400	The DuckLake REST server serves another branch under "rest_lake_dev" than the one this commit is for: detach the catalog and attach it again
+
+# the commit that names dev is the one new snapshot of dev, main is what it was
+query III rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t), main_rows() = getvariable('main_rows'),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+        WHERE branch_id = 1)
+----
+[1, 2, 3, 5]	true	[2, 3, 4]
+
 # a branch_id that is no unsigned number is refused as a snapshot_id of that value is, at the prefix of main and of dev
 foreach prefix rest_lake rest_lake_dev
 
@@ -189,6 +309,9 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/{prefix}/transactions/c
 endloop
 
 endloop
+
+statement ok
+DETACH main_client
 
 statement ok
 DETACH pin
