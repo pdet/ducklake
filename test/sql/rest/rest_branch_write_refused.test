@@ -145,29 +145,34 @@ SELECT status, response->>'$.error.message' AS message
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
     '{"branch_id": 1, "requests": [' || request || ']}')
 
-# a new table, a renamed table and an option are refused by the handler of the request
+# main adds a file of t by name behind the fork, so the catalog holds the name map of the file below
+statement ok rest_db:rest_server_con
+COPY (SELECT 9 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_named.parquet' (FORMAT PARQUET)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_add_data_files('rest_lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_named.parquet')
+
+# a new table, a renamed table, an option and a file with a name map are refused by the handler of the request
 query III
 SELECT count(*), status, message
 FROM (FROM raw_commit('{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "x", "columns": [' ||
         '{"column_name": "i", "column_type": {"id": "int32"}}]}}')
     UNION ALL FROM raw_commit('{"alter": {"entry_id": 1, "alter": {"rename_table": {"new_name": "x"}}}}')
-    UNION ALL FROM raw_commit('{"set_option": {"option": {"key": "parquet_compression", "value": "zstd"}}}'))
+    UNION ALL FROM raw_commit('{"set_option": {"option": {"key": "parquet_compression", "value": "zstd"}}}')
+    UNION ALL FROM raw_commit('{"insert_files": {"table_id": 1, "files": [{"path": "mapped.parquet", ' ||
+        '"record_count": 1, "file_size_bytes": 1, "mapping_id": 9223372036854775808}], "name_maps": [{"mapping_id": ' ||
+        '9223372036854775808, "columns": [{"column_id": 0, "source_name": "i", "target_field_id": 1}]}]}}'))
 GROUP BY ALL ORDER BY ALL
 ----
+1	501	A DuckLake attached at a branch does not support adding data files yet
 1	501	A DuckLake attached at a branch does not support changing options yet: options are shared by every branch, change them on an attach of main
 2	501	A DuckLake attached at a branch does not support schema changes yet
 
-# a file with a name map and a row of a file that is deleted inline are refused by the commit
-query III
-SELECT count(*), status, message
-FROM (FROM raw_commit('{"insert_files": {"table_id": 1, "files": [{"path": "mapped.parquet", "record_count": 1, ' ||
-        '"file_size_bytes": 1, "mapping_id": 9223372036854775808}], "name_maps": [{"mapping_id": ' ||
-        '9223372036854775808, "columns": [{"column_id": 0, "source_name": "i", "target_field_id": 1}]}]}}')
-    UNION ALL FROM raw_commit('{"delete_data": {"table_id": 1, "file_row_deletes": [{"data_file_id": 0, ' ||
-        '"row_ids": [1]}]}}'))
-GROUP BY ALL
+# a row of a file that is deleted inline is refused by the commit
+query II
+FROM raw_commit('{"delete_data": {"table_id": 1, "file_row_deletes": [{"data_file_id": 0, "row_ids": [1]}]}}')
 ----
-2	409	Failed to commit: A DuckLake attached at a branch does not support this change yet
+409	Failed to commit: A DuckLake attached at a branch does not support this change yet
 
 # rows in JSON and a request that the API does not have are refused when the body is read, as at the prefix of main
 query II
