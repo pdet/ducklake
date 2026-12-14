@@ -1,0 +1,96 @@
+# name: test/sql/branches/branch_merge_resolve_both_delete_files_encrypted.test
+# description: both for a data file each side holds a delete file on in an encrypted lake: the plan reads both files with their keys and the one file is written under that of the branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, ENCRYPTED)
+
+# t and u are the tables 1 and 2 with the data files 0 and 1 of 40 rows, snapshots 1 to 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(40)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(40)
+
+# the creation is snapshot 5, dev continues from 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev at 5 writes a delete file on the data file of t, at 6 it replaces fifteen rows of u
+statement ok
+DELETE FROM dev.t WHERE i < 15
+
+statement ok
+UPDATE dev.u SET i = i + 100 WHERE i < 15
+
+statement ok
+DETACH dev
+
+# main at 6 and 7 writes a delete file on each data file with five rows dev deleted or replaced
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 10 AND 24
+
+statement ok
+DELETE FROM dl.u WHERE i BETWEEN 10 AND 24
+
+# the four delete files are written under a key each
+query II
+SELECT count(*), count(encryption_key) FROM meta.ducklake_delete_file
+----
+4	4
+
+query TIIT
+SELECT unit, table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+WHERE unit = 'data file' ORDER BY table_id
+----
+data file	1	0	[main, both]
+data file	2	1	[main]
+
+# the plan read the rows of both delete files of u: it names the first row both hold
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+Cannot merge branch "dev", table 2 cannot take both: snapshot 6 of the branch and snapshot 7 of main both deleted position 10 of data file 1, and snapshot 6 of the branch also inserted into the table
+
+query IIITT
+SELECT source_snapshot, snapshot, rewritten_files, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'main'})
+----
+5	8	1	NULL	{both=[1]}
+6	9	0	NULL	{main=[2]}
+
+# the one file on the data file of t holds the rows of both under a key, the file of main on that of u stands
+query III
+SELECT data_file_id, delete_count, count(encryption_key) FROM meta.ducklake_delete_file GROUP BY ALL ORDER BY ALL
+----
+0	25	1
+1	15	1
+
+query ITI
+SELECT (SELECT count(*) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.t), (SELECT count(*) FROM dl.u)
+----
+15	[25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]	25
+
+statement ok
+DETACH dl

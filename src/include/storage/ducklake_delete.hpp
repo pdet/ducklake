@@ -83,8 +83,8 @@ struct DuckLakeDeleteFileWriter {
 	                              DuckLakeDeleteFile &delete_file, idx_t commit_snapshot);
 	//! The positions a committed delete file of a merge holds, each with the snapshot the file stores for it
 	static map<idx_t, optional_idx> ReadPositions(ClientContext &context, const DuckLakeMergedDeleteFile &delete_file);
-	//! Write a committed delete file again for a merge, with its snapshots above the fork moved and without the
-	//! positions it shares with the target
+	//! Write a committed delete file again for a merge, with its snapshots above the fork moved, without the
+	//! positions the target holds inlined and with the rows of the delete file of the target it stands for
 	static DuckLakeDeleteFile MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
 	                                        const DuckLakeMergedDeleteFile &delete_file, idx_t fork, idx_t offset,
 	                                        const std::function<void(const string &)> &on_create);

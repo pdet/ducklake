@@ -1,0 +1,137 @@
+# What a merge with the answer both does at its commit when main wrote its delete file on a data file again behind
+# its call, a data file the branch holds a delete file on
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a commit behind a commit of main is tried again, the default number of retries is set here
+statement ok
+SET ducklake_max_retry_count = 10
+
+# t is table 1 with the data file 0 of 60 rows, snapshots 1 and 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(60)
+
+# the creation is snapshot 3: dev continues from 2 and writes a delete file of fifteen rows at 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev.t WHERE i < 15
+
+statement ok
+DETACH dev
+
+# main at 4 writes a delete file with five rows of that file and ten others
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 10 AND 24
+
+# the call plans one file from the two
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+3	5	{tables_deleted_from=[1]}	NULL	1	{both=[1]}
+
+# main writes its delete file again behind the call, at 5, with fifteen rows more
+statement ok con2
+DELETE FROM dl.t WHERE i BETWEEN 40 AND 54
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# two attempts sent their batch, the second behind the commit of main
+query I
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2
+
+# the one file that landed holds the thirty rows of the newer file of main and the ten of dev that main did not delete
+query II
+SELECT delete_count, partial_max FROM meta.ducklake_delete_file
+----
+40	6
+
+query II
+SELECT snapshot_id, branch_id FROM meta.ducklake_delete_file_visibility
+----
+4	0
+
+# the file of the first attempt is gone: the data file, the three scheduled delete files and the one that landed stand
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
+    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+5	3
+
+query IIIII
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t),
+    (SELECT count(*) FROM dl.t AT (VERSION => 4)), (SELECT count(*) FROM dl.t AT (VERSION => 5)),
+    (SELECT count(*) FROM dl.t AT (VERSION => 6))
+----
+7	20	45	30	20
+
+# the creation of own is snapshot 8: own continues from 7 and writes a delete file at 8 that carries the rows of the
+# file of main, main deletes a row inlined at 9
+statement ok
+CALL ducklake_create_branch('dl', 'own')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'own', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM own.t WHERE i BETWEEN 25 AND 39
+
+statement ok
+DETACH own
+
+statement ok
+DELETE FROM dl.t WHERE i = 55
+
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'own', resolve_tables => MAP {1: 'both'})
+----
+8	10	{tables_deleted_from=[1]}	NULL	1	{both=[1]}
+
+# main replaces thirteen rows of the file of the branch behind the call, at 10: the answer no longer holds
+statement ok con2
+UPDATE dl.t SET i = i + 100 WHERE i BETWEEN 26 AND 38
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "own" with answers - but table 1 cannot take both any more: snapshot 8 of the branch and snapshot 10 of main both deleted position 26 of data file 0, and snapshot 10 of main also inserted into the table. Run the dry run again, in a new transaction
+
+# main and the branch stay as they were
+query IIII
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl')),
+    (SELECT count(*) FROM dl.t), (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id <> 0)
+----
+10	2	19	1
+
+statement ok
+DETACH dl

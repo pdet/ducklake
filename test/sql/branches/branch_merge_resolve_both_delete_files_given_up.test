@@ -1,0 +1,92 @@
+# name: test/sql/branches/branch_merge_resolve_both_delete_files_given_up.test
+# description: both for a delete file of the branch whose every row main deleted inlined, beside a delete file of main: the one file holds the rows of main alone
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with the data file 0 of 40 rows, snapshots 1 and 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(40)
+
+# the creation is snapshot 3: dev continues from 2 and writes a delete file of eleven rows at 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev.t WHERE i <= 10
+
+statement ok
+DETACH dev
+
+# main at 4 writes a delete file of fifteen other rows, at 5 and 6 it deletes inlined every row dev deleted
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 20 AND 34
+
+statement ok
+DELETE FROM dl.t WHERE i <= 5
+
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 6 AND 10
+
+query TIIT
+SELECT unit, table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+----
+data file	1	0	[main, both]
+
+query IIITT
+SELECT source_snapshot, snapshot, rewritten_files, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both'})
+----
+3	7	1	NULL	{both=[1]}
+
+# the one file holds the fifteen rows of the file of main, with their date
+query II
+SELECT delete_count, partial_max FROM meta.ducklake_delete_file
+----
+15	4
+
+query II
+SELECT snapshot_id, branch_id FROM meta.ducklake_delete_file_visibility
+----
+4	0
+
+# the inlined deletions of main stand
+query III
+SELECT count(*), min(begin_snapshot), max(branch_id) FROM meta."ducklake_inlined_delete_1"
+----
+11	5	0
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t AT (VERSION => 4)),
+    (SELECT count(*) FROM dl.t AT (VERSION => 6)), (SELECT count(*) FROM dl.t AT (VERSION => 7))
+----
+14	25	14	14
+
+# the commit of dev that landed deleted no row main had not deleted
+query II
+SELECT snapshot_id, count(*) FROM ducklake_table_changes('dl', 'main', 't', 3, 8)
+WHERE change_type = 'delete' GROUP BY snapshot_id ORDER BY snapshot_id
+----
+4	15
+5	6
+6	5
+
+statement ok
+DETACH dl

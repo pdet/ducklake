@@ -310,7 +310,7 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &contex
 			}
 			kept++;
 		}
-		if (kept == 0) {
+		if (kept == 0 && delete_file.merged_positions.empty()) {
 			return DuckLakeDeleteFile();
 		}
 		deletes.deleted_rows.resize(kept);
@@ -318,7 +318,7 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &contex
 			deletes.snapshot_ids.resize(kept);
 		}
 	}
-	if (!dated) {
+	if (!dated && delete_file.merged_positions.empty()) {
 		// the deletes of such a file are dated by its event alone
 		if (!delete_file.data_file_moved && shared_positions.empty()) {
 			return DuckLakeDeleteFile();
@@ -351,7 +351,13 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &contex
 	                                         {},
 	                                         DeleteFileSource::REGULAR,
 	                                         on_create};
-	MergeDeletesWithSnapshots(deletes, 0, input.positions);
+	for (const auto &position : delete_file.merged_positions) {
+		// the rows of the target come first, a row both files hold keeps its date
+		input.positions.insert(
+		    PositionWithSnapshot {NumericCast<int64_t>(position.first), NumericCast<int64_t>(position.second)});
+	}
+	// a file without snapshots dates its rows by its event, which moves with the snapshots of the branch
+	MergeDeletesWithSnapshots(deletes, delete_file.begin_snapshot + offset, input.positions);
 	auto max_snapshot = MaxSnapshotId(input.positions);
 	auto written_file = Write(input, delete_file.format == DeleteFileFormat::PUFFIN);
 	written_file.data_file_id = delete_file.data_file_id;
