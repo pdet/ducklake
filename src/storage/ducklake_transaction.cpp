@@ -901,7 +901,7 @@ void DuckLakeTransaction::UndoConfigOptions() {
 
 void DuckLakeTransaction::Commit() {
 	if (state->picks_in_flight > 0) {
-		// the steps of a pick that ended with an error wrote a part of its commit
+		// a pick of this transaction began to run and was not recorded
 		Rollback();
 		throw TransactionException("Cannot commit: ducklake_cherry_pick ended with an error in this transaction after "
 		                           "it changed rows, roll the transaction back");
