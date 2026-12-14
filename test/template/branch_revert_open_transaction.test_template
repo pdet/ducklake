@@ -21,10 +21,22 @@ statement ok con2
 DELETE FROM lake.t WHERE i = 1
 
 # the transaction reads no commit above its snapshot, the number names none for it
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 statement error con1
 CALL ducklake_revert('lake', 3)
 ----
 Invalid Input Error: No snapshot found at version 3 of branch "main"
+
+statement ok
+CALL disable_logging()
+
+# the snapshot of the transaction answers, the call reads no row of the metadata catalog
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0
 
 # the refused call ends the transaction, which wrote nothing
 statement ok con1
