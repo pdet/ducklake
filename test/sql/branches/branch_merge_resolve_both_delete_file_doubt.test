@@ -66,7 +66,7 @@ DELETE FROM dev.d WHERE i = 30
 statement ok
 DETACH dev
 
-# each commit of dev wrote a delete file
+# each of the four deletes of fifteen rows wrote a delete file
 query II
 SELECT data_file_id, delete_count FROM meta.ducklake_delete_file ORDER BY data_file_id
 ----

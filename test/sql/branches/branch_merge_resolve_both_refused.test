@@ -152,7 +152,8 @@ ORDER BY branch_id, snapshot_id
 1	29	inserted_into_table:8
 1	30	inserted_into_table:9
 
-# a rule on rows of a table lists both only where main changed no data file of it that the branch deleted from
+# a rule on rows of a table lists both where every data file of it that the branch deleted from passes the test of
+# both: the data file of w, which main wrote again, does not
 query TIITT
 SELECT unit, table_id, data_file_id, main_change, answers FROM ducklake_merge_conflicts('dl', 'dev')
 ORDER BY table_id, unit DESC, main_change

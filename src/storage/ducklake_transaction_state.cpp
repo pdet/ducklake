@@ -2577,7 +2577,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				if (shared_rows == shared_positions.end()) {
 					continue;
 				}
-				// a file that gives up every row has no successor, any other is written again
+				// a file that gives up every row has no successor unless it takes in the rows of the file of main
 				bool written =
 				    shared_rows->second.size() < own_file_positions.at(file) || !delete_file.merged_positions.empty();
 				if (delete_file.IsWrittenAgain() != written) {
