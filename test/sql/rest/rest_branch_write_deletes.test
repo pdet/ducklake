@@ -4,12 +4,12 @@
 
 include test/template/rest_setup.test_template
 
-# u holds a file of four rows, main deletes two of them inline at its 2 and 3, dev and other continue from the 3
+# u holds a file of five rows, main deletes two of them inline at its 2 and 3, dev and other continue from the 3
 statement ok rest_db:rest_server_con
 CALL rest_lake.set_option('data_inlining_row_limit', 0)
 
 statement ok rest_db:rest_server_con
-CREATE TABLE rest_lake.u AS SELECT unnest([1, 2, 3, 4]) AS i
+CREATE TABLE rest_lake.u AS SELECT unnest([1, 2, 3, 4, 5]) AS i
 
 statement ok rest_db:rest_server_con
 CALL rest_lake.set_option('data_inlining_row_limit', 10)
@@ -51,6 +51,55 @@ JOIN __ducklake_metadata_rest_lake.ducklake_delete_file_visibility v USING (dele
 1	4	3	4
 2	4	3	4
 
+# each deletes a fourth row, its delete file replaces the one that the branch wrote and keeps the snapshot of that file
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.u WHERE i = 4
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the server reads the inlined deletions and the files of the table at the branch ahead of the statements of a commit
+query I rest_db:rest_server_con
+SELECT regexp_extract(query, '\."?(ducklake_[a-z_]*[a-z])', 1) FROM duckdb_logs_parsed('DuckLakeMetadata')
+ORDER BY timestamp
+----
+ducklake_inlined_delete
+ducklake_data_file
+ducklake_branch
+ducklake_snapshot_changes
+ducklake_branch
+ducklake_id_counter
+ducklake_snapshot
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake_other.u WHERE i = 4
+
+query IIII rest_db:rest_server_con
+SELECT v.branch_id, v.snapshot_id, f.delete_count, f.partial_max
+FROM __ducklake_metadata_rest_lake.ducklake_delete_file f
+JOIN __ducklake_metadata_rest_lake.ducklake_delete_file_visibility v USING (delete_file_id) ORDER BY ALL
+----
+1	4	4	5
+2	4	4	5
+
+# the two replaced files are scheduled for deletion, they are on disk and the catalog names them no more
+query III rest_db:rest_server_con
+SELECT count(*),
+    count(*) FILTER (EXISTS (FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**') g WHERE ends_with(g.file, s.path))),
+    count(*) FILTER (EXISTS (FROM __ducklake_metadata_rest_lake.ducklake_delete_file f WHERE ends_with(s.path, f.path)))
+FROM __ducklake_metadata_rest_lake.ducklake_files_scheduled_for_deletion s
+----
+2	2	0
+
 # main flushes its inlined deletions into a delete file of its own, each branch reads the delete file that it wrote
 statement ok rest_db:rest_server_con
 CALL ducklake_flush_inlined_data('rest_lake')
@@ -59,28 +108,30 @@ CALL ducklake_flush_inlined_data('rest_lake')
 query I
 SELECT list(i ORDER BY i) FROM dev.u
 ----
-[4]
+[5]
 
 query III rest_db:rest_server_con
 SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.u), (SELECT list(i ORDER BY i) FROM rest_lake_other.u),
     (SELECT list(i ORDER BY i) FROM rest_lake.u)
 ----
-[4]	[4]	[3, 4]
+[5]	[5]	[3, 4, 5]
 
-# the feed of each branch has the deletes of main at their snapshots and its own at its snapshot
+# the feed of each branch has the deletes of main at their snapshots and its own at their snapshots
 query III
-SELECT snapshot_id, change_type, i FROM dev.table_changes('u', 2, 4) ORDER BY ALL
+SELECT snapshot_id, change_type, i FROM dev.table_changes('u', 2, 5) ORDER BY ALL
 ----
 2	delete	1
 3	delete	2
 4	delete	3
+5	delete	4
 
 query III rest_db:rest_server_con
-SELECT snapshot_id, change_type, i FROM rest_lake_other.table_changes('u', 2, 4) ORDER BY ALL
+SELECT snapshot_id, change_type, i FROM rest_lake_other.table_changes('u', 2, 5) ORDER BY ALL
 ----
 2	delete	1
 3	delete	2
 4	delete	3
+5	delete	4
 
 statement ok
 DETACH dev

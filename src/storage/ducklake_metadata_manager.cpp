@@ -6607,6 +6607,20 @@ map<idx_t, DuckLakeOverwrittenDeleteFile> DuckLakeMetadataManager::GetDeleteFile
 	if (data_file_ids.empty()) {
 		return result;
 	}
+	if (transaction.GetCatalog().OnBranch()) {
+		// a branch has the delete file that its file list chose, with the branch and the begin of that file
+		for (auto &file_entry : GetFilesForTable(table, snapshot, nullptr, false)) {
+			if (!file_entry.delete_file_id.IsValid() || data_file_ids.count(file_entry.file_id.index) == 0) {
+				continue;
+			}
+			auto &delete_file = result[file_entry.file_id.index];
+			delete_file.delete_file_id = file_entry.delete_file_id;
+			delete_file.path = file_entry.delete_file.path;
+			delete_file.branch_id = file_entry.delete_file_branch_id;
+			delete_file.begin_snapshot = file_entry.delete_file_begin_snapshot;
+		}
+		return result;
+	}
 	auto query = StringUtil::Format(R"(
 SELECT del.data_file_id, del.delete_file_id, %s
 FROM %s del
