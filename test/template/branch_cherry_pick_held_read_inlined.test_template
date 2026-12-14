@@ -1,4 +1,4 @@
-# Held picks of inlined commits that end alike on Quack and pg, needs the setup template, other and a read gate
+# Held picks of inlined commits beside commits of a branch or of main, needs the setup template, other and a read gate
 
 # the gate is on_server, hold_reads, free_reads, arm_read, reads_begun, {paused} and {release}
 statement ok
