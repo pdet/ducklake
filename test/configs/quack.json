@@ -457,7 +457,9 @@
       "reason": "On Quack a revert refuses a commit that inlined rows",
       "paths": [
         "test/sql/branches/branch_revert.test",
-        "test/sql/branches/branch_revert_inlined.test"
+        "test/sql/branches/branch_revert_inlined.test",
+        "test/sql/branches/branch_revert_inlined_file_rows.test",
+        "test/sql/branches/branch_revert_inlined_files.test"
       ]
     }
   ]

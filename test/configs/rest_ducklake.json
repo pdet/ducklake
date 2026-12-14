@@ -1129,6 +1129,8 @@
         "test/sql/branches/branch_revert_commits.test",
         "test/sql/branches/branch_revert_files.test",
         "test/sql/branches/branch_revert_inlined.test",
+        "test/sql/branches/branch_revert_inlined_file_rows.test",
+        "test/sql/branches/branch_revert_inlined_files.test",
         "test/sql/branches/branch_revert_inlined_target.test",
         "test/sql/branches/branch_revert_kinds.test",
         "test/sql/branches/branch_revert_later_commits.test",
