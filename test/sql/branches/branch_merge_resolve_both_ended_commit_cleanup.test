@@ -1,0 +1,124 @@
+# name: test/sql/branches/branch_merge_resolve_both_ended_commit_cleanup.test
+# description: a commit that can no longer take both removes the file an earlier attempt of it wrote
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a commit behind a commit of main is tried again, the default number of retries is set here
+statement ok
+SET ducklake_max_retry_count = 10
+
+# t is table 1 with the data file 0 of 40 rows at 2 and the data file 1 of 60 rows at 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(40)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(500, 560)
+
+# the creation is snapshot 4: dev continues from 3, writes a delete file on data file 1 at 4 and ends data file 0 at 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev.t WHERE i BETWEEN 500 AND 510
+
+statement ok
+DELETE FROM dev.t WHERE i < 40
+
+statement ok
+DETACH dev
+
+# main at 5 deletes inlined a row of data file 1 that the delete file of dev holds, at 6 it writes a delete file on
+# data file 0
+statement ok
+DELETE FROM dl.t WHERE i = 505
+
+statement ok
+DELETE FROM dl.t WHERE i < 11
+
+# the call plans the delete file of dev without the row main deleted: a file the merge writes
+statement ok con1
+BEGIN
+
+query III con1
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both'})
+----
+4	7	1
+5	8	0
+
+# main replaces the rows that are left of data file 0 behind the call, at 7: its end of the file also inserts
+statement ok con2
+UPDATE dl.t SET i = i + 1000 WHERE i < 40
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+table 1 cannot take both any more: snapshot 5 of the branch and snapshot 7 of main both ended data file 0
+
+statement ok
+CALL disable_logging()
+
+# the first attempt wrote its file and sent its batch, the second refused in its plan
+query I
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1
+
+# the file of the first attempt is gone and no other file went
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+0	0
+
+# the connection of the refused commit reads on, main and the branch stay as they were
+query III con1
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl')),
+    (SELECT count(*) FROM dl.t)
+----
+7	2	88
+
+# the answer main still lands for that branch
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+4	8
+5	9
+
+query I
+SELECT count(*) FROM dl.t
+----
+88
+
+statement ok
+DETACH dl

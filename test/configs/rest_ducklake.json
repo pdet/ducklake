@@ -1212,6 +1212,7 @@
         "test/sql/branches/branch_merge_resolve_both_branch_flush_inherited.test",
         "test/sql/branches/branch_merge_resolve_both_ended_by_main.test",
         "test/sql/branches/branch_merge_resolve_both_ended_commit.test",
+        "test/sql/branches/branch_merge_resolve_both_ended_commit_cleanup.test",
         "test/sql/branches/branch_merge_resolve_both_ended_empty.test",
         "test/sql/branches/branch_merge_resolve_both_ended_file.test",
         "test/sql/branches/branch_merge_resolve_both_ended_later_rows.test",
