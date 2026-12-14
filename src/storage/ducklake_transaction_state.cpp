@@ -847,7 +847,7 @@ void DuckLakeTransactionState::RecheckBranchConflicts(const DuckLakeCommitContex
 
 string DuckLakeTransactionState::MergeMetCommit(const DuckLakeCommitContext &context) const {
 	try {
-		for (auto &merged : merged_branches) {
+		for (const auto &merged : merged_branches) {
 			for (auto branch_id : {merged.branch_id, merged.parent_id.GetIndex()}) {
 				auto read = merge_heads.find(branch_id);
 				if (read == merge_heads.end()) {
@@ -877,7 +877,7 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
                                                                        const vector<DuckLakeBranchInfo> &branches,
                                                                        const DuckLakeSnapshot &target_head) {
 	vector<DuckLakeBranchMerge> merges;
-	for (auto &merged : merged_branches) {
+	for (const auto &merged : merged_branches) {
 		merge_heads[merged.parent_id.GetIndex()] = target_head.snapshot_id;
 		auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchHeadQuery(merged.branch_id));
 		result->ThrowIfError("Failed to read the newest snapshot of a merged branch from DuckLake: ");
