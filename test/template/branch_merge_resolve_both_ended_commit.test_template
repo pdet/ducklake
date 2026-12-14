@@ -95,13 +95,14 @@ SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t AT (VE
 9	97	60	60
 
 # each row is told once, at the commit that deleted it first
-query II
-SELECT snapshot_id, count(*) FROM ducklake_table_changes('dl', 'main', 't', 5, 9) WHERE change_type = 'delete'
+query ITII
+SELECT snapshot_id, list(i ORDER BY i) FILTER (i IN (3, 5, 20))::VARCHAR, count(*), count(DISTINCT rowid)
+FROM ducklake_table_changes('dl', 'main', 't', 5, 9) WHERE change_type = 'delete'
 GROUP BY snapshot_id ORDER BY snapshot_id
 ----
-6	2
-7	1
-8	37
+6	[3, 20]	2	2
+7	[5]	1	1
+8	NULL	37	37
 
 # main at 10 writes a data file of 40 rows, own continues from 10 (its creation is 11) and ends that file at 11
 statement ok
@@ -257,6 +258,9 @@ DETACH late
 statement ok
 DELETE FROM dl.t WHERE i > 1000
 
+statement ok
+SET VARIABLE scheduled_before = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
 statement ok con1
 BEGIN
 
@@ -286,6 +290,13 @@ SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM meta.duckla
     (SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = 1)
 ----
 26	0	60	60
+
+# the row of that delete file is gone and its file is scheduled for deletion once
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_delete_file WHERE data_file_id = getvariable('fourth_file')),
+    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion) - getvariable('scheduled_before')
+----
+0	1
 
 query II
 SELECT snapshot_id, count(*) FROM ducklake_table_changes('dl', 'main', 't', 21, 26) WHERE change_type = 'delete'
