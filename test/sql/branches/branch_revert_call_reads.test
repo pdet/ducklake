@@ -154,5 +154,33 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	[head of main, commit, snapshot rows 2 1, columns]	false
 
+# the commit of a revert of snapshot 3 reads its two snapshot rows once, not its commit, its columns or its feed again
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 3)
+----
+main	t	0	1	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE call_read(query) = 'snapshot rows 3 2'),
+    count(*) FILTER (WHERE call_read(query) IN ('commit', 'columns', 'insertions', 'deletions', 'rewrite markers'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0
+
 statement ok
 DETACH lake
