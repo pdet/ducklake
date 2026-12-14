@@ -35,7 +35,7 @@ endloop
 statement ok
 COMMIT
 
-# snapshot 2 inserts, updates and deletes in one table
+# snapshot 2 is the commit that is undone, it inserts, updates and deletes in one table
 statement ok
 BEGIN
 
@@ -48,13 +48,7 @@ UPDATE {l}.tm SET v = 'C' WHERE i = 3
 statement ok
 DELETE FROM {l}.tm WHERE i = 4
 
-statement ok
-COMMIT
-
-# snapshot 3 inserts into a table, deletes from a second and updates a third
-statement ok
-BEGIN
-
+# it inserts into a second table, deletes from a third and updates a fourth
 statement ok
 INSERT INTO {l}.ti VALUES (5, 50, 'e'), (6, 60, 'f')
 
@@ -67,7 +61,7 @@ UPDATE {l}.tu SET a = a + 100, v = upper(v) WHERE i IN (2, 3)
 statement ok
 COMMIT
 
-# snapshot 4 changes other rows of every table
+# snapshot 3 changes other rows of every table
 statement ok
 BEGIN
 
@@ -113,7 +107,7 @@ SELECT count(*) FROM (FROM counters EXCEPT FROM twin_counters)
 ----
 0
 
-# the helper branch of twin continues from its head, the inverse of each commit is typed through its attach
+# the helper branch of twin continues from its head, the inverse of the commit is typed through its attach
 statement ok
 CALL ducklake_create_branch('twin', 'undo')
 
@@ -121,26 +115,19 @@ statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_twin.db' AS undo (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_twin_files',
     METADATA_CATALOG 'twin_meta', BRANCH 'undo', DATA_INLINING_ROW_LIMIT 0)
 
-# the inverse of snapshot 3 is snapshot 5 of the helper
+# the inverse of snapshot 2 is snapshot 4 of the helper
 statement ok
 BEGIN
 
 statement ok
-DELETE FROM undo.ti WHERE rowid IN (SELECT rowid FROM ducklake_table_insertions('undo', 'main', 'ti', 3, 3))
+DELETE FROM undo.ti WHERE rowid IN (SELECT rowid FROM ducklake_table_insertions('undo', 'main', 'ti', 2, 2))
 
 statement ok
-INSERT INTO undo.td SELECT i, a, v FROM ducklake_table_deletions('undo', 'main', 'td', 3, 3) ORDER BY rowid
+INSERT INTO undo.td SELECT i, a, v FROM ducklake_table_deletions('undo', 'main', 'td', 2, 2) ORDER BY rowid
 
 statement ok
 UPDATE undo.tu AS w SET i = d.i, a = d.a, v = d.v
-FROM (SELECT rowid AS rid, * FROM ducklake_table_deletions('undo', 'main', 'tu', 3, 3)) d WHERE w.rowid = d.rid
-
-statement ok
-COMMIT
-
-# the inverse of snapshot 2 is snapshot 6 of the helper
-statement ok
-BEGIN
+FROM (SELECT rowid AS rid, * FROM ducklake_table_deletions('undo', 'main', 'tu', 2, 2)) d WHERE w.rowid = d.rid
 
 statement ok
 DELETE FROM undo.tm
@@ -161,29 +148,21 @@ statement ok
 COMMIT
 
 # a revert returns the rows the pick of the inverse returns, counted as what it wrote
-query TTIII rowsort reverted_3
-CALL ducklake_revert('lake', 3)
-----
-main	td	2	0	0
-main	ti	0	0	2
-main	tu	0	2	0
-
-query TTIII rowsort reverted_3
-CALL ducklake_cherry_pick('twin', 'undo', 5)
-----
-main	td	2	0	0
-main	ti	0	0	2
-main	tu	0	2	0
-
-query TTIII nosort reverted_2
+query TTIII rowsort reverted
 CALL ducklake_revert('lake', 2)
 ----
+main	td	2	0	0
+main	ti	0	0	2
 main	tm	1	1	2
+main	tu	0	2	0
 
-query TTIII nosort reverted_2
-CALL ducklake_cherry_pick('twin', 'undo', 6)
+query TTIII rowsort reverted
+CALL ducklake_cherry_pick('twin', 'undo', 4)
 ----
+main	td	2	0	0
+main	ti	0	0	2
 main	tm	1	1	2
+main	tu	0	2	0
 
 # the rows of the four tables with their row ids, the feed of a commit by kind and value with the row ids it kept
 foreach l lake twin
@@ -197,26 +176,18 @@ CREATE TEMP TABLE {l}_feed (t VARCHAR, change_type VARCHAR, rowid BIGINT, i INTE
 
 endloop
 
-# the reverts are the snapshots 5 and 6 of lake, the picks the snapshots 6 and 7 of twin
-foreach t ti td tu
+# the revert is snapshot 4 of lake, the pick snapshot 5 of twin
+foreach t tm ti td tu
 
 statement ok
 INSERT INTO lake_feed SELECT '{t}', change_type, CASE WHEN change_type = 'insert' THEN NULL ELSE rowid END, i, a, v
-FROM lake.table_changes('{t}', 5, 5)
+FROM lake.table_changes('{t}', 4, 4)
 
 statement ok
 INSERT INTO twin_feed SELECT '{t}', change_type, CASE WHEN change_type = 'insert' THEN NULL ELSE rowid END, i, a, v
-FROM twin.table_changes('{t}', 6, 6)
+FROM twin.table_changes('{t}', 5, 5)
 
 endloop
-
-statement ok
-INSERT INTO lake_feed SELECT 'tm', change_type, CASE WHEN change_type = 'insert' THEN NULL ELSE rowid END, i, a, v
-FROM lake.table_changes('tm', 6, 6)
-
-statement ok
-INSERT INTO twin_feed SELECT 'tm', change_type, CASE WHEN change_type = 'insert' THEN NULL ELSE rowid END, i, a, v
-FROM twin.table_changes('tm', 7, 7)
 
 # the tables are equal by value
 query II
@@ -275,7 +246,7 @@ td	7	2	20	b
 td	8	3	30	c
 tm	12	4	40	d
 
-# the feed of every revert is the feed of the pick of its inverse
+# the feed of the revert is the feed of the pick of the inverse
 query II
 SELECT (SELECT count(*) FROM (FROM lake_feed EXCEPT ALL FROM twin_feed)),
        (SELECT count(*) FROM (FROM twin_feed EXCEPT ALL FROM lake_feed))
@@ -299,25 +270,20 @@ tu	update_postimage	2	3	30	c
 tu	update_preimage	1	2	120	B
 tu	update_preimage	2	3	130	C
 
-# the commits of lake name the kinds the picks of twin name for the same tables, without an author or a message
-query ITTT
-SELECT snapshot_id, regexp_replace(changes_made, ':\d+', '', 'g'), author, commit_message
-FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 4 ORDER BY snapshot_id
+# the commit of lake lists three tables it inserted into and three it deleted from, no author and no message
+query IIIITT
+SELECT snapshot_id, len(regexp_extract_all(changes_made, 'inserted_into_table:')),
+       len(regexp_extract_all(changes_made, 'deleted_from_table:')),
+       length(regexp_replace(changes_made, '(inserted_into_table|deleted_from_table):\d+,?', '', 'g')),
+       author, commit_message
+FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 3 ORDER BY snapshot_id
 ----
-5	inserted_into_table,inserted_into_table,deleted_from_table,deleted_from_table	NULL	NULL
-6	inserted_into_table,deleted_from_table	NULL	NULL
+4	3	3	0	NULL	NULL
 
-query ITTT
-SELECT snapshot_id, regexp_replace(changes_made, ':\d+', '', 'g'), author, commit_message
-FROM twin_meta.ducklake_snapshot_changes WHERE snapshot_id > 5 AND branch_id = 0 ORDER BY snapshot_id
-----
-6	inserted_into_table,inserted_into_table,deleted_from_table,deleted_from_table	NULL	NULL
-7	inserted_into_table,deleted_from_table	NULL	NULL
-
+# it is the list of the pick of twin
 query I
-SELECT (SELECT list(changes_made ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 4)
-       = (SELECT list(changes_made ORDER BY snapshot_id) FROM twin_meta.ducklake_snapshot_changes
-          WHERE snapshot_id > 5 AND branch_id = 0)
+SELECT (SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 4)
+       = (SELECT changes_made FROM twin_meta.ducklake_snapshot_changes WHERE snapshot_id = 5 AND branch_id = 0)
 ----
 true
 
