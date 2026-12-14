@@ -251,31 +251,45 @@ CALL ducklake_revert('shared', 2)
 ----
 <REGEX>:.*snapshots yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to revert\n
 
-# snapshot 7 inlines a row through an attach of the metadata catalog that own opened
+# snapshot 7 inlines a row and snapshot 8 the deletion of a row of a file, through the metadata catalog own opened
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own_inlining (METADATA_CATALOG 'meta_own', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 INSERT INTO own_inlining.t VALUES (7, 'g')
 
-query T
-SELECT changes_made FROM meta_own.ducklake_snapshot_changes WHERE snapshot_id = 7
-----
-inlined_insert:1
+statement ok
+DELETE FROM own_inlining.t WHERE i = 1
 
-# late names READ COMMITTED, a revert through it takes no inlined rows although the metadata catalog reads one state
-statement error
-CALL ducklake_revert('late', 7)
+query IT
+SELECT snapshot_id, changes_made FROM meta_own.ducklake_snapshot_changes WHERE snapshot_id > 6 ORDER BY snapshot_id
 ----
-it holds the change inlined_insert:1, a commit with inlined rows is not reverted on this metadata catalog yet
+7	inlined_insert:1
+8	inlined_delete:1
 
-# own names no level and reverts the commit
+# late names READ COMMITTED on a metadata catalog that reads one state, a revert through it takes inlined rows
 query TTIII
-CALL ducklake_revert('own', 7)
+CALL ducklake_revert('late', 7)
 ----
 main	t	0	0	1
 
-query I
-SELECT list(i ORDER BY i) FROM own.t
+query TTIII
+CALL ducklake_revert('late', 8)
 ----
-[1, 2, 3, 4]
+main	t	1	0	0
+
+# the inlined row is gone and the row of the file stands again under a new row id
+query IIT
+SELECT rowid, i, v FROM own.t ORDER BY rowid
+----
+1	2	b
+2	3	c
+8	4	d
+10	1	a
+
+# late writes files, its reverts end the inlined row and write the row that stands again to a file
+query IT
+SELECT snapshot_id, changes_made FROM meta_own.ducklake_snapshot_changes WHERE snapshot_id > 8 ORDER BY snapshot_id
+----
+9	inlined_delete:1
+10	inserted_into_table:1

@@ -677,9 +677,8 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
 static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Binder &binder,
                                                     DuckLakeTransaction &transaction,
                                                     const shared_ptr<DuckLakePickedCommit> &commit) {
-	auto &metadata_manager = transaction.GetMetadataManager();
-	// a metadata catalog that another attach opened at READ COMMITTED reads at that level
-	bool sees_commits = metadata_manager.ShowsConcurrentCommits() || metadata_manager.MetadataCatalogIsReadCommitted();
+	// each request of a metadata catalog that commits each statement reads the commits of its moment
+	bool sees_commits = transaction.GetMetadataManager().CommitsEachStatement();
 	string other_change;
 	// a revert takes inlined rows where its transaction reads one state, the scans of a pick list no inlined data table
 	if (SnapshotChangeInformation::FindChangeNotPicked(commit->changes_made, commit->revert && !sees_commits,
