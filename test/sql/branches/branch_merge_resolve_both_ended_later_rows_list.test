@@ -66,19 +66,31 @@ DELETE FROM dev.m WHERE i < 11
 statement ok
 DETACH dev
 
-# main deletes inlined a row of each data file, at 8 one it added to data file 4 behind the fork
+# main deletes inlined a row of each data file at 8 and 9, of data file 4 one it added behind the fork
 statement ok
 DELETE FROM dl.m WHERE i = 115
 
 statement ok
 DELETE FROM dl.m WHERE i = 15
 
-# data file 4 is refused for its later rows, the test of data file 0 behind it still runs and passes
+# data file 4 is refused for its later rows and data file 0 passes
 query IIT
 SELECT table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') WHERE unit = 'data file'
 ORDER BY ALL
 ----
 1	0	[main, both]
+1	4	[main]
+
+# main at 10 replaces a row of data file 0 that the delete file of dev holds
+statement ok
+UPDATE dl.m SET i = i + 1000 WHERE i = 5
+
+# the rows of data file 0 are compared behind the refused data file 4, so the list has gone on
+query IIT
+SELECT table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') WHERE unit = 'data file'
+ORDER BY ALL
+----
+1	0	[main]
 1	4	[main]
 
 statement error
@@ -90,15 +102,15 @@ query IIT
 SELECT source_snapshot, snapshot, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
     resolve_tables => MAP {1: 'main'})
 ----
-5	10	{main=[1]}
-6	11	{main=[1]}
-7	12	{main=[1]}
+5	11	{main=[1]}
+6	12	{main=[1]}
+7	13	{main=[1]}
 
 # main keeps every row it read
 query III
 SELECT count(*), min(i), max(i) FROM dl.m
 ----
-36	0	117
+36	0	1005
 
 statement ok
 DETACH dl
