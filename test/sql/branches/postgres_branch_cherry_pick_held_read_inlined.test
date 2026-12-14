@@ -50,7 +50,7 @@ FROM on_server('SELECT nextval(''{counter}'')')
 
 endloop
 
-# a statement that reads a held table calls this once, the armed one waits in the server and fails after two minutes
+# a statement that reads a row of a held table counts once here, the armed one waits and fails after two minutes
 statement ok
 FROM on_server('CREATE FUNCTION hold_read() RETURNS BOOLEAN
 LANGUAGE plpgsql VOLATILE AS $f$
