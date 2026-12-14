@@ -173,7 +173,7 @@ true
 loop i 3 7
 
 statement ok
-INSERT INTO dl.t VALUES (${i})
+INSERT INTO dl.t VALUES ({i})
 
 endloop
 
