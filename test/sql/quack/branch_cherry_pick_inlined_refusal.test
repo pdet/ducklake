@@ -59,7 +59,7 @@ CALL ducklake_cherry_pick('lake', 'dev', 8)
 
 include test/template/branch_lake_state.test_template
 
-# a refused call reads the head of main, the branch rows, the commit and the branch rows again, no row of a table
+# a refused call reads the head of main, the branch rows twice, the commit and its snapshot rows, no row of a table
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 

@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_cherry_pick_failed_call.test
-# description: on Quack a pick of files that fails behind its delete beside a drop or reset of its source lands nothing
+# description: on Quack a pick of files that a drop, reset or sweep of its source ends behind its delete lands nothing
 # group: [quack]
 
 require ducklake
@@ -395,7 +395,7 @@ CALL ducklake_cherry_pick('lake', 'dev{k}', 6)
 ----
 <REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_10 does not exist.*
 
-# the transaction stays open, it holds the delete of the one row or the eleven and no new version
+# the transaction stays open, it holds the delete of the eleven rows and no new version
 onlyif threadid=0
 query II
 SELECT count(*) FILTER (v = 'upd'), 61 - {n} - count(*) FROM lake.t
