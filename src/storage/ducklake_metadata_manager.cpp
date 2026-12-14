@@ -9257,7 +9257,8 @@ vector<string> DuckLakeMetadataManager::GetKnownFilePaths() {
 		// the head names what other transactions committed
 		auto head_files_res = QueryAtHead(query);
 		// a SQLite writer can lock its own second connection out, no other transaction commits beside such a lock
-		bool locked_out = read_view && head_files_res->HasError() && IsRetryableCommitError(head_files_res->GetError());
+		bool locked_out =
+		    read_view && head_files_res->HasError() && IsRetryableCommitError(head_files_res->GetErrorObject());
 		if (!locked_out) {
 			read_paths(std::move(head_files_res));
 		}
