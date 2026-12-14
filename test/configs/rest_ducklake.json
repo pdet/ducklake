@@ -869,6 +869,7 @@
         "test/sql/branches/postgres_branch_cherry_pick_inlined_deletes_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_inlined_kinds_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_inlined_limits_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_inlined_refusal_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_held_read.test",
         "test/sql/branches/postgres_branch_cherry_pick_held_read_inlined.test",
         "test/sql/branches/postgres_branch_cherry_pick_refusal_read_committed.test",
