@@ -1622,7 +1622,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	for (auto &snapshot : own) {
 		auto &changes = snapshot.changes;
 		if (!changes.tables_compacted.empty() || !changes.tables_rewrite_delete.empty()) {
-			// a rewrite or a compaction on a branch is not replayed yet
+			// a commit that rewrote data files is not replayed yet, one that merged adjacent files is
 			throw NotImplementedException(
 			    refusal + StringUtil::Format("snapshot %d of the branch rewrote data files", snapshot.snapshot_id));
 		}

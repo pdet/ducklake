@@ -121,12 +121,12 @@ SELECT data_file_id, snapshot_id, branch_id, is_delete::INTEGER FROM meta.duckla
 3	6	0	0
 3	10	0	1
 
-# a deletion vector file stores no snapshots and is dated by its event
-query II
-SELECT delete_count, coalesce(partial_max, snapshot_id) FROM meta.ducklake_delete_file
+# a deletion vector of one snapshot stores no snapshot and is dated by its event
+query III
+SELECT delete_count, coalesce(partial_max, snapshot_id), snapshot_id FROM meta.ducklake_delete_file
 JOIN meta.ducklake_delete_file_visibility USING (delete_file_id)
 ----
-1	8
+1	8	8
 
 foreach v 6 7 8 9 10 11
 

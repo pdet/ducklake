@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_branch_flush.test
-# description: a merge of a branch that flushed: flushed rows and flushed deletions of file rows land with their dates
+# description: a merge plans a branch that flushed rows and replays the flushed deletions of file rows with their dates
 # group: [branches]
 
 require ducklake

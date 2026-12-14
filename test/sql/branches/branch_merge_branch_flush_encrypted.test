@@ -72,11 +72,12 @@ SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl
 6	8	0
 
 # main reads through the files the merge wrote, which hold the snapshots two later under the keys of the first
-query IIII
+query IIIII
 SELECT (SELECT count(*) FROM dl.t AT (VERSION => 4)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)),
-    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)), (SELECT list(i ORDER BY i) FROM dl.t)
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FROM dl.t)
 ----
-0	[1, 2]	[1, 2, 3]	[1, 3]
+0	[1, 2]	[1, 2, 3]	[1, 3]	[1, 3]
 
 query IIII
 SELECT count(*), max(partial_max), count(*) FILTER (WHERE encryption_key = (SELECT encryption_key FROM branch_file)),

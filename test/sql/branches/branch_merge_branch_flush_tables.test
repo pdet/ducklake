@@ -75,14 +75,17 @@ statement ok
 CREATE TEMP TABLE partitions_before AS SELECT data_file_id, partition_value FROM meta.ducklake_file_partition_value
 
 statement ok
-CREATE TEMP TABLE want (v BIGINT, p_rows VARCHAR, g_count BIGINT, g_sum BIGINT, g_updated BIGINT)
+CREATE TEMP TABLE files_before AS SELECT data_file_id, table_id FROM meta.ducklake_data_file
+
+statement ok
+CREATE TEMP TABLE want (v BIGINT, p_rows VARCHAR, g_rows VARCHAR)
 
 foreach v 5 6 7 8 9 10
 
 statement ok
 INSERT INTO want SELECT {v} + 2, (SELECT list({'r': rowid, 'k': k, 'i': i} ORDER BY rowid)::VARCHAR
-    FROM dev.p AT (VERSION => {v})), (SELECT count(*) FROM dev.g AT (VERSION => {v})),
-    (SELECT sum(i) FROM dev.g AT (VERSION => {v})), (SELECT count(*) FROM dev.g AT (VERSION => {v}) WHERE s = 'u')
+    FROM dev.p AT (VERSION => {v})),
+    (SELECT md5(list({'r': rowid, 'i': i, 's': s} ORDER BY rowid)::VARCHAR) FROM dev.g AT (VERSION => {v}))
 
 endloop
 
@@ -101,7 +104,7 @@ SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl
 8	10	1
 9	11	1
 
-# the files keep their ids, their partitions and their row groups and stand with the replayed snapshots
+# the files keep their ids and partitions, that of g still holds several row groups, at the replayed snapshots
 query IIIII
 SELECT f.table_id, record_count, partial_max, (row_group_count > 1)::INTEGER, snapshot_id
 FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility USING (data_file_id) ORDER BY ALL
@@ -116,19 +119,29 @@ SELECT count(*) FROM (SELECT * FROM partitions_before EXCEPT SELECT data_file_id
 ----
 0
 
+query II
+SELECT (SELECT count(*) FROM files_before), (SELECT count(*) FROM (SELECT * FROM files_before INTERSECT
+    SELECT data_file_id, table_id FROM meta.ducklake_data_file))
+----
+3	3
+
 foreach v 7 8 9 10 11 12
 
 query I
-SELECT (SELECT (p_rows, g_count, g_sum, g_updated) FROM want WHERE v = {v}) IS NOT DISTINCT FROM
+SELECT (SELECT (p_rows, g_rows) FROM want WHERE v = {v}) IS NOT DISTINCT FROM
     ((SELECT list({'r': rowid, 'k': k, 'i': i} ORDER BY rowid)::VARCHAR FROM dl.p AT (VERSION => {v})),
-    (SELECT count(*) FROM dl.g AT (VERSION => {v})), (SELECT sum(i) FROM dl.g AT (VERSION => {v})),
-    (SELECT count(*) FROM dl.g AT (VERSION => {v}) WHERE s = 'u'))
+    (SELECT md5(list({'r': rowid, 'i': i, 's': s} ORDER BY rowid)::VARCHAR) FROM dl.g AT (VERSION => {v})))
 ----
 true
 
 endloop
 
 # a scan of one partition reads its file alone
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM dl.p WHERE k = 1
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1.*
+
 query IT
 SELECT count(*), list(i ORDER BY i)::VARCHAR FROM dl.p WHERE k = 1
 ----
