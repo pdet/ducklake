@@ -1863,6 +1863,15 @@ string DuckLakeMetadataManager::ReplaceMergedDeleteFilesSql(const vector<DuckLak
 	return result;
 }
 
+string DuckLakeMetadataManager::MoveDeleteFileSnapshotsSql(const set<DataFileIndex> &delete_files, idx_t offset) {
+	if (delete_files.empty() || offset == 0) {
+		return {};
+	}
+	return StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_delete_file SET partial_max = partial_max + %llu "
+	                          "WHERE delete_file_id IN (%s);\n",
+	                          offset, GenerateIDList(delete_files));
+}
+
 string DuckLakeMetadataManager::MergedDataFilesQuery(idx_t branch_id) {
 	return StringUtil::Format(R"(
 SELECT event.table_id, event.data_file_id, event.is_delete

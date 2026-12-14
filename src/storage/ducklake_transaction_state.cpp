@@ -943,6 +943,7 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 	vector<DuckLakePath> successor_paths;
 	vector<DuckLakeOverwrittenDeleteFile> rewritten_files;
 	vector<DuckLakePath> rewritten_paths;
+	set<DataFileIndex> kept_dated_files;
 	for (auto &file : files) {
 		auto &table_path = table_paths[file.table_id.index];
 		if (file.replaced_begin_snapshot.IsValid()) {
@@ -951,6 +952,10 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 		}
 		auto &written_file = file.rewritten;
 		if (written_file.file_name.empty()) {
+			if (file.partial_max.IsValid() && file.partial_max.GetIndex() > fork) {
+				// a file the merge keeps holds no snapshot inside, its row names the newest one of its deletions
+				kept_dated_files.insert(file.delete_file_id);
+			}
 			continue;
 		}
 		// the successor is a file of main from where its predecessor lands, or from the oldest date it holds
@@ -978,6 +983,7 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 	auto result = DuckLakeMetadataManager::DeleteOverwrittenDeleteFiles(rewritten_files, rewritten_paths, true);
 	result += DuckLakeMetadataManager::WriteNewDeleteFiles(successors, successor_paths, context.SupportsV1_1Metadata(),
 	                                                       true, context.commit_chain);
+	result += DuckLakeMetadataManager::MoveDeleteFileSnapshotsSql(kept_dated_files, merge.snapshot_offset);
 	return result + DuckLakeMetadataManager::ReplaceMergedDeleteFilesSql(files, merge.branch.branch_id, fork, data_path,
 	                                                                     separator);
 }

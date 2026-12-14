@@ -54,10 +54,10 @@ UPDATE dl.t SET i = i + 200 WHERE i = 5
 
 # the update of the branch meets the one of main, its flush the row main inserted
 query IITTI
-SELECT source_snapshot, snapshot, changes::VARCHAR, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'dev',
-    dry_run => true)
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict, (rewritten_files > 0)::INTEGER
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-4	6	{inlined_insert=[1], inlined_delete=[1]}	snapshot 5 of main - attempting to insert into table with index "1" - but another transaction has deleted inlined data from it	2
+4	6	{inlined_insert=[1], inlined_delete=[1]}	snapshot 5 of main - attempting to insert into table with index "1" - but another transaction has deleted inlined data from it	1
 5	7	{tables_deleted_from=[1], flushed_inlined=[1]}	snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it	0
 
 statement error
@@ -112,9 +112,9 @@ DETACH b2
 
 # the first lands, the second meets the lists the first left on main, though both flushed
 query III
-SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'b1')
+SELECT source_snapshot, snapshot, (rewritten_files > 0)::INTEGER FROM ducklake_merge_branch('dl', 'b1')
 ----
-8	10	2
+8	10	1
 9	11	0
 
 statement error

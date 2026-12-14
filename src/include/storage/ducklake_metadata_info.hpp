@@ -439,7 +439,9 @@ struct DuckLakeMergedDeleteFile {
 
 	//! Whether the file holds snapshot ids, a merge above commits of the target has to move them
 	bool HoldsSnapshots() const {
-		return partial_max.IsValid() || replaced_begin_snapshot.IsValid() || folded_begin_snapshot.IsValid();
+		// a deletion vector file without a footer is one blob, which holds no snapshot whatever its row names
+		bool dated = partial_max.IsValid() && (format != DeleteFileFormat::PUFFIN || footer_size > 0);
+		return dated || replaced_begin_snapshot.IsValid() || folded_begin_snapshot.IsValid();
 	}
 };
 
