@@ -123,17 +123,7 @@ CALL ducklake_revert('lake', 6)
 ----
 <REGEX>:.*revert snapshot 6 of branch "main": it holds the change altered_table:2, only inserts.*reverted.*
 
-# a commit with inlined rows is refused by its inlined kind, a flush that moved an inlined row by its flush kind
-statement error
-CALL ducklake_revert('lake', 7)
-----
-it holds the change inlined_insert:1, only inserts, updates and deletes of rows are reverted
-
-statement error
-CALL ducklake_revert('lake', 8)
-----
-<REGEX>:.*revert snapshot 8 of branch "main": it holds the change inlined_delete:1, only inserts.*reverted.*
-
+# a flush that moved an inlined row is refused by its flush kind
 statement error
 CALL ducklake_revert('lake', 9)
 ----

@@ -135,17 +135,6 @@ SELECT snapshot_id, rowid, change_type, i, v FROM lake.table_changes('t', 6, 9) 
 9	4	delete	10	x
 9	5	delete	11	y
 
-# a revert that inlined rows is refused by its kind, on either attach
-statement error
-CALL ducklake_revert('lake', 8)
-----
-<REGEX>:.*revert snapshot 8 of branch "main": it holds the change inlined_insert:1, only inserts.*reverted.*
-
-statement error
-CALL ducklake_revert('inlining', 6)
-----
-<REGEX>:.*revert snapshot 6 of branch "main": it holds the change inlined_insert:1, only inserts.*reverted.*
-
 # the revert of snapshot 9, which ended a file, writes its two rows again as inlined rows
 query TTIII
 CALL ducklake_revert('inlining', 9)

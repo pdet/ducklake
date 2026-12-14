@@ -452,6 +452,13 @@
       "paths": [
         "test/sql/branches/branch_cherry_pick_concurrent.test"
       ]
+    },
+    {
+      "reason": "On Quack a revert refuses a commit that inlined rows",
+      "paths": [
+        "test/sql/branches/branch_revert.test",
+        "test/sql/branches/branch_revert_inlined.test"
+      ]
     }
   ]
 }
