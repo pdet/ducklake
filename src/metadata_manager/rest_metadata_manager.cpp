@@ -1151,6 +1151,10 @@ void RESTMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tran
 	if (transaction_snapshot.snapshot_id != DConstants::INVALID_INDEX) {
 		request.snapshot = transaction_snapshot;
 	}
+	if (flush_transaction.GetCatalog().OnBranch()) {
+		// the commit of a client at a branch names the branch
+		request.branch_id = flush_transaction.GetCatalog().AttachedBranchId();
+	}
 	request.commit_info = make_uniq<DuckLakeSnapshotCommit>(flush_transaction.GetCommitInfo());
 	request.retry = make_uniq<RESTRetryConfig>();
 	request.retry->max_retry_count = retry_config.max_retry_count;
