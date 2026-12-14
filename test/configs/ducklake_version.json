@@ -515,6 +515,7 @@
         "test/sql/branches/branch_merge_resolve_both_ended_commit.test",
         "test/sql/branches/branch_merge_resolve_both_ended_empty.test",
         "test/sql/branches/branch_merge_resolve_both_ended_file.test",
+        "test/sql/branches/branch_merge_resolve_both_ended_later_rows.test",
         "test/sql/branches/branch_merge_resolve_both_ended_partial.test",
         "test/sql/branches/branch_merge_resolve_both_files.test",
         "test/sql/branches/branch_merge_resolve_both_later_rows.test",

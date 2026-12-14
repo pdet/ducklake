@@ -2472,6 +2472,10 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			}
 		}
 		for (const auto &file : files) {
+			// behind an end of main the end of the branch is left out and takes no row
+			if (ended_pairs.find(file.first) != ended_pairs.end()) {
+				continue;
+			}
 			auto later_rows = later_rows_end(file.first);
 			if (!later_rows.IsValid()) {
 				continue;
@@ -2484,7 +2488,6 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				pairs->erase(file.first);
 			}
 			own_ends.erase(file.first);
-			ended_pairs.erase(file.first);
 		}
 		if (inlined_pairs.empty() && file_pairs.empty() && ended_pairs.empty()) {
 			return obstacle;
