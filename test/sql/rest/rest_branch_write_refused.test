@@ -214,9 +214,20 @@ Cannot write to "pinned", which is attached in read-only mode
 statement ok
 DETACH pinned
 
-# ATTACH OR REPLACE with the URL of the attachment and another branch keeps the attachment, which commits to dev
+# ATTACH OR REPLACE with the URL of the attachment and another branch is refused by the catalog at the branch
 statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'dev')
+
+statement error
 ATTACH OR REPLACE 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'other')
+----
+The DuckLake REST server serves branch "dev" under "rest_lake_dev", not branch "other": a branch is served under a prefix of its own
+
+# the attachment stays under its database oid, it commits to dev
+query I
+SELECT database_oid = getvariable('oid') FROM duckdb_databases() WHERE database_name = 'dev'
+----
+true
 
 statement ok
 INSERT INTO dev.t VALUES (6)
