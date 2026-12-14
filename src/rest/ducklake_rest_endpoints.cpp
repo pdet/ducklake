@@ -1233,7 +1233,10 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 			auto existing = existing_delete_files.find(file.data_file_id.index);
 			if (existing != existing_delete_files.end()) {
 				file.overwrites_existing_delete = true;
-				file.overwritten_delete_file = existing->second;
+				// a branch replaces a delete file of its own alone, the file of an ancestor stays as it is
+				if (existing->second.branch_id == catalog.AttachedBranchId()) {
+					file.overwritten_delete_file = existing->second;
+				}
 			}
 		}
 		transaction.AddDeletes(table_id, std::move(parameters.delete_files));

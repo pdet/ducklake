@@ -1,13 +1,28 @@
 # name: test/sql/rest/rest_branch_write_deletes.test
-# description: A REST client at a branch deletes from a data file whose rows main deleted inline ahead of the branch
+# description: A REST client at a branch deletes, updates and truncates as an attach at a second branch does
 # group: [rest]
+
+require json
 
 include test/template/rest_setup.test_template
 
-# u holds a file of five rows, main deletes two of them inline at its 2 and 3, dev and other continue from the 3
+# t and r hold a file each and a delete file of main for the first row of the file
 statement ok rest_db:rest_server_con
 CALL rest_lake.set_option('data_inlining_row_limit', 0)
 
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT unnest([1, 2, 3, 4, 5, 6, 7]) AS i
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.r AS SELECT unnest([1, 2, 3, 4]) AS i
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.t WHERE i = 1
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.r WHERE i = 1
+
+# u holds a file of five rows, main deletes two of them inline at its 6 and 7, dev and other continue from the 7
 statement ok rest_db:rest_server_con
 CREATE TABLE rest_lake.u AS SELECT unnest([1, 2, 3, 4, 5]) AS i
 
@@ -24,7 +39,7 @@ statement ok rest_db:rest_server_con
 CALL ducklake_create_branch('rest_lake', 'dev')
 
 statement ok rest_db:rest_server_con
-CALL ducklake_create_branch('rest_lake', 'other', version => 3)
+CALL ducklake_create_branch('rest_lake', 'other', version => 7)
 
 include test/template/rest_branch_setup.test_template
 
@@ -35,21 +50,33 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_other 
 statement ok
 ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
 
-# the client deletes a third row at dev, the attachment of the server at other deletes the same row
+# the delete files of a table, each with the branch and the snapshot of its add event
+statement ok rest_db:rest_server_con
+CREATE MACRO delete_files(tbl) AS TABLE
+SELECT v.branch_id, v.snapshot_id, f.delete_count, f.partial_max
+FROM __ducklake_metadata_rest_lake.ducklake_delete_file f
+JOIN __ducklake_metadata_rest_lake.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE f.table_id = (SELECT table_id FROM __ducklake_metadata_rest_lake.ducklake_table WHERE table_name = tbl)
+ORDER BY ALL
+
+# the client deletes a third row of u at dev, the attachment of the server at other deletes the same row
 statement ok
 DELETE FROM dev.u WHERE i = 3
 
 statement ok rest_db:rest_server_con
 DELETE FROM rest_lake_other.u WHERE i = 3
 
-# the delete file of each branch holds the two rows that main deleted and the third, dated up to its snapshot 4
+# the delete file of each branch holds the two rows that main deleted and the third, dated up to its snapshot 8
 query IIII rest_db:rest_server_con
-SELECT v.branch_id, v.snapshot_id, f.delete_count, f.partial_max
-FROM __ducklake_metadata_rest_lake.ducklake_delete_file f
-JOIN __ducklake_metadata_rest_lake.ducklake_delete_file_visibility v USING (delete_file_id) ORDER BY ALL
+FROM delete_files('u')
 ----
-1	4	3	4
-2	4	3	4
+1	8	3	8
+2	8	3	8
+
+statement ok rest_db:rest_server_con
+SET VARIABLE first_files = (SELECT list(f.path ORDER BY f.path)
+    FROM __ducklake_metadata_rest_lake.ducklake_delete_file f
+    JOIN __ducklake_metadata_rest_lake.ducklake_delete_file_visibility v USING (delete_file_id) WHERE v.branch_id > 0)
 
 # each deletes a fourth row, its delete file replaces the one that the branch wrote and keeps the snapshot of that file
 statement ok
@@ -84,21 +111,17 @@ statement ok rest_db:rest_server_con
 DELETE FROM rest_lake_other.u WHERE i = 4
 
 query IIII rest_db:rest_server_con
-SELECT v.branch_id, v.snapshot_id, f.delete_count, f.partial_max
-FROM __ducklake_metadata_rest_lake.ducklake_delete_file f
-JOIN __ducklake_metadata_rest_lake.ducklake_delete_file_visibility v USING (delete_file_id) ORDER BY ALL
+FROM delete_files('u')
 ----
-1	4	4	5
-2	4	4	5
+1	8	4	9
+2	8	4	9
 
-# the two replaced files are scheduled for deletion, they are on disk and the catalog names them no more
-query III rest_db:rest_server_con
-SELECT count(*),
-    count(*) FILTER (EXISTS (FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**') g WHERE ends_with(g.file, s.path))),
-    count(*) FILTER (EXISTS (FROM __ducklake_metadata_rest_lake.ducklake_delete_file f WHERE ends_with(s.path, f.path)))
-FROM __ducklake_metadata_rest_lake.ducklake_files_scheduled_for_deletion s
+# the files scheduled for deletion are the two files of the third row
+query I rest_db:rest_server_con
+SELECT list(regexp_replace(path, '.*/', '') ORDER BY path) = getvariable('first_files')
+FROM __ducklake_metadata_rest_lake.ducklake_files_scheduled_for_deletion
 ----
-2	2	0
+true
 
 # main flushes its inlined deletions into a delete file of its own, each branch reads the delete file that it wrote
 statement ok rest_db:rest_server_con
@@ -118,20 +141,250 @@ SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.u), (SELECT list(i ORDER BY
 
 # the feed of each branch has the deletes of main at their snapshots and its own at their snapshots
 query III
-SELECT snapshot_id, change_type, i FROM dev.table_changes('u', 2, 5) ORDER BY ALL
+SELECT snapshot_id, change_type, i FROM dev.table_changes('u', 6, 9) ORDER BY ALL
 ----
-2	delete	1
-3	delete	2
-4	delete	3
-5	delete	4
+6	delete	1
+7	delete	2
+8	delete	3
+9	delete	4
 
 query III rest_db:rest_server_con
-SELECT snapshot_id, change_type, i FROM rest_lake_other.table_changes('u', 2, 5) ORDER BY ALL
+SELECT snapshot_id, change_type, i FROM rest_lake_other.table_changes('u', 6, 9) ORDER BY ALL
 ----
-2	delete	1
-3	delete	2
-4	delete	3
-5	delete	4
+6	delete	1
+7	delete	2
+8	delete	3
+9	delete	4
+
+# each deletes a second row of t, the delete file of main stays and the one of the branch begins at its snapshot 10
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake_other.t WHERE i = 2
+
+query IIII rest_db:rest_server_con
+FROM delete_files('t')
+----
+0	3	1	NULL
+1	10	2	10
+2	10	2	10
+
+# the files of the lake ahead of a transaction of the client that deletes two more rows one by one
+statement ok
+SET VARIABLE files = (SELECT list(file) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**'))
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+statement ok
+DELETE FROM dev.t WHERE i = 4
+
+# the one delete file that the client wrote for the snapshot 11 that it expects
+statement ok
+SET VARIABLE client_file = (SELECT file FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')
+    WHERE NOT list_contains(getvariable('files'), file))
+
+# another commit is the snapshot 11 of dev, so the commit of the client is the snapshot 12
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake_dev.u VALUES (6)
+
+statement ok
+COMMIT
+
+# the server wrote the delete file again for the snapshot 12 and the file of the client is gone
+query II
+SELECT getvariable('client_file') IS NOT NULL, count(*)
+FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**') WHERE file = getvariable('client_file')
+----
+true	0
+
+# the same transaction of the attachment at other beside a commit of a second connection
+statement ok rest_db:rest_server_con
+BEGIN
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake_other.t WHERE i = 3
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake_other.t WHERE i = 4
+
+statement ok rest_db:other_con
+INSERT INTO rest_lake_other.u VALUES (6)
+
+statement ok rest_db:rest_server_con
+COMMIT
+
+# each updates a row and merges a row and a new row, the delete file of the branch is replaced each time
+statement ok
+UPDATE dev.t SET i = 50 WHERE i = 5
+
+statement ok rest_db:rest_server_con
+UPDATE rest_lake_other.t SET i = 50 WHERE i = 5
+
+statement ok
+MERGE INTO dev.t USING (VALUES (6), (8)) s(i) ON t.i = s.i
+    WHEN MATCHED THEN UPDATE SET i = 60 WHEN NOT MATCHED THEN INSERT VALUES (s.i)
+
+statement ok rest_db:rest_server_con
+MERGE INTO rest_lake_other.t USING (VALUES (6), (8)) s(i) ON t.i = s.i
+    WHEN MATCHED THEN UPDATE SET i = 60 WHEN NOT MATCHED THEN INSERT VALUES (s.i)
+
+query IIII rest_db:rest_server_con
+FROM delete_files('t')
+----
+0	3	1	NULL
+1	10	6	14
+2	10	6	14
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[7, 8, 50, 60]
+
+query II rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t), (SELECT list(i ORDER BY i) FROM rest_lake_other.t)
+----
+[7, 8, 50, 60]	[7, 8, 50, 60]
+
+# each removes the file of the updated row and truncates the table
+statement ok
+SET VARIABLE updated = (SELECT filename FROM dev.t WHERE i = 50)
+
+statement ok
+CALL ducklake_remove_data_files('dev', 't', getvariable('updated'))
+
+statement ok rest_db:rest_server_con
+SET VARIABLE updated = (SELECT filename FROM rest_lake_other.t WHERE i = 50)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_remove_data_files('rest_lake_other', 't', getvariable('updated'))
+
+statement ok
+TRUNCATE dev.t
+
+statement ok rest_db:rest_server_con
+TRUNCATE rest_lake_other.t
+
+# the feed of each branch dates the delete of main, the deletes of the branch and the ends of its files alike
+query III
+SELECT snapshot_id, change_type, i FROM dev.table_changes('t', 3, 16) ORDER BY ALL
+----
+3	delete	1
+10	delete	2
+12	delete	3
+12	delete	4
+13	update_postimage	50
+13	update_preimage	5
+14	insert	8
+14	update_postimage	60
+14	update_preimage	6
+15	delete	50
+16	delete	7
+16	delete	8
+16	delete	60
+
+query III rest_db:rest_server_con
+SELECT snapshot_id, change_type, i FROM rest_lake_other.table_changes('t', 3, 16) ORDER BY ALL
+----
+3	delete	1
+10	delete	2
+12	delete	3
+12	delete	4
+13	update_postimage	50
+13	update_preimage	5
+14	insert	8
+14	update_postimage	60
+14	update_preimage	6
+15	delete	50
+16	delete	7
+16	delete	8
+16	delete	60
+
+# main reads its rows
+query I rest_db:rest_server_con
+SELECT list(i ORDER BY i) FROM rest_lake.t
+----
+[2, 3, 4, 5, 6, 7]
+
+# the members a client sends with a file it wrote
+statement ok
+CREATE MACRO written(file) AS (SELECT json_object('path', file_name, 'file_size_bytes', file_size_bytes,
+    'footer_size', footer_size, 'row_group_count', num_row_groups) FROM parquet_file_metadata(file))
+
+# two delete files of the file of r, the second dates its rows at the delete of main and at the two commits to dev
+statement ok
+COPY (SELECT '' AS file_path, pos::BIGINT AS pos FROM (VALUES (0), (1)) v(pos))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_delete_1.parquet' (FORMAT PARQUET)
+
+statement ok
+COPY (SELECT '' AS file_path, p::BIGINT AS pos, d::BIGINT AS _ducklake_internal_snapshot_id
+        FROM (VALUES (0, 4), (1, 17), (2, 18)) v(p, d))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_delete_2.parquet' (FORMAT PARQUET)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE r_file_value = (SELECT filename FROM rest_lake.r LIMIT 1)
+
+set variable r_file <variable:rest_server_con:r_file_value>
+
+# commits without a client by their snapshots, r is the table 2 and its file the data file 1
+statement ok
+CREATE TABLE commits AS FROM (VALUES
+    (17, '{"delete_data": {"table_id": 2, "delete_attempted": true, "delete_files": [' ||
+        json_merge_patch(written('{TEST_DIR}/{BASE_TEST_NAME}_delete_1.parquet'), json_object('data_file_id', 1,
+            'data_file_path', '{r_file}', 'delete_count', 2)) || ']}}'),
+    (18, '{"delete_data": {"table_id": 2, "delete_attempted": true, "delete_files": [' ||
+        json_merge_patch(written('{TEST_DIR}/{BASE_TEST_NAME}_delete_2.parquet'), json_object('data_file_id', 1,
+            'data_file_path', '{r_file}', 'delete_count', 3, 'max_snapshot', 18)) || ']}}'),
+    (19, '{"delete_data": {"table_id": 2, "dropped_files": [' || json_object('data_file_id', 1, 'path', '{r_file}',
+        'record_count', 4, 'file_size_bytes', (SELECT file_size_bytes FROM parquet_file_metadata('{r_file}'))) ||
+        ']}}')
+) v(snapshot_id, request)
+
+# a delete over the delete file of main, a delete over the delete file of dev and the end of the file
+loop snapshot_id 17 20
+
+statement ok
+SET VARIABLE body = (SELECT '{"branch_id": 1, "requests": [' || request || ']}' FROM commits
+    WHERE snapshot_id = {snapshot_id})
+
+query II
+SELECT status, (response->>'$.snapshot.snapshot_id')::BIGINT = {snapshot_id}
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit', getvariable('body'))
+----
+200	true
+
+endloop
+
+# the delete file of main stays, the one of dev begins at the first commit and its first file is scheduled for deletion
+query IIII rest_db:rest_server_con
+FROM delete_files('r')
+----
+0	4	1	NULL
+1	17	3	18
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_files_scheduled_for_deletion
+WHERE path = '{TEST_DIR}/{BASE_TEST_NAME}_delete_1.parquet'
+----
+1
+
+# the client reads the deletes at their snapshots and the end of the file, main reads its rows
+query III
+SELECT snapshot_id, change_type, i FROM dev.table_changes('r', 4, 19) ORDER BY ALL
+----
+4	delete	1
+17	delete	2
+18	delete	3
+19	delete	4
+
+query I rest_db:rest_server_con
+SELECT list(i ORDER BY i) FROM rest_lake.r
+----
+[2, 3, 4]
 
 statement ok
 DETACH dev
