@@ -93,6 +93,111 @@ SELECT count(*), sum(i), count(*) FILTER (vv = 'upd'), count(*) FILTER (i IN (50
 ----
 81	16440	12	3
 
+# main reaches the schema version 5, which the table of dev for t carries, by a change of its own
+statement ok
+ALTER TABLE lake.t ADD COLUMN w INTEGER
+
+statement ok
+INSERT INTO lake.t VALUES (400, 'behind the change', 7)
+
+# and the schema version 6 of the snapshots of dev
+statement ok
+ALTER TABLE lake.s RENAME COLUMN vv TO v
+
+statement ok
+INSERT INTO lake.s VALUES (400, 'behind the change', 8)
+
+query IIII
+SELECT count(*), sum(i), count(w), count(*) FILTER (v = 'upd') FROM lake.t
+----
+50	7255	1	12
+
+query IIII
+SELECT count(*), sum(i), count(w), count(*) FILTER (v = 'upd') FROM lake.s
+----
+82	16798	64	12
+
+# a second attach of main reads what the attach that picked reads, through a metadata catalog of its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake2 (METADATA_CATALOG 'meta_second', DATA_INLINING_ROW_LIMIT 10)
+
+query IIII
+SELECT count(*), sum(i), count(w), count(*) FILTER (v = 'upd') FROM lake2.t
+----
+50	7255	1	12
+
+query IIII
+SELECT count(*), sum(i), count(w), count(*) FILTER (v = 'upd') FROM lake2.s
+----
+82	16798	64	12
+
+statement ok
+DETACH lake2
+
+# main drops the column of t again, behind the fork of dev the table then has two schema changes of main
+statement ok
+ALTER TABLE lake.t DROP COLUMN w
+
+query II
+SELECT snapshot_id, schema_version FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id > 23
+ORDER BY snapshot_id
+----
+24	5
+25	5
+26	6
+27	6
+28	7
+
+# dev commits nine files into t, the last as its snapshot 28, the number under which main dropped the column
+loop k 0 9
+
+statement ok
+INSERT INTO dev.t SELECT 1000 + 100 * {k} + j, 'late' FROM range(30) r(j)
+
+endloop
+
+query III
+SELECT branch_id, begin_snapshot, schema_version FROM meta.ducklake_schema_versions WHERE table_id = 1 ORDER BY ALL
+----
+0	1	1
+0	24	5
+0	28	7
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 27
+----
+28	inserted_into_table:1
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the commit of files lands behind the two schema changes of main
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 28)
+----
+main	t	30	0	0
+
+statement ok
+CALL disable_logging()
+
+# a change of main behind the fork supersedes no table in the view of the chain of dev, the pick asks none for a row
+query TII
+SELECT regexp_extract(query, 'ducklake_inlined_data_1_\d+(_\d+)?') AS table_name,
+    count(*) FILTER (contains(query, 'COUNT(*)')), count(*) FILTER (NOT contains(query, 'COUNT(*)'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, '_ducklake_branch_id = 1')
+GROUP BY ALL ORDER BY ALL
+----
+ducklake_inlined_data_1_1	0	1
+ducklake_inlined_data_1_5_1	0	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+80	61690
+
 statement ok
 DETACH dev
 
