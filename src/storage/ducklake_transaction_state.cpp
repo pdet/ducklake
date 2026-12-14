@@ -897,7 +897,7 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
 			merge.answers = call->second.answers;
 			merge.commit_attempt = true;
 		}
-		// the plan reads the deletion tables alone, and a delete file of main where the answer both needs its rows
+		// the plan reads the deletion tables alone, and a delete file of a side where the answer both needs its rows
 		PlanBranchMerge(
 		    merge, target_head, [&]() { return context.list_inlined_tables(vector<idx_t>()); },
 		    context.conflict_query_executor,

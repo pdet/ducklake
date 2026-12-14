@@ -391,7 +391,8 @@ struct DuckLakeMergedSnapshot {
 	string conflict;
 	//! The table that conflict stands on without an answer, unset for a rule that no answer of a call reaches
 	TableIndex conflict_table;
-	//! The files the snapshot added that the merge writes again, those that hold snapshot ids and those that name one
+	//! The files the snapshot added that the merge writes again: those that hold snapshot ids, those that name one
+	//! and the delete files that give up rows
 	idx_t rewritten_files = 0;
 	//! The tables the snapshot changed that the answers of the call leave out of the merge
 	set<TableIndex> resolved_main;
