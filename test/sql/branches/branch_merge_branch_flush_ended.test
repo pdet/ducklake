@@ -28,7 +28,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
 
-# dev inlines rows at 3 and 4 and flushes them at 5
+# dev inlines rows at 3 and 4, updates one at 5 and flushes at 6: a data file and a delete file for the ended version
 statement ok
 INSERT INTO dev.u VALUES (41, 'a'), (42, 'a')
 
@@ -36,12 +36,15 @@ statement ok
 INSERT INTO dev.u VALUES (43, 'b')
 
 statement ok
+UPDATE dev.u SET s = 'u' WHERE i = 42
+
+statement ok
 CALL ducklake_flush_inlined_data('dev')
 
 statement ok
 DETACH dev
 
-# at 6 an attach without inlining deletes every row, which ends the flushed file
+# at 7 an attach without inlining deletes every row, which ends the flushed file above its delete file
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
@@ -52,7 +55,7 @@ DELETE FROM dev.u
 statement ok
 DETACH dev
 
-# at 7 it inlines a row again
+# at 8 it inlines a row again
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
@@ -63,13 +66,18 @@ INSERT INTO dev.u VALUES (44, 'c')
 query IIII
 SELECT data_file_id, snapshot_id, branch_id, is_delete::INTEGER FROM meta.ducklake_file_visibility ORDER BY ALL
 ----
-2	3	1	0
-2	6	1	1
+3	3	1	0
+3	7	1	1
+
+query II
+SELECT delete_count, partial_max FROM meta.ducklake_delete_file
+----
+1	NULL
 
 statement ok
 CREATE TEMP TABLE want (v BIGINT, u_rows VARCHAR)
 
-foreach v 3 4 5 6 7
+foreach v 3 4 5 6 7 8
 
 statement ok
 INSERT INTO want SELECT {v} + 3, (SELECT list({'r': rowid, 'i': i, 's': s} ORDER BY rowid, i)::VARCHAR
@@ -79,17 +87,17 @@ endloop
 
 statement ok
 CREATE TEMP TABLE want_changes AS SELECT snapshot_id + 3 AS snapshot_id, rowid AS r, change_type, i, s
-FROM ducklake_table_changes('dev', 'main', 'u', 3, 7)
+FROM ducklake_table_changes('dev', 'main', 'u', 3, 8)
 
 query I
 SELECT count(*) FROM want_changes
 ----
-7
+9
 
 statement ok
 DETACH dev
 
-# main commits 4 and 5, so the merge replays the five snapshots of the branch three snapshots later
+# main commits 4 and 5, so the merge replays the six snapshots of the branch three snapshots later
 statement ok
 INSERT INTO dl.z VALUES (0)
 
@@ -101,18 +109,24 @@ SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl
 ----
 3	6	1
 4	7	0
-5	8	0
+5	8	1
 6	9	0
 7	10	0
+8	11	0
 
-# the ended file is written again all the same, its two events land at the replayed snapshots
+# the ended file and its delete file are written again all the same, the two events land at the replayed snapshots
 query IIII
 SELECT data_file_id, snapshot_id, branch_id, is_delete::INTEGER FROM meta.ducklake_file_visibility ORDER BY ALL
 ----
-2	6	0	0
-2	9	0	1
+3	6	0	0
+3	10	0	1
 
-foreach v 6 7 8 9 10
+query II
+SELECT delete_count, partial_max FROM meta.ducklake_delete_file
+----
+1	8
+
+foreach v 6 7 8 9 10 11
 
 query I
 SELECT (SELECT u_rows FROM want WHERE v = {v}) IS NOT DISTINCT FROM (SELECT list({'r': rowid, 'i': i, 's': s}
@@ -123,9 +137,9 @@ true
 endloop
 
 query II
-SELECT (SELECT count(*) FROM (SELECT * FROM want_changes EXCEPT SELECT snapshot_id, rowid, change_type, i, s
-    FROM ducklake_table_changes('dl', 'main', 'u', 6, 10))), (SELECT count(*) FROM (SELECT snapshot_id, rowid,
-    change_type, i, s FROM ducklake_table_changes('dl', 'main', 'u', 3, 11) EXCEPT SELECT * FROM want_changes))
+SELECT (SELECT count(*) FROM (SELECT * FROM want_changes EXCEPT ALL SELECT snapshot_id, rowid, change_type, i, s
+    FROM ducklake_table_changes('dl', 'main', 'u', 6, 11))), (SELECT count(*) FROM (SELECT snapshot_id, rowid,
+    change_type, i, s FROM ducklake_table_changes('dl', 'main', 'u', 3, 12) EXCEPT ALL SELECT * FROM want_changes))
 ----
 0	0
 

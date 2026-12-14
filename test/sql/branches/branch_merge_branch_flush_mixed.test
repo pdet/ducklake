@@ -154,11 +154,18 @@ true
 endloop
 
 query II
-SELECT (SELECT count(*) FROM (SELECT * FROM want_changes EXCEPT SELECT snapshot_id, rowid, change_type, i, s
+SELECT (SELECT count(*) FROM (SELECT * FROM want_changes EXCEPT ALL SELECT snapshot_id, rowid, change_type, i, s
     FROM ducklake_table_changes('dl', 'main', 't', 9, 16))), (SELECT count(*) FROM (SELECT snapshot_id, rowid,
-    change_type, i, s FROM ducklake_table_changes('dl', 'main', 't', 6, 17) EXCEPT SELECT * FROM want_changes))
+    change_type, i, s FROM ducklake_table_changes('dl', 'main', 't', 6, 17) EXCEPT ALL SELECT * FROM want_changes))
 ----
 0	0
+
+# the deletion main made before the fork stands where main made it
+query III
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 4)), (SELECT count(*) FROM dl.t AT (VERSION => 5)),
+    (SELECT count(*) FROM dl.t AT (VERSION => 8))
+----
+23	22	22
 
 # no row id stands twice at the head
 query II

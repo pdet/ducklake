@@ -449,6 +449,7 @@
         "test/sql/branches/branch_merge_branch_flush_rows.test",
         "test/sql/branches/branch_merge_branch_flush_rules.test",
         "test/sql/branches/branch_merge_branch_flush_same_row.test",
+        "test/sql/branches/branch_merge_branch_flush_tables.test",
         "test/sql/branches/branch_merge_branch_flush_twice.test",
         "test/sql/branches/branch_merge_file_conflict_dated.test",
         "test/sql/branches/branch_merge_replay_inlined_row_ends.test",

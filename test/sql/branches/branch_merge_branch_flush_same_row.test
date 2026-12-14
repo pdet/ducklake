@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_branch_flush_same_row.test
-# description: a branch that flushed a new version of a row of a data file that main updated as well is not merged
+# description: a branch that flushed a new version of a file row that main or a merged branch updated is not merged
 # group: [branches]
 
 require ducklake
@@ -69,6 +69,63 @@ query II
 SELECT count(*), count(DISTINCT rowid) FROM dl.t
 ----
 20	20
+
+# u is table 3 with the data file of twenty rows at 7, b1 and b2 continue from 7 and 8
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(20)
+
+statement ok
+CALL ducklake_create_branch('dl', 'b1')
+
+statement ok
+CALL ducklake_create_branch('dl', 'b2')
+
+# each branch updates the same row of the file and flushes its new version
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b1 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'b1')
+
+statement ok
+UPDATE b1.u SET i = i + 100 WHERE i = 5
+
+statement ok
+CALL ducklake_flush_inlined_data('b1')
+
+statement ok
+DETACH b1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'b2')
+
+statement ok
+UPDATE b2.u SET i = i + 200 WHERE i = 5
+
+statement ok
+CALL ducklake_flush_inlined_data('b2')
+
+statement ok
+DETACH b2
+
+# the first lands, the second meets the lists the first left on main, though both flushed
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'b1')
+----
+8	10	2
+9	11	0
+
+statement error
+CALL ducklake_merge_branch('dl', 'b2')
+----
+Transaction conflict - attempting to merge branch "b2" - but its snapshot 9 meets snapshot 10 of main - attempting to insert into table with index "3" - but another transaction has deleted inlined data from it
+
+query IIT
+SELECT count(*), count(DISTINCT rowid), (list(i ORDER BY i) FILTER (i > 50))::VARCHAR FROM dl.u
+----
+20	20	[105]
 
 statement ok
 DETACH dl

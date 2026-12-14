@@ -172,6 +172,11 @@ SELECT 10, list({'r': rowid, 'i': i, 's': s} ORDER BY rowid)::VARCHAR FROM dl.t 
 10	[{'r': 3, 'i': 41, 's': a}, {'r': 4, 'i': 42, 's': u}]
 
 query IT
+SELECT 11, list({'r': rowid, 'i': i, 's': s} ORDER BY rowid)::VARCHAR FROM dl.t AT (VERSION => 11) WHERE i > 40
+----
+11	[{'r': 3, 'i': 41, 's': a}, {'r': 4, 'i': 42, 's': u}]
+
+query IT
 SELECT 12, list({'r': rowid, 'i': i, 's': s} ORDER BY rowid)::VARCHAR FROM dl.t
 ----
 12	[{'r': 0, 'i': 1, 's': m}, {'r': 1, 'i': 2, 's': m}, {'r': 2, 'i': 3, 's': m}, {'r': 3, 'i': 41, 's': a}, {'r': 4, 'i': 42, 's': u}]
@@ -186,6 +191,12 @@ SELECT snapshot_id, rowid, change_type, i, s FROM ducklake_table_changes('dl', '
 9	4	update_postimage	42	u
 9	4	update_preimage	42	a
 10	5	delete	43	b
+
+# the deleted row is no bound of the table
+query III
+SELECT min(i), max(i), count(*) FROM dl.t
+----
+1	42	5
 
 # the count of the table grows by the versions of the flushed file, as for the inlined rows of main
 query III

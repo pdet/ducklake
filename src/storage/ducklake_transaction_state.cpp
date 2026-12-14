@@ -1569,7 +1569,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			checks.tables_deleted_inlined_rows = snapshot.tables_deleted_inlined_rows;
 			// a flush of main rehomes the ends a branch made on rows of main and moves nothing else of a branch
 			checks.flush_meets_every_inlined_delete = false;
-			// a branch flushes the rows it bore alone, which no commit of main ends or moves
+			// a branch flushes the versions it bore alone, which no commit of main ends or moves
 			checks.flush_meets_inlined_writers = false;
 			// a branch merges files it added itself, which lie above every branch main created since the fork
 			checks.branches_read_merged_files = false;
@@ -1622,7 +1622,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	for (auto &snapshot : own) {
 		auto &changes = snapshot.changes;
 		if (!changes.tables_compacted.empty() || !changes.tables_rewrite_delete.empty()) {
-			// the files such a commit writes hold rows whose ids and snapshots no merge reads yet
+			// a rewrite or a compaction on a branch is not replayed yet
 			throw NotImplementedException(
 			    refusal + StringUtil::Format("snapshot %d of the branch rewrote data files", snapshot.snapshot_id));
 		}

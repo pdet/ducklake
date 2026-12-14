@@ -180,9 +180,9 @@ endloop
 
 # the feed of main over the replayed snapshots is the feed of the branch
 query II
-SELECT (SELECT count(*) FROM (SELECT * FROM want_changes EXCEPT SELECT snapshot_id, rowid, change_type, i, s
+SELECT (SELECT count(*) FROM (SELECT * FROM want_changes EXCEPT ALL SELECT snapshot_id, rowid, change_type, i, s
     FROM ducklake_table_changes('dl', 'main', 't', 7, 18))), (SELECT count(*) FROM (SELECT snapshot_id, rowid,
-    change_type, i, s FROM ducklake_table_changes('dl', 'main', 't', 4, 19) EXCEPT SELECT * FROM want_changes))
+    change_type, i, s FROM ducklake_table_changes('dl', 'main', 't', 4, 19) EXCEPT ALL SELECT * FROM want_changes))
 ----
 0	0
 
@@ -213,9 +213,9 @@ true
 endloop
 
 query II
-SELECT (SELECT count(*) FROM (SELECT * FROM want_changes EXCEPT SELECT snapshot_id, rowid, change_type, i, s
+SELECT (SELECT count(*) FROM (SELECT * FROM want_changes EXCEPT ALL SELECT snapshot_id, rowid, change_type, i, s
     FROM ducklake_table_changes('dl', 'main', 't', 7, 18))), (SELECT count(*) FROM (SELECT snapshot_id, rowid,
-    change_type, i, s FROM ducklake_table_changes('dl', 'main', 't', 4, 19) EXCEPT SELECT * FROM want_changes))
+    change_type, i, s FROM ducklake_table_changes('dl', 'main', 't', 4, 19) EXCEPT ALL SELECT * FROM want_changes))
 ----
 0	0
 
