@@ -1,0 +1,221 @@
+# name: test/sql/rest/rest_branch_write_refused.test
+# description: A REST client at a branch and a commit to its prefix are refused what an attach at a branch is refused
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+# t holds two rows in a file and a row that main stored inlined, dev continues from them
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT unnest([1, 2]) AS i
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 10, table_name => 't')
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (3)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+include test/template/rest_branch_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+# the client refuses what an attach at a branch refuses, each with the text of that attach
+statement error
+CREATE TABLE dev.x (i INTEGER)
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+statement error
+CALL dev.set_option('parquet_compression', 'zstd')
+----
+A DuckLake attached at a branch does not support changing options yet: options are shared by every branch, change them on an attach of main
+
+statement error
+CALL ducklake_create_tag('dev', 'v1')
+----
+A DuckLake attached at a branch does not support snapshot tags yet
+
+statement error
+CALL ducklake_add_data_files('dev', 't', 'added.parquet')
+----
+A DuckLake attached at a branch does not support adding data files yet
+
+statement error
+CALL ducklake_flush_inlined_data('dev')
+----
+A DuckLake attached at a branch does not support flushing inlined data yet
+
+statement error
+CALL ducklake_merge_adjacent_files('dev')
+----
+A DuckLake attached at a branch does not support compacting files yet
+
+statement error
+CALL ducklake_cleanup_old_files('dev', cleanup_all => true)
+----
+A DuckLake attached at a branch does not support cleaning up files yet
+
+statement error
+CALL ducklake_delete_orphaned_files('dev', cleanup_all => true)
+----
+A DuckLake attached at a branch does not support deleting orphaned files yet
+
+statement error
+CHECKPOINT dev
+----
+A DuckLake attached at a branch does not support CHECKPOINT yet
+
+# an expiry and a change of a branch answer the text of every REST client
+statement error
+CALL ducklake_expire_snapshots('dev', older_than => now())
+----
+DuckLake REST catalogs do not support expiring snapshots: run the maintenance functions on the DuckLake that the server serves
+
+foreach change create drop reset
+
+statement error
+CALL ducklake_{change}_branch('dev', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
+endloop
+
+# a DELETE, an UPDATE and a TRUNCATE that reach the inlined row of main are refused
+statement error
+DELETE FROM dev.t WHERE i = 3
+----
+A DuckLake attached at a branch does not support deleting or updating inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table
+
+statement error
+UPDATE dev.t SET i = 30 WHERE i = 3
+----
+A DuckLake attached at a branch does not support deleting or updating inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table
+
+statement error
+TRUNCATE dev.t
+----
+A DuckLake attached at a branch does not support deleting or updating inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table
+
+# a refused statement ends its transaction, the COMMIT behind it answers and nothing of the transaction is written
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (4)
+
+statement error
+CREATE TABLE dev.x AS SELECT 4 AS i
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+statement ok
+COMMIT
+
+# no refused statement left a row, a snapshot of dev or a file beside the file of main
+query III rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t),
+    (SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE branch_id = 1),
+    (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**'))
+----
+[1, 2, 3]	0	1
+
+# a DELETE that reaches no inlined row is the snapshot 3 of dev, main keeps its rows
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+query III rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t), (SELECT list(i ORDER BY i) FROM rest_lake.t),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+        WHERE branch_id = 1)
+----
+[2, 3]	[1, 2, 3]	[3]
+
+# a commit without a client at the prefix of dev names the id of dev, it answers its status and its error
+statement ok
+CREATE MACRO raw_commit(request) AS TABLE
+SELECT status, response->>'$.error.message' AS message
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
+    '{"branch_id": 1, "requests": [' || request || ']}')
+
+# a new table, a renamed table and an option are refused by the handler of the request
+query III
+SELECT count(*), status, message
+FROM (FROM raw_commit('{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "x", "columns": [' ||
+        '{"column_name": "i", "column_type": {"id": "int32"}}]}}')
+    UNION ALL FROM raw_commit('{"alter": {"entry_id": 1, "alter": {"rename_table": {"new_name": "x"}}}}')
+    UNION ALL FROM raw_commit('{"set_option": {"option": {"key": "parquet_compression", "value": "zstd"}}}'))
+GROUP BY ALL ORDER BY ALL
+----
+1	501	A DuckLake attached at a branch does not support changing options yet: options are shared by every branch, change them on an attach of main
+2	501	A DuckLake attached at a branch does not support schema changes yet
+
+# a file with a name map and a row of a file that is deleted inline are refused by the commit
+query III
+SELECT count(*), status, message
+FROM (FROM raw_commit('{"insert_files": {"table_id": 1, "files": [{"path": "mapped.parquet", "record_count": 1, ' ||
+        '"file_size_bytes": 1, "mapping_id": 9223372036854775808}], "name_maps": [{"mapping_id": ' ||
+        '9223372036854775808, "columns": [{"column_id": 0, "source_name": "i", "target_field_id": 1}]}]}}')
+    UNION ALL FROM raw_commit('{"delete_data": {"table_id": 1, "file_row_deletes": [{"data_file_id": 0, ' ||
+        '"row_ids": [1]}]}}'))
+GROUP BY ALL
+----
+2	409	Failed to commit: A DuckLake attached at a branch does not support this change yet
+
+# rows in JSON and a request that the API does not have are refused when the body is read, as at the prefix of main
+query II
+FROM raw_commit('{"insert_rows": {"table_id": 1}}') UNION ALL FROM raw_commit('{"create_branch": {}}') ORDER BY ALL
+----
+400	The request 0 inserts rows, and has no part "rows.0" with the rows
+400	Unsupported request "create_branch" in commit_transaction
+
+# no commit without a client is a snapshot of dev
+query II rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+        WHERE branch_id = 1)
+----
+[2, 3]	[3]
+
+# a client that names a snapshot of dev is read only, a statement and a function are refused as on a read only attach
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS pinned (BRANCH 'dev', SNAPSHOT_VERSION 3)
+
+statement error
+INSERT INTO pinned.t VALUES (5)
+----
+Cannot execute statement of type "INSERT" on database "pinned" which is attached in read-only mode!
+
+statement error
+CALL ducklake_remove_data_files('pinned', 't', 'data.parquet')
+----
+Cannot write to "pinned", which is attached in read-only mode
+
+statement ok
+DETACH pinned
+
+# ATTACH OR REPLACE with the URL of the attachment and another branch keeps the attachment, which commits to dev
+statement ok
+ATTACH OR REPLACE 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'other')
+
+statement ok
+INSERT INTO dev.t VALUES (6)
+
+query II rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+        WHERE branch_id = 1)
+----
+[2, 3, 6]	[3, 4]
+
+statement ok
+DETACH dev
+
+include test/template/rest_teardown.test_template
