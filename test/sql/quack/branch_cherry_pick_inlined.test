@@ -62,7 +62,15 @@ FROM meta.ducklake_snapshot_changes c WHERE branch_id = 1
 ----
 true
 
-# and none registered a table of dev
+# and none registered a table, for main or for dev
+query ITI
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE schema_version <> 3
+ORDER BY ALL
+----
+1	ducklake_inlined_data_1_1	1
+2	ducklake_inlined_data_2_2	2
+2	ducklake_inlined_data_2_4	4
+
 query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
 ORDER BY table_id
@@ -131,6 +139,14 @@ INSERT INTO lake.t VALUES (400, 'behind the change', 7)
 statement ok
 ALTER TABLE lake.s RENAME COLUMN vv TO v
 
+query IIT
+SELECT i, w, v FROM lake.s WHERE i IN (12, 52, 200, 300) ORDER BY i
+----
+12	NULL	upd
+52	2	main s
+200	3	g200
+300	4	h300
+
 # the rename changed the columns of s on main, a commit of files into s is refused the same way
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 15)
@@ -139,6 +155,14 @@ of branch "dev": the columns of table "s" on the attached branch are not the col
 
 statement ok
 INSERT INTO lake.s VALUES (400, 'behind the change', 8)
+
+# main and dev each hold a table of t under the number 5
+query ITI
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE schema_version > 4
+ORDER BY ALL
+----
+1	ducklake_inlined_data_1_5	5
+2	ducklake_inlined_data_2_6	6
 
 query IIII
 SELECT count(*), sum(i), count(w), count(*) FILTER (v = 'upd') FROM lake.t
