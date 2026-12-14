@@ -817,6 +817,7 @@
         "test/sql/quack/branch_cherry_pick_inlined_deletes.test",
         "test/sql/quack/branch_cherry_pick_inlined_kinds.test",
         "test/sql/quack/branch_cherry_pick_inlined_limits.test",
+        "test/sql/quack/branch_cherry_pick_inlined_refusal.test",
         "test/sql/quack/branch_cherry_pick_torn_listing.test",
         "test/sql/quack/branch_create_beside_expiry.test",
         "test/sql/quack/branch_name_listed_mid_transaction.test",
