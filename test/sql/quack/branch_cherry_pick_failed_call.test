@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_cherry_pick_failed_call.test
-# description: on Quack a pick that fails behind its delete beside a drop, reset or sweep of its source lands nothing
+# description: on Quack a pick of files that fails behind its delete beside a drop or reset of its source lands nothing
 # group: [quack]
 
 require ducklake
@@ -100,8 +100,18 @@ CREATE MACRO rows_changed() AS (
 # other is a second attach of main, the gate holds an armed read of a table in the server until its release
 include test/template/branch_cherry_pick_quack_read_gate.test_template
 
+# on this catalog the commits of dev1 to dev6 hold inlined rows and are refused, the calls below pick commits of files
+loop k 1 7
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev{k}', 6)
+----
+<REGEX>:.*inlined_insert:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+endloop
+
 # a call that nothing disturbs reads the inlined data table of its branch seven times and updates the rows of its commit
-foreach k,n 1,1 7,11
+foreach k,n 7,11
 
 statement ok
 FROM on_server(hold_reads('ducklake_inlined_data_1_2_{k}'))
@@ -130,8 +140,12 @@ FROM on_server(free_reads('ducklake_inlined_data_1_2_{k}'))
 
 endloop
 
-# dev1 and dev7 are dropped inside read 4 of their inlined data table, behind the delete of the call
-foreach k,n 1,1 7,11
+# dev1 is dropped beside no call
+statement ok
+CALL ducklake_drop_branch('other', 'dev1')
+
+# dev7 is dropped inside read 4 of its inlined data table, behind the delete of the call
+foreach k,n 7,11
 
 statement ok
 FROM on_server(hold_reads('ducklake_inlined_data_1_2_{k}'))
@@ -149,7 +163,7 @@ onlyif threadid=0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev{k}', 6)
 ----
-<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_(1|7) does not exist.*
+<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_7 does not exist.*
 
 # under the policy of the engine the error of the call ends the transaction, the commit behind it is a rollback
 onlyif threadid=0
@@ -183,8 +197,12 @@ endloop
 
 endloop
 
-# dev2 and dev8 are reset to their fork inside read 4
-foreach k,n 2,1 8,11
+# dev2 is reset to its fork beside no call
+statement ok
+CALL ducklake_reset_branch('other', 'dev2', version => 4)
+
+# dev8 is reset to its fork inside read 4
+foreach k,n 8,11
 
 statement ok
 FROM on_server(hold_reads('ducklake_inlined_data_1_2_{k}'))
@@ -202,7 +220,7 @@ onlyif threadid=0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev{k}', 6)
 ----
-<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_(2|8) does not exist.*
+<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_8 does not exist.*
 
 onlyif threadid=0
 statement error
@@ -234,8 +252,15 @@ endloop
 
 endloop
 
-# dev3 and dev9 are reset to their snapshot 5 and dropped inside read 4, the drop sweeps the retired row
-foreach k,n 3,1 9,11
+# dev3 is reset to its snapshot 5 and dropped beside no call
+statement ok
+CALL ducklake_reset_branch('other', 'dev3', version => 5)
+
+statement ok
+CALL ducklake_drop_branch('other', 'dev3')
+
+# dev9 is reset to its snapshot 5 and dropped inside read 4, the drop sweeps the retired row
+foreach k,n 9,11
 
 statement ok
 FROM on_server(hold_reads('ducklake_inlined_data_1_2_{k}'))
@@ -253,7 +278,7 @@ onlyif threadid=0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev{k}', 6)
 ----
-<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_(3|9) does not exist.*
+<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_9 does not exist.*
 
 onlyif threadid=0
 statement error
@@ -345,8 +370,12 @@ SELECT getvariable('data_files'), getvariable('delete_files'), count(*) - getvar
 statement ok
 SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
 
-# dev4 and dev10 are dropped inside read 4
-foreach k,n 4,1 10,11
+# dev4 is dropped beside no call
+statement ok
+CALL ducklake_drop_branch('other', 'dev4')
+
+# dev10 is dropped inside read 4
+foreach k,n 10,11
 
 statement ok
 FROM on_server(hold_reads('ducklake_inlined_data_1_2_{k}'))
@@ -364,7 +393,7 @@ onlyif threadid=0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev{k}', 6)
 ----
-<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_(4|10) does not exist.*
+<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_10 does not exist.*
 
 # the transaction stays open, it holds the delete of the one row or the eleven and no new version
 onlyif threadid=0
@@ -400,8 +429,12 @@ endloop
 
 endloop
 
-# dev5 and dev11 are reset to their fork inside read 4
-foreach k,n 5,1 11,11
+# dev5 is reset to its fork beside no call
+statement ok
+CALL ducklake_reset_branch('other', 'dev5', version => 4)
+
+# dev11 is reset to its fork inside read 4
+foreach k,n 11,11
 
 statement ok
 FROM on_server(hold_reads('ducklake_inlined_data_1_2_{k}'))
@@ -419,7 +452,7 @@ onlyif threadid=0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev{k}', 6)
 ----
-<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_(5|11) does not exist.*
+<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_11 does not exist.*
 
 onlyif threadid=0
 query II
@@ -453,8 +486,15 @@ endloop
 
 endloop
 
-# dev6 and dev12 are reset to their snapshot 5 and dropped inside read 4
-foreach k,n 6,1 12,11
+# dev6 is reset to its snapshot 5 and dropped beside no call
+statement ok
+CALL ducklake_reset_branch('other', 'dev6', version => 5)
+
+statement ok
+CALL ducklake_drop_branch('other', 'dev6')
+
+# dev12 is reset to its snapshot 5 and dropped inside read 4
+foreach k,n 12,11
 
 statement ok
 FROM on_server(hold_reads('ducklake_inlined_data_1_2_{k}'))
@@ -472,7 +512,7 @@ onlyif threadid=0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev{k}', 6)
 ----
-<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_(6|12) does not exist.*
+<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_12 does not exist.*
 
 onlyif threadid=0
 query II
