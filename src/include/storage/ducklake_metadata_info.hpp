@@ -425,12 +425,23 @@ struct DuckLakeMergedDeleteFile {
 	optional_idx folded_begin_snapshot;
 	//! Whether the merge writes the data file again, its delete file then names the new file
 	bool data_file_moved = false;
-	//! The file the merge wrote in place of this one, without a name when the merge keeps the file
+	//! The positions the target deleted inlined as well, the target keeps them and the file gives them up
+	set<idx_t> shared_positions;
+	//! The file the merge wrote in place of this one, without a name when the merge keeps the file or no position
+	//! of it is left
 	DuckLakeDeleteFile rewritten {};
 
 	//! Whether the file holds snapshot ids, a merge above commits of the target has to move them
 	bool HoldsSnapshots() const {
 		return partial_max.IsValid() || replaced_begin_snapshot.IsValid() || folded_begin_snapshot.IsValid();
+	}
+	//! Whether the merge writes the file again
+	bool IsWrittenAgain() const {
+		return HoldsSnapshots() || data_file_moved || !shared_positions.empty();
+	}
+	//! Whether the file gave up every position it held, so that it goes without a successor
+	bool IsEmptied() const {
+		return rewritten.file_name.empty() && !shared_positions.empty();
 	}
 };
 

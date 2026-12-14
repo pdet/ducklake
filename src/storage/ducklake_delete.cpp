@@ -295,9 +295,32 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &contex
 	auto deletes =
 	    DuckLakeDeleteFilter::ScanDeleteFile(context, CommittedDeleteFile(delete_file), optional_idx(), optional_idx());
 	auto &fs = FileSystem::GetFileSystem(context);
-	if (deletes.snapshot_ids.empty()) {
+	bool dated = !deletes.snapshot_ids.empty();
+	auto &shared_positions = delete_file.shared_positions;
+	if (!shared_positions.empty()) {
+		// a row the target deleted as well stays deleted by the target alone
+		idx_t kept = 0;
+		for (idx_t i = 0; i < deletes.deleted_rows.size(); i++) {
+			if (shared_positions.find(deletes.deleted_rows[i]) != shared_positions.end()) {
+				continue;
+			}
+			deletes.deleted_rows[kept] = deletes.deleted_rows[i];
+			if (dated) {
+				deletes.snapshot_ids[kept] = deletes.snapshot_ids[i];
+			}
+			kept++;
+		}
+		if (kept == 0) {
+			return DuckLakeDeleteFile();
+		}
+		deletes.deleted_rows.resize(kept);
+		if (dated) {
+			deletes.snapshot_ids.resize(kept);
+		}
+	}
+	if (!dated) {
 		// the deletes of such a file are dated by its event alone
-		if (!delete_file.data_file_moved) {
+		if (!delete_file.data_file_moved && shared_positions.empty()) {
 			return DuckLakeDeleteFile();
 		}
 		WriteDeleteFileInput undated_input {context,

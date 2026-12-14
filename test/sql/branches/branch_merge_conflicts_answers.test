@@ -166,8 +166,9 @@ ORDER BY snapshot_id
 33	dropped_table:2
 
 # every rule a branch attach can meet takes main, and each table stands alone in its snapshots; both is an answer
-# of a rule that sets rows against rows where main holds nothing since the fork on a data file the branch deleted
-# from: the branch deleted from no file of ins and att, and main deleted from data file 1 of del
+# where main holds nothing since the fork on a data file the branch deleted from, or inlined deletions beside the
+# delete file of the branch: the branch deleted from no file of ins and att, main wrote a delete file on data file 1
+# of del and deleted inlined from data file 3 of inl
 query TIITTTIITTIII
 SELECT unit, table_id, data_file_id, branch_change, main_change, regexp_extract(rule, 'has (.*)', 1), main_snapshot,
     snapshots, answers, tables_in_same_snapshots, left_out_snapshots, left_out_data_files, left_out_delete_files
@@ -184,7 +185,7 @@ table	2	NULL	deleted_from_table	altered_table	altered it	32	1	[main]	[]	1	0	1
 table	2	NULL	deleted_from_table	dropped_table	dropped it	33	1	[main]	[]	1	0	1
 table	3	NULL	delete_attempted_on_table	inserted_into_table	inserted into it	24	1	[main, both]	[]	1	1	0
 table	3	NULL	delete_attempted_on_table	inlined_insert	inserted into it	28	1	[main, both]	[]	1	1	0
-data file	4	3	NULL	NULL	deleted from it	29	1	[main]	[]	1	0	1
+data file	4	3	NULL	NULL	deleted from it	29	1	[main, both]	[]	1	0	1
 data file	5	4	NULL	NULL	compacted it	25	2	[main]	[]	2	0	1
 
 # both for a table main altered and then dropped is refused by the drop, which is final
@@ -389,7 +390,7 @@ INSERT INTO meta.ducklake_table (table_id, begin_snapshot, branch_id) VALUES (4,
 query IIT
 SELECT table_id, data_file_id, answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 4
 ----
-4	3	[]
+4	3	[both]
 
 # nor for the tables of a snapshot that changed a view, a schema or a macro: lists written by hand
 query IT
