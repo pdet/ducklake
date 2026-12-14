@@ -1,0 +1,138 @@
+# name: test/sql/branches/branch_merge_branch_flush_ended.test
+# description: a merge of a branch that flushed its inlined rows and then ended the flushed file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# u and z are the tables 1 and 2, the creation is snapshot 3 and dev continues from 2
+statement ok
+CREATE TABLE dl.u (i INTEGER, s VARCHAR)
+
+statement ok
+CREATE TABLE dl.z (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+# dev inlines rows at 3 and 4 and flushes them at 5
+statement ok
+INSERT INTO dev.u VALUES (41, 'a'), (42, 'a')
+
+statement ok
+INSERT INTO dev.u VALUES (43, 'b')
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+DETACH dev
+
+# at 6 an attach without inlining deletes every row, which ends the flushed file
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+DELETE FROM dev.u
+
+statement ok
+DETACH dev
+
+# at 7 it inlines a row again
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.u VALUES (44, 'c')
+
+query IIII
+SELECT data_file_id, snapshot_id, branch_id, is_delete::INTEGER FROM meta.ducklake_file_visibility ORDER BY ALL
+----
+2	3	1	0
+2	6	1	1
+
+statement ok
+CREATE TEMP TABLE want (v BIGINT, u_rows VARCHAR)
+
+foreach v 3 4 5 6 7
+
+statement ok
+INSERT INTO want SELECT {v} + 3, (SELECT list({'r': rowid, 'i': i, 's': s} ORDER BY rowid, i)::VARCHAR
+    FROM dev.u AT (VERSION => {v}))
+
+endloop
+
+statement ok
+CREATE TEMP TABLE want_changes AS SELECT snapshot_id + 3 AS snapshot_id, rowid AS r, change_type, i, s
+FROM ducklake_table_changes('dev', 'main', 'u', 3, 7)
+
+query I
+SELECT count(*) FROM want_changes
+----
+7
+
+statement ok
+DETACH dev
+
+# main commits 4 and 5, so the merge replays the five snapshots of the branch three snapshots later
+statement ok
+INSERT INTO dl.z VALUES (0)
+
+statement ok
+INSERT INTO dl.z VALUES (1)
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+3	6	1
+4	7	0
+5	8	0
+6	9	0
+7	10	0
+
+# the ended file is written again all the same, its two events land at the replayed snapshots
+query IIII
+SELECT data_file_id, snapshot_id, branch_id, is_delete::INTEGER FROM meta.ducklake_file_visibility ORDER BY ALL
+----
+2	6	0	0
+2	9	0	1
+
+foreach v 6 7 8 9 10
+
+query I
+SELECT (SELECT u_rows FROM want WHERE v = {v}) IS NOT DISTINCT FROM (SELECT list({'r': rowid, 'i': i, 's': s}
+    ORDER BY rowid, i)::VARCHAR FROM dl.u AT (VERSION => {v}))
+----
+true
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM (SELECT * FROM want_changes EXCEPT SELECT snapshot_id, rowid, change_type, i, s
+    FROM ducklake_table_changes('dl', 'main', 'u', 6, 10))), (SELECT count(*) FROM (SELECT snapshot_id, rowid,
+    change_type, i, s FROM ducklake_table_changes('dl', 'main', 'u', 3, 11) EXCEPT SELECT * FROM want_changes))
+----
+0	0
+
+query T
+SELECT list({'r': rowid, 'i': i, 's': s} ORDER BY rowid)::VARCHAR FROM dl.u
+----
+[{'r': 3, 'i': 44, 's': c}]
+
+statement ok
+DETACH dl

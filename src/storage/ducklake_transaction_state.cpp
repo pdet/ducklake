@@ -406,10 +406,13 @@ void DuckLakeTransactionState::CheckChangeConflicts(const TransactionChangeInfor
 		ConflictCheck(table_id, other_changes.inserted_tables, "delete from table", "inserted into it");
 		ConflictCheck(table_id, other_changes.tables_inserted_inlined, "delete from table", "inserted into it");
 	}
-	ConflictCheck(changes.tables_flushed_inlined, "flush inline data",
-	              {{other_changes.dropped_tables, "dropped it"},
-	               {other_changes.tables_deleted_inlined, "deleted from it"},
-	               {other_changes.tables_flushed_inlined, "flushed it"}});
+	for (auto &table_id : changes.tables_flushed_inlined) {
+		ConflictCheck(table_id, other_changes.dropped_tables, "flush inline data", "dropped it");
+		if (checks.flush_meets_inlined_writers) {
+			ConflictCheck(table_id, other_changes.tables_deleted_inlined, "flush inline data", "deleted from it");
+			ConflictCheck(table_id, other_changes.tables_flushed_inlined, "flush inline data", "flushed it");
+		}
+	}
 	for (auto &table_id : changes.tables_merge_adjacent) {
 		ConflictCheck(table_id, other_changes.dropped_tables, "compact table", "dropped it");
 		if (checks.branches_read_merged_files && !other_changes.created_branches.empty()) {
@@ -1566,6 +1569,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			checks.tables_deleted_inlined_rows = snapshot.tables_deleted_inlined_rows;
 			// a flush of main rehomes the ends a branch made on rows of main and moves nothing else of a branch
 			checks.flush_meets_every_inlined_delete = false;
+			// a branch flushes the rows it bore alone, which no commit of main ends or moves
+			checks.flush_meets_inlined_writers = false;
 			// a branch merges files it added itself, which lie above every branch main created since the fork
 			checks.branches_read_merged_files = false;
 			try {
@@ -1616,12 +1621,10 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	}
 	for (auto &snapshot : own) {
 		auto &changes = snapshot.changes;
-		if (!changes.tables_flushed_inlined.empty() || !changes.tables_compacted.empty() ||
-		    !changes.tables_rewrite_delete.empty()) {
+		if (!changes.tables_compacted.empty() || !changes.tables_rewrite_delete.empty()) {
 			// the files such a commit writes hold rows whose ids and snapshots no merge reads yet
 			throw NotImplementedException(
-			    refusal + StringUtil::Format("snapshot %d of the branch flushed inlined data or rewrote data files",
-			                                 snapshot.snapshot_id));
+			    refusal + StringUtil::Format("snapshot %d of the branch rewrote data files", snapshot.snapshot_id));
 		}
 	}
 }
