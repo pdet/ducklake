@@ -878,12 +878,12 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
                                                                        const DuckLakeSnapshot &target_head) {
 	vector<DuckLakeBranchMerge> merges;
 	for (auto &merged : merged_branches) {
+		merge_heads[merged.parent_id.GetIndex()] = target_head.snapshot_id;
 		auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchHeadQuery(merged.branch_id));
 		result->ThrowIfError("Failed to read the newest snapshot of a merged branch from DuckLake: ");
 		auto merge = DuckLakeMetadataManager::ReadBranchMerge(
 		    *DuckLakeBranchChain::FindBranch(branches, merged.branch_id), *result);
 		merge_heads[merged.branch_id] = merge.head;
-		merge_heads[merge.branch.parent_id.GetIndex()] = target_head.snapshot_id;
 		auto call = merge_calls.find(merged.branch_id);
 		if (call != merge_calls.end()) {
 			if (merge.head != call->second.head) {
