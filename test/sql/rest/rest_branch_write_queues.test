@@ -1,0 +1,250 @@
+# name: test/sql/rest/rest_branch_write_queues.test
+# description: REST clients of main and of a branch commit at once and in groups, beside a drop or a reset of the branch
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+# t holds a file of main, dev continues from it
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT 0 AS i
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+include test/template/rest_branch_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS main_client
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+# the clients of a round end before the next round starts, so a commit is retried beside the commits of its round alone
+loop round 0 5
+
+# two clients of main and two of dev insert into t at once, all through the server and beside no other writer
+concurrentloop i 0 4
+
+onlyif i<2
+statement ok
+INSERT INTO main_client.t VALUES (100 + 10 * {round} + {i})
+
+onlyif i>=2
+statement ok
+INSERT INTO dev.t VALUES (100 + 10 * {round} + {i})
+
+endloop
+
+endloop
+
+# with the default retry count every row landed once, each commit is a snapshot of its lineage
+query IIII
+SELECT 'main', count(*), count(DISTINCT i), count(DISTINCT snapshot_id) FROM main_client.t
+UNION ALL SELECT 'dev', count(*), count(DISTINCT i), count(DISTINCT snapshot_id) FROM dev.t ORDER BY ALL
+----
+dev	11	11	11
+main	11	11	11
+
+# dev is served at its first snapshot under a second prefix, where it is read only
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_pin (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'dev', SNAPSHOT_VERSION 2)
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_pin',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}_pin' AS pin (BRANCH 'dev')
+
+# the server holds the commits of a queue back until two wait in it
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=2
+
+# two clients of main and two of dev send a group commit each, main and dev have a queue each
+concurrentloop i 0 4
+
+statement ok
+SET SESSION ducklake_rest_group_commit=true
+
+onlyif i<2
+statement ok
+INSERT INTO main_client.t VALUES (200 + {i})
+
+onlyif i>=2
+statement ok
+INSERT INTO dev.t VALUES (200 + {i})
+
+endloop
+
+# the two commits of main share one snapshot of main, the two commits of dev share one snapshot of dev
+query III
+SELECT 'main', count(*), count(DISTINCT snapshot_id) FROM main_client.t WHERE i >= 200
+UNION ALL SELECT 'dev', count(*), count(DISTINCT snapshot_id) FROM dev.t WHERE i >= 200 ORDER BY ALL
+----
+dev	2	1
+main	2	1
+
+# a group of two clients of the pinned dev is refused, each of its commits answers that the catalog is read only
+concurrentloop i 0 2
+
+statement ok
+SET SESSION ducklake_rest_group_commit=true
+
+statement error
+INSERT INTO pin.t VALUES (300 + {i})
+----
+Failed to commit: Cannot write to "rest_lake_pin", which is attached in read-only mode
+
+endloop
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=0
+
+# each client removed the file that it wrote, dev holds the rows that it had
+query II
+SELECT (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')), (SELECT count(*) FROM dev.t)
+----
+25	13
+
+# three more branches continue from main, each is served under a prefix of its own and has a client
+foreach branch gone back own
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', '{branch}')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_{branch} (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH '{branch}')
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_{branch}',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}_{branch}' AS {branch} (BRANCH '{branch}')
+
+endloop
+
+# the snapshot of gone, which two commits without a client carry below
+statement ok
+SET VARIABLE held_value = (SELECT response->>'$.snapshot' FROM ducklake_rest_request('{rest_server}', 'GET',
+    '/v1/rest_lake_gone/snapshots/latest', ''))
+
+set variable held <variable:held_value>
+
+# the client of gone writes in a transaction, then gone is dropped and the COMMIT is refused as every request to gone is
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO gone.t VALUES (400)
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')
+----
+26
+
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('rest_lake', 'gone')
+
+statement error
+COMMIT
+----
+Failed to commit: The branch "gone" that DuckLake "rest_lake_gone" is attached at was dropped
+
+# the client removed the file that it wrote, the commit is no snapshot
+query II rest_db:rest_server_con
+SELECT (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')),
+    (SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE branch_id = 2)
+----
+25	0
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=2
+
+# two group commits without a client carry the snapshot of gone and no file, only the check of the branch refuses them
+concurrentloop i 0 2
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST',
+    '/v1/rest_lake_gone/transactions/group-commit',
+    '{"branch_id": 2, "snapshot": {held}, "requests": [{"insert_files": {"table_id": 1, "files": []}}]}')
+----
+400	The branch "gone" that DuckLake "rest_lake_gone" is attached at was dropped
+
+endloop
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=0
+
+# the client of back writes in a transaction, then back is reset to a snapshot of main
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO back.t VALUES (401)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_reset_branch('rest_lake', 'back', version => 1)
+
+statement error
+COMMIT
+----
+Failed to commit: The branch "back" that DuckLake "rest_lake_back" is attached at was reset: detach and attach it again
+
+query II rest_db:rest_server_con
+SELECT (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')),
+    (SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE branch_id = 3)
+----
+25	0
+
+# own has the snapshots 16 and 17 of its own, its client writes in a transaction and own is reset to the first
+statement ok
+INSERT INTO own.t VALUES (500)
+
+statement ok
+INSERT INTO own.t VALUES (501)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO own.t VALUES (502)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_reset_branch('rest_lake', 'own', version => 16)
+
+statement error
+COMMIT
+----
+Failed to commit: The branch "own" that DuckLake "rest_lake_own" is attached at was reset: detach and attach it again
+
+query II rest_db:rest_server_con
+SELECT (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')),
+    (SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE branch_id = 4)
+----
+27	2
+
+# gone has no row, back continues from the snapshot 1 of main and own from the snapshot 16 of the branch that it was
+query III rest_db:rest_server_con
+SELECT branch_name, parent_id, parent_branch_snapshot FROM __ducklake_metadata_rest_lake.ducklake_branch
+WHERE branch_id > 1 ORDER BY branch_id
+----
+NULL	0	15
+back	0	1
+own	4	16
+
+foreach client own back gone pin dev main_client
+
+statement ok
+DETACH {client}
+
+endloop
+
+include test/template/rest_teardown.test_template
