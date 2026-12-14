@@ -729,8 +729,6 @@ struct DuckLakePickedCommit {
 	bool snapshot_expired = false;
 	//! The branch that owns the snapshot before it in the chain, unset for the first snapshot of a lineage
 	optional_idx previous_branch_id;
-	//! Whether the read of the commit found its snapshot row and the row of the snapshot before it
-	bool snapshots_found = false;
 	//! The change list, author, message and extra info of the commit
 	string changes_made;
 	DuckLakeSnapshotCommit commit_info;
