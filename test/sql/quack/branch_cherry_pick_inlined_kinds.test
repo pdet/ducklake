@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_cherry_pick_inlined_kinds.test
-# description: on Quack a cherry pick takes the commits of a branch whose change lists hold inlined kinds
+# description: on Quack a cherry pick refuses the commits of a branch whose lists hold inlined kinds and takes a file
 # group: [quack]
 
 require ducklake
@@ -20,6 +20,104 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TE
 set variable branch_meta meta_branches
 
 include test/template/branch_cherry_pick_inlined_kinds.test_template
+
+# on this catalog a commit that holds an inlined kind is refused with the first inlined entry of its list
+foreach x 7 9 10 16 18 19
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', {x})
+----
+<REGEX>:.*inlined_insert:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+endloop
+
+foreach x 8 11 12 14 15 17 20
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', {x})
+----
+<REGEX>:.*inlined_delete:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+endloop
+
+# no refused pick wrote a snapshot or a row
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+10
+
+query I
+SELECT md5(string_agg(rowid || ' ' || i || ' ' || v, ',' ORDER BY rowid)) = getvariable('main_rows') FROM lake.t
+----
+true
+
+# the one commit of a file alone lands, its source holds inlined rows and deletion rows of other commits
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 13)
+----
+main	t	30	0	0
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
+----
+11	inserted_into_table:1
+
+# the feed of main for the pick is the feed of dev for the commit
+statement ok
+CREATE TABLE feed_main AS SELECT change_type, rowid AS row_id, i, v FROM lake.table_changes('t', 11, 11)
+
+query III
+SELECT (SELECT count(*) FROM feed_main), (SELECT count(*) FROM feed_dev WHERE x = 13),
+    (SELECT count(*) FROM (
+        (SELECT change_type, i, v FROM feed_dev WHERE x = 13 EXCEPT SELECT change_type, i, v FROM feed_main)
+        UNION ALL (SELECT change_type, i, v FROM feed_main EXCEPT SELECT change_type, i, v FROM feed_dev WHERE x = 13)))
+----
+30	30	0
+
+# dev and sib read what they read
+query I
+SELECT count(*) FROM ((SELECT rowid, i, v FROM dev.t EXCEPT SELECT * FROM rows_dev)
+    UNION ALL (SELECT * FROM rows_dev EXCEPT SELECT rowid, i, v FROM dev.t))
+----
+0
+
+query I
+SELECT md5(string_agg(i || ' ' || v, ',' ORDER BY i)) = getvariable('sib_rows') FROM sib.t
+----
+true
+
+# no call wrote a snapshot or a changes row of a branch
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE snapshot_id > 6
+GROUP BY branch_id ORDER BY branch_id
+----
+0	[7, 8, 9, 10, 11]
+1	[7, 8, 9]
+2	[7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+
+query I
+SELECT md5(string_agg(c::VARCHAR, chr(10) ORDER BY c::VARCHAR)) = getvariable('branch_rows')
+FROM meta.ducklake_snapshot_changes c WHERE branch_id <> 0
+----
+true
+
+# no data file holds an event of two branches and no refused pick left a file
+query I
+SELECT count(*) FROM (SELECT data_file_id FROM meta.ducklake_file_visibility GROUP BY data_file_id
+    HAVING count(DISTINCT branch_id) > 1)
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+0
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH sib
 
 include test/template/branch_write_invariants.test_template
 

@@ -46,6 +46,8 @@ set variable branch_meta meta_branches
 
 include test/template/branch_cherry_pick_inlined_kinds.test_template
 
+include test/template/branch_cherry_pick_inlined_kinds_picks.test_template
+
 include test/template/branch_write_invariants.test_template
 
 statement ok
