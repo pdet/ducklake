@@ -60,23 +60,7 @@ INSERT INTO dev.t VALUES (3)
 statement ok
 DETACH dev
 
-# a table is counted by its name on the server, the listing of a client is the catalog it loaded last
-statement ok
-SET VARIABLE table_count_begin = (SELECT CASE type
-    WHEN 'postgres' THEN $t$SELECT * FROM postgres_query('meta', 'SELECT count(*) FROM pg_tables
-        WHERE schemaname = current_schema() AND tablename = ''$t$
-    WHEN 'quack' THEN
-        $t$SELECT * FROM quack_query_by_name('meta', 'SELECT count(*) FROM duckdb_tables() WHERE table_name = ''$t$
-    ELSE $t$SELECT count(*) FROM duckdb_tables() WHERE database_name = 'meta' AND table_name = '$t$ END
-    FROM duckdb_databases() WHERE database_name = 'meta')
-
-statement ok
-SET VARIABLE table_count_end = (SELECT CASE WHEN type IN ('postgres', 'quack') THEN $t$''')$t$ ELSE $t$'$t$ END
-    FROM duckdb_databases() WHERE database_name = 'meta')
-
-set variable table_count_begin <variable:table_count_begin>
-
-set variable table_count_end <variable:table_count_end>
+include test/template/table_count_by_name.test_template
 
 # the reset to snapshot 4 leaves the row of the id 1 without the name, the name stands under the id 2
 statement ok
@@ -105,37 +89,36 @@ SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
 ----
 1	2	1	ducklake_inlined_data_1_2_1	2
 
-# a delete, an update, a merge and a truncate that reach such a row are refused, the text says where the row stands
+# a delete, an update, a merge and a truncate of such a row are refused, the flush the text names needs a named branch
 statement error
 DELETE FROM dev.t WHERE i = 1
 ----
-inlined rows it inherits yet: they stand in an inlined data table of another branch
+flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
 
 statement error
 UPDATE dev.t SET i = 10 WHERE i = 1
 ----
-inlined rows it inherits yet: they stand in an inlined data table of another branch
+flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
 
 statement error
 MERGE INTO dev.t USING (SELECT 1 AS i) src ON t.i = src.i WHEN MATCHED THEN DELETE
 ----
-inlined rows it inherits yet: they stand in an inlined data table of another branch
+flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
 
 statement error
 MERGE INTO dev.t USING (SELECT 1 AS i) src ON t.i = src.i WHEN MATCHED THEN UPDATE SET i = 10
 ----
-inlined rows it inherits yet: they stand in an inlined data table of another branch
+flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
 
 statement error
 TRUNCATE dev.t
 ----
-inlined rows it inherits yet: they stand in an inlined data table of another branch
+flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
 
-# a flush is refused through every branch attach, and no attach reaches the row without a name
-statement error
+# a flush through the name moves no row of the row without a name, which no attach reaches
+query TTI
 CALL ducklake_flush_inlined_data('dev')
 ----
-A DuckLake attached at a branch does not support flushing inlined data yet
 
 # a flush of main leaves the rows where they are
 statement ok
@@ -144,7 +127,7 @@ CALL ducklake_flush_inlined_data('dl')
 statement error
 DELETE FROM dev.t WHERE i = 1
 ----
-inlined rows it inherits yet: they stand in an inlined data table of another branch
+flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
 
 # side continues from snapshot 3 of main, its reset through the attach of dev is refused where it commits
 statement ok
