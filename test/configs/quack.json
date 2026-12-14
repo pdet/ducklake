@@ -475,7 +475,8 @@
         "test/sql/branches/branch_cherry_pick_inlined.test",
         "test/sql/branches/branch_cherry_pick_inlined_kinds.test",
         "test/sql/branches/branch_cherry_pick_inlined_deletes.test",
-        "test/sql/branches/branch_cherry_pick_inlined_limits.test"
+        "test/sql/branches/branch_cherry_pick_inlined_limits.test",
+        "test/sql/branches/branch_cherry_pick_failed_call_inlined_read.test"
       ]
     }
   ]
