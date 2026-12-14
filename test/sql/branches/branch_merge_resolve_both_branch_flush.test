@@ -1,0 +1,190 @@
+# name: test/sql/branches/branch_merge_resolve_both_branch_flush.test
+# description: both and main for a data file whose branch flushed its inlined deletions into a delete file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t, u and v are the tables 1 to 3 with the data files 0 to 2 of 20 rows, snapshots 1 to 6
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.v SELECT range FROM range(20)
+
+# the creation is snapshot 7, dev continues from 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines deletions of t at 7 and 8, flushes them at 9 and inlines one more at 10
+statement ok
+DELETE FROM dev.t WHERE i IN (3, 4)
+
+statement ok
+DELETE FROM dev.t WHERE i = 7
+
+statement ok
+CALL ducklake_flush_inlined_data('dev', table_name => 't')
+
+statement ok
+DELETE FROM dev.t WHERE i = 9
+
+# the same for u at 11 and 12 and for v at 13 and 14
+statement ok
+DELETE FROM dev.u WHERE i IN (3, 4)
+
+statement ok
+CALL ducklake_flush_inlined_data('dev', table_name => 'u')
+
+statement ok
+DELETE FROM dev.v WHERE i IN (3, 4)
+
+statement ok
+CALL ducklake_flush_inlined_data('dev', table_name => 'v')
+
+statement ok
+DETACH dev
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+7	inlined_delete:1
+8	inlined_delete:1
+9	deleted_from_table:1
+10	inlined_delete:1
+11	inlined_delete:2
+12	deleted_from_table:2
+13	inlined_delete:3
+14	deleted_from_table:3
+
+# each flush wrote a delete file that holds the dates of its rows
+query III
+SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file ORDER BY ALL
+----
+0	3	8
+1	2	11
+2	2	13
+
+# main at 8 deletes two rows of t inlined, one of them a row dev deleted, at 9 eleven rows of u with a delete file,
+# at 10 it replaces a row of v that dev deleted
+statement ok
+DELETE FROM dl.t WHERE i IN (4, 12)
+
+statement ok
+DELETE FROM dl.u WHERE i >= 9
+
+statement ok
+UPDATE dl.v SET i = i + 100 WHERE i = 3
+
+query IIT
+SELECT table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') WHERE unit = 'data file'
+ORDER BY ALL
+----
+1	0	[main, both]
+2	1	[main, both]
+3	2	[main]
+
+# the row of v that both deleted is dated by the delete file of the flush, and the commit of main replaced it
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both'})
+----
+Cannot merge branch "dev", table 3 cannot take both: snapshot 13 of the branch and snapshot 10 of main both deleted position 3 of data file 2, and snapshot 10 of main also inserted into the table
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'both', 3: 'main'})
+----
+7	11	1	{both=[1]}
+8	12	0	{both=[1]}
+9	13	0	{both=[1]}
+10	14	0	{both=[1]}
+11	15	1	{both=[2]}
+12	16	0	{both=[2]}
+13	17	0	{main=[3]}
+14	18	0	{main=[3]}
+
+# the file of the flush on t lands without the row main deleted as well, the one on u takes in the rows of the
+# file of main, the one on v is left out
+query III
+SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file ORDER BY ALL
+----
+0	2	12
+1	13	15
+
+# main keeps its deletion rows of t, the one dev inlined behind its flush moves
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
+----
+0	4	8	0
+0	9	14	0
+0	12	8	0
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+4
+
+# every version reads the rows that were left at it
+query IIIIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 10)), (SELECT count(*) FROM dl.t AT (VERSION => 11)),
+    (SELECT count(*) FROM dl.t AT (VERSION => 12)), (SELECT count(*) FROM dl.t AT (VERSION => 13)),
+    (SELECT count(*) FROM dl.t AT (VERSION => 14)), (SELECT count(*) FROM dl.t AT (VERSION => 19))
+----
+18	17	16	16	15	15
+
+query IIII
+SELECT (SELECT count(*) FROM dl.u AT (VERSION => 14)), (SELECT count(*) FROM dl.u AT (VERSION => 15)),
+    (SELECT count(*) FROM dl.u AT (VERSION => 16)), (SELECT count(*) FROM dl.v AT (VERSION => 19))
+----
+9	7	7	20
+
+# a row both sides deleted is told once, where main deleted it
+query II
+SELECT snapshot_id, i FROM ducklake_table_changes('dl', 'main', 't', 7, 19) WHERE change_type = 'delete' ORDER BY ALL
+----
+8	4
+8	12
+11	3
+12	7
+14	9
+
+query II
+SELECT snapshot_id, count(*) FROM ducklake_table_changes('dl', 'main', 'u', 7, 19) WHERE change_type = 'delete'
+GROUP BY ALL ORDER BY ALL
+----
+9	11
+15	2
+
+query III
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.u),
+    (SELECT list(i ORDER BY i) FROM dl.v WHERE i IN (3, 4, 103))
+----
+15	7	[4, 103]
+
+statement ok
+DETACH dl
