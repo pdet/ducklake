@@ -946,6 +946,7 @@ Has the fields of [`SnapshotReference`](#snapshotreference), and:
 | `commit_info` | [`CommitInfo`](#commitinfo) (optional) | The commit information of the snapshot. |
 | `retry` | [`RetryConfig`](#retryconfig) (optional) | How the server retries the commit on conflicts. |
 | `requests` | list of `commit_request` (default `[]`) | The changes, applied in order, e.g. `[{"create_table": {...}}, {"insert_rows": {...}}]`. |
+| `branch_id` | `uint64` (optional) | The id of the branch that the client is attached at, absent for `main`. The commit fails with a `400` unless the catalog is attached at that branch. |
 
 ### `CommitTransactionResponse`
 

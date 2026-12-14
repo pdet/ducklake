@@ -471,6 +471,7 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTCom
 	                                                           !RESTIsNull(value.commit_info));
 	RESTWriteOptional<RESTObjectCodec<RESTRetryConfig>>(writer, result, "retry", value.retry, !RESTIsNull(value.retry));
 	result.Add("requests", RESTWriteValue<RESTListCodec<RESTCommitRequestCodec>>(writer, value.requests));
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "branch_id", value.branch_id, !RESTIsNull(value.branch_id));
 	return result;
 }
 
@@ -483,6 +484,7 @@ RESTCommitTransactionRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTObjectCodec<DuckLakeSnapshotCommit>>(in, "commit_info", result.commit_info);
 	RESTReadOptional<RESTObjectCodec<RESTRetryConfig>>(in, "retry", result.retry);
 	RESTReadOptional<RESTListCodec<RESTCommitRequestCodec>>(in, "requests", result.requests);
+	RESTReadOptional<RESTUInt64Codec>(in, "branch_id", result.branch_id);
 	return result;
 }
 

@@ -771,6 +771,8 @@ struct RESTCommitTransactionRequest : public RESTSnapshotReference {
 	unique_ptr<RESTRetryConfig> retry;
 	//! The changes, applied in order, e.g. `[{"create_table": {...}}, {"insert_rows": {...}}]`.
 	vector<unique_ptr<RESTCommitRequest>> requests;
+	//! The id of the branch that the client is attached at, absent for `main`.
+	optional_idx branch_id;
 };
 
 //! An entry that a commit created.

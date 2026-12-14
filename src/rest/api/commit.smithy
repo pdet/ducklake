@@ -42,6 +42,10 @@ structure CommitTransactionRequest with [SnapshotReference] {
 
     /// The changes, applied in order, e.g. `[{"create_table": {...}}, {"insert_rows": {...}}]`.
     requests: CommitRequestList = []
+
+    /// The id of the branch that the client is attached at, absent for `main`.
+    /// The commit fails with a `400` unless the catalog is attached at that branch.
+    branch_id: UInt64
 }
 
 /// The result of a commit.

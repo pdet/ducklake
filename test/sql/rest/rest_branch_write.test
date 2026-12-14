@@ -173,6 +173,23 @@ SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')
 ----
 3
 
+# a branch_id that is no unsigned number is refused as a snapshot_id of that value is, at the prefix of main and of dev
+foreach prefix rest_lake rest_lake_dev
+
+foreach value "x" -1
+
+query II
+SELECT status, response = (SELECT response FROM ducklake_rest_request('{rest_server}', 'POST',
+    '/v1/{prefix}/transactions/commit', '{"snapshot_id": {value}, "requests": []}'))
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/{prefix}/transactions/commit',
+    '{"branch_id": {value}, "requests": []}')
+----
+400	true
+
+endloop
+
+endloop
+
 statement ok
 DETACH pin
 
