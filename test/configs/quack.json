@@ -400,7 +400,8 @@
       "paths": [
         "test/sql/branches/branch_merge_replay_data_files_retried.test",
         "test/sql/branches/branch_merge_replay_delete_files_retried.test",
-        "test/sql/branches/branch_merge_inlined_retried.test"
+        "test/sql/branches/branch_merge_inlined_retried.test",
+        "test/sql/branches/branch_merge_branch_flush_retried.test"
       ]
     },
     {
