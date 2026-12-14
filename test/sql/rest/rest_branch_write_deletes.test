@@ -344,8 +344,31 @@ CREATE TABLE commits AS FROM (VALUES
         ']}}')
 ) v(snapshot_id, request)
 
-# a delete over the delete file of main, a delete over the delete file of dev and the end of the file
-loop snapshot_id 17 20
+# a delete over the delete file of main, the delete file of dev carries no dates
+statement ok
+SET VARIABLE body = (SELECT '{"branch_id": 1, "requests": [' || request || ']}' FROM commits WHERE snapshot_id = 17)
+
+query II
+SELECT status, response->>'$.snapshot.snapshot_id'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit', getvariable('body'))
+----
+200	17
+
+# the feed of dev dates the row that main deleted by the delete file of main, which stands ahead of the file of dev
+query III
+SELECT snapshot_id, change_type, i FROM dev.table_changes('r', 4, 17) ORDER BY ALL
+----
+4	delete	1
+17	delete	2
+
+query III rest_db:rest_server_con
+SELECT snapshot_id, change_type, i FROM rest_lake_dev.table_changes('r', 4, 17) ORDER BY ALL
+----
+4	delete	1
+17	delete	2
+
+# a delete over the delete file of dev and the end of the file
+loop snapshot_id 18 20
 
 statement ok
 SET VARIABLE body = (SELECT '{"branch_id": 1, "requests": [' || request || ']}' FROM commits
