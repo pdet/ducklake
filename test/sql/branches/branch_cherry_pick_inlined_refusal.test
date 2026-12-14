@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_inlined_refusal.test
-# description: a cherry pick takes the commits with inlined kinds that a Quack catalog refuses
+# description: a cherry pick takes the commits with inlined kinds that a Quack catalog refuses, also behind a flush
 # group: [branches]
 
 require ducklake

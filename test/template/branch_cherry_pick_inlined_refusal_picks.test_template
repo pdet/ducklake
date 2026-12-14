@@ -99,16 +99,88 @@ SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
 ----
 8	6
 
+# dev inlines two rows at 9 and updates a row of the file at 10, its feed for the two is read ahead of its flush
+statement ok
+INSERT INTO dev.t VALUES (400, 'late'), (401, 'late b')
+
+statement ok
+UPDATE dev.t SET v = 'late upd' WHERE i = 8
+
+statement ok
+CREATE TABLE feed_dev_late AS SELECT snapshot_id AS x, change_type, rowid AS row_id, i, v
+    FROM dev.table_changes('t', 9, 10)
+
+query ITIIT
+SELECT x, change_type, row_id, i, v FROM feed_dev_late ORDER BY ALL
+----
+9	insert	154	400	late
+9	insert	155	401	late b
+10	update_postimage	8	8	late upd
+10	update_preimage	8	8	a8
+
+# a flush through the attach of dev moves its six inlined rows and its deletion rows into files of dev
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	t	6
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 8
+ORDER BY snapshot_id
+----
+9	inlined_insert:1
+10	inlined_insert:1,inlined_delete:1
+11	deleted_from_table:1,inline_flush:1
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1),
+    (SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1)
+----
+0	0
+
+# behind the flush the two inlined commits land whole, a pick reads their rows in the files of the flush
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+main	t	2	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+main	t	0	1	0
+
+# the commit of the flush is not picked
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+it holds the change inline_flush:1, only inserts, updates and deletes of rows are picked
+
+# the feed of main for the two picks is the feed dev read ahead of its flush, the inserted rows under new row ids
+query ITIIT
+SELECT snapshot_id, change_type, rowid, i, v FROM lake.table_changes('t', 9, 10) ORDER BY ALL
+----
+9	insert	156	400	late
+9	insert	157	401	late b
+10	update_postimage	8	8	late upd
+10	update_preimage	8	8	a8
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 8
+ORDER BY snapshot_id
+----
+9	inlined_insert:1
+10	inlined_insert:1,inlined_delete:1
+
 # main and dev differ by the row the refused commit deleted
 query III
-SELECT count(*), sum(i), count(*) FILTER (v = 'upd') FROM lake.t
+SELECT count(*), sum(i), count(*) FILTER (v IN ('upd', 'late upd')) FROM lake.t
 ----
-77	16308	1
+79	17109	2
 
 query III
-SELECT count(*), sum(i), count(*) FILTER (v = 'upd') FROM dev.t
+SELECT count(*), sum(i), count(*) FILTER (v IN ('upd', 'late upd')) FROM dev.t
 ----
-76	16208	1
+78	17009	2
 
 # no data file holds an event of two branches and no refused pick left a file
 query I
