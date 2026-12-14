@@ -179,7 +179,7 @@ structure CreateMacroRequest {
     @required
     schema_id: Long
 
-    /// The macro (its ids are ignored).
+    /// The macro (its ids are ignored). The dialect of its implementations is only `duckdb` for now.
     @required
     macro: MacroInfo
 }
