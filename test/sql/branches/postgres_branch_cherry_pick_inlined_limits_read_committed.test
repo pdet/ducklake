@@ -49,6 +49,8 @@ set variable pick_meta meta_pick
 
 include test/template/branch_cherry_pick_inlined_limits.test_template
 
+include test/template/branch_cherry_pick_inlined_limits_picks.test_template
+
 include test/template/branch_write_invariants.test_template
 
 statement ok
