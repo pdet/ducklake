@@ -179,21 +179,21 @@ SELECT options['branch'] FROM duckdb_databases() WHERE database_name = 'at_dev'
 ----
 dev
 
-# the statement that attaches or replaces keeps an attach of the same lake, whatever branch it names
-statement ok
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'feature')
-
-statement error
-SELECT list(i ORDER BY i) FROM at_dev.t
-----
-The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
-
-# a statement that reads every attached catalog fails until the attach is detached
+# a statement that reads every attached catalog fails while the attach made under the old name stands
 statement error
 SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl'
 ----
 The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+# the statement that attaches or replaces attaches the alias anew at the branch of the new name
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'feature')
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 2]
 
 statement ok
 DETACH at_dev
