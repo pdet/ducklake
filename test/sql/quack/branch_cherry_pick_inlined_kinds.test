@@ -74,6 +74,12 @@ SELECT (SELECT count(*) FROM feed_main), (SELECT count(*) FROM feed_dev WHERE x 
 ----
 30	30	0
 
+# the inserted rows get new row ids on main
+query TII
+SELECT change_type, min(row_id), max(row_id) FROM feed_main GROUP BY ALL
+----
+insert	105	134
+
 # dev and sib read what they read
 query I
 SELECT count(*) FROM ((SELECT rowid, i, v FROM dev.t EXCEPT SELECT * FROM rows_dev)
@@ -100,6 +106,24 @@ SELECT md5(string_agg(c::VARCHAR, chr(10) ORDER BY c::VARCHAR)) = getvariable('b
 FROM meta.ducklake_snapshot_changes c WHERE branch_id <> 0
 ----
 true
+
+# the deletion rows of main stand beside those of the branches, which no call changed
+query IIII
+SELECT branch_id, begin_snapshot, count(*), list(row_id ORDER BY row_id) FROM meta.ducklake_inlined_delete_1
+GROUP BY ALL ORDER BY ALL
+----
+0	6	1	[29]
+0	9	1	[22]
+1	7	1	[21]
+1	8	1	[23]
+1	9	1	[8]
+2	8	2	[3, 4]
+2	9	1	[7]
+2	14	2	[0, 1]
+2	15	12	[10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15]
+2	16	2	[27, 28]
+2	17	1	[20]
+2	20	1	[28]
 
 # no data file holds an event of two branches and no refused pick left a file
 query I
