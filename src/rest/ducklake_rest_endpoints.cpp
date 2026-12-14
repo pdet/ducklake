@@ -1363,6 +1363,16 @@ void DuckLakeRESTCommit::ApplyRequests(const RESTCommitTransactionRequest &param
 		                            "commit is for: detach the catalog and attach it again",
 		                            request.prefix);
 	}
+	auto fork_snapshot = catalog.AttachedChain().ForkSnapshot();
+	if (fork_snapshot.IsValid() && (!RESTIsNull(parameters.snapshot) || parameters.snapshot_id.IsValid())) {
+		// the conflicts of a branch are read from its own commits, so a commit starts at its fork or behind it
+		auto snapshot_id = request.GetSnapshot(parameters).snapshot_id;
+		if (snapshot_id < fork_snapshot.GetIndex()) {
+			throw InvalidInputException("This commit starts from snapshot %llu, which is older than the fork of "
+			                            "the branch \"%s\" at snapshot %llu",
+			                            snapshot_id, catalog.AttachedBranchName(), fork_snapshot.GetIndex());
+		}
+	}
 	auto &requests = parameters.requests;
 	for (idx_t i = 0; i < requests.size(); i++) {
 		next_request = nullptr;

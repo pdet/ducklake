@@ -219,7 +219,26 @@ SELECT * FROM ducklake_rest_serve('rest_lake', port := {rest_port})
 statement ok rest_db:rest_server_con
 SELECT * FROM ducklake_rest_serve('rest_lake_dev', port := {rest_port})
 
-# other is a second branch
+# at its 5 main has three more tables, then it alters one, drops one and deletes the first row of the file of the third
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.altered (i INTEGER)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.dropped (i INTEGER)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.deleted AS SELECT unnest([1, 2, 3]) AS i
+
+statement ok rest_db:rest_server_con
+ALTER TABLE rest_lake.altered ADD COLUMN j INTEGER
+
+statement ok rest_db:rest_server_con
+DROP TABLE rest_lake.dropped
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.deleted WHERE i = 1
+
+# other is a second branch, it continues from the 8 of main
 statement ok rest_db:rest_server_con
 CALL ducklake_create_branch('rest_lake', 'other')
 
@@ -309,6 +328,98 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/{prefix}/transactions/c
 endloop
 
 endloop
+
+# other is served under a prefix of its own
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_other (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'other')
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_other', port := {rest_port})
+
+# a delete file of the two first rows of the file of deleted, which is the data file 3 of the table 4
+statement ok
+COPY (SELECT '' AS file_path, pos::BIGINT AS pos FROM (VALUES (0), (1)) v(pos))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_delete.parquet' (FORMAT PARQUET)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE deleted_file_value = (SELECT filename FROM rest_lake.deleted LIMIT 1)
+
+set variable deleted_file <variable:rest_server_con:deleted_file_value>
+
+statement ok
+SET VARIABLE delete_value = (SELECT json_object('delete_data', json_object('table_id', 4, 'delete_attempted', true,
+    'delete_files', [json_object('path', file_name, 'file_size_bytes', file_size_bytes, 'footer_size', footer_size,
+        'row_group_count', num_row_groups, 'data_file_id', 3, 'data_file_path', '{deleted_file}', 'delete_count', 2)]))
+    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_delete.parquet'))
+
+set variable delete <variable:delete_value>
+
+statement ok
+SET VARIABLE below = (SELECT response->>'$.snapshot' FROM ducklake_rest_request('{rest_server}', 'GET',
+    '/v1/rest_lake_other/snapshots/at?unit=version&value=5', ''))
+
+# a commit to other that starts from the 5 of main is refused, by the id of the snapshot and by the snapshot
+foreach request file_in(2) file_in(3) '{delete}'
+
+query II
+FROM raw_commit('rest_lake_other', 'commit', '"branch_id": 2, "snapshot_id": 5, ', {request})
+UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"branch_id": 2, "snapshot": ' || getvariable('below') || ', ',
+    {request})
+----
+400	This commit starts from snapshot 5, which is older than the fork of the branch "other" at snapshot 8
+400	This commit starts from snapshot 5, which is older than the fork of the branch "other" at snapshot 8
+
+endloop
+
+# no refused commit is a snapshot of other, the row that main deleted stays deleted
+query III rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_other.deleted), main_rows() = getvariable('main_rows'),
+    (SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE branch_id = 2)
+----
+[2, 3]	true	0
+
+# the same commits that start from the fork: the file of altered and the delete file land, dropped is not there
+query II
+FROM (FROM raw_commit('rest_lake_other', 'commit', '"branch_id": 2, "snapshot_id": 8, ', file_in(2))
+    UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"branch_id": 2, "snapshot_id": 8, ', file_in(3))
+    UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"branch_id": 2, "snapshot_id": 8, ', '{delete}'))
+ORDER BY ALL
+----
+200	10
+200	9
+404	Table with id 3 does not exist
+
+# two group commits to other wait until both are there, the one that starts from the fork lands and the other is refused
+statement ok
+DELETE FROM outcomes
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=2
+
+concurrentforeach snapshot_id 5 8
+
+statement ok
+INSERT INTO outcomes
+FROM raw_commit('rest_lake_other', 'group-commit', '"branch_id": 2, "snapshot_id": {snapshot_id}, ', file_in(2))
+
+endloop
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=0
+
+query II
+SELECT status, answer FROM outcomes ORDER BY ALL
+----
+200	11
+400	This commit starts from snapshot 5, which is older than the fork of the branch "other" at snapshot 8
+
+# other holds the file of altered twice and the deletes of the two rows, main is what it was
+query III rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_other.altered),
+    (SELECT list(i ORDER BY i) FROM rest_lake_other.deleted), main_rows() = getvariable('main_rows')
+----
+[5, 5]	[3]	true
 
 statement ok
 DETACH main_client
