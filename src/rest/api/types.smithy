@@ -631,7 +631,7 @@ structure FileListEntry {
     /// A delete of the branch dates the deleted rows that carry no snapshot with it.
     delete_file_begin_snapshot: UInt64
 
-    /// The deleted rows of the file that branches the served branch continues from deleted inline in the catalog,
+    /// The deleted rows of the file that are inlined in the catalog by a branch that the served branch continues from,
     /// with the snapshot that deleted them. A delete file that a client writes for the branch holds them as well.
     @cppMap(keyField: "row_id", valueField: "snapshot_id")
     inherited_inlined_deletions: InlinedFileDeletionsEntryList

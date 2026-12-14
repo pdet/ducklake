@@ -1164,7 +1164,7 @@ A data file of a table that is visible in a snapshot, together with its deletes.
 | `delete_snapshot_filter_max` | `uint64` (optional) | Only apply the deletes of the delete file that are dated up to this snapshot. |
 | `delete_file_id` | `uint64` (optional) | The id of the delete file. Set for a catalog at a branch. |
 | `delete_file_begin_snapshot` | `uint64` (optional) | The snapshot that added the delete file. Set for a catalog at a branch. A delete of the branch dates the deleted rows that carry no snapshot with it. |
-| `inherited_inlined_deletions` | list of `uint64` (optional) | Entries of `row_id` and `snapshot_id`. The deleted rows of the file that branches the served branch continues from deleted inline in the catalog, with the snapshot that deleted them. A delete file that a client writes for the branch holds them as well. |
+| `inherited_inlined_deletions` | list of `uint64` (optional) | Entries of `row_id` and `snapshot_id`. The deleted rows of the file that are inlined in the catalog by a branch that the served branch continues from, with the snapshot that deleted them. A delete file that a client writes for the branch holds them as well. |
 | `mapping_id` | `uint64` (optional) | The name map of the file. |
 | `partition_id` | `uint64` (optional) | The partitioning that the file was written with, absent if the table was not partitioned then. The partition keys of the values are those of this partitioning, which is not necessarily the current one. |
 | `partition_values` | list of [`FilePartitionValue`](#filepartitionvalue) (default `[]`) | The values of the partition keys of the file, as text. |
