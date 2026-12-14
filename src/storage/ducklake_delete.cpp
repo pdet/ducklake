@@ -375,7 +375,9 @@ SinkResultType DuckLakeDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 					    file_info.registrar_branch_id != catalog.AttachedBranchId()) {
 						string main_hint =
 						    "flush them with ducklake_flush_inlined_data on an attach of main while main has the table";
-						string branch_hint = "they stand in an inlined data table of another branch";
+						string branch_hint =
+						    "flush them with ducklake_flush_inlined_data on an attach of the branch that "
+						    "inlined them while that branch has a name";
 						catalog.ThrowUnsupportedOnBranch("deleting or updating inlined rows it inherits",
 						                                 file_info.registrar_branch_id == 0 ? main_hint : branch_hint);
 					}
@@ -459,12 +461,7 @@ void DuckLakeDelete::FlushDeleteWithSnapshots(DuckLakeTransaction &transaction, 
 		MergeDeletesWithSnapshots(*existing_delete_data, fallback_snapshot, sorted_deletes_with_snapshots);
 	}
 	// the delete file of a branch also names what its ancestors deleted inlined, a flush removes those rows
-	for (auto &inlined_deletion : scanned_deletes.inherited_inlined_deletions) {
-		PositionWithSnapshot pos_with_snap;
-		pos_with_snap.position = static_cast<int64_t>(inlined_deletion.first);
-		pos_with_snap.snapshot_id = static_cast<int64_t>(inlined_deletion.second);
-		sorted_deletes_with_snapshots.insert(pos_with_snap);
-	}
+	MergeDatedDeletes(scanned_deletes.inherited_inlined_deletions, sorted_deletes_with_snapshots);
 
 	// add new deletes with the commit snapshot
 	for (auto &pos : sorted_deletes) {
