@@ -55,7 +55,7 @@ SELECT list(step ORDER BY timestamp) FROM (
         END AS step
     FROM duckdb_logs_parsed('DuckLakeMetadata')) WHERE step IS NOT NULL
 ----
-[end, table, start, files]
+[end, table, table, start, files]
 
 statement ok
 CALL truncate_duckdb_logs()
