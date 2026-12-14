@@ -127,7 +127,7 @@ CALL ducklake_revert('lake', 6)
 statement error
 CALL ducklake_revert('lake', 7)
 ----
-<REGEX>:.*revert snapshot 7 of branch "main": it holds the change inlined_insert:1, only inserts.*reverted.*
+it holds the change inlined_insert:1, only inserts, updates and deletes of rows are reverted
 
 statement error
 CALL ducklake_revert('lake', 8)
