@@ -127,12 +127,24 @@ SELECT * FROM ducklake_merge_branch('dl', 'own', resolve_tables => MAP {1: 'both
 statement ok con2
 UPDATE dl.t SET i = 130 WHERE i = 30
 
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
 statement error con1
 COMMIT
 ----
 attempting to merge branch "own" with answers - but table 1 cannot take both any more: snapshot 8 of the branch and snapshot 10 of main both deleted position 30 of data file 0, and snapshot 10 of main also inserted into the table. Run the dry run again, in a new transaction
 
-# main and the branch stay as they were, the file of the attempt is gone
+# the refusal left no file of an attempt
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+0	0
+
+# main and the branch stay as they were
 query IIII
 SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl')),
     (SELECT count(*) FROM dl.t), (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id <> 0)

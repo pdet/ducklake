@@ -176,6 +176,9 @@ DELETE FROM meta.ducklake_file_visibility WHERE snapshot_id = 14 AND CAST(is_del
 statement ok
 UPDATE meta.ducklake_delete_file_visibility SET snapshot_id = 10 WHERE delete_file_id = 4
 
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 query ITT
 SELECT source_snapshot, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
     resolve_tables => MAP {2: 'both'}) WHERE source_snapshot = 11
@@ -183,19 +186,45 @@ SELECT source_snapshot, conflict, resolved FROM ducklake_merge_branch('dl', 'dev
 11	NULL	{both=[2]}
 
 statement ok
+CALL disable_logging()
+
+# the plan read the live delete file of main on that data file
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'file\.footer_size, file\.encryption_key\s+FROM \S+ducklake_delete_file file')
+----
+1
+
+statement ok
 UPDATE meta.ducklake_delete_file_visibility SET snapshot_id = 9 WHERE delete_file_id = 4
 
-# so with its newest deletion at the fork and one snapshot above it, by hand
+# so with its newest deletion one snapshot above the fork, by hand, and not with that deletion at the fork: there
+# the plan does not read the file
 foreach newest 9 10
 
 statement ok
 UPDATE meta.ducklake_delete_file SET partial_max = {newest} WHERE delete_file_id = 4
 
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 query ITT
 SELECT source_snapshot, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
     resolve_tables => MAP {2: 'both'}) WHERE source_snapshot = 11
 ----
 11	NULL	{both=[2]}
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) = {newest} - 9 FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'file\.footer_size, file\.encryption_key\s+FROM \S+ducklake_delete_file file')
+----
+true
 
 endloop
 
