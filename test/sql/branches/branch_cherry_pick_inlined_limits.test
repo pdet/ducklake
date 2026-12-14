@@ -17,6 +17,9 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TE
 # the branches attach with the metadata catalog of lake
 set variable branch_meta meta
 
+# the attach of the template at the limit 0 picks with the metadata catalog of lake
+set variable pick_meta meta
+
 include test/template/branch_cherry_pick_inlined_limits.test_template
 
 include test/template/branch_write_invariants.test_template

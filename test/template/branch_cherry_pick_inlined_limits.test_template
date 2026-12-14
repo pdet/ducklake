@@ -1,4 +1,4 @@
-# Picks under the inlining limits of main, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, {branch_meta}, lake inlining 10
+# Picks under the limits of main, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, {branch_meta}, {pick_meta}, lake inlining 10
 
 # t is table 1 and u is table 2, k is table 3 and stores the limit 10, each with one data file of thirty rows
 statement ok
@@ -21,7 +21,7 @@ INSERT INTO lake.k SELECT k, 'k' || k FROM range(30) r(k)
 
 # a second attach of main inlines nothing but where a table stores a limit
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake0 (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake0 (METADATA_CATALOG '{pick_meta}', DATA_INLINING_ROW_LIMIT 0)
 
 # dev is branch 1 and continues from snapshot 6 of main, one attach of it names the limit 10 and one the limit 0
 statement ok
