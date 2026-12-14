@@ -328,7 +328,22 @@ DuckLakeMultiFileReader::InitializeGlobalState(ClientContext &context, const Mul
 		}
 	}
 	file_list.Cast<DuckLakeMultiFileList>().SetProjection(std::move(projection));
-	file_list.Cast<DuckLakeMultiFileList>().GetFiles();
+	auto &files = file_list.Cast<DuckLakeMultiFileList>().GetFiles();
+	// The name maps of the files too: the open tasks run on the async pool, which the metadata query of a remote
+	// catalog needs for its block reads, so a lookup that misses the cache in an open task holds up the pool it waits
+	// for once the files outnumber its threads.
+	set<idx_t> mapping_ids;
+	for (auto &file : files) {
+		if (file.mapping_id.IsValid()) {
+			mapping_ids.insert(file.mapping_id.index);
+		}
+	}
+	if (!mapping_ids.empty()) {
+		auto transaction = read_info.GetTransaction();
+		for (auto mapping_id : mapping_ids) {
+			transaction->GetMappingById(MappingIndex(mapping_id));
+		}
+	}
 
 	optional_idx deletion_scan_snapshot_col;
 	optional_idx deletion_scan_file_row_number_col;
@@ -750,7 +765,7 @@ MultiFileReaderVirtualColumnBinding DuckLakeMultiFileReader::GetVirtualColumnExp
 		// a data file embeds the insert snapshot of each row, a deletion scan reports the snapshot of its delete
 		bool scans_deleted_rows =
 		    read_info.scan_type == DuckLakeScanType::SCAN_DELETIONS && reader_data.reader->deletion_filter;
-		// the change feed reads a merged file as the insert of its rows at the begin of the file
+		// once its merge is expired the change feed reads a merged file as the insert of its rows at its begin
 		auto &file_info = reader_data.file_to_be_opened.extended_info;
 		bool inserts_file = read_info.scan_type == DuckLakeScanType::SCAN_INSERTIONS && file_info &&
 		                    file_info->options.count("rows_precede_file");
