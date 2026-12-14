@@ -63,7 +63,7 @@ FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility USING
 2	2	8	1	puffin	7
 
 statement ok
-CREATE TEMP TABLE files_before AS SELECT delete_file_id, table_id FROM meta.ducklake_delete_file
+SET VARIABLE t_file = (SELECT delete_file_id FROM meta.ducklake_delete_file WHERE table_id = 1)
 
 statement ok
 CREATE TEMP TABLE want (v BIGINT, t_rows VARCHAR, u_rows VARCHAR)
@@ -97,8 +97,7 @@ SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl
 
 # the file of t is the file it was, its row names the snapshot of its event, the file of u is written again
 query IIIII
-SELECT d.table_id, (d.delete_file_id IN (SELECT delete_file_id FROM files_before))::INTEGER, delete_count, partial_max,
-    snapshot_id
+SELECT d.table_id, (d.delete_file_id = getvariable('t_file'))::INTEGER, delete_count, partial_max, snapshot_id
 FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) ORDER BY ALL
 ----
 1	1	1	9	9

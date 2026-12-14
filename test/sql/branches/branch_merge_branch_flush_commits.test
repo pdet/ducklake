@@ -237,11 +237,15 @@ SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl
 statement ok con1
 COMMIT
 
-query II
-SELECT (SELECT list(i) FROM dl.o), (SELECT count(*) FROM meta.ducklake_data_file f
-    JOIN meta.ducklake_table t USING (table_id) WHERE t.table_name = 'o')
+query T
+SELECT list(i) FROM dl.o
 ----
-[1]	1
+[1]
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'o')
+----
+1
 
 query TII
 SELECT list(i ORDER BY i)::VARCHAR, count(*), count(DISTINCT rowid) FROM dl.t
