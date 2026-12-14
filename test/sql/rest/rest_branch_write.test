@@ -372,6 +372,17 @@ UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"branch_id": 2, "snapsho
 
 endloop
 
+# a commit to a table that is not there answers for a snapshot that is not there, then for its branch, then for the fork
+query II
+FROM (FROM raw_commit('rest_lake_other', 'commit', '"snapshot_id": 99, ', file_in(99))
+    UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"snapshot_id": 5, ', file_in(99))
+    UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"branch_id": 2, "snapshot_id": 5, ', file_in(99)))
+ORDER BY ALL
+----
+400	No snapshot found at version 99
+400	The DuckLake REST server serves another branch under "rest_lake_other" than the one this commit is for: detach the catalog and attach it again
+400	This commit starts from snapshot 5, which is older than the fork of the branch "other" at snapshot 8
+
 # no refused commit is a snapshot of other, the row that main deleted stays deleted
 query III rest_db:rest_server_con
 SELECT (SELECT list(i ORDER BY i) FROM rest_lake_other.deleted), main_rows() = getvariable('main_rows'),
