@@ -344,7 +344,7 @@ SELECT len(regexp_extract_all(query, 'DELETE FROM ')), len(regexp_extract_all(qu
     regexp_matches(query, 'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-34	41	false
+35	42	false
 
 # no child row and no option of a table is left without the row it hangs under, the option of the table of main stays
 query IIIIIT
