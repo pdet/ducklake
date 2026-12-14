@@ -1109,6 +1109,7 @@
         "test/sql/branches/branch_cherry_pick_branch_change.test",
         "test/sql/branches/branch_cherry_pick_concurrent.test",
         "test/sql/branches/branch_cherry_pick_failed_call.test",
+        "test/sql/branches/branch_cherry_pick_failed_call_inlined_read.test",
         "test/sql/branches/branch_cherry_pick_from_branch.test",
         "test/sql/branches/branch_cherry_pick_from_branch_files.test",
         "test/sql/branches/branch_cherry_pick_inlined.test",
