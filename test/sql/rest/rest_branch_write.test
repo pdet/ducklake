@@ -259,7 +259,7 @@ set variable file <variable:file_value>
 statement ok
 CREATE MACRO file_in(table_id) AS '{"insert_files": {"table_id": ' || table_id || ', "files": [{file}]}}'
 
-# a commit without a client: the members ahead of its request, it answers its error or the id of its snapshot
+# a commit without a client holds the members ahead of its request and answers its error or the id of its snapshot
 statement ok
 CREATE MACRO raw_commit(prefix, kind, members, request) AS TABLE
 SELECT status, coalesce(response->>'$.error.message', response->>'$.snapshot.snapshot_id') AS answer
@@ -390,7 +390,7 @@ SELECT (SELECT list(i ORDER BY i) FROM rest_lake_other.deleted), main_rows() = g
 ----
 [2, 3]	true	0
 
-# the same commits that start from the fork: the file of altered and the delete file land, dropped is not there
+# of the same commits from the fork the file of altered and the delete file land, the table dropped is not there
 query II
 FROM (FROM raw_commit('rest_lake_other', 'commit', '"branch_id": 2, "snapshot_id": 8, ', file_in(2))
     UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"branch_id": 2, "snapshot_id": 8, ', file_in(3))
