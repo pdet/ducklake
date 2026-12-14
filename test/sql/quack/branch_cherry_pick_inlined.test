@@ -97,12 +97,45 @@ SELECT count(*), sum(i), count(*) FILTER (vv = 'upd'), count(*) FILTER (i IN (50
 statement ok
 ALTER TABLE lake.t ADD COLUMN w INTEGER
 
+# the attach that picked reads t with the column
+query III
+SELECT count(*), sum(i), count(w) FROM lake.t
+----
+49	6855	0
+
+# the columns of t on main are not those of the commits of dev, the column check refuses a pick ahead of every read
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 12)
+----
+of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (contains(query, 'ducklake_column')) > 0, count(*) FILTER (contains(query, 'inlined_data'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
 statement ok
 INSERT INTO lake.t VALUES (400, 'behind the change', 7)
 
 # and the schema version 6 of the snapshots of dev
 statement ok
 ALTER TABLE lake.s RENAME COLUMN vv TO v
+
+# the rename changed the columns of s on main, a commit of files into s is refused the same way
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 15)
+----
+of branch "dev": the columns of table "s" on the attached branch are not the columns it had at that snapshot
 
 statement ok
 INSERT INTO lake.s VALUES (400, 'behind the change', 8)
