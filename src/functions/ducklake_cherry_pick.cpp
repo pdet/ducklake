@@ -677,22 +677,22 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
 static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Binder &binder,
                                                     DuckLakeTransaction &transaction,
                                                     const shared_ptr<DuckLakePickedCommit> &commit) {
+	string other_change;
+	// a revert reads the inlined rows of its commit, the scans of a pick list no inlined data table
+	if (SnapshotChangeInformation::FindChangeNotPicked(commit->changes_made, commit->revert, other_change)) {
+		DuckLakeTransaction::ThrowCannotCherryPick(
+		    *commit, StringUtil::Format("it holds the change %s, only inserts, updates and deletes of rows are %s",
+		                                other_change, commit->revert ? "reverted" : "picked"));
+	}
 	// each request of a metadata catalog that commits each statement reads the commits of its moment
 	bool sees_commits = transaction.GetMetadataManager().CommitsEachStatement();
-	string other_change;
-	// a revert takes inlined rows where its transaction reads one state, the scans of a pick list no inlined data table
-	if (SnapshotChangeInformation::FindChangeNotPicked(commit->changes_made, commit->revert && !sees_commits,
-	                                                   other_change)) {
-		string reason = StringUtil::Format("only inserts, updates and deletes of rows are %s",
-		                                   commit->revert ? "reverted" : "picked");
-		string inlined_change;
-		if (commit->revert && !other_change.empty() &&
-		    !SnapshotChangeInformation::FindChangeNotPicked(other_change, true, inlined_change)) {
-			// the filter takes this entry with inlined rows, a flush between the reads of the call could move them
-			reason = "a commit with inlined rows is not reverted on this metadata catalog yet";
-		}
+	if (commit->revert && sees_commits &&
+	    SnapshotChangeInformation::FindChangeNotPicked(commit->changes_made, false, other_change)) {
+		// a flush between two reads of the call could move the inlined rows of the commit
 		DuckLakeTransaction::ThrowCannotCherryPick(
-		    *commit, StringUtil::Format("it holds the change %s, %s", other_change, reason));
+		    *commit, StringUtil::Format("it holds the change %s, a commit with inlined rows is not reverted on this "
+		                                "metadata catalog yet",
+		                                other_change));
 	}
 	auto changes = SnapshotChangeInformation::ParseChangesMade(commit->changes_made);
 	// a commit writes and removes rows of a table in data files, inlined or both
