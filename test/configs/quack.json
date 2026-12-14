@@ -468,6 +468,12 @@
       "paths": [
         "test/sql/branches/branch_cherry_pick_failed_call.test"
       ]
+    },
+    {
+      "reason": "Picks commits of a branch that hold inlined rows, which a cherry pick refuses on a Quack catalog, the test of the same name under test/sql/quack covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_inlined.test"
+      ]
     }
   ]
 }
