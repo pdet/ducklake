@@ -761,3 +761,23 @@ query I
 SELECT list(branch_name ORDER BY branch_id) FROM meta.ducklake_branch
 ----
 [main, feature, other, third, own, island, adrift]
+
+# behind its own ATTACH OR REPLACE a transaction with a pending rename is refused the next one under the alias
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'main')
+
+statement ok
+CALL ducklake_rename_branch('dl', 'feature', 'topic')
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'main')
+----
+Database name "dl" was already used by a different database in this transaction
+
+statement ok
+ROLLBACK
