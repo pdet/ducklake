@@ -1,0 +1,104 @@
+# name: test/sql/branches/branch_merge_resolve_both_ended_later_rows_list.test
+# description: the list goes on behind a data file with later rows of main that the branch ended
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# m is table 1 with the data file 0 of twenty rows at 2 and twelve inlined rows at 3 and 4
+statement ok
+CREATE TABLE dl.m (i INTEGER)
+
+statement ok
+INSERT INTO dl.m SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.m SELECT range FROM range(100, 106)
+
+statement ok
+INSERT INTO dl.m SELECT range FROM range(106, 112)
+
+# the creation is snapshot 5 and dev continues from 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main inlines six more rows at 6 and flushes at 7: data file 4 holds twelve rows from before the fork and six behind it
+statement ok
+INSERT INTO dl.m SELECT range FROM range(112, 118)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query IIII
+SELECT file.data_file_id, record_count, partial_max, snapshot_id FROM meta.ducklake_data_file file
+JOIN meta.ducklake_file_visibility USING (data_file_id) ORDER BY ALL
+----
+0	20	NULL	2
+4	18	6	3
+
+# dev writes a delete file on data file 4 at 5, removes the file at 6 and writes a delete file on data file 0 at 7
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev.m WHERE i BETWEEN 100 AND 110
+
+statement ok
+SET VARIABLE removed = (SELECT data_file FROM ducklake_list_files('dl', 'm')
+    WHERE contains(data_file, (SELECT path FROM meta.ducklake_data_file WHERE partial_max IS NOT NULL)))
+
+statement ok
+CALL ducklake_remove_data_files('dev', 'm', [getvariable('removed')])
+
+statement ok
+DELETE FROM dev.m WHERE i < 11
+
+statement ok
+DETACH dev
+
+# main deletes inlined a row of each data file, at 8 one it added to data file 4 behind the fork
+statement ok
+DELETE FROM dl.m WHERE i = 115
+
+statement ok
+DELETE FROM dl.m WHERE i = 15
+
+# data file 4 is refused for its later rows, the test of data file 0 behind it still runs and passes
+query IIT
+SELECT table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') WHERE unit = 'data file'
+ORDER BY ALL
+----
+1	0	[main, both]
+1	4	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+table 1 cannot take both: data file 4 holds rows main added since snapshot 4, and snapshot 6 of the branch ended the file
+
+query IIT
+SELECT source_snapshot, snapshot, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main'})
+----
+5	10	{main=[1]}
+6	11	{main=[1]}
+7	12	{main=[1]}
+
+# main keeps every row it read
+query III
+SELECT count(*), min(i), max(i) FROM dl.m
+----
+36	0	117
+
+statement ok
+DETACH dl
