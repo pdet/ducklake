@@ -118,5 +118,31 @@ SELECT len(getvariable('call_lists')), getvariable('call_lists') = (SELECT list(
 ----
 2	true
 
+# snapshot 3 updates the row that snapshot 2 inserted, the check of the rows refuses the call when it has run
+statement ok
+UPDATE lake.t SET v = 'X' WHERE i = 10
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+CALL ducklake_revert('lake', 2)
+----
+Cannot revert snapshot 2 of branch "main": it inserted row 4 of table "t", which the attached branch holds with other
+
+statement ok
+CALL disable_logging()
+
+# it reads its two snapshot rows once as a call that passes does, its last read is not that read
+query ITT
+SELECT count(*) FILTER (WHERE call_read(query) = 'snapshot rows 2 1'), (list(call_read(query) ORDER BY timestamp))[1:4],
+    (list(call_read(query) ORDER BY timestamp))[-1] = 'snapshot rows 2 1'
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	[head of main, commit, snapshot rows 2 1, columns]	false
+
 statement ok
 DETACH lake
