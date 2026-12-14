@@ -9,7 +9,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 SET ducklake_max_retry_count = 10
 
-# t is table 1 with the data file 0 of 40 rows and twenty rows in a second file that stay, o is table 2,
+# t is table 1 with the data file 0 of 40 rows and sixty rows in a second file that stay, o is table 2,
 # snapshots 1 to 4
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -21,7 +21,7 @@ statement ok
 INSERT INTO dl.t SELECT range FROM range(40)
 
 statement ok
-INSERT INTO dl.t SELECT range FROM range(500, 520)
+INSERT INTO dl.t SELECT range FROM range(500, 560)
 
 # the creation is snapshot 5: dev continues from 4 and ends data file 0 at 5
 statement ok
@@ -92,7 +92,7 @@ SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t AT (VE
     (SELECT count(*) FROM dl.t AT (VERSION => 8)),
     (SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = 1)
 ----
-9	57	20	20
+9	97	60	60
 
 # each row is told once, at the commit that deleted it first
 query II
@@ -168,7 +168,7 @@ GROUP BY snapshot_id ORDER BY snapshot_id
 query II
 SELECT (SELECT count(*) FROM dl.t), (SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = 1)
 ----
-20	20
+60	60
 
 # main at 16 writes a data file of 40 rows, hold continues from 16 (its creation is 17) and ends it at 17
 statement ok
@@ -227,7 +227,7 @@ query IIII
 SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl')),
     (SELECT count(*) FROM dl.t), (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id <> 0)
 ----
-19	2	49	1
+19	2	89	1
 
 # the answer main still lands for that branch
 query IIT
@@ -285,7 +285,7 @@ SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM meta.duckla
     WHERE branch_id <> 0), (SELECT count(*) FROM dl.t),
     (SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = 1)
 ----
-26	0	20	20
+26	0	60	60
 
 query II
 SELECT snapshot_id, count(*) FROM ducklake_table_changes('dl', 'main', 't', 21, 26) WHERE change_type = 'delete'
