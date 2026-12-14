@@ -982,6 +982,13 @@ public:
 	static string WriteBranchRenames(const vector<DuckLakeBranchRename> &renamed);
 	//! Every branch of the catalog
 	virtual vector<DuckLakeBranchInfo> LoadBranches();
+	//! The statement that reads the steps of a side, oldest first
+	static string BranchStepsQuery(const DuckLakeBranchSide &side);
+	static vector<DuckLakeBranchStep> ReadBranchSteps(QueryResult &result);
+	//! Counts the snapshot ids of the side that have no snapshot row
+	static DuckLakeExpiredBranchSteps ExpiredBranchSteps(const DuckLakeBranchSide &side,
+	                                                     const vector<DuckLakeBranchStep> &steps);
+	unique_ptr<QueryResult> QueryBranchSteps(const DuckLakeBranchSide &side);
 	//! Fails for an attach whose branch was renamed, reset or dropped, allow_missing passes a branch whose row is gone
 	void VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &branches, bool allow_missing = false) const;
 	//! The statement that reads the newest snapshot a branch holds itself, NULL when it holds none

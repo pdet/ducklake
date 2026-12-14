@@ -2,7 +2,6 @@
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
-#include "common/ducklake_version.hpp"
 
 namespace duckdb {
 
@@ -21,13 +20,6 @@ struct DuckLakeBranchData : public TableFunctionData {
 	optional_idx expected_snapshot_id;
 };
 
-//! Branches are managed on the DuckLake that a REST server serves
-static void RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog) {
-	if (DuckLakeTransaction::Get(context, catalog).GetMetadataManager().IsRemote()) {
-		throw NotImplementedException("DuckLake REST catalogs do not support branches");
-	}
-}
-
 //! Refuses a branch function on an attach of a branch
 static void RefuseBranchAttach(const DuckLakeCatalog &catalog, const string &action = "creating or dropping branches",
                                const string &hint = "create and drop branches on an attach of main") {
@@ -36,20 +28,11 @@ static void RefuseBranchAttach(const DuckLakeCatalog &catalog, const string &act
 	}
 }
 
-static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
-                                         DatabaseModificationType modification) {
-	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
-	RefuseRemoteCatalog(context, catalog);
-	if (!catalog.SupportsBranching()) {
-		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
-	}
-	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog, modification);
-	return catalog;
-}
-
 static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto &catalog = GetBranchCatalog(context, input, DatabaseModificationType::CREATE_CATALOG_ENTRY);
+	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
+	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog,
+	                                                DatabaseModificationType::CREATE_CATALOG_ENTRY);
 	RefuseBranchAttach(catalog);
 	auto result =
 	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
@@ -68,8 +51,10 @@ static void CreateBranchExecute(ClientContext &context, TableFunctionInput &data
 
 static unique_ptr<FunctionData> RenameBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto &catalog = GetBranchCatalog(
-	    context, input, DatabaseModificationType::DROP_CATALOG_ENTRY | DatabaseModificationType::CREATE_CATALOG_ENTRY);
+	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
+	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog,
+	                                                DatabaseModificationType::DROP_CATALOG_ENTRY |
+	                                                    DatabaseModificationType::CREATE_CATALOG_ENTRY);
 	RefuseBranchAttach(catalog, "renaming branches", "rename a branch on an attach of main");
 	auto result =
 	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
@@ -87,7 +72,9 @@ static void RenameBranchExecute(ClientContext &context, TableFunctionInput &data
 
 static unique_ptr<FunctionData> DropBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto &catalog = GetBranchCatalog(context, input, DatabaseModificationType::DROP_CATALOG_ENTRY);
+	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
+	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog,
+	                                                DatabaseModificationType::DROP_CATALOG_ENTRY);
 	RefuseBranchAttach(catalog);
 	auto result =
 	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
@@ -105,8 +92,10 @@ static void DropBranchExecute(ClientContext &context, TableFunctionInput &data_p
 
 static unique_ptr<FunctionData> ResetBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                 vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto &catalog = GetBranchCatalog(
-	    context, input, DatabaseModificationType::DROP_CATALOG_ENTRY | DatabaseModificationType::CREATE_CATALOG_ENTRY);
+	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
+	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog,
+	                                                DatabaseModificationType::DROP_CATALOG_ENTRY |
+	                                                    DatabaseModificationType::CREATE_CATALOG_ENTRY);
 	auto result =
 	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
 	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
@@ -159,6 +148,23 @@ static unique_ptr<FunctionData> BranchesBind(ClientContext &context, TableFuncti
 	return std::move(result);
 }
 
+static unique_ptr<FunctionData> SharedSnapshotBind(ClientContext &context, TableFunctionBindInput &input,
+                                                   vector<LogicalType> &return_types, vector<Identifier> &names) {
+	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
+	auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[1]);
+	auto result = make_uniq<MetadataBindData>();
+	names.emplace_back("branch_id");
+	return_types.emplace_back(LogicalType::BIGINT);
+	names.emplace_back("snapshot_id");
+	return_types.emplace_back(LogicalType::BIGINT);
+	vector<Value> row;
+	row.push_back(Value::BIGINT(NumericCast<int64_t>(side.chain.OwnerOf(side.after_snapshot))));
+	// the snapshot lists as the branch rows name it, a row written by hand can name one below zero
+	row.push_back(Value::BIGINT(static_cast<int64_t>(side.after_snapshot)));
+	result->rows.push_back(std::move(row));
+	return std::move(result);
+}
+
 DuckLakeCreateBranchFunction::DuckLakeCreateBranchFunction()
     : TableFunction("ducklake_create_branch",
                     FunctionSignature()
@@ -201,6 +207,11 @@ DuckLakeResetBranchFunction::DuckLakeResetBranchFunction()
 }
 
 DuckLakeBranchesFunction::DuckLakeBranchesFunction() : DuckLakeBaseMetadataFunction("ducklake_branches", BranchesBind) {
+}
+
+DuckLakeSharedSnapshotFunction::DuckLakeSharedSnapshotFunction()
+    : DuckLakeBaseMetadataFunction("ducklake_shared_snapshot", SharedSnapshotBind) {
+	GetSignature().AddPositionalOnly("base_branch", LogicalType::VARCHAR);
 }
 
 } // namespace duckdb
