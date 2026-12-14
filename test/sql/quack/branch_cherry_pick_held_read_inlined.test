@@ -21,8 +21,7 @@ set variable branch_meta meta_branches
 
 include test/template/branch_cherry_pick_held_read_inlined_setup.test_template
 
-# on this catalog a commit that holds inlined rows is refused ahead of its reads, no read of a call waits in the server
-# the update of a row of a file by dev1 to dev4 and by dev, by its first inlined entry
+# on this catalog a commit with inlined rows is refused ahead of its reads, here the updates of a row of a file
 foreach branch,x dev1,10 dev2,10 dev3,10 dev4,10 dev,10 dev,11 dev,15 dev,16 dev,17 dev,18 dev,19
 
 statement error
