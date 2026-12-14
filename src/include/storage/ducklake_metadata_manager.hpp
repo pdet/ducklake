@@ -1090,6 +1090,8 @@ public:
 	//! The statement that deletes the inlined deletions of a branch at the given positions of data files
 	static string DeleteInlinedDeletionsSql(const Identifier &deletion_table, idx_t branch_id,
 	                                        const map<DataFileIndex, set<idx_t>> &positions);
+	//! The statement that deletes the ends of a branch on the given data files
+	static string DeleteBranchEndsSql(idx_t branch_id, const set<DataFileIndex> &data_files);
 	//! The statement that reads the live delete file of a branch on each of the given data files
 	static string LiveDeleteFilesQuery(idx_t branch_id, const set<DataFileIndex> &data_files);
 	static vector<DuckLakeMergedDeleteFile> ReadLiveDeleteFiles(QueryResult &result);

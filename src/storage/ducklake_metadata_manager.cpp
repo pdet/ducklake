@@ -1971,6 +1971,12 @@ string DuckLakeMetadataManager::DeleteInlinedDeletionsSql(const Identifier &dele
 	                          branch_id, StringUtil::Join(files, " OR "));
 }
 
+string DuckLakeMetadataManager::DeleteBranchEndsSql(idx_t branch_id, const set<DataFileIndex> &data_files) {
+	return StringUtil::Format("DELETE FROM {METADATA_CATALOG}.ducklake_file_visibility WHERE branch_id = %llu AND "
+	                          "is_delete = TRUE AND data_file_id IN (%s);\n",
+	                          branch_id, GenerateIDList(data_files));
+}
+
 string DuckLakeMetadataManager::LiveDeleteFilesQuery(idx_t branch_id, const set<DataFileIndex> &data_files) {
 	return StringUtil::Format(R"(
 SELECT file.delete_file_id, file.table_id, file.data_file_id, event.snapshot_id, file.path, file.path_is_relative,

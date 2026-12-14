@@ -431,6 +431,8 @@ struct DuckLakeMergedDeleteFile {
 	//! The rows of the delete file of the target that changed since the fork, each with its snapshot: the successor
 	//! holds them as well and stands for both files
 	map<idx_t, idx_t> merged_positions;
+	//! Whether the target ended the data file since the fork: the file then goes whole and none takes its place
+	bool data_file_ended = false;
 	//! The file the merge wrote in place of this one, without a name when the merge keeps the file or no position
 	//! of it is left
 	DuckLakeDeleteFile rewritten {};
@@ -442,11 +444,12 @@ struct DuckLakeMergedDeleteFile {
 	}
 	//! Whether the merge writes the file again
 	bool IsWrittenAgain() const {
-		return HoldsSnapshots() || data_file_moved || !shared_positions.empty();
+		return !data_file_ended && (HoldsSnapshots() || data_file_moved || !shared_positions.empty());
 	}
-	//! Whether the file gave up every position it held, so that it goes without a successor
+	//! Whether the file goes without a successor: it gave up every position it held, or its data file ended
 	bool IsEmptied() const {
-		return rewritten.file_name.empty() && !shared_positions.empty() && merged_positions.empty();
+		return rewritten.file_name.empty() &&
+		       (data_file_ended || (!shared_positions.empty() && merged_positions.empty()));
 	}
 };
 
@@ -557,6 +560,8 @@ struct DuckLakeBranchMerge {
 	set<TableIndex> shared_deletion_tables;
 	//! The inlined deletions of the branch on rows the delete file of the target on their data file holds, by table
 	map<TableIndex, map<DataFileIndex, set<idx_t>>> shared_file_deletions;
+	//! The data files the target ended since the fork that the branch ended as well, the end of the target stands
+	set<DataFileIndex> left_out_ends;
 
 	//! The tables the call gives one answer
 	set<TableIndex> TablesWithAnswer(DuckLakeMergeAnswer given) const {

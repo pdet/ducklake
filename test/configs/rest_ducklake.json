@@ -1172,6 +1172,8 @@
         "test/sql/branches/branch_merge_resolve_both_delete_files_given_up.test",
         "test/sql/branches/branch_merge_resolve_both_delete_files_refused.test",
         "test/sql/branches/branch_merge_resolve_both_delete_files_undated_copy.test",
+        "test/sql/branches/branch_merge_resolve_both_ended_by_main.test",
+        "test/sql/branches/branch_merge_resolve_both_ended_file.test",
         "test/sql/branches/branch_merge_resolve_both_files.test",
         "test/sql/branches/branch_merge_resolve_both_inlined_deletions.test",
         "test/sql/branches/branch_merge_resolve_both_inlined_deletions_commit.test",

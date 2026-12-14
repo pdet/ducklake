@@ -1,0 +1,288 @@
+# name: test/sql/branches/branch_merge_resolve_both_ended_by_main.test
+# description: both for a data file main ended by a delete: its end stands and what the branch did to the file is left out
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t, u, v, w, y, z and s are the tables 1 to 7, snapshots 1 to 7
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+CREATE TABLE dl.w (i INTEGER)
+
+statement ok
+CREATE TABLE dl.y (i INTEGER)
+
+statement ok
+CREATE TABLE dl.z (i INTEGER)
+
+statement ok
+CREATE TABLE dl.s (i INTEGER)
+
+# the data files 0 to 7 at the snapshots 8 to 15, v holds two
+statement ok
+INSERT INTO dl.t SELECT range FROM range(12)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(30)
+
+statement ok
+INSERT INTO dl.v SELECT range FROM range(12)
+
+statement ok
+INSERT INTO dl.v SELECT range FROM range(12, 24)
+
+statement ok
+INSERT INTO dl.w SELECT range FROM range(12)
+
+statement ok
+INSERT INTO dl.y SELECT range FROM range(30)
+
+statement ok
+INSERT INTO dl.z SELECT range FROM range(30)
+
+statement ok
+INSERT INTO dl.s SELECT range FROM range(12)
+
+# before the fork main deletes eleven rows of y with a delete file at 16 and two of z inlined at 17
+statement ok
+DELETE FROM dl.y WHERE i < 11
+
+statement ok
+DELETE FROM dl.z WHERE i IN (1, 2)
+
+# the creation is snapshot 18, dev continues from 17
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev at 18 deletes two rows of t inlined, at 19 eleven of u with a delete file, at 20 it ends the first data file
+# of v, at 21 it deletes two rows of w inlined, at 22 and 23 eleven of y and of z: its delete file on y copies the
+# rows of the file of main, the one on z carries the inlined deletions of main; at 24 it ends the data file of s
+statement ok
+DELETE FROM dev.t WHERE i IN (4, 5)
+
+statement ok
+DELETE FROM dev.u WHERE i < 11
+
+statement ok
+DELETE FROM dev.v WHERE i < 12
+
+statement ok
+DELETE FROM dev.w WHERE i IN (4, 5)
+
+statement ok
+DELETE FROM dev.y WHERE i > 18
+
+statement ok
+DELETE FROM dev.z WHERE i > 18
+
+statement ok
+DELETE FROM dev.s
+
+statement ok
+DETACH dev
+
+query II
+SELECT data_file_id, delete_count FROM meta.ducklake_delete_file ORDER BY ALL
+----
+1	11
+5	11
+5	22
+6	13
+
+# main at 19 to 21 ends the data files of t and u and the first one of v by a delete, at 22 it replaces every row
+# of w, at 23 it deletes the rest of y, at 24 it removes the data file of z, at 25 it replaces every row of s
+statement ok
+DELETE FROM dl.t
+
+statement ok
+DELETE FROM dl.u
+
+statement ok
+DELETE FROM dl.v WHERE i < 12
+
+statement ok
+UPDATE dl.w SET i = i + 100
+
+statement ok
+DELETE FROM dl.y
+
+statement ok
+SET VARIABLE removed = (SELECT data_file FROM ducklake_list_files('dl', 'z'))
+
+statement ok
+CALL ducklake_remove_data_files('dl', 'z', [getvariable('removed')])
+
+statement ok
+UPDATE dl.s SET i = i + 100
+
+query II
+SELECT data_file_id, snapshot_id FROM meta.ducklake_file_visibility WHERE is_delete::INTEGER = 1 ORDER BY ALL
+----
+0	19
+1	20
+2	20
+2	21
+4	22
+5	23
+6	24
+7	24
+7	25
+
+# an end of main by a delete can take both, an update of every row cannot
+query IIT
+SELECT table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') WHERE unit = 'data file'
+ORDER BY ALL
+----
+1	0	[main, both]
+2	1	[main, both]
+3	2	[main, both]
+4	4	[main]
+5	5	[main, both]
+6	6	[main, both]
+7	7	[main]
+
+# the rows of w that dev deleted are rows the commit of main replaced
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'both', 5: 'both',
+    6: 'both', 7: 'main'})
+----
+Cannot merge branch "dev", table 4 cannot take both: snapshot 21 of the branch and snapshot 22 of main both deleted position 4 of data file 4, and snapshot 22 of main also inserted into the table
+
+# the rows of s that the two ends took are rows the commit of main replaced
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'main', 5: 'both',
+    6: 'both', 7: 'both'})
+----
+Cannot merge branch "dev", table 7 cannot take both: snapshot 24 of the branch and snapshot 25 of main both ended data file 7, and snapshot 25 of main also inserted into the table
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'main', 5: 'both', 6: 'both', 7: 'main'})
+----
+18	26	0	{both=[1]}
+19	27	0	{both=[2]}
+20	28	0	{both=[3]}
+21	29	0	{main=[4]}
+22	30	0	{both=[5]}
+23	31	0	{both=[6]}
+24	32	0	{main=[7]}
+
+# the ends of main stand alone, no end of dev landed behind one
+query II
+SELECT data_file_id, snapshot_id FROM meta.ducklake_file_visibility WHERE is_delete::INTEGER = 1 ORDER BY ALL
+----
+0	19
+1	20
+2	21
+4	22
+5	23
+6	24
+7	25
+
+# the deletion rows of dev are gone, those main made before the fork stand
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_1), (SELECT count(*) FROM meta.ducklake_inlined_delete_4)
+----
+0	0
+
+query III
+SELECT file_id, row_id, begin_snapshot FROM meta.ducklake_inlined_delete_6 ORDER BY ALL
+----
+6	1	17
+6	2	17
+
+# the delete files of dev are gone and scheduled for deletion, the one main wrote before the fork stands
+query II
+SELECT data_file_id, delete_count FROM meta.ducklake_delete_file ORDER BY ALL
+----
+5	11
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+3
+
+# the rows of each data file are counted out once
+query II
+SELECT table_id, record_count FROM meta.ducklake_table_stats ORDER BY ALL
+----
+1	0
+2	0
+3	12
+4	12
+5	0
+6	0
+7	12
+
+# every version reads what main read
+query IIIIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 18)), (SELECT count(*) FROM dl.t AT (VERSION => 19)),
+    (SELECT count(*) FROM dl.u AT (VERSION => 19)), (SELECT count(*) FROM dl.u AT (VERSION => 20)),
+    (SELECT count(*) FROM dl.v AT (VERSION => 20)), (SELECT count(*) FROM dl.v AT (VERSION => 21))
+----
+12	0	30	0	24	12
+
+query IIIIII
+SELECT (SELECT count(*) FROM dl.y AT (VERSION => 17)), (SELECT count(*) FROM dl.y AT (VERSION => 22)),
+    (SELECT count(*) FROM dl.y AT (VERSION => 23)), (SELECT count(*) FROM dl.z AT (VERSION => 17)),
+    (SELECT count(*) FROM dl.z AT (VERSION => 23)), (SELECT count(*) FROM dl.z AT (VERSION => 24))
+----
+19	19	0	28	28	0
+
+# each row is told once, where main deleted it
+foreach name t u v
+
+query I
+SELECT count(DISTINCT snapshot_id) FROM ducklake_table_changes('dl', 'main', '{name}', 18, 33)
+WHERE change_type = 'delete'
+----
+1
+
+endloop
+
+query IIIII
+SELECT (SELECT count(*) FROM ducklake_table_changes('dl', 'main', 't', 19, 19)),
+    (SELECT count(*) FROM ducklake_table_changes('dl', 'main', 'u', 20, 20)),
+    (SELECT count(*) FROM ducklake_table_changes('dl', 'main', 'v', 21, 21)),
+    (SELECT count(*) FROM ducklake_table_changes('dl', 'main', 'y', 23, 23)),
+    (SELECT count(*) FROM ducklake_table_changes('dl', 'main', 'z', 24, 24))
+----
+12	30	12	19	28
+
+query II
+SELECT (SELECT count(*) FROM ducklake_table_changes('dl', 'main', 'y', 18, 33) WHERE change_type = 'delete'),
+    (SELECT count(*) FROM ducklake_table_changes('dl', 'main', 'z', 18, 33) WHERE change_type = 'delete')
+----
+19	28
+
+query IIIIIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.u), (SELECT count(*) FROM dl.v),
+    (SELECT count(*) FROM dl.w), (SELECT count(*) FROM dl.y), (SELECT count(*) FROM dl.z),
+    (SELECT count(*) FROM dl.s)
+----
+0	0	12	12	0	0	12
+
+statement ok
+DETACH dl

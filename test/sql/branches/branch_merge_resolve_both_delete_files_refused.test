@@ -100,22 +100,25 @@ query TIIT
 SELECT unit, table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
 ORDER BY table_id
 ----
-data file	1	0	[main]
-data file	2	1	[main]
+data file	1	0	[main, both]
+data file	2	1	[main, both]
 data file	3	2	[main, both]
 data file	4	3	[main, both]
 
-# main ended the data file both sides hold a delete file on
-statement error
-CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main', 3: 'main', 4: 'main'})
+# main ended the data file both sides hold a delete file on, its end stands
+query IIT
+SELECT source_snapshot, snapshot, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'both', 2: 'main', 3: 'main', 4: 'main'}) WHERE source_snapshot = 10
 ----
-Cannot merge branch "dev" yet, table 1 cannot take both: main holds the end of data file 0 since snapshot 9, which snapshot 10 of the branch deleted from
+10	17	{both=[1]}
 
-# the branch ended the data file
-statement error
-CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both', 3: 'main', 4: 'main'})
+# the branch ended the data file, its end lands above the one file of both sides
+query IIT
+SELECT source_snapshot, snapshot, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'main', 2: 'both', 3: 'main', 4: 'main'}) WHERE source_snapshot IN (11, 12)
 ----
-Cannot merge branch "dev" yet, table 2 cannot take both: main holds a delete file added since snapshot 9 on data file 1, which snapshot 11 of the branch deleted from
+11	18	{both=[2]}
+12	19	{both=[2]}
 
 # by hand: the second delete file of c names its first data file, two delete files of dev on one data file are a
 # state no writer leaves
@@ -131,6 +134,19 @@ statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both', 4: 'main'})
 ----
 Cannot merge branch "dev" yet, table 3 cannot take both: main holds a delete file added since snapshot 9 on data file 2, which snapshot 13 of the branch deleted from
+
+# by hand: an end of that data file by the branch stands above one delete file, not above two
+statement ok
+INSERT INTO meta.ducklake_file_visibility (branch_id, table_id, data_file_id, snapshot_id, is_delete)
+VALUES (1, 3, 2, 14, true)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both', 4: 'main'})
+----
+Cannot merge branch "dev" yet, table 3 cannot take both: main holds a delete file added since snapshot 9 on data file 2, which snapshot 13 of the branch deleted from
+
+statement ok
+DELETE FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND data_file_id = 2 AND CAST(is_delete AS BOOLEAN)
 
 statement ok
 UPDATE meta.ducklake_delete_file SET data_file_id = 4 WHERE delete_file_id = 8

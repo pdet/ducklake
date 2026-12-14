@@ -94,28 +94,31 @@ SELECT (SELECT count(*) FROM meta."ducklake_inlined_delete_1"), (SELECT count(*)
 ----
 1	1	1	2
 
-# a delete file of the branch takes both beside an inlined deletion of main, an end of a data file does not
+# a delete file or an end of the branch takes both beside an inlined deletion of main, as an inlined deletion of the
+# branch does behind an end of main by a delete; a data file main wrote again does not
 query TIIT
 SELECT unit, table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
 ORDER BY table_id
 ----
-data file	1	0	[main]
+data file	1	0	[main, both]
 data file	2	1	[main, both]
-data file	3	2	[main]
+data file	3	2	[main, both]
 data file	4	3	[main]
 data file	5	4	[main, both]
 
-# the end of a data file by the branch is no inlined deletion, though the branch holds no delete file on it
-statement error
-CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main', 3: 'main', 4: 'main', 5: 'main'})
+# the end of a data file by the branch lands above the inlined deletion of main
+query IIT
+SELECT source_snapshot, snapshot, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'both', 2: 'main', 3: 'main', 4: 'main', 5: 'main'}) WHERE source_snapshot = 11
 ----
-Cannot merge branch "dev" yet, table 1 cannot take both: main holds an inlined deletion made since snapshot 10 on data file 0, which snapshot 11 of the branch deleted from
+11	19	{both=[1]}
 
-# an inlined deletion of the branch on a data file main ended
-statement error
-CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both', 4: 'main', 5: 'main'})
+# an inlined deletion of the branch on a data file main ended by a delete is left out behind that end
+query IIT
+SELECT source_snapshot, snapshot, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both', 4: 'main', 5: 'main'}) WHERE source_snapshot = 13
 ----
-Cannot merge branch "dev" yet, table 3 cannot take both: main holds the end of data file 2 since snapshot 10, which snapshot 13 of the branch deleted from
+13	21	{both=[3]}
 
 # an inlined deletion of the branch on a data file main wrote again
 statement error

@@ -91,8 +91,8 @@ ORDER BY branch_id, file_id
 0	1	9	1
 1	1	9	1
 
-# a data file answers by itself: data file 1 of t and the data file of u take both, the row in doubt, the ended file
-# and the alter of main are rows without it
+# a data file answers by itself: data file 1 of t, the data file of u and the data file of x that main ended by a
+# delete take both, the rows in doubt and the alter of main are rows without it
 query TIITT
 SELECT unit, table_id, data_file_id, regexp_extract(rule, 'but another transaction has (.*)$', 1), answers::VARCHAR
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id, unit, data_file_id, rule
@@ -103,7 +103,7 @@ table	1	NULL	inserted into it	[main]
 data file	2	2	deleted from it	[main, both]
 table	2	NULL	altered it	[main]
 data file	3	3	deleted from it	[main]
-data file	3	4	deleted from it	[main]
+data file	3	4	deleted from it	[main, both]
 table	3	NULL	inserted into it	[main]
 
 # the table of a data file that takes both does not take it beside a row in doubt on another data file
@@ -118,11 +118,24 @@ CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'bo
 ----
 Cannot merge branch "dev" yet, table 2 cannot take both: snapshot 13 of main altered it
 
-# what main holds on a data file is told ahead of a row in doubt on another one
+# behind the end of data file 4 by a delete of main the row in doubt on data file 3 is what keeps both out
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both'})
+----
+Cannot merge branch "dev", table 3 cannot take both: snapshot 11 of the branch and snapshot 14 of main both deleted position 1 of data file 3, and snapshot 14 of main also inserted into the table
+
+# by hand: an end whose commit lists no deletion keeps both out, and what main holds on a data file is told ahead of
+# a row in doubt on another one
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = NULL WHERE branch_id = 0 AND snapshot_id = 15
+
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both'})
 ----
 Cannot merge branch "dev" yet, table 3 cannot take both: main holds the end of data file 4 since snapshot 8, which snapshot 11 of the branch deleted from
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:3' WHERE branch_id = 0 AND snapshot_id = 15
 
 query IITT
 SELECT source_snapshot, snapshot, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',

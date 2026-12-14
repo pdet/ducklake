@@ -100,16 +100,18 @@ query TIIT
 SELECT unit, table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
 ORDER BY table_id
 ----
-data file	1	0	[main]
+data file	1	0	[main, both]
 data file	2	1	[main, both]
 data file	3	2	[main, both]
 data file	4	3	[main, both]
 
-# the end of a data file by the branch is no deletion of rows, whatever delete file the branch holds on it
-statement error
-CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main', 3: 'main', 4: 'main'})
+# the end of a data file by the branch lands above its delete file and the deletion of main
+query IIT
+SELECT source_snapshot, snapshot, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'both', 2: 'main', 3: 'main', 4: 'main'}) WHERE source_snapshot IN (10, 11)
 ----
-Cannot merge branch "dev" yet, table 1 cannot take both: main holds an inlined deletion made since snapshot 9 on data file 0, which snapshot 10 of the branch deleted from
+10	17	{both=[1]}
+11	18	{both=[1]}
 
 # by hand: an inlined deletion of main on the data file of b from before the fork, which the file of dev, written
 # without snapshots, cannot carry
