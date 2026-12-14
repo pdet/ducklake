@@ -2522,7 +2522,10 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				auto file_deletions = other_file_deletions.find(file.index);
 				if (file_deletions != other_file_deletions.end()) {
 					auto file_deletion = file_deletions->second.find(own_deletion.first.second);
-					if (file_deletion != file_deletions->second.end() &&
+					// a row of the file of the branch that main deleted before the fork is a copy the file carries
+					bool copied = in_delete_file && file_deletion != file_deletions->second.end() &&
+					              file_deletion->second <= fork;
+					if (file_deletion != file_deletions->second.end() && !copied &&
 					    file_deletion->second <= target_head.snapshot_id) {
 						other_snapshots.emplace_back(file_deletion->second, true);
 						if (!in_delete_file) {

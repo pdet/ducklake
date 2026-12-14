@@ -392,7 +392,7 @@ struct DuckLakeMergedSnapshot {
 	//! The table that conflict stands on without an answer, unset for a rule that no answer of a call reaches
 	TableIndex conflict_table;
 	//! The files the snapshot added that the merge writes again: those that hold snapshot ids, those that name one
-	//! and the delete files that give up rows
+	//! and the delete files that give up rows or take in the rows of a delete file of the target
 	idx_t rewritten_files = 0;
 	//! The tables the snapshot changed that the answers of the call leave out of the merge
 	set<TableIndex> resolved_main;
@@ -435,7 +435,8 @@ struct DuckLakeMergedDeleteFile {
 	//! of it is left
 	DuckLakeDeleteFile rewritten {};
 
-	//! Whether the file holds snapshot ids, a merge above commits of the target has to move them
+	//! Whether the file holds snapshot ids or stands for deletions of the target, a merge above commits of the
+	//! target then writes it again with the ids its rows get
 	bool HoldsSnapshots() const {
 		return partial_max.IsValid() || replaced_begin_snapshot.IsValid() || folded_begin_snapshot.IsValid();
 	}
