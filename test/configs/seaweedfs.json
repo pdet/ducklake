@@ -72,6 +72,12 @@
       "paths": [
         "test/sql/branches/branchless_file_event_list_texts.test"
       ]
+    },
+    {
+      "reason": "Removes a delete file that a commit attempt then cannot open, while DuckLake caches remote files on the assumption that they never change.",
+      "paths": [
+        "test/sql/branches/branch_merge_attempt_file_gone.test"
+      ]
     }
   ]
 }
