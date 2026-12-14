@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_failed_call_late_error.test
-# description: a statement that fails behind the sink of its cherry pick holds the pick whole and its commit lands it
+# description: under the lenient policy a statement that fails behind the sink of its cherry pick lands the pick whole
 # group: [branches]
 
 require ducklake
@@ -51,11 +51,15 @@ Current transaction is aborted (please ROLLBACK)
 statement ok
 COMMIT
 
-query II
-SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
-    (SELECT count(*) FROM lake.t WHERE v = 'alone')
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
 ----
-6	0
+6
+
+query I
+SELECT count(*) FROM lake.t WHERE v = 'alone'
+----
+0
 
 # the engine counts a permission error as syntactic, under this policy it leaves the transaction open
 statement ok
