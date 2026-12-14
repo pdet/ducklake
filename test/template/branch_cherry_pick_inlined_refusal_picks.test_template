@@ -1,4 +1,4 @@
-# Picks of the commits a Quack catalog refuses for their inlined kind, needs lake, dev and the commits template
+# Picks the inlined commits of dev, then commits through dev and flushes it, needs lake, dev and the commits template
 
 # the inlined insert lands with new row ids
 query TTIII
