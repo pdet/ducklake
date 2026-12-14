@@ -71,9 +71,17 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement ok
 COMMIT
 
+# a commit without a client that names dev and no snapshot reads no head, the server checks its branch and answers
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
+    '{"branch_id": 1, "requests": []}')
+----
+200
+
 statement ok rest_db:rest_server_con
 CALL disable_logging()
 
+# the six statements of the COMMIT, then the one of the commit without a client
 query I rest_db:rest_server_con
 SELECT regexp_extract(query, '\.(ducklake_[a-z_]+)', 1) FROM duckdb_logs_parsed('DuckLakeMetadata') ORDER BY timestamp
 ----
@@ -83,6 +91,7 @@ ducklake_branch
 ducklake_id_counter
 ducklake_table_stats
 ducklake_snapshot
+ducklake_branch
 
 # both clients and the attachment of the server read the row, it is a snapshot of the branch and main is what it was
 query II
@@ -425,12 +434,13 @@ SELECT status, answer FROM outcomes ORDER BY ALL
 200	11
 400	This commit starts from snapshot 5, which is older than the fork of the branch "other" at snapshot 8
 
-# other holds the file of altered twice and the deletes of the two rows, main is what it was
+# the three commits that landed are the snapshots of other, which holds the deletes of the two rows, main is what it was
 query III rest_db:rest_server_con
-SELECT (SELECT list(i ORDER BY i) FROM rest_lake_other.altered),
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+        WHERE branch_id = 2),
     (SELECT list(i ORDER BY i) FROM rest_lake_other.deleted), main_rows() = getvariable('main_rows')
 ----
-[5, 5]	[3]	true
+[9, 10, 11]	[3]	true
 
 statement ok
 DETACH main_client

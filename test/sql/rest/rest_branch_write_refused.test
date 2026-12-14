@@ -152,6 +152,12 @@ COPY (SELECT 9 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_named.parquet' (FORMAT PARQ
 statement ok rest_db:rest_server_con
 CALL ducklake_add_data_files('rest_lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_named.parquet')
 
+# the id of that name map, a second file names it and its request holds no name map
+statement ok rest_db:rest_server_con
+SET VARIABLE name_map_value = (SELECT mapping_id FROM __ducklake_metadata_rest_lake.ducklake_column_mapping)
+
+set variable name_map <variable:rest_server_con:name_map_value>
+
 # a new table, a renamed table, an option and a file with a name map are refused by the handler of the request
 query III
 SELECT count(*), status, message
@@ -161,11 +167,13 @@ FROM (FROM raw_commit('{"create_table": {"placeholder_id": -1, "schema_id": 0, "
     UNION ALL FROM raw_commit('{"set_option": {"option": {"key": "parquet_compression", "value": "zstd"}}}')
     UNION ALL FROM raw_commit('{"insert_files": {"table_id": 1, "files": [{"path": "mapped.parquet", ' ||
         '"record_count": 1, "file_size_bytes": 1, "mapping_id": 9223372036854775808}], "name_maps": [{"mapping_id": ' ||
-        '9223372036854775808, "columns": [{"column_id": 0, "source_name": "i", "target_field_id": 1}]}]}}'))
+        '9223372036854775808, "columns": [{"column_id": 0, "source_name": "i", "target_field_id": 1}]}]}}')
+    UNION ALL FROM raw_commit('{"insert_files": {"table_id": 1, "files": [{"path": "mapped.parquet", ' ||
+        '"record_count": 1, "file_size_bytes": 1, "mapping_id": {name_map}}]}}'))
 GROUP BY ALL ORDER BY ALL
 ----
-1	501	A DuckLake attached at a branch does not support adding data files yet
 1	501	A DuckLake attached at a branch does not support changing options yet: options are shared by every branch, change them on an attach of main
+2	501	A DuckLake attached at a branch does not support adding data files yet
 2	501	A DuckLake attached at a branch does not support schema changes yet
 
 # a row of a file that is deleted inline is refused by the commit
