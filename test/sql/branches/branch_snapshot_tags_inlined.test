@@ -169,6 +169,33 @@ SELECT count(DISTINCT rowid) = count(*) FROM dev.t
 ----
 true
 
+# main commits until its head stands at the head of dev
+loop i 3 7
+
+statement ok
+INSERT INTO dl.t VALUES (${i})
+
+endloop
+
+query II
+SELECT branch_id, max(snapshot_id) FROM meta.ducklake_snapshot GROUP BY branch_id ORDER BY branch_id
+----
+0	11
+1	11
+
+# main reads the row of its file that dev deleted and no row and no tag of dev
+query TII
+SELECT (SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM dl.t), (SELECT count(*) FROM dl.t WHERE i >= 100),
+       (SELECT count(*) FROM ducklake_tags('dl'))
+----
+[1, 2, 3, 4, 5, 6]	20	0
+
+# dev reads no row main wrote above its fork
+query TI
+SELECT (SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM dev.t), (SELECT count(*) FROM dev.t WHERE i >= 100)
+----
+[1, 2, 11]	19
+
 # no snapshot of any lineage is without its changes row
 query I
 SELECT count(*) FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
