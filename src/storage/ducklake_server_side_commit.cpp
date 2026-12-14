@@ -594,7 +594,7 @@ vector<Identifier> DuckLakeServerSideCommit::LookupInlinedTableNames(TableIndex 
 	for (auto &row : *result) {
 		auto inlined_table_name = row.GetValue<Identifier>(0);
 		if (SupportsRowVisibility(catalog_version)) {
-			DuckLakeMetadataManager::VerifyInlinedTableName(inlined_table_name, table_id);
+			DuckLakeMetadataManager::VerifyInlinedTableName(inlined_table_name, table_id, 0);
 		}
 		names.push_back(inlined_table_name);
 	}
@@ -612,7 +612,7 @@ const Identifier &DuckLakeServerSideCommit::ResolveInlinedTableName(TableIndex t
 	for (auto &row : *result) {
 		name = row.GetValue<Identifier>(0);
 		if (SupportsRowVisibility(catalog_version)) {
-			DuckLakeMetadataManager::VerifyInlinedTableName(name, table_id);
+			DuckLakeMetadataManager::VerifyInlinedTableName(name, table_id, 0);
 		}
 	}
 	return inlined_table_name_cache.emplace(table_id.index, std::move(name)).first->second;
@@ -644,9 +644,16 @@ string DuckLakeServerSideCommit::BuildInlinedDataInserts(const vector<DuckLakeIn
 		}
 		batch += DuckLakeMetadataManager::FormatInlinedDataInsert(
 		    inlined_table_name, entry.row_id_start, has_preserved, has_preserved ? &row_ids_it->second : nullptr,
-		    cells_per_row, SupportsRowVisibility(catalog_version));
+		    cells_per_row, SupportsRowVisibility(catalog_version), 0);
 	}
 	return batch;
+}
+
+//! Refuses a staged name that is not named like an inlined data table of main, by its form alone, and looks nothing up
+static void VerifyStagedInlinedTableName(const Identifier &inlined_table_name) {
+	// a staged name is checked as a registration of main for the table it carries
+	TableIndex table_id(DuckLakeMetadataManager::InlinedTableId(inlined_table_name));
+	DuckLakeMetadataManager::VerifyInlinedTableName(inlined_table_name, table_id, 0);
 }
 
 DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_snapshot_id,
@@ -715,6 +722,9 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 	ctx.get_inlined_table_names = [this](TableIndex table_id) {
 		return LookupInlinedTableNames(table_id);
 	};
+	if (SupportsRowVisibility(catalog_version)) {
+		ctx.verify_inlined_table_name = VerifyStagedInlinedTableName;
+	}
 	ctx.inlined_file_deletion_table_exists = [this](TableIndex table_id) {
 		return InlinedFileDeletionTableExists(table_id);
 	};

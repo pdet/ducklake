@@ -245,6 +245,24 @@ row_snapshot	BIGINT
 branch_id	BIGINT
 end_snapshot	BIGINT
 
+# the inlined data tables of the branches are registered in a table of their own, which a new catalog holds empty
+query II
+SELECT column_name, data_type FROM (SELECT DISTINCT column_index, column_name, data_type FROM duckdb_columns()
+    WHERE database_name = 'meta' AND schema_name IN ('main', 'public')
+    AND table_name = 'ducklake_branch_inlined_data_tables')
+ORDER BY column_index
+----
+branch_id	BIGINT
+begin_snapshot	BIGINT
+table_id	BIGINT
+table_name	VARCHAR
+schema_version	BIGINT
+
+query I
+SELECT COUNT(*) FROM meta.ducklake_branch_inlined_data_tables
+----
+0
+
 statement ok
 CREATE TABLE dl.t AS SELECT 42 AS i
 

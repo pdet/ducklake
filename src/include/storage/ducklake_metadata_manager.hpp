@@ -50,6 +50,7 @@ class MacroCatalogEntry;
 
 struct SnapshotAndStats;
 struct FlushedInlinedTableInfo;
+struct FlushedInlinedFileDeletions;
 
 //! How an AT clause picks a snapshot: the bounds of a change feed take the nearest snapshot after or before a
 //! timestamp, time travel takes the newest snapshot at or before it and refuses times before expired snapshots
@@ -91,7 +92,7 @@ struct DuckLakeInlinedColNames {
 	bool has_branch_id;
 	Identifier row_id = "row_id";
 	Identifier begin_snapshot = "begin_snapshot";
-	//! The end column before 2.0, the name the row sources give the end of main from 2.0 on
+	//! The end column before 2.0, the name a row source gives the end of its branch from 2.0 on
 	Identifier end_snapshot = "end_snapshot";
 	//! The birth branch of a version from 2.0 on
 	Identifier branch_id = "branch_id";
@@ -347,8 +348,9 @@ public:
 
 	virtual string GetColumnTypeInternal(const LogicalType &column_type);
 	string CastColumnToTarget(const string &column, const LogicalType &type);
-	//! The inlined rows to flush with typed columns, without those this transaction deleted
-	string InlinedFlushSource(const Identifier &inlined_table_name, const DuckLakeTableEntry &table);
+	//! The inlined rows of the branch to flush with typed columns, without those this transaction deleted
+	string InlinedFlushSource(const Identifier &inlined_table_name, const DuckLakeTableEntry &table,
+	                          idx_t branch_id = 0);
 	//! The order of the rows in a flushed file
 	string InlinedFlushOrder(const string &sort_order_sql) const;
 
@@ -399,8 +401,11 @@ public:
 	//! The versioned catalog kinds, the companion of a kind is ducklake_<kind>_visibility
 	static const vector<RowVisibilityKind> &RowVisibilityKinds();
 	static const RowVisibilityKind &RowKind(const string &kind);
-	//! Refuses a registered payload whose name carries another table, the readers take the table from the name
-	static void VerifyInlinedTableName(const Identifier &inlined_table_name, TableIndex table_id);
+	//! Refuses a name that does not carry its registration, for registrar 0, main, only another table or a branch part
+	static void VerifyInlinedTableName(const Identifier &inlined_table_name, TableIndex table_id, idx_t registrar,
+	                                   optional_idx schema_version = optional_idx());
+	//! The table id of an inlined data table, named ducklake_inlined_data_<table id>_<schema version>[_<branch id>]
+	static idx_t InlinedTableId(const Identifier &inlined_table_name);
 	//! The kind of an inlined data table, whose shared companion names the versions by table id and row id
 	static RowVisibilityKind InlinedRowKind(const Identifier &inlined_table_name,
 	                                        const DuckLakeInlinedColNames &col_names);
@@ -423,10 +428,10 @@ public:
 	//! Ends the version rows of a kind the filter selects, live in the view of the chain at the commit snapshot
 	static string EndRows(const DuckLakeBranchChain &chain, const RowVisibilityKind &kind, const string &filter);
 	static string EndRows(const DuckLakeBranchChain &chain, const string &kind, const string &filter);
-	//! The inlined rows to read, from 2.0 on those born on main with their end of main under the end column name
+	//! The inlined rows to read, from 2.0 on those born on the branch with its end under the end column name
 	static string InlinedRowSource(const Identifier &inlined_table_name, const DuckLakeInlinedColNames &col_names,
-	                               bool row_visibility);
-	string InlinedRowSource(const Identifier &inlined_table_name) const;
+	                               bool row_visibility, idx_t branch_id = 0);
+	string InlinedRowSource(const Identifier &inlined_table_name, idx_t branch_id = 0) const;
 	//! The columns of the file tables, with the inline ranges before the events and the row group count from 1.1 on
 	static string DataFileTableColumns(bool with_ranges, bool with_row_group_count);
 	static string DeleteFileTableColumns(bool with_ranges, bool with_row_group_count);
@@ -561,8 +566,8 @@ public:
 	                                                                  DuckLakeFileSizeOptions options);
 	virtual idx_t GetBeginSnapshotForTable(TableIndex table_id);
 	virtual idx_t GetBeginSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version);
-	//! The snapshot that loads a table at a schema version, on a branch through the version rows of main alone
-	DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version);
+	//! The snapshot that loads a table at a schema version, on a branch by the version rows of main or of the chain
+	DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version, idx_t registrar = 0);
 	virtual DuckLakeTableSchemaVersions GetTableSchemaVersions(TableIndex table_id, DuckLakeSnapshot snapshot);
 	//! The net row count of the data files that were committed before the snapshot's next file id
 	virtual idx_t GetNetDataFileRowCount(TableIndex table_id, DuckLakeSnapshot snapshot);
@@ -580,7 +585,7 @@ public:
 	static string GetInlinedRowCountsSql(const Identifier &inlined_table_name, const DuckLakeInlinedColNames &col_names,
 	                                     bool row_visibility);
 	static string GetTableColumnSchemaSql(TableIndex table_id, bool row_visibility, const DuckLakeBranchChain &chain);
-	//! The inlined data table registrations a branch reads, those whose schema version is in its lineage
+	//! The inlined data table registrations a branch reads, those of main in its lineage and those of its chain
 	static string InlinedTableRegistrations(bool row_visibility, const DuckLakeBranchChain &chain,
 	                                        optional_idx table_id);
 	static string GetInlinedTableNamesSql(TableIndex table_id, bool row_visibility, const DuckLakeBranchChain &chain);
@@ -688,13 +693,15 @@ public:
 	//! Creates the INSERT INTO {METADATA_CATALOG}.<inlined_table_name> VALUES (...) batch.
 	static string FormatInlinedDataInsert(const Identifier &inlined_table_name, idx_t row_id_start,
 	                                      bool has_preserved_row_ids, const vector<int64_t> *row_ids,
-	                                      const vector<string> &cells_per_row, bool row_visibility);
+	                                      const vector<string> &cells_per_row, bool row_visibility, idx_t branch_id);
+	//! The prefix of the name of every inlined deletion table
+	static constexpr const char *INLINED_DELETION_TABLE_PREFIX = "ducklake_inlined_delete_";
 	//! Static deterministic name of the per-table inlined deletion table.
 	static Identifier InlinedFileDeletionTableName(TableIndex table_id);
 	//! Pure SQL builder for inlined file deletions (CREATE TABLE IF NOT EXISTS + INSERT). Sets
 	//! created_new_table when a new ducklake_inlined_delete_<id> table was emitted.
 	static string WriteNewInlinedFileDeletesSql(const vector<DuckLakeInlinedFileDeletionInfo> &new_deletes,
-	                                            bool &created_new_table, bool row_visibility);
+	                                            bool &created_new_table, bool row_visibility, idx_t branch_id = 0);
 	//! SQL branch of WriteNewInlinedFileDeletes — returns the CREATE/INSERT statements and marks the
 	//! metadata-manager cache for clearing when a new per-table deletion table is created.
 	string WriteNewInlinedFileDeletesSqlBatch(const vector<DuckLakeInlinedFileDeletionInfo> &new_deletes);
@@ -720,8 +727,10 @@ public:
 	static unordered_set<string> ReadTableNames(QueryResult &result);
 	//! The statement that reads the registered inlined data tables
 	static string InlinedDataTablesQuery();
-	//! The inlined data tables and inlined deletion tables of the catalog, each sorted by name
-	DuckLakeInlinedTables ListInlinedTables();
+	//! The statement that reads the inlined data tables a branch registered
+	static string BranchInlinedDataTablesQuery(idx_t branch_id);
+	//! The inlined tables of the catalog and the inlined data tables each of the branches registered, sorted by name
+	DuckLakeInlinedTables ListInlinedTables(const vector<idx_t> &branch_ids);
 	//! The data files and delete files with an event of one of the branches and no event of another branch
 	DuckLakeBranchFiles ListBranchFiles(const vector<idx_t> &branch_ids);
 	//! The tables, specs and macros with a row of one of the branches and no row of another branch, sorted by id
@@ -738,14 +747,17 @@ public:
 	static string DropInlinedTableSql(idx_t table_id, idx_t schema_version, const Identifier &table_name);
 	virtual Identifier GetInlinedTableQueries(DuckLakeSnapshot commit_snapshot, const DuckLakeTableInfo &table,
 	                                          vector<string> &inlined_tables, string &inlined_table_queries);
-	static Identifier InlinedTableNameFor(idx_t table_id, idx_t schema_version);
-	//! The table id of an inlined data table named by InlinedTableNameFor, invalid for any other name
-	static optional_idx ParseInlinedTableName(const string &name, idx_t &schema_version);
+	//! The name of an inlined data table, a branch other than main ends it with its id
+	static Identifier InlinedTableNameFor(idx_t table_id, idx_t schema_version, idx_t branch_id = 0);
+	//! The table id of an inlined data table, a branch ends the name with its id, invalid for any other name
+	static optional_idx ParseInlinedTableName(const string &name, idx_t &schema_version, optional_idx &branch_id);
 	static string InlinedTableDdlSql(const Identifier &table_name, const string &column_defs,
 	                                 const DuckLakeInlinedColNames &col_names, bool row_visibility);
 	DuckLakeInlinedColNames InlinedColNames() const;
-	static string InlinedTableRegistrationTuple(idx_t table_id, const Identifier &table_name, idx_t schema_version);
-	static string LatestInlinedTableQuery(idx_t table_id);
+	static string InlinedTableRegistrationTuple(idx_t table_id, const Identifier &table_name, idx_t schema_version,
+	                                            idx_t branch_id);
+	//! The registration of the newest inlined data table the branch registered for the table, main is branch 0
+	static string LatestInlinedTableQuery(idx_t table_id, idx_t branch_id = 0);
 	static string DropDataFiles(const set<DataFileIndex> &dropped_files, bool file_events,
 	                            const DuckLakeBranchChain &chain);
 	//! The deletes recorded against the given data files of the table at the snapshot
@@ -885,10 +897,11 @@ public:
 	                                                     const Identifier &inlined_table_name);
 
 	//! Deletes the inlined rows and inlined file deletions the transaction flushed, not the versions it deleted
-	static string GenerateDeleteFlushedInlinedData(const vector<FlushedInlinedTableInfo> &flushed_tables,
-	                                               const map<TableIndex, idx_t> &flushed_file_deletions,
-	                                               const identifier_set_t &deleted_payloads,
-	                                               const DuckLakeInlinedColNames &col_names, bool row_visibility);
+	static string
+	GenerateDeleteFlushedInlinedData(const vector<FlushedInlinedTableInfo> &flushed_tables,
+	                                 const map<TableIndex, FlushedInlinedFileDeletions> &flushed_file_deletions,
+	                                 const identifier_set_t &deleted_payloads, const DuckLakeInlinedColNames &col_names,
+	                                 bool row_visibility, bool on_branch);
 	//! The schema version rows of the changed tables, born on the branch of the snapshot from 2.0 on
 	static string InsertNewSchema(const DuckLakeSnapshot &snapshot, const set<TableIndex> &table_ids,
 	                              bool write_branch_id);
@@ -977,6 +990,8 @@ public:
 	static string ReadIdCounterSql();
 	//! A table that does not hold one row with both counters is corrupt
 	static DuckLakeIdCounter ParseIdCounter(QueryResult &result);
+	//! Fails with the text of an id counter table that does not hold one row
+	[[noreturn]] static void ThrowCorruptIdCounter();
 	//! The prefix of every conflict error, which the guards of the counters embed in the cast that fails
 	static const char *TransactionConflictPrefix();
 	//! The conflict text of a guarded counter where an error quotes it whole or holds it as a line, empty otherwise
@@ -991,6 +1006,8 @@ public:
 	//! Fails unless the row of the table holds the number the commit read
 	static string MoveColumnCounterSql(TableIndex table_id, const DuckLakeColumnCounterMove &move);
 	static string MissingColumnCounterRowText(TableIndex table_id);
+	//! The table that registers the inlined data tables of the branches
+	static string GetBranchInlinedTablesTableStatement(bool if_not_exists = false);
 	static string BranchesQuery();
 	static vector<DuckLakeBranchInfo> ReadBranches(QueryResult &result);
 	//! Every branch of the catalog
@@ -1137,6 +1154,13 @@ public:
 	V2_0ColumnIdCounter ProbeV2_0ColumnIdCounter();
 	//! Builds the column id counter table a catalog lacks from the column ids it holds, an interrupted step starts over
 	static string V2_0ColumnIdCounterSql(const V2_0ColumnIdCounter &column_id_counter);
+	//! Whether the catalog holds the table that registers the inlined data tables of the branches
+	struct V2_0BranchInlinedTables {
+		bool has_table = false;
+	};
+	V2_0BranchInlinedTables ProbeV2_0BranchInlinedTables();
+	//! Creates the registration table of the branches a catalog lacks, the one statement of the step
+	static string V2_0BranchInlinedTablesSql(const V2_0BranchInlinedTables &branch_inlined_tables);
 	//! The shape of the catalog against the steps of 2.0, one probe of the metadata schema
 	struct V2_0Layout {
 		V2_0SnapshotAdditions additions;
@@ -1146,6 +1170,7 @@ public:
 		V2_0InlinedCompanion inlined;
 		V2_0IdCounter id_counter;
 		V2_0ColumnIdCounter column_id_counter;
+		V2_0BranchInlinedTables branch_inlined_tables;
 	};
 	V2_0Layout ProbeV2_0Layout();
 	//! Refuses the names and columns the inlined step cannot take and the inlined rows it does not convert
@@ -1339,10 +1364,11 @@ public:
 	                                                         const set<idx_t> &data_file_ids);
 	//! Sets the partitioning and the partition values of the files of a table at a snapshot
 	void ReadFilePartitions(TableIndex table_id, DuckLakeSnapshot snapshot, vector<DuckLakeFileListEntry> &files);
-	//! The inlined file deletions of a table by data file, on request the snapshots of those of other branches
+	//! The inlined file deletions of a table by data file, on request their snapshots by other branches and by its own
 	map<idx_t, set<idx_t>>
 	ReadInlinedFileDeletions(TableIndex table_id, DuckLakeSnapshot snapshot, bool include_local_changes = true,
-	                         optional_ptr<map<idx_t, unordered_map<idx_t, idx_t>>> inherited_deletions = nullptr);
+	                         optional_ptr<map<idx_t, unordered_map<idx_t, idx_t>>> inherited_deletions = nullptr,
+	                         optional_ptr<map<idx_t, unordered_map<idx_t, idx_t>>> own_deletions = nullptr);
 	//! Clear inlined table caches (needed after rollback so retry re-creates the tables)
 	void ClearInlinedTableCaches();
 

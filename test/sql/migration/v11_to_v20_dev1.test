@@ -69,6 +69,12 @@ SELECT COUNT(*) FROM meta.ducklake_snapshot_tag
 ----
 0
 
+# the migration creates the table that registers the inlined data tables of the branches, which holds no row
+query I
+SELECT COUNT(*) FROM meta.ducklake_branch_inlined_data_tables
+----
+0
+
 # the schema versions of the 1.1 catalog are those of main
 query II
 SELECT COUNT(*) > 0, COUNT(*) FILTER (WHERE branch_id IS DISTINCT FROM 0) FROM meta.ducklake_schema_versions
