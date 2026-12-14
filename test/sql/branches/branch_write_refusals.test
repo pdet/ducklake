@@ -645,13 +645,77 @@ INSERT INTO branch_rows SELECT string_agg(r::VARCHAR, chr(10) ORDER BY r::VARCHA
 
 include test/template/branch_lake_state.test_template
 
-# the five refused statements left the table of dev, the metadata catalog and the data path as they were
+# a flush behind a tag call of its transaction is refused where it is bound
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_tag('dev', 'ahead')
+
+statement error
+CALL ducklake_flush_inlined_data('dev')
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+ROLLBACK
+
+statement ok
+INSERT INTO branch_rows SELECT string_agg(r::VARCHAR, chr(10) ORDER BY r::VARCHAR) FROM meta."{dev_w}" r
+
+include test/template/branch_lake_state.test_template
+
+# a tag created behind a flush that moved rows is refused where the transaction commits, which removes its files
+statement ok
+BEGIN
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	w	2
+
+statement ok
+CALL ducklake_create_tag('dev', 'behind')
+
+statement error
+COMMIT
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+INSERT INTO branch_rows SELECT string_agg(r::VARCHAR, chr(10) ORDER BY r::VARCHAR) FROM meta."{dev_w}" r
+
+include test/template/branch_lake_state.test_template
+
+# so is the drop of a tag the branch inherits behind such a flush
+statement ok
+BEGIN
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	w	2
+
+statement ok
+CALL ducklake_drop_tag('dev', 'v1')
+
+statement error
+COMMIT
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+INSERT INTO branch_rows SELECT string_agg(r::VARCHAR, chr(10) ORDER BY r::VARCHAR) FROM meta."{dev_w}" r
+
+include test/template/branch_lake_state.test_template
+
+# the eight refused statements left the table of dev, the metadata catalog and the data path as they were
 query IIII
 SELECT count(*), count(DISTINCT (meta, files)), (SELECT count(DISTINCT content) FROM branch_rows),
        (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
-FROM (FROM lake_state ORDER BY rowid DESC LIMIT 6)
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 9)
 ----
-6	1	1	0
+9	1	1	0
 
 query III
 SELECT _ducklake_row_id, i, _ducklake_branch_id FROM meta."{dev_w}" ORDER BY ALL
