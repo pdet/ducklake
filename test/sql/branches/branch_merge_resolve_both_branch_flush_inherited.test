@@ -1,0 +1,129 @@
+# name: test/sql/branches/branch_merge_resolve_both_branch_flush_inherited.test
+# description: both where the flush of the branch copied deletions from before the fork and main flushed as well
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with the data file 0 of 20 rows at 2, main deletes two rows inlined at 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+statement ok
+DELETE FROM dl.t WHERE i IN (0, 1)
+
+# the creation is snapshot 4, dev continues from 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines two deletions at 4, flushes at 5 and inlines one more at 6
+statement ok
+DELETE FROM dev.t WHERE i IN (3, 4)
+
+statement ok
+CALL ducklake_flush_inlined_data('dev', table_name => 't')
+
+statement ok
+DELETE FROM dev.t WHERE i = 9
+
+statement ok
+DETACH dev
+
+# the delete file of the flush holds the two rows of dev and copies of the two main deleted before the fork
+query III
+SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file ORDER BY ALL
+----
+0	4	4
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
+----
+0	0	3	0
+0	1	3	0
+0	9	6	1
+
+# main at 5 deletes a row dev deleted and one more, at 6 it flushes its four deletion rows into a delete file
+statement ok
+DELETE FROM dl.t WHERE i IN (4, 12)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+query III
+SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file ORDER BY ALL
+----
+0	4	4
+0	4	5
+
+query IIT
+SELECT table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') WHERE unit = 'data file'
+----
+1	0	[main, both]
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both'})
+----
+4	7	1	{both=[1]}
+5	8	0	{both=[1]}
+6	9	0	{both=[1]}
+
+# one delete file holds the rows of both with their dates, the copies once, the row both deleted at main's date
+query III
+SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file ORDER BY ALL
+----
+0	5	7
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
+----
+0	9	9	0
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+2
+
+# every version reads the rows that were left at it
+query IIIIIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 3)), (SELECT count(*) FROM dl.t AT (VERSION => 5)),
+    (SELECT count(*) FROM dl.t AT (VERSION => 6)), (SELECT count(*) FROM dl.t AT (VERSION => 7)),
+    (SELECT count(*) FROM dl.t AT (VERSION => 8)), (SELECT count(*) FROM dl.t AT (VERSION => 9)),
+    (SELECT count(*) FROM dl.t AT (VERSION => 10))
+----
+18	16	16	15	15	14	14
+
+# each row is told once, where it was deleted first
+query II
+SELECT snapshot_id, i FROM ducklake_table_changes('dl', 'main', 't', 3, 10) WHERE change_type = 'delete' ORDER BY ALL
+----
+3	0
+3	1
+5	4
+5	12
+7	3
+9	9
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 5, 6, 7, 8, 10, 11, 13, 14, 15, 16, 17, 18, 19]
+
+statement ok
+DETACH dl

@@ -510,6 +510,7 @@
         "test/sql/branches/branch_merge_resolve_both_delete_files_refused.test",
         "test/sql/branches/branch_merge_resolve_both_delete_files_undated_copy.test",
         "test/sql/branches/branch_merge_resolve_both_branch_flush.test",
+        "test/sql/branches/branch_merge_resolve_both_branch_flush_inherited.test",
         "test/sql/branches/branch_merge_resolve_both_files.test",
         "test/sql/branches/branch_merge_resolve_both_later_rows.test",
         "test/sql/branches/branch_merge_resolve_both_inlined_deletions.test",
