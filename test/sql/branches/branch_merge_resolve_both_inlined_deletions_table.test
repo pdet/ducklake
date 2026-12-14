@@ -134,6 +134,16 @@ CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'ma
 ----
 Cannot merge branch "dev" yet, table 3 cannot take both: main holds the end of data file 4 since snapshot 8, which snapshot 11 of the branch deleted from
 
+# by hand: so does an end whose commit lists a rewrite of the table beside the deletion
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:3,rewrite_delete:3'
+WHERE branch_id = 0 AND snapshot_id = 15
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both'})
+----
+Cannot merge branch "dev" yet, table 3 cannot take both: main holds the end of data file 4 since snapshot 8, which snapshot 11 of the branch deleted from
+
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:3' WHERE branch_id = 0 AND snapshot_id = 15
 

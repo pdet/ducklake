@@ -1092,6 +1092,11 @@ public:
 	                                        const map<DataFileIndex, set<idx_t>> &positions);
 	//! The statement that deletes the ends of a branch on the given data files
 	static string DeleteBranchEndsSql(idx_t branch_id, const set<DataFileIndex> &data_files);
+	//! The statement that reads the record count of a data file
+	static string DataFileRecordCountQuery(DataFileIndex data_file);
+	//! The statement that counts the inlined deletions of a branch on a data file up to a snapshot
+	static string InlinedDeletionCountQuery(const Identifier &deletion_table, idx_t branch_id, DataFileIndex data_file,
+	                                        idx_t snapshot_id);
 	//! The statement that reads the live delete file of a branch on each of the given data files
 	static string LiveDeleteFilesQuery(idx_t branch_id, const set<DataFileIndex> &data_files);
 	static vector<DuckLakeMergedDeleteFile> ReadLiveDeleteFiles(QueryResult &result);

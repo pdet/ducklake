@@ -1977,6 +1977,18 @@ string DuckLakeMetadataManager::DeleteBranchEndsSql(idx_t branch_id, const set<D
 	                          branch_id, GenerateIDList(data_files));
 }
 
+string DuckLakeMetadataManager::DataFileRecordCountQuery(DataFileIndex data_file) {
+	return StringUtil::Format(
+	    "SELECT record_count FROM {METADATA_CATALOG}.ducklake_data_file WHERE data_file_id = %llu;", data_file.index);
+}
+
+string DuckLakeMetadataManager::InlinedDeletionCountQuery(const Identifier &deletion_table, idx_t branch_id,
+                                                          DataFileIndex data_file, idx_t snapshot_id) {
+	return StringUtil::Format("SELECT COUNT(*) FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND file_id = %llu "
+	                          "AND begin_snapshot <= %llu;",
+	                          deletion_table, branch_id, data_file.index, snapshot_id);
+}
+
 string DuckLakeMetadataManager::LiveDeleteFilesQuery(idx_t branch_id, const set<DataFileIndex> &data_files) {
 	return StringUtil::Format(R"(
 SELECT file.delete_file_id, file.table_id, file.data_file_id, event.snapshot_id, file.path, file.path_is_relative,

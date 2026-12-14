@@ -2628,6 +2628,39 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				own_positions.insert(own_deletion.first);
 			}
 		}
+		// whether the two ends of a data file took a row that no store of either side holds
+		auto ends_share_row = [&](DataFileIndex file) {
+			set<idx_t> held;
+			auto file_deletions = other_file_deletions.find(file.index);
+			if (file_deletions != other_file_deletions.end()) {
+				for (const auto &row : file_deletions->second) {
+					held.insert(row.first);
+				}
+			}
+			for (auto row = other_deletions.lower_bound(make_pair(file.index, idx_t(0)));
+			     row != other_deletions.end() && row->first.first == file.index; row++) {
+				held.insert(row->first.second);
+			}
+			for (auto position = own_positions.lower_bound(make_pair(file.index, idx_t(0)));
+			     position != own_positions.end() && position->first == file.index; position++) {
+				held.insert(position->second);
+			}
+			// the inlined deletions main made before the fork hold rows of their own
+			idx_t older = 0;
+			if (deletion_table_exists(table_id)) {
+				auto table = DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id);
+				auto rows = read(DuckLakeMetadataManager::InlinedDeletionCountQuery(table, target, file, fork),
+				                 "the inlined deletions main made before the fork");
+				for (auto &row : *rows) {
+					older = row.GetValue<idx_t>(0);
+				}
+			}
+			auto counts = read(DuckLakeMetadataManager::DataFileRecordCountQuery(file), "the rows of a data file");
+			for (auto &row : *counts) {
+				return held.size() + older < row.GetValue<idx_t>(0);
+			}
+			return false;
+		};
 		for (const auto &own_end : own_ends) {
 			auto file = own_end.first;
 			if (refused_files && refused_files->find(file) != refused_files->end()) {
@@ -2664,8 +2697,11 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			}
 			auto ended = ended_pairs.find(file);
 			if (!doubted && ended != ended_pairs.end()) {
-				// the two ends took the rows no store holds
-				doubted = in_doubt(file, optional_idx(), own_end.second, true, ended->second, true);
+				// the two ends are tested where they took a row, which is read only for two commits that do not agree
+				bool agree = SharedDeletionDoubt(own, own_end.second, table_id, "the branch", true).empty() &&
+				             SharedDeletionDoubt(others, ended->second, table_id, "main", true).empty();
+				doubted = !agree && ends_share_row(file) &&
+				          in_doubt(file, optional_idx(), own_end.second, true, ended->second, true);
 			}
 			if (doubted && !refused_files) {
 				return obstacle;
@@ -4595,7 +4631,7 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 		    merge.branch.parent_id.GetIndex());
 	}
 	for (auto &entry : merge.shared_file_deletions) {
-		// a row the delete file of main holds is deleted once as well, by that file
+		// a row the delete file of main holds or the end of its data file took is deleted once as well, by main
 		result += DuckLakeMetadataManager::DeleteInlinedDeletionsSql(
 		    DuckLakeMetadataManager::InlinedFileDeletionTableName(entry.first), merge.branch.branch_id, entry.second);
 	}
