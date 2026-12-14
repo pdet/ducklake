@@ -1897,6 +1897,18 @@ WHERE branch_id = %llu AND is_delete = TRUE AND snapshot_id > %llu;)",
 	                          branch_id, after_snapshot);
 }
 
+string DuckLakeMetadataManager::EndedLaterRowFilesQuery(idx_t branch_id, idx_t after_snapshot) {
+	return StringUtil::Format(R"(
+SELECT ended.data_file_id, ended.snapshot_id
+FROM {METADATA_CATALOG}.ducklake_file_visibility ended
+JOIN {METADATA_CATALOG}.ducklake_file_visibility added
+    ON added.data_file_id = ended.data_file_id AND added.is_delete = FALSE
+JOIN {METADATA_CATALOG}.ducklake_data_file file ON file.data_file_id = ended.data_file_id
+WHERE ended.branch_id = %llu AND ended.is_delete = TRUE AND ended.snapshot_id > %llu
+  AND added.branch_id <> %llu AND file.partial_max > %llu;)",
+	                          branch_id, after_snapshot, branch_id, after_snapshot);
+}
+
 string DuckLakeMetadataManager::MergedInlinedFileChangesQuery(const Identifier &deletion_table, idx_t branch_id,
                                                               idx_t after_snapshot) {
 	return StringUtil::Format("SELECT DISTINCT file_id, begin_snapshot FROM {METADATA_CATALOG}.%s WHERE branch_id = "

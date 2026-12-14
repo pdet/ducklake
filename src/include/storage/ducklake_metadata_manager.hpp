@@ -1045,6 +1045,8 @@ public:
 	static string MergedFileChangesQuery(idx_t branch_id, idx_t after_snapshot, idx_t next_file_id);
 	//! The statement that reads the data files a branch ended above a snapshot, each with its table
 	static string EndedDataFilesQuery(idx_t branch_id, idx_t after_snapshot);
+	//! The data files of others a branch ended after a snapshot that hold a row born after it, with the end
+	static string EndedLaterRowFilesQuery(idx_t branch_id, idx_t after_snapshot);
 	//! The statement that reads the data files with inlined deletions of a branch above a snapshot, newest first
 	static string MergedInlinedFileChangesQuery(const Identifier &deletion_table, idx_t branch_id,
 	                                            idx_t after_snapshot);

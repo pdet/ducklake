@@ -1220,17 +1220,22 @@ struct MergedOtherChange {
 
 //! A data file the branch deleted from and main changed since the fork, it keeps the answer both from its table
 struct MergeBothObstacle {
-	//! What main holds on the file: a delete file or the end of the file, an inlined deletion, or no row any more
-	enum class Kind : uint8_t { NONE, FILE_CHANGE, INLINED_DELETION, NO_ROW };
+	//! What main holds on the file: a delete file or its end, an inlined deletion, no row any more, or later rows
+	enum class Kind : uint8_t { NONE, FILE_CHANGE, INLINED_DELETION, NO_ROW, LATER_ROWS };
 	Kind kind = Kind::NONE;
 	DataFileIndex data_file_id;
-	//! The first snapshot of the branch that deleted from the file or ended it
+	//! The first snapshot of the branch that deleted from the file or ended it, for later rows the one of the end
 	idx_t source_snapshot = 0;
 };
 
 //! What main holds on such a data file, as a refusal of the answer both words it
 string BothObstacleText(const MergeBothObstacle &obstacle, idx_t fork, bool ended) {
 	auto file_id = obstacle.data_file_id.index;
+	if (obstacle.kind == MergeBothObstacle::Kind::LATER_ROWS) {
+		return StringUtil::Format("data file %d holds rows main added since snapshot %d, and snapshot %d of the branch "
+		                          "ended the file",
+		                          file_id, fork, obstacle.source_snapshot);
+	}
 	string held;
 	switch (obstacle.kind) {
 	case MergeBothObstacle::Kind::FILE_CHANGE:
@@ -2165,6 +2170,9 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			                                 snapshot.snapshot_id));
 		}
 	}
+	// the data files of main the branch ended that hold a row main added behind the fork, with the snapshot of the end
+	map<DataFileIndex, idx_t> later_row_ends;
+	bool later_row_ends_read = false;
 	// the test of the answer both for a table, on the rows of both sides whatever their lists say
 	auto both_obstacle = [&](TableIndex table_id) {
 		MergeBothObstacle obstacle;
@@ -2199,7 +2207,25 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			}
 			obstacle.data_file_id = file.first;
 			obstacle.source_snapshot = file.second;
-			break;
+			return obstacle;
+		}
+		if (!later_row_ends_read) {
+			later_row_ends_read = true;
+			auto ends =
+			    read(DuckLakeMetadataManager::EndedLaterRowFilesQuery(source, fork), "the data files the branch ended");
+			for (auto &row : *ends) {
+				later_row_ends.emplace(DataFileIndex(row.GetValue<idx_t>(0)), row.GetValue<idx_t>(1));
+			}
+		}
+		for (const auto &file : files) {
+			auto end = later_row_ends.find(file.first);
+			if (end != later_row_ends.end()) {
+				// an end takes the whole file, the branch never read the rows main added to it behind the fork
+				obstacle.kind = MergeBothObstacle::Kind::LATER_ROWS;
+				obstacle.data_file_id = file.first;
+				obstacle.source_snapshot = end->second;
+				break;
+			}
 		}
 		return obstacle;
 	};
