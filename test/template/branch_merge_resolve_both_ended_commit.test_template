@@ -9,7 +9,8 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 SET ducklake_max_retry_count = 10
 
-# t is table 1 with the data file 0 of 40 rows, o is table 2, snapshots 1 to 3
+# t is table 1 with the data file 0 of 40 rows and twenty rows in a second file that stay, o is table 2,
+# snapshots 1 to 4
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
@@ -19,7 +20,10 @@ CREATE TABLE dl.o (i INTEGER)
 statement ok
 INSERT INTO dl.t SELECT range FROM range(40)
 
-# the creation is snapshot 4: dev continues from 3 and ends the data file at 4
+statement ok
+INSERT INTO dl.t SELECT range FROM range(500, 520)
+
+# the creation is snapshot 5: dev continues from 4 and ends data file 0 at 5
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
@@ -28,12 +32,12 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
-DELETE FROM dev.t
+DELETE FROM dev.t WHERE i < 40
 
 statement ok
 DETACH dev
 
-# main at 5 deletes two rows of that file inlined
+# main at 6 deletes two rows of that file inlined
 statement ok
 DELETE FROM dl.t WHERE i IN (3, 20)
 
@@ -43,9 +47,9 @@ BEGIN
 query IITTIT con1
 SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
 ----
-4	6	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
+5	7	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
 
-# main deletes another row of the file behind the call, at 6
+# main deletes another row of the file behind the call, at 7
 statement ok con2
 DELETE FROM dl.t WHERE i = 5
 
@@ -68,37 +72,38 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 2
 
-# the end of dev landed at 7, above the three deletions of main, which stand as they stood
+# the end of dev landed at 8, above the three deletions of main, which stand as they stood
 query IIII
-SELECT data_file_id, snapshot_id, branch_id, is_delete::INTEGER FROM meta.ducklake_file_visibility ORDER BY ALL
+SELECT data_file_id, snapshot_id, branch_id, is_delete::INTEGER FROM meta.ducklake_file_visibility
+WHERE data_file_id = 0 ORDER BY ALL
 ----
 0	3	0	0
-0	7	0	1
+0	8	0	1
 
 query IIII
 SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY row_id
 ----
-0	3	5	0
-0	5	6	0
-0	20	5	0
+0	3	6	0
+0	5	7	0
+0	20	6	0
 
 query IIII
-SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t AT (VERSION => 6)),
-    (SELECT count(*) FROM dl.t AT (VERSION => 7)),
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t AT (VERSION => 7)),
+    (SELECT count(*) FROM dl.t AT (VERSION => 8)),
     (SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = 1)
 ----
-8	37	0	0
+9	57	20	20
 
 # each row is told once, at the commit that deleted it first
 query II
-SELECT snapshot_id, count(*) FROM ducklake_table_changes('dl', 'main', 't', 4, 8) WHERE change_type = 'delete'
+SELECT snapshot_id, count(*) FROM ducklake_table_changes('dl', 'main', 't', 5, 9) WHERE change_type = 'delete'
 GROUP BY snapshot_id ORDER BY snapshot_id
 ----
-5	2
-6	1
-7	37
+6	2
+7	1
+8	37
 
-# main at 9 writes a second data file of 40 rows, own continues from 9 (its creation is 10) and ends that file at 10
+# main at 10 writes a data file of 40 rows, own continues from 10 (its creation is 11) and ends that file at 11
 statement ok
 INSERT INTO dl.t SELECT range FROM range(100, 140)
 
@@ -113,12 +118,12 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own (DATA_PATH '{DATA_PATH}/{BASE_TES
     METADATA_CATALOG 'meta', BRANCH 'own', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
-DELETE FROM own.t
+DELETE FROM own.t WHERE i BETWEEN 100 AND 139
 
 statement ok
 DETACH own
 
-# main at 11 writes a delete file of eleven rows on the file
+# main at 12 writes a delete file of eleven rows on the file
 statement ok
 DELETE FROM dl.t WHERE i < 111
 
@@ -128,44 +133,44 @@ BEGIN
 query IITTIT con1
 SELECT * FROM ducklake_merge_branch('dl', 'own', resolve_tables => MAP {1: 'both'})
 ----
-10	12	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
+11	13	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
 
-# main ends the file behind the call, at 12, by a delete of the rows that are left
+# main ends the file behind the call, at 13, by a delete of the rows that are left
 statement ok con2
-DELETE FROM dl.t
+DELETE FROM dl.t WHERE i < 200
 
 statement ok con1
 COMMIT
 
-# both sides ended the file by a delete: the end of main stands and the end of own does not land
+# both sides ended the file by a delete: the end of main stands, the end of own does not land or count
 query III
 SELECT snapshot_id, branch_id, is_delete::INTEGER FROM meta.ducklake_file_visibility
 WHERE data_file_id = getvariable('second_file') ORDER BY ALL
 ----
-9	0	0
-12	0	1
+10	0	0
+13	0	1
 
 query II
-SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 11
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 12
 ORDER BY snapshot_id
 ----
-12	deleted_from_table:1
 13	deleted_from_table:1
-14	merged_branch:"own",resolved_both:1
+14	deleted_from_table:1
+15	merged_branch:"own",resolved_both:1
 
 query II
-SELECT snapshot_id, count(*) FROM ducklake_table_changes('dl', 'main', 't', 9, 14) WHERE change_type = 'delete'
+SELECT snapshot_id, count(*) FROM ducklake_table_changes('dl', 'main', 't', 10, 15) WHERE change_type = 'delete'
 GROUP BY snapshot_id ORDER BY snapshot_id
 ----
-11	11
-12	29
+12	11
+13	29
 
 query II
 SELECT (SELECT count(*) FROM dl.t), (SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = 1)
 ----
-0	0
+20	20
 
-# main at 15 writes a third data file of 40 rows, hold continues from 15 (its creation is 16) and ends it at 16
+# main at 16 writes a data file of 40 rows, hold continues from 16 (its creation is 17) and ends it at 17
 statement ok
 INSERT INTO dl.t SELECT range FROM range(200, 240)
 
@@ -180,12 +185,12 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS hold (DATA_PATH '{DATA_PATH}/{BASE_TE
     METADATA_CATALOG 'meta', BRANCH 'hold', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
-DELETE FROM hold.t
+DELETE FROM hold.t WHERE i BETWEEN 200 AND 239
 
 statement ok
 DETACH hold
 
-# main at 17 writes a delete file of eleven rows on the file
+# main at 18 writes a delete file of eleven rows on the file
 statement ok
 DELETE FROM dl.t WHERE i < 211
 
@@ -195,11 +200,11 @@ BEGIN
 query IITTIT con1
 SELECT * FROM ducklake_merge_branch('dl', 'hold', resolve_tables => MAP {1: 'both'})
 ----
-16	18	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
+17	19	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
 
-# main replaces the rows that are left behind the call, at 18: its end of the file also inserts
+# main replaces the rows that are left behind the call, at 19: its end of the file also inserts
 statement ok con2
-UPDATE dl.t SET i = i + 1000
+UPDATE dl.t SET i = i + 1000 WHERE i < 300
 
 statement ok
 CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
@@ -207,7 +212,7 @@ CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_
 statement error con1
 COMMIT
 ----
-table 1 cannot take both any more: snapshot 16 of the branch and snapshot 18 of main both ended data file
+table 1 cannot take both any more: snapshot 17 of the branch and snapshot 19 of main both ended data file
 
 # the refusal left no file of an attempt, main and the branch stay as they were
 query II
@@ -222,16 +227,16 @@ query IIII
 SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl')),
     (SELECT count(*) FROM dl.t), (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id <> 0)
 ----
-18	2	29	1
+19	2	49	1
 
 # the answer main still lands for that branch
 query IIT
 SELECT source_snapshot, snapshot, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'hold',
     resolve_tables => MAP {1: 'main'})
 ----
-16	19	{main=[1]}
+17	20	{main=[1]}
 
-# late continues from 20 (its creation is 21) and writes a delete file of eleven rows on the file of the update at 21
+# late continues from 21 (its creation is 22) and writes a delete file of eleven rows on the file of the update at 22
 statement ok
 SET VARIABLE fourth_file = (SELECT max(data_file_id) FROM meta.ducklake_data_file)
 
@@ -243,14 +248,14 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TE
     METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
-DELETE FROM late.t WHERE i < 1222
+DELETE FROM late.t WHERE i BETWEEN 1211 AND 1221
 
 statement ok
 DETACH late
 
-# main at 22 ends that file by a delete
+# main at 23 ends that file by a delete
 statement ok
-DELETE FROM dl.t
+DELETE FROM dl.t WHERE i > 1000
 
 statement ok con1
 BEGIN
@@ -258,9 +263,9 @@ BEGIN
 query IITTIT con1
 SELECT * FROM ducklake_merge_branch('dl', 'late', resolve_tables => MAP {1: 'both'})
 ----
-21	23	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
+22	24	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
 
-# main commits on another table behind the call, at 23
+# main commits on another table behind the call, at 24
 statement ok con2
 INSERT INTO dl.o VALUES (1)
 
@@ -272,20 +277,21 @@ query III
 SELECT snapshot_id, branch_id, is_delete::INTEGER FROM meta.ducklake_file_visibility
 WHERE data_file_id = getvariable('fourth_file') ORDER BY ALL
 ----
-18	0	0
-22	0	1
+19	0	0
+23	0	1
 
-query III
+query IIII
 SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM meta.ducklake_delete_file_visibility
-    WHERE branch_id <> 0), (SELECT count(*) FROM dl.t)
+    WHERE branch_id <> 0), (SELECT count(*) FROM dl.t),
+    (SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = 1)
 ----
-25	0	0
+26	0	20	20
 
 query II
-SELECT snapshot_id, count(*) FROM ducklake_table_changes('dl', 'main', 't', 20, 25) WHERE change_type = 'delete'
+SELECT snapshot_id, count(*) FROM ducklake_table_changes('dl', 'main', 't', 21, 26) WHERE change_type = 'delete'
 GROUP BY snapshot_id ORDER BY snapshot_id
 ----
-22	29
+23	29
 
 statement ok
 DETACH dl
