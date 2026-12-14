@@ -494,6 +494,7 @@
         "test/sql/branches/branch_merge_resolve_both_ended_by_main.test",
         "test/sql/branches/branch_merge_resolve_both_ended_empty.test",
         "test/sql/branches/branch_merge_resolve_both_ended_file.test",
+        "test/sql/branches/branch_merge_resolve_both_ended_partial.test",
         "test/sql/branches/branch_merge_resolve_both_files.test",
         "test/sql/branches/branch_merge_resolve_both_inlined_deletions.test",
         "test/sql/branches/branch_merge_resolve_both_inlined_deletions_commit.test",

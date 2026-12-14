@@ -4631,7 +4631,7 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 		    merge.branch.parent_id.GetIndex());
 	}
 	for (auto &entry : merge.shared_file_deletions) {
-		// a row the delete file of main holds or the end of its data file took is deleted once as well, by main
+		// a row the delete file of main holds, or of a data file main ended, is deleted once as well, by main
 		result += DuckLakeMetadataManager::DeleteInlinedDeletionsSql(
 		    DuckLakeMetadataManager::InlinedFileDeletionTableName(entry.first), merge.branch.branch_id, entry.second);
 	}

@@ -1,0 +1,100 @@
+# name: test/sql/branches/branch_merge_resolve_both_ended_partial.test
+# description: both stays refused for a data file both sides ended that holds rows born behind the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with six inlined rows at 2, the creation is snapshot 3 and dev continues from 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(6)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main inlines six more rows at 4 and flushes at 5: one data file holds the rows from before and behind the fork
+statement ok
+INSERT INTO dl.t SELECT range FROM range(6, 12)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+query IIII
+SELECT data_file_id, record_count, partial_max, snapshot_id FROM meta.ducklake_data_file
+JOIN meta.ducklake_file_visibility USING (data_file_id)
+----
+2	12	4	2
+
+# dev reads the six rows it continues from through that file and removes it at 3
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query T
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[0, 1, 2, 3, 4, 5]
+
+statement ok
+SET VARIABLE removed = (SELECT data_file FROM ducklake_list_files('dl', 't'))
+
+statement ok
+CALL ducklake_remove_data_files('dev', 't', [getvariable('removed')])
+
+statement ok
+DETACH dev
+
+# main at 6 deletes the six rows dev saw with a delete file, at 7 it replaces the six rows born behind the fork
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 't')
+
+statement ok
+DELETE FROM dl.t WHERE i < 6
+
+statement ok
+UPDATE dl.t SET i = i + 100
+
+query IIII
+SELECT data_file_id, snapshot_id, branch_id, is_delete::INTEGER FROM meta.ducklake_file_visibility ORDER BY ALL
+----
+2	2	0	0
+2	3	1	1
+2	7	0	1
+4	7	0	0
+
+# the two ends took different rows, which the catalog cannot tell: it holds no count of the rows dev saw of the file
+query IIT
+SELECT table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') WHERE unit = 'data file'
+----
+1	2	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+Cannot merge branch "dev", table 1 cannot take both: snapshot 3 of the branch and snapshot 7 of main both ended data file 2, and snapshot 7 of main also inserted into the table
+
+query IIT
+SELECT source_snapshot, snapshot, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main'})
+----
+3	8	{main=[1]}
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[106, 107, 108, 109, 110, 111]
+
+statement ok
+DETACH dl
