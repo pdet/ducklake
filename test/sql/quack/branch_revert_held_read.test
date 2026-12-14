@@ -932,6 +932,9 @@ SELECT * FROM on_server('SELECT (SELECT count(*) FROM duckdb_views() WHERE schem
 ----
 0	14
 
+# no id was given out twice, the counters stand above every id and every file was added once
+include test/template/branch_write_invariants.test_template
+
 statement ok
 DETACH plain
 
