@@ -644,7 +644,7 @@ FROM branch_members('/v1/rest_lake_late/tables/2/scan', '{}')
 1	NULL	NULL	NULL	NULL
 3	NULL	NULL	NULL	[{'row_id': 1, 'snapshot_id': 14}, {'row_id': 2, 'snapshot_id': 13}]
 
-# in the table of the files the rows and their snapshots are a list of structs, the insertions list the file without
+# in the table of files they are a list of structs of row and snapshot, the insertions list the file without them
 query II
 SELECT file.row_count, list_sort(inherited_inlined_deletions)
 FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/rest_lake_late/tables/2/scan', '{}', part := 'files')
