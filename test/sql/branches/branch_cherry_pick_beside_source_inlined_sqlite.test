@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_beside_source_inlined_sqlite.test
-# description: on SQLite in WAL mode a cherry pick beside a commit, a flush, a drop and a reset of a source that inlines
+# description: on SQLite in WAL mode a cherry pick beside commits and a flush of a source that inlines lands or ends
 # group: [branches]
 
 require ducklake
