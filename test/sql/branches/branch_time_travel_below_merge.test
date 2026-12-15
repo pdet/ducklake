@@ -80,6 +80,28 @@ SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM dl.t AT (VERSION =>
 ----
 1	[1, 11, 2, 12, 3, 13]
 
+# late merges two files of its own at its snapshot 9, below that merge an attach of the branch reads the sources
+statement ok
+INSERT INTO late.t VALUES (4), (14)
+
+statement ok
+INSERT INTO late.t VALUES (5), (15)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('late')
+----
+2	1
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM late.t AT (VERSION => 8)
+----
+3	[1, 11, 2, 12, 3, 13, 4, 14, 5, 15]
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY rowid) FROM late.t
+----
+2	[1, 11, 2, 12, 3, 13, 4, 14, 5, 15]
+
 include test/template/branch_named_files.test_template
 
 include test/template/branch_write_invariants.test_template
