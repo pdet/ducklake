@@ -230,6 +230,7 @@
         "test/sql/branches/branch_feed_cache_earlier_files.test",
         "test/sql/branches/branch_feed_previous_delete_tie.test",
         "test/sql/branches/branch_feed_undated_cumulative.test",
+        "test/sql/branches/branch_merge_shared_listing_cache.test",
         "test/sql/branches/branch_flush_direct_nested.test",
         "test/sql/branches/branch_flush_dual_end.test",
         "test/sql/branches/branch_flush_inlined.test",
