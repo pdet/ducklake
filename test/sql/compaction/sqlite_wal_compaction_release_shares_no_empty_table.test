@@ -1,0 +1,23 @@
+# name: test/sql/compaction/sqlite_wal_compaction_release_shares_no_empty_table.test
+# description: on a SQLite catalog in WAL mode a compaction that released its transaction records no empty inlined table
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, which none of these statements may raise
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the catalog file keeps the journal mode of the attach that creates it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', META_JOURNAL_MODE 'wal',
+    DATA_INLINING_ROW_LIMIT 1)
+
+include test/template/compaction_release_shares_no_empty_table.test_template
