@@ -444,7 +444,7 @@ endloop
 statement ok
 {rearm}
 
-# inside a held read of that table a drop or a reset to the fork would wait for the pick its own thread has to release
+# a view in the place of that table would end a drop or a reset to the fork, so the pairs issue them behind the call
 concurrentloop threadid 0 2
 
 onlyif threadid=0
