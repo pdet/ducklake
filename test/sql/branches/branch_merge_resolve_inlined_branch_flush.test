@@ -1,0 +1,226 @@
+# name: test/sql/branches/branch_merge_resolve_inlined_branch_flush.test
+# description: a merge with answers of a branch that flushed: rows keep it refused, deletions take main or both
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# a to e are the tables 1 to 5, each with one data file of 20 rows, snapshots 1 to 10
+statement ok
+CREATE TABLE dl.a (i INTEGER)
+
+statement ok
+CREATE TABLE dl.b (i INTEGER)
+
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+statement ok
+CREATE TABLE dl.d (i INTEGER)
+
+statement ok
+CREATE TABLE dl.e (i INTEGER)
+
+statement ok
+INSERT INTO dl.a SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.b SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.c SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.d SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.e SELECT range FROM range(20)
+
+# the creations are the snapshots 11 to 14 of main, the branches 1 to 4 continue from 10 to 13
+statement ok
+CALL ducklake_create_branch('dl', 'flushed_rows')
+
+statement ok
+CALL ducklake_create_branch('dl', 'takes_both')
+
+statement ok
+CALL ducklake_create_branch('dl', 'takes_main')
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_tables')
+
+# flushed_rows inlines two rows of a at 11, main deletes a row of a at 15
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_rows (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'flushed_rows')
+
+statement ok
+INSERT INTO at_rows.a VALUES (41), (42)
+
+statement ok
+DELETE FROM dl.a WHERE i = 0
+
+# the inlined insert takes either answer
+query ITTT
+SELECT table_id, branch_change, main_change, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'flushed_rows')
+----
+1	inlined_insert	inlined_delete	[main, both]
+
+# the branch flushes the two rows into a data file of its own at 12, which keeps it refused whatever the answer
+statement ok
+CALL ducklake_flush_inlined_data('at_rows')
+
+statement ok
+DETACH at_rows
+
+statement error
+SELECT * FROM ducklake_merge_conflicts('dl', 'flushed_rows')
+----
+snapshot 12 of the branch flushed inlined data or rewrote data files
+
+statement error
+CALL ducklake_merge_branch('dl', 'flushed_rows', resolve_tables => MAP {1: 'main'})
+----
+snapshot 12 of the branch flushed inlined data or rewrote data files
+
+statement error
+CALL ducklake_merge_branch('dl', 'flushed_rows', resolve_tables => MAP {1: 'both'})
+----
+snapshot 12 of the branch flushed inlined data or rewrote data files
+
+# takes_both inlines deletions of rows of the file of b at 12 and 13 and flushes them at 14, main inlines a row at 16
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_both (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'takes_both')
+
+statement ok
+DELETE FROM at_both.b WHERE i IN (3, 4)
+
+statement ok
+DELETE FROM at_both.b WHERE i = 7
+
+statement ok
+CALL ducklake_flush_inlined_data('at_both')
+
+statement ok
+DETACH at_both
+
+statement ok
+INSERT INTO dl.b VALUES (100)
+
+# the deletions and their flush meet the insert of main and take either answer
+query ITTT
+SELECT DISTINCT table_id, branch_change, main_change, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'takes_both')
+ORDER BY ALL
+----
+2	deleted_from_table	inlined_insert	[main, both]
+2	inlined_delete	inlined_insert	[main, both]
+
+query IIT
+SELECT source_snapshot, snapshot, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'takes_both',
+    resolve_tables => MAP {2: 'both'})
+----
+12	17	{both=[2]}
+13	18	{both=[2]}
+14	19	{both=[2]}
+
+# main holds its row and the three deletions of the branch
+query III
+SELECT count(*), count(*) FILTER (WHERE i IN (3, 4, 7)), count(*) FILTER (WHERE i = 100) FROM dl.b
+----
+18	0	1
+
+# takes_main inlines a deletion of a row of the file of c and flushes it, main inlines a row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_main (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'takes_main')
+
+statement ok
+DELETE FROM at_main.c WHERE i = 9
+
+statement ok
+CALL ducklake_flush_inlined_data('at_main')
+
+statement ok
+DETACH at_main
+
+statement ok
+INSERT INTO dl.c VALUES (100)
+
+query IIT
+SELECT source_snapshot, snapshot, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'takes_main',
+    resolve_tables => MAP {3: 'main'})
+----
+13	22	{main=[3]}
+14	23	{main=[3]}
+
+# main keeps the row the branch deleted, and the delete file of the flush is gone from the catalog
+query III
+SELECT count(*), count(*) FILTER (WHERE i = 9), count(*) FILTER (WHERE i = 100) FROM dl.c
+----
+21	1	1
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file WHERE data_file_id = 2
+----
+0
+
+# two_tables inlines a deletion from d and one from e and flushes both in one snapshot, main inlines a row of d
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'two_tables')
+
+statement ok
+DELETE FROM at_two.d WHERE i = 1
+
+statement ok
+DELETE FROM at_two.e WHERE i = 1
+
+statement ok
+CALL ducklake_flush_inlined_data('at_two')
+
+statement ok
+DETACH at_two
+
+statement ok
+INSERT INTO dl.d VALUES (100)
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 4 ORDER BY snapshot_id
+----
+14	inlined_delete:4
+15	inlined_delete:5
+16	deleted_from_table:4,deleted_from_table:5
+
+# the flush lists both tables, so main for d alone would leave half a snapshot
+statement error
+CALL ducklake_merge_branch('dl', 'two_tables', resolve_tables => MAP {4: 'main'})
+----
+table 4 cannot take main alone: snapshot 16 of the branch also changed table 5, which has no answer 'main'
+
+query IIT
+SELECT source_snapshot, snapshot, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'two_tables',
+    resolve_tables => MAP {4: 'main', 5: 'main'})
+----
+14	26	{main=[4]}
+15	27	{main=[5]}
+16	28	{main=[4, 5]}
+
+# neither deletion lands
+query IIII
+SELECT (SELECT count(*) FROM dl.d), (SELECT count(*) FROM dl.d WHERE i = 1), (SELECT count(*) FROM dl.e),
+    (SELECT count(*) FROM dl.e WHERE i = 1)
+----
+21	1	20	1
+
+statement ok
+DETACH dl
