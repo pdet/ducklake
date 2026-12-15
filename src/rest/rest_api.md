@@ -1013,9 +1013,14 @@ read it.
 
 A delete file written by a client, which replaces the previous delete file of its data file.
 
+At a branch it replaces that file only if the served branch wrote it: a delete file of a branch that the served
+branch continues from stays. A delete file that has the deletes of an earlier one carries the snapshot of each
+deleted row. Over a delete file that stays, one without snapshots is taken as well: `earlier_delete_files` then
+dates the rows that the earlier file deleted, and `ducklake_merge_branch` refuses the branch.
+
 | Field | Type | Description |
 |-------|------|-------------|
-| `data_file_id` | `uint64` (optional) | The data file whose rows are deleted. If it has a delete file at the snapshot of the transaction, the new delete file replaces that file: it has the deletes of the old delete file as well. |
+| `data_file_id` | `uint64` (optional) | The data file whose rows are deleted. If it has a delete file at the snapshot of the transaction, the new delete file has the deletes that a scan at that snapshot applies from it as well. |
 | `data_file_path` | `path` (default `""`) | The path of the data file. A delete file of a `delete_data` request needs it. |
 | `path` | `path` | The path of the delete file. |
 | `format` | [`FileFormat`](#fileformat) (default `"parquet"`) | The format of the delete file. |
@@ -1024,7 +1029,7 @@ A delete file written by a client, which replaces the previous delete file of it
 | `footer_size` | `uint64` (default `0`) | The size of the footer of the delete file. |
 | `row_group_count` | `uint64` (optional) | The number of row groups of the delete file. |
 | `encryption_key` | `base64` (default `""`) | The key the file is encrypted with, if any. |
-| `begin_snapshot` | `uint64` (optional) | The snapshot of the deletes, if it is not the snapshot of the commit. |
+| `begin_snapshot` | `uint64` (optional) | The snapshot of the deletes, if it is not the snapshot of the commit. A catalog at a branch does not read it: a delete file begins at its commit there, or at the snapshot that added the delete file that it replaces. |
 | `max_snapshot` | `uint64` (optional) | The last snapshot whose deletes the file holds, for partial delete files. |
 
 ### `DeleteScanEntry`
