@@ -118,7 +118,12 @@ only a catalog at a branch sets (see [Arrow](#arrow)). The inlined rows of a `sc
 snapshot.
 
 The commits of `main` and of a branch wait in two queues and meet at the id counters, where the commit that comes later
-is retried with the retry settings of its client (see [Commit scheduling](#commit-scheduling)).
+is retried with the retry settings of its client (see [Commit scheduling](#commit-scheduling)). With the default retry
+count a commit at a branch can fail after its retries while clients of `main` commit in a row, with a `409` that names
+the `ducklake_max_retry_count` setting. The server writes the delete file of a client again when the commit gets another
+snapshot than the client expected. With a retry count of 0 such a commit can then fail at the id counters and leave the
+file that the server wrote, at a branch as at `main`: `ducklake_delete_orphaned_files` on the DuckLake that the server
+serves removes it.
 
 A prefix keeps its branch. When the served catalog is attached again at another branch while the server runs, every
 request under its prefix fails with a `501` until it is attached at the branch it was served at. A branch that was
