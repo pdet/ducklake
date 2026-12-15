@@ -1,0 +1,149 @@
+# name: test/sql/branches/branch_maintenance_shared_listing.test
+# description: the maintenance of a branch leaves the head of main, so the scans of main keep sharing their listing
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+# two transactions of main share one listing
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT CASE WHEN (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') THEN
+    (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+     WHERE query LIKE '%data.partial^_max, data.mapping^_id%' ESCAPE '^')
+    ELSE 1 END
+----
+1
+
+# the branch merges its files, expires two snapshots and cleans up
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+3	1
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [4, 5]) ORDER BY snapshot_id
+----
+4
+5
+
+statement ok
+CALL ducklake_cleanup_old_files('dev', cleanup_all => true)
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+3
+
+# main lists nothing again
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT CASE WHEN (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') THEN
+    (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+     WHERE query LIKE '%data.partial^_max, data.mapping^_id%' ESCAPE '^')
+    ELSE 0 END
+----
+0
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dev.t
+----
+2	[1, 2, 10, 11, 12]
+
+# a commit of main moves its head, the next scan lists once
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT CASE WHEN (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') THEN
+    (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+     WHERE query LIKE '%data.partial^_max, data.mapping^_id%' ESCAPE '^')
+    ELSE 1 END
+----
+1
