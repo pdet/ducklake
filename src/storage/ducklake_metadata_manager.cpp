@@ -8866,31 +8866,41 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetHeadSnapshot(const Duck
 	return ParseSnapshot(*result);
 }
 
-bool DuckLakeMetadataManager::ReadPickedCommit(DuckLakePickedCommit &commit) {
-	// an expiry removes the snapshot row of a commit and keeps its changes row
-	auto result = Query(StringUtil::Format(R"(
-SELECT c.changes_made, c.author, c.commit_message, c.commit_extra_info,
+//! The columns a cherry pick reads of a commit, of its changes row and of its snapshot row where it has one
+static constexpr const char *PICKED_COMMIT_COLUMNS =
+    R"(c.changes_made, c.author, c.commit_message, c.commit_extra_info,
        s.snapshot_id, s.schema_version, s.next_catalog_id, s.next_file_id
 FROM {METADATA_CATALOG}.ducklake_snapshot_changes c
-LEFT JOIN {METADATA_CATALOG}.ducklake_snapshot s ON s.branch_id = c.branch_id AND s.snapshot_id = c.snapshot_id
+LEFT JOIN {METADATA_CATALOG}.ducklake_snapshot s ON s.branch_id = c.branch_id AND s.snapshot_id = c.snapshot_id)";
+
+//! Reads those columns into a commit, the first of them stands at the given column of the row
+static void ReadPickedCommitRow(const QueryResultRow &row, idx_t col, DuckLakePickedCommit &commit) {
+	if (!row.IsNull(col)) {
+		commit.changes_made = row.GetValue<string>(col);
+	}
+	commit.commit_info.author = row.GetBaseValue(col + 1);
+	commit.commit_info.commit_message = row.GetBaseValue(col + 2);
+	commit.commit_info.commit_extra_info = row.GetBaseValue(col + 3);
+	// an expiry removes the snapshot row of a commit and keeps its changes row
+	commit.snapshot_expired = row.IsNull(col + 4);
+	if (!commit.snapshot_expired) {
+		commit.snapshot.schema_version = row.GetValue<idx_t>(col + 5);
+		commit.snapshot.next_catalog_id = row.GetValue<idx_t>(col + 6);
+		commit.snapshot.next_file_id = row.GetValue<idx_t>(col + 7);
+	}
+}
+
+bool DuckLakeMetadataManager::ReadPickedCommit(DuckLakePickedCommit &commit) {
+	auto result =
+	    Query(StringUtil::Format(R"(
+SELECT %s
 WHERE c.branch_id = %llu AND c.snapshot_id = %llu;)",
-	                                       commit.snapshot.branch_id, commit.snapshot.snapshot_id));
+	                             PICKED_COMMIT_COLUMNS, commit.snapshot.branch_id, commit.snapshot.snapshot_id));
 	result->ThrowIfError("Failed to read the commit of a cherry pick from DuckLake: ");
 	bool found = false;
 	for (auto &row : *result) {
 		found = true;
-		if (!row.IsNull(0)) {
-			commit.changes_made = row.GetValue<string>(0);
-		}
-		commit.commit_info.author = row.GetBaseValue(1);
-		commit.commit_info.commit_message = row.GetBaseValue(2);
-		commit.commit_info.commit_extra_info = row.GetBaseValue(3);
-		commit.snapshot_expired = row.IsNull(4);
-		if (!commit.snapshot_expired) {
-			commit.snapshot.schema_version = row.GetValue<idx_t>(5);
-			commit.snapshot.next_catalog_id = row.GetValue<idx_t>(6);
-			commit.snapshot.next_file_id = row.GetValue<idx_t>(7);
-		}
+		ReadPickedCommitRow(row, 0, commit);
 	}
 	return found;
 }
