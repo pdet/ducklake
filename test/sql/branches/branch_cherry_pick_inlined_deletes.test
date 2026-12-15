@@ -21,6 +21,10 @@ include test/template/branch_cherry_pick_inlined_deletes.test_template
 
 include test/template/branch_cherry_pick_inlined_deletes_picks.test_template
 
+include test/template/branch_cherry_pick_inlined_deletes_reset.test_template
+
+include test/template/branch_cherry_pick_inlined_deletes_reset_picks.test_template
+
 include test/template/branch_write_invariants.test_template
 
 statement ok
