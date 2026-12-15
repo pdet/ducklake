@@ -90,29 +90,31 @@ client directly, so the data path has to be accessible from both the client and 
 
 A served catalog reads one branch of its DuckLake: `main`, or the branch that it is attached at. A branch is served as
 `main` is: a catalog that is attached with `BRANCH` in the database of the server is served by its name, under a prefix
-of its own, and the requests under that prefix answer for that branch. No request but `config` names the branch that it
-is for: the prefix does. A branch is not served from a `ducklake:` path, and a server whose catalog is on another
-server serves `main` alone. The server has no request that lists its prefixes: the operator tells the clients the prefix
-of each branch.
+of its own, and the requests under that prefix answer for that branch. `config` and a commit name the branch that they
+are for: for every other request the prefix does. A branch is not served from a `ducklake:` path, and a server whose
+catalog is on another server serves `main` alone. The server has no request that lists its prefixes: the operator tells
+the clients the prefix of each branch.
 
 On a DuckDB file all attachments of one DuckLake are in one database, and each names the `METADATA_CATALOG` of the
 first (`__ducklake_metadata_<name>` if the first names none). A DuckLake on a DuckDB file that is served from a
 `ducklake:` path is attached nowhere else in the process: two databases on one file lose commits.
 
-A client attaches such a catalog with the same branch. It names the branch once, in `config`. A catalog at a branch
-fails a `config` that names another branch or none, and returns the name of its branch. A catalog at `main` returns no
-name, and a client that named a branch does not connect without it. So a client that names no branch connects to a
-catalog at `main` only. A branch that no catalog is served at is read through a catalog at `main` by its name, as long
-as its head is a snapshot of `main`.
+A client attaches such a catalog with the same branch. It names the branch in `config`, and in each commit the id that
+`GET /v1/branches` lists for it. A catalog at a branch fails a `config` that names another branch or none, and returns
+the name of its branch. A catalog at `main` returns no name, and a client that named a branch does not connect without
+it. So a client that names no branch connects to a catalog at `main` only. A branch that no catalog is served at is read
+through a catalog at `main` by its name, as long as its head is a snapshot of `main`.
 
 A catalog at a branch differs from a catalog at `main` in this. It takes the commits that a DuckLake attached at a
 branch makes, which add data files, add delete files and end data files, and a client at a branch is writable as such an
-attachment is. A schema change, an option and a file with a name map fail with a `501`, every other change fails the
-commit with a `409`, and `compact` fails with a `501`. A catalog at a branch that is attached read only, with
-`READ_ONLY` or at a snapshot, fails every commit with a `400`. `snapshots/latest` and `snapshots/at` return no
-statistics and `scan` answers no aggregate, as the statistics of the tables are those of `main`. The tables `files`,
-`insertions` and `deletions` have the columns of the bounds of a branch (see [Arrow](#arrow)). The inlined rows of a
-`scan` and of `insertions` have no end snapshot.
+attachment is. A commit names the branch (`branch_id`) and fails with a `400` unless the catalog is attached at that
+branch. It starts from the fork of the branch or from a snapshot of the branch and fails with a `400` when it names an
+older snapshot, and its conflicts are those with the later commits of the branch. A schema change, an option and a file
+with a name map fail with a `501`, every other change fails the commit with a `409`, and `compact` fails with a `501`. A
+catalog at a branch that is attached read only, with `READ_ONLY` or at a snapshot, fails every commit with a `400`.
+`snapshots/latest` and `snapshots/at` return no statistics and `scan` answers no aggregate, as the statistics of the
+tables are those of `main`. The tables `files`, `insertions` and `deletions` have the columns of the bounds of a branch
+(see [Arrow](#arrow)). The inlined rows of a `scan` and of `insertions` have no end snapshot.
 
 A prefix keeps its branch. When the served catalog is attached again at another branch while the server runs, every
 request under its prefix fails with a `501` until it is attached at the branch it was served at. A branch that was
