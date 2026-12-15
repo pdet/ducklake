@@ -53,27 +53,28 @@ CALL ducklake_flush_inlined_data('dev')
 ----
 A DuckLake attached at a branch does not support flushing inlined data yet
 
+# a merge of files and a CHECKPOINT are sent to the catalog at the branch, which refuses to compact
 statement error
 CALL ducklake_merge_adjacent_files('dev')
 ----
-A DuckLake attached at a branch does not support compacting files yet
-
-statement error
-CALL ducklake_cleanup_old_files('dev', cleanup_all => true)
-----
-A DuckLake attached at a branch does not support cleaning up files yet
-
-statement error
-CALL ducklake_delete_orphaned_files('dev', cleanup_all => true)
-----
-A DuckLake attached at a branch does not support deleting orphaned files yet
+Maintaining a branch through a DuckLake REST server is not supported yet
 
 statement error
 CHECKPOINT dev
 ----
-A DuckLake attached at a branch does not support CHECKPOINT yet
+Failed to perform CHECKPOINT; in DuckLake:  Maintaining a branch through a DuckLake REST server is not supported yet
 
-# an expiry and a change of a branch answer the text of every REST client
+# a cleanup, an expiry and a change of a branch answer the text of every REST client
+statement error
+CALL ducklake_cleanup_old_files('dev', cleanup_all => true)
+----
+DuckLake REST catalogs do not support cleaning up files: run the maintenance functions on the DuckLake that the server serves
+
+statement error
+CALL ducklake_delete_orphaned_files('dev', cleanup_all => true)
+----
+DuckLake REST catalogs do not support deleting orphaned files: run the maintenance functions on the DuckLake that the server serves
+
 statement error
 CALL ducklake_expire_snapshots('dev', older_than => now())
 ----
