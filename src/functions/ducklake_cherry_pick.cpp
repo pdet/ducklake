@@ -526,7 +526,7 @@ static unique_ptr<Expression> CompareValues(ClientContext &context, Binder &bind
 	return result;
 }
 
-//! A join of two scans on their row ids, and on a comparison of their snapshots where both are given
+//! A join of two scans on their row ids, and on a comparison of their snapshots where the snapshots are given
 static unique_ptr<LogicalOperator> JoinRowIds(ClientContext &context, Binder &binder, JoinType join_type,
                                               unique_ptr<LogicalOperator> left, const Expression &left_row_id,
                                               unique_ptr<LogicalOperator> right, const Expression &right_row_id,
@@ -535,7 +535,8 @@ static unique_ptr<LogicalOperator> JoinRowIds(ClientContext &context, Binder &bi
                                               ExpressionType snapshot_comparison = ExpressionType::COMPARE_EQUAL) {
 	auto condition =
 	    CompareValues(context, binder, ExpressionType::COMPARE_EQUAL, left_row_id.Copy(), right_row_id.Copy());
-	if (left_snapshot && right_snapshot) {
+	if (left_snapshot || right_snapshot) {
+		// the snapshots of both sides or of none, one given alone fails where the other is read
 		vector<unique_ptr<Expression>> conditions;
 		conditions.push_back(std::move(condition));
 		conditions.push_back(
