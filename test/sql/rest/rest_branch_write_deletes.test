@@ -409,6 +409,33 @@ SELECT list(i ORDER BY i) FROM rest_lake.r
 ----
 [2, 3, 4]
 
+# raw is a third branch behind the flush of main, its prefix takes the delete file without dates as its snapshot 11
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'raw')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_raw (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'raw')
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_raw',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+statement ok
+SET VARIABLE body = (SELECT '{"branch_id": 3, "requests": [' || request || ']}' FROM commits WHERE snapshot_id = 17)
+
+query II
+SELECT status, response->>'$.snapshot.snapshot_id'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_raw/transactions/commit', getvariable('body'))
+----
+200	11
+
+# main refuses to merge a branch whose delete file carries no dates over a delete file of main
+statement error rest_db:rest_server_con
+CALL ducklake_merge_branch('rest_lake', 'raw')
+----
+<REGEX>:.*Cannot merge branch "raw", its delete file \S+ holds no snapshot ids for the deletions main made on its data file before the fork.*
+
 statement ok
 DETACH dev
 
