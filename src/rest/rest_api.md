@@ -105,11 +105,14 @@ name, and a client that named a branch does not connect without it. So a client 
 catalog at `main` only. A branch that no catalog is served at is read through a catalog at `main` by its name, as long
 as its head is a snapshot of `main`.
 
-A catalog at a branch differs from a catalog at `main` in this. It is read only through the API: `commit_transaction`,
-`group_commit_transaction` and `compact` fail with a `501`. `snapshots/latest` and `snapshots/at` return no statistics
-and `scan` answers no aggregate, as the statistics of the tables are those of `main`. The tables `files`, `insertions`
-and `deletions` have the columns of the bounds of a branch (see [Arrow](#arrow)). The inlined rows of a `scan` and of
-`insertions` have no end snapshot.
+A catalog at a branch differs from a catalog at `main` in this. It takes the commits that a DuckLake attached at a
+branch makes, which add data files, add delete files and end data files, and a client at a branch is writable as such an
+attachment is. A schema change, an option and a file with a name map fail with a `501`, every other change fails the
+commit with a `409`, and `compact` fails with a `501`. A catalog at a branch that is attached read only, with
+`READ_ONLY` or at a snapshot, fails every commit with a `400`. `snapshots/latest` and `snapshots/at` return no
+statistics and `scan` answers no aggregate, as the statistics of the tables are those of `main`. The tables `files`,
+`insertions` and `deletions` have the columns of the bounds of a branch (see [Arrow](#arrow)). The inlined rows of a
+`scan` and of `insertions` have no end snapshot.
 
 A prefix keeps its branch. When the served catalog is attached again at another branch while the server runs, every
 request under its prefix fails with a `501` until it is attached at the branch it was served at. A branch that was
