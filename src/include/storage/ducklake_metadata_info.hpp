@@ -354,6 +354,21 @@ struct DuckLakeSnapshotInfo {
 	Value commit_extra_info;
 };
 
+//! A snapshot of a side that has a snapshot row, a changes row or both
+struct DuckLakeBranchStep {
+	idx_t snapshot_id;
+	//! Whether the snapshot row exists, an expiry deletes it and keeps the changes row
+	bool has_snapshot;
+};
+
+//! The snapshot ids of a side that have no snapshot row
+struct DuckLakeExpiredBranchSteps {
+	idx_t count = 0;
+	//! The oldest and the newest of them, read when there is one
+	idx_t first_snapshot = 0;
+	idx_t last_snapshot = 0;
+};
+
 //! The row of the id counter table, the next catalog id and file id of every branch
 struct DuckLakeIdCounter {
 	idx_t next_catalog_id = 0;
@@ -702,6 +717,8 @@ struct DuckLakeFileListEntry {
 	set<idx_t> inlined_file_deletions;
 	//! The snapshots of the inlined file deletions that other branches of the chain wrote, by row position
 	unordered_map<idx_t, idx_t> inherited_inlined_deletions;
+	//! The snapshots of the inlined file deletions that the attached branch wrote, by row position
+	unordered_map<idx_t, idx_t> own_inlined_deletions;
 	//! Column min/max values for runtime filter pushdown
 	unordered_map<idx_t, DuckLakeFileColumnStats> column_min_max;
 	//! The rows of committed inlined data, when they are read before the file list
