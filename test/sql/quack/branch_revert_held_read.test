@@ -713,6 +713,71 @@ FROM requests()
 ----
 head of main, commit, snapshot rows, snapshot rows
 
+# the list of snapshot 4 is set by hand to an insert into t3, of which it wrote no row
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:3' WHERE snapshot_id = 4
+
+# a call for it alone runs and finds no row
+statement error
+CALL ducklake_revert('lake', 4)
+----
+Invalid Input Error: Cannot revert snapshot 4 of branch "main": it changed no rows
+
+# the read of the columns of t3 by a call for snapshot 4 waits, the row of snapshot 3 goes by hand
+set variable held ducklake_column
+
+set variable read 1
+
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+# the call finds no row and reads the two rows again, the loss is told first
+onlyif threadid=0
+statement error
+CALL ducklake_revert('lake', 4)
+----
+<REGEX>:.*revert snapshot 4 of branch main - but another transaction has removed the snapshot before it\n
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_column'))
+
+onlyif threadid=1
+statement ok
+FROM on_server('DELETE FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 3')
+
+# the head of main read through the other attach marks the place of the removal in the log
+onlyif threadid=1
+statement ok
+SELECT id FROM other.current_snapshot()
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the row goes behind the first read of the two snapshot rows
+query T
+SELECT waited()
+----
+columns 1
+
+# the last request of the call reads the two snapshot rows again
+query T
+FROM requests()
+----
+head of main, commit, snapshot rows, columns, insertions, rewrite markers
+insertions, delete map, table files, table files, snapshot rows
+
 # the listing of the scan of the check of t11 waits, main updates a row the commit inserted
 set variable held ducklake_data_file
 
@@ -1046,7 +1111,7 @@ query II
 SELECT * FROM on_server('SELECT (SELECT count(*) FROM duckdb_views() WHERE schema_name = ''main'' AND NOT internal),
     (SELECT last_value FROM duckdb_sequences() WHERE sequence_name = ''read_released'')')
 ----
-0	16
+0	17
 
 # no call left a file behind, the data path holds the files the catalog names and no other
 statement ok
