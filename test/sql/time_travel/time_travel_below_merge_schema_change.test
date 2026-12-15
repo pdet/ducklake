@@ -62,7 +62,7 @@ SELECT count(DISTINCT filename), list(i ORDER BY i), list(x ORDER BY i) FROM dl.
 ----
 2	[1, 2]	[16777216.0, 16777216.0]
 
-# the column first, then the files: the merge wrote what its sources hold
+# the column first, then the files, the merge wrote what its sources hold
 statement ok
 CREATE TABLE dl.p (i INTEGER)
 
@@ -89,7 +89,7 @@ SELECT count(DISTINCT filename), list(i ORDER BY i), list(y ORDER BY i) FROM dl.
 ----
 1	[1, 2]	[8, 9]
 
-# a file older than the column beside one that is younger: the merge wrote the default into the rows of the older
+# a file older than the column beside a younger one, the merge wrote the default into the rows of the older
 statement ok
 CREATE TABLE dl.u (i INTEGER)
 
@@ -140,7 +140,7 @@ SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.w AT (VERSION => get
 ----
 1	[1, 2]
 
-# two files and their column in one transaction, then the type change: the merge wrote the default as a FLOAT
+# two files and their column in one transaction, then the type change, the merge wrote the default as a FLOAT
 statement ok
 CREATE TABLE dl.c (i INTEGER)
 
