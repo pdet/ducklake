@@ -113,8 +113,9 @@ older snapshot, and its conflicts are those with the later commits of the branch
 with a name map fail with a `501`, every other change fails the commit with a `409`, and `compact` fails with a `501`. A
 catalog at a branch that is attached read only, with `READ_ONLY` or at a snapshot, fails every commit with a `400`.
 `snapshots/latest` and `snapshots/at` return no statistics and `scan` answers no aggregate, as the statistics of the
-tables are those of `main`. The tables `files`, `insertions` and `deletions` have the columns of the bounds of a branch
-(see [Arrow](#arrow)). The inlined rows of a `scan` and of `insertions` have no end snapshot.
+tables are those of `main`. The tables `files`, `insertions` and `deletions` end with the columns of the members that
+only a catalog at a branch sets (see [Arrow](#arrow)). The inlined rows of a `scan` and of `insertions` have no end
+snapshot.
 
 A prefix keeps its branch. When the served catalog is attached again at another branch while the server runs, every
 request under its prefix fails with a `501` until it is attached at the branch it was served at. A branch that was
@@ -205,14 +206,17 @@ SELECT * FROM ducklake_rest_rows('http://localhost:8181', 'POST', '/v1/tables/1/
 ```
 
 The tables of files have one row per entry of the list, and a column for each member of the entry, with the name of the
-member. The members that only a catalog at a branch sets (`delete_snapshot_filter_max` of a file;
-`previous_delete_snapshot_max`, `row_snapshot_max` and `earlier_delete_files` of a deletion) are the last columns, and
-only the tables of a catalog at a branch have them.
+member. The members that only a catalog at a branch sets (`delete_snapshot_filter_max`, `delete_file_id`,
+`delete_file_begin_snapshot` and `inherited_inlined_deletions` of a file; `previous_delete_snapshot_max`,
+`row_snapshot_max` and `earlier_delete_files` of a deletion) are the last columns, and only the tables of a catalog at
+a branch have them: `files` and `insertions` have 18 columns there and `deletions` has 16, where a catalog at `main`
+sends 14, 14 and 13.
 Members that have their default value are `NULL`, and the members of a file (`file`, `delete_file`,
 `previous_delete_file`) are structs with the members `path`, `encryption_key`, `file_size_bytes`, `footer_size` and
-`format`. `column_min_max` is a list of structs with the members `column_id`, `min`, `max` and `contains_nan`, and
-`inlined_file_deletions` of a deletion is a list of structs with the members `row_id` and `snapshot_id`, and
-`earlier_delete_files` is a list of structs with the members of a file, then `begin_snapshot` and `snapshot_max`.
+`format`. `column_min_max` is a list of structs with the members `column_id`, `min`, `max` and `contains_nan`,
+`inlined_file_deletions` of a deletion and `inherited_inlined_deletions` of a file are lists of structs with the members
+`row_id` and `snapshot_id`, and `earlier_delete_files` is a list of structs with the members of a file, then
+`begin_snapshot` and `snapshot_max`.
 Lists that are empty are `NULL`.
 
 The table of `inlined_data` has the row id, the begin and the end snapshot of the rows, and the columns of the table,
