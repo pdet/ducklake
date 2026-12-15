@@ -1,4 +1,4 @@
-# Picks beside a commit, a drop and a reset of the source, needs {DUCKLAKE_CONNECTION}, {branch_meta}, {other}, lake
+# Picks beside its source, needs lake, {DUCKLAKE_CONNECTION}, {branch_meta}, {other}, {limit}, {dev_row}, {old_files}
 
 statement ok
 CREATE TABLE lake.t (id INTEGER, a INTEGER)
@@ -14,7 +14,7 @@ CALL ducklake_create_branch('lake', '{name}', version => 2)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{branch_meta}', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG '{branch_meta}', BRANCH '{name}', DATA_INLINING_ROW_LIMIT {limit})
 
 endloop
 
@@ -89,7 +89,7 @@ SELECT rowid, id, a FROM dev.t ORDER BY rowid
 ----
 1	2	20
 3	4	4
-8	11	11
+{dev_row}	11	11
 
 # the source is dropped behind the call, the commit ends
 statement ok con1
@@ -167,7 +167,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 5	own	3	3
 6	low	0	2
 
-# no pick that ended left a file, the files of the dropped rows and four replaced delete files await their removal
+# no pick that ended left a file, the files of the dropped rows and the replaced delete files await their removal
 statement ok
 SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
 
@@ -182,4 +182,4 @@ SELECT getvariable('scheduled_files'),
     count(*) - getvariable('data_files') - getvariable('delete_files') - getvariable('scheduled_files')
 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 ----
-6	0
+{old_files}	0

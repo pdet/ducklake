@@ -124,6 +124,7 @@
         "test/sql/branches/branch_cherry_pick_concurrent_sqlite.test",
         "test/sql/branches/branch_cherry_pick_sqlite_journal.test",
         "test/sql/branches/branch_cherry_pick_beside_source_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_beside_source_inlined_sqlite.test",
         "test/sql/branches/branch_cherry_pick_inlined_sqlite.test",
         "test/sql/branches/branch_cherry_pick_inlined_deletes_sqlite.test",
         "test/sql/branches/branch_cherry_pick_inlined_kinds_sqlite.test",
@@ -161,6 +162,12 @@
       "reason": "duckdb_columns lists every schema of the PostgreSQL database, also the catalogs of other tests",
       "paths": [
         "test/sql/branches/branch_keyed_tables.test"
+      ]
+    },
+    {
+      "reason": "On Postgres the drop of a branch waits for the open transaction that picked through an inlined data table of the branch, which the one thread of this test would commit behind the drop, test/sql/branches/postgres_branch_cherry_pick_held_read_inlined.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_beside_source_inlined.test"
       ]
     }
   ]

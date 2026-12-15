@@ -69,6 +69,7 @@
         "test/sql/branches/branch_cherry_pick_concurrent_sqlite.test",
         "test/sql/branches/branch_cherry_pick_sqlite_journal.test",
         "test/sql/branches/branch_cherry_pick_beside_source_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_beside_source_inlined_sqlite.test",
         "test/sql/branches/branch_cherry_pick_inlined_sqlite.test",
         "test/sql/branches/branch_cherry_pick_inlined_deletes_sqlite.test",
         "test/sql/branches/branch_cherry_pick_inlined_kinds_sqlite.test",
@@ -481,6 +482,12 @@
         "test/sql/branches/branch_cherry_pick_inlined_limits.test",
         "test/sql/branches/branch_cherry_pick_inlined_refusal.test",
         "test/sql/branches/branch_cherry_pick_failed_call_inlined_read.test"
+      ]
+    },
+    {
+      "reason": "Picks commits of a branch that hold inlined rows beside commits of the branch, which a cherry pick refuses on a Quack catalog, test/sql/quack/branch_cherry_pick_inlined_refusal.test covers the refusal",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_beside_source_inlined.test"
       ]
     }
   ]
