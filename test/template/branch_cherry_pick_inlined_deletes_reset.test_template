@@ -1,4 +1,4 @@
-# Commits of ins across its reset, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, {branch_meta}, lake 10 with t and e
+# Commits and reset of ins, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, {branch_meta}, lake 10 behind the commits template
 
 # ins is branch 4 and continues from snapshot 13 of main
 statement ok

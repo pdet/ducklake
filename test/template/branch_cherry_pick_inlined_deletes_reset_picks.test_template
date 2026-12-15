@@ -1,4 +1,4 @@
-# Picks of the commits of ins behind its reset, needs lake, feed_ins and the commits of the reset template
+# Picks of the commits of ins behind its reset, needs lake behind the picks template, feed_ins and the reset template
 
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
