@@ -111,7 +111,8 @@ attachment is. A commit names the branch (`branch_id`) and fails with a `400` un
 branch. It starts from the fork of the branch or from a snapshot of the branch and fails with a `400` when it names an
 older snapshot, and its conflicts are those with the later commits of the branch. A schema change, an option and a file
 with a name map fail with a `501`, every other change fails the commit with a `409`, and `compact` fails with a `501`. A
-catalog at a branch that is attached read only, with `READ_ONLY` or at a snapshot, fails every commit with a `400`.
+catalog at a branch that is attached read only fails every commit with a `400`: one at a snapshot, or one with
+`READ_ONLY`, which on a DuckDB file attaches only in a database that holds no writable attachment of the DuckLake.
 `snapshots/latest` and `snapshots/at` return no statistics and `scan` answers no aggregate, as the statistics of the
 tables are those of `main`. The tables `files`, `insertions` and `deletions` end with the columns of the members that
 only a catalog at a branch sets (see [Arrow](#arrow)). The inlined rows of a `scan` and of `insertions` have no end
