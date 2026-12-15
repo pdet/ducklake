@@ -672,7 +672,9 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	try {
 		branch_merges = ReadBranchMerges(context, branches, latest_snapshot);
 	} catch (const std::exception &ex) {
-		if (IsMergeRefusal(ErrorData(ex))) {
+		// a refusal of the plan is not retried by its text, which holds the name of the branch
+		merge_refused = IsMergeRefusal(ErrorData(ex));
+		if (merge_refused) {
 			// a refusal of the plan rests on rows read behind the listing, a drop or a reset since then is told first
 			RecheckBranchConflicts(context);
 		}
