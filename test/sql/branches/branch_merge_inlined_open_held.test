@@ -76,6 +76,26 @@ SELECT list(i ORDER BY i) FROM dev.t
 ----
 [1, 40]
 
+# a flush through the attach reads the table of dev as a scan does, in front of the call
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", this transaction has read through "dev", an attach of the branch, commit or roll back that read first
+
+statement ok
+ROLLBACK
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+5	inlined_insert:1
+
 # a read stays held where its attach is replaced in the transaction, the name read is the name the merge drops
 statement ok
 BEGIN

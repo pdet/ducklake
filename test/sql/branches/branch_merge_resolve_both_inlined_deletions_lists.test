@@ -94,9 +94,9 @@ INSERT INTO dl.e VALUES (200)
 statement ok
 CALL ducklake_expire_snapshots('dl', versions => [17])
 
-# by hand: the list of snapshot 15 of main is gone
+# by hand: the list of snapshot 15 of main is emptied, a missing row would end the plan
 statement ok
-DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 15
+UPDATE meta.ducklake_snapshot_changes SET changes_made = NULL WHERE branch_id = 0 AND snapshot_id = 15
 
 # the data files of c and of e take both: each of their rows was only deleted by both sides
 query TIIT
@@ -121,11 +121,11 @@ CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'bo
 ----
 Cannot merge branch "dev", table 2 cannot take both: snapshot 12 of the branch and snapshot 13 of main both deleted position 5 of data file 1, and snapshot 12 of the branch also inserted into the table
 
-# a commit without its list
+# a commit of main whose list names no deletion
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both', 4: 'both', 5: 'both'})
 ----
-Cannot merge branch "dev", table 4 cannot take both: snapshot 15 of the branch and snapshot 15 of main both deleted position 5 of data file 3, and main holds no change list of snapshot 15
+Cannot merge branch "dev", table 4 cannot take both: snapshot 15 of the branch and snapshot 15 of main both deleted position 5 of data file 3, and snapshot 15 of main lists no inlined deletion from the table
 
 # by hand: the list of snapshot 13 of the branch is emptied, it does not name the deletion of c any more
 statement ok
