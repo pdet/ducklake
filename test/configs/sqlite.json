@@ -224,6 +224,12 @@
       ]
     },
     {
+      "reason": "Holds a reader open across a commit of another connection, which a SQLite catalog in rollback journal mode rejects with \"database is locked\" and skip_error_messages turns into a silent skip; the sqlite_wal twin runs it in WAL mode",
+      "paths": [
+        "test/sql/stats/count_star_row_count_cache_concurrent.test"
+      ]
+    },
+    {
       "reason": "The concurrent INSERT commit fails with \"database is locked\" while the reader transaction is open, which skip_error_messages turns into a silent skip; the partial-file scenario needs a catalog that does not pin reads (quack)",
       "paths": [
         "test/sql/quack/partial_file_count.test"
