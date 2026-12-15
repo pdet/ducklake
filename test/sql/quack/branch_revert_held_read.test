@@ -17,15 +17,15 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
-# the snapshots 1 to 14 create a table of four rows each, a table has the id of its snapshot
-loop k 1 15
+# the snapshots 1 to 15 create a table of four rows each, a table has the id of its snapshot
+loop k 1 16
 
 statement ok
 CREATE TABLE lake.t{k} AS SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')) r(i, v)
 
 endloop
 
-# snapshot 14 + k is the commit of table k that a round reverts, on t1 to t7 it deletes two rows of the file
+# snapshot 15 + k is the commit of table k that a round reverts, on t1 to t7 it deletes two rows of the file
 loop k 1 8
 
 statement ok
@@ -33,26 +33,26 @@ DELETE FROM lake.t{k} WHERE i > 2
 
 endloop
 
-# on t8 to t13 it inserts two rows
-loop k 8 14
+# on t8 to t14 it inserts two rows
+loop k 8 15
 
 statement ok
 INSERT INTO lake.t{k} VALUES (5, 'e'), (6, 'f')
 
 endloop
 
-# on t14 it inserts a row, updates a row and deletes a row
+# on t15 it inserts a row, updates a row and deletes a row
 statement ok
 BEGIN
 
 statement ok
-INSERT INTO lake.t14 VALUES (5, 'e')
+INSERT INTO lake.t15 VALUES (5, 'e')
 
 statement ok
-UPDATE lake.t14 SET v = 'B' WHERE i = 2
+UPDATE lake.t15 SET v = 'B' WHERE i = 2
 
 statement ok
-DELETE FROM lake.t14 WHERE i = 4
+DELETE FROM lake.t15 WHERE i = 4
 
 statement ok
 COMMIT
@@ -64,7 +64,7 @@ include test/template/branch_cherry_pick_quack_read_gate.test_template
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS plain (METADATA_CATALOG 'plain_meta', DATA_INLINING_ROW_LIMIT 0)
 
-# t5 and t14 hold an inlined row of another commit, t5 also the inlined deletion of a row of its file
+# t5 and t15 hold an inlined row of another commit, t5 also the inlined deletion of a row of its file
 statement ok
 INSERT INTO other.t5 VALUES (7, 'g')
 
@@ -72,18 +72,23 @@ statement ok
 DELETE FROM other.t5 WHERE i = 1
 
 statement ok
-INSERT INTO other.t14 VALUES (7, 'g')
+INSERT INTO other.t15 VALUES (7, 'g')
+
+# t14 holds the inlined deletion of a row its commit inserted
+statement ok
+DELETE FROM other.t14 WHERE i = 5
 
 query IT
-SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id IN (15, 22, 28, 29, 30, 31)
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id IN (16, 23, 30, 31, 32, 33, 34)
 ORDER BY snapshot_id
 ----
-15	deleted_from_table:1
-22	inserted_into_table:8
-28	inserted_into_table:14,deleted_from_table:14
-29	inlined_insert:5
-30	inlined_delete:5
-31	inlined_insert:14
+16	deleted_from_table:1
+23	inserted_into_table:8
+30	inserted_into_table:15,deleted_from_table:15
+31	inlined_insert:5
+32	inlined_delete:5
+33	inlined_insert:15
+34	inlined_delete:14
 
 # what a request of the lake reads
 statement ok
@@ -134,7 +139,7 @@ SELECT count(*) FROM lake.t1
 ----
 2
 
-# the last listing of the feed of the commit of t14 waits, a flush moves the inlined row into a file
+# the last listing of the feed of the commit of t15 waits, a flush moves the inlined row into a file
 set variable held ducklake_data_file
 
 set variable read 10
@@ -145,9 +150,9 @@ concurrentloop threadid 0 2
 
 onlyif threadid=0
 query TTIII
-CALL ducklake_revert('lake', 28)
+CALL ducklake_revert('lake', 30)
 ----
-main	t14	1	1	1
+main	t15	1	1	1
 
 onlyif threadid=1
 statement ok
@@ -159,7 +164,7 @@ FROM on_server(free_reads('ducklake_data_file'))
 
 onlyif threadid=1
 statement ok
-CALL ducklake_flush_inlined_data('other', table_name => 't14')
+CALL ducklake_flush_inlined_data('other', table_name => 't15')
 
 onlyif threadid=1
 statement ok
@@ -200,7 +205,7 @@ BEGIN
 
 onlyif threadid=0
 query TTIII
-CALL ducklake_revert('lake', 19)
+CALL ducklake_revert('lake', 20)
 ----
 main	t5	2	0	0
 
@@ -238,6 +243,55 @@ SELECT waited()
 ----
 deletions 1
 
+# a later commit deleted a row the commit of t14 inserted, a call alone is refused by its check
+statement error
+CALL ducklake_revert('lake', 29)
+----
+Cannot revert snapshot 29 of branch "main": it inserted row 4 of table "t14", which the attached branch does not hold
+
+# the listing of the scan of the check of t14 waits, a flush folds that deletion into a delete file
+set variable held ducklake_data_file
+
+set variable read 4
+
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+# the check read the row without its deletion, the delete read one row less
+onlyif threadid=0
+statement error
+CALL ducklake_revert('lake', 29)
+----
+ducklake_revert: the rows it removes from table "t14" changed while the call ran
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('other', table_name => 't14')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the flush lands between the listing of the check and its read of the inlined deletions
+query T
+SELECT waited()
+----
+table files 1
+
 # the first listing of the feed of the commit of t10 waits, a merge takes the file of the commit
 set variable held ducklake_data_file
 
@@ -249,7 +303,7 @@ concurrentloop threadid 0 2
 
 onlyif threadid=0
 query TTIII
-CALL ducklake_revert('lake', 24)
+CALL ducklake_revert('lake', 25)
 ----
 main	t10	0	0	2
 
@@ -303,7 +357,7 @@ BEGIN
 
 onlyif threadid=0
 query TTIII
-CALL ducklake_revert('lake', 26)
+CALL ducklake_revert('lake', 27)
 ----
 main	t12	0	0	2
 
@@ -312,7 +366,7 @@ onlyif threadid=0
 statement error
 COMMIT
 ----
-<REGEX>:.*attempting to delete from file with index "25" - but another transaction has compacted it\n
+<REGEX>:.*attempting to delete from file with index "26" - but another transaction has compacted it\n
 
 onlyif threadid=1
 statement ok
@@ -352,7 +406,7 @@ concurrentloop threadid 0 2
 
 onlyif threadid=0
 statement error
-CALL ducklake_revert('lake', 23)
+CALL ducklake_revert('lake', 24)
 ----
 <REGEX>:.*IO Error: Cannot open file ".*/main/t9/ducklake-[0-9a-f-]+\.parquet": No such file or directory.*
 
@@ -398,7 +452,7 @@ concurrentloop threadid 0 2
 
 onlyif threadid=0
 query TTIII
-CALL ducklake_revert('lake', 18)
+CALL ducklake_revert('lake', 19)
 ----
 main	t4	2	0	0
 
@@ -447,9 +501,9 @@ concurrentloop threadid 0 2
 
 onlyif threadid=0
 statement error
-CALL ducklake_revert('lake', 15)
+CALL ducklake_revert('lake', 16)
 ----
-Invalid Input Error: Cannot revert snapshot 15 of branch "main": snapshot 14, the snapshot before it, was expired
+Invalid Input Error: Cannot revert snapshot 16 of branch "main": snapshot 15, the snapshot before it, was expired
 
 onlyif threadid=1
 statement ok
@@ -461,7 +515,7 @@ FROM on_server(free_reads('ducklake_snapshot'))
 
 onlyif threadid=1
 statement ok
-FROM on_server('DELETE FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 14')
+FROM on_server('DELETE FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 15')
 
 # the head of main read through the other attach marks the place of the removal in the log
 onlyif threadid=1
@@ -498,7 +552,7 @@ BEGIN
 
 onlyif threadid=0
 query TTIII
-CALL ducklake_revert('lake', 16)
+CALL ducklake_revert('lake', 17)
 ----
 main	t2	2	0	0
 
@@ -507,7 +561,7 @@ onlyif threadid=0
 statement error
 COMMIT
 ----
-<REGEX>:.*revert snapshot 16 of branch main - but another transaction has removed the snapshot before it\n
+<REGEX>:.*revert snapshot 17 of branch main - but another transaction has removed the snapshot before it\n
 
 onlyif threadid=1
 statement ok
@@ -519,7 +573,7 @@ FROM on_server(free_reads('ducklake_column'))
 
 onlyif threadid=1
 statement ok
-FROM on_server('DELETE FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 15')
+FROM on_server('DELETE FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 16')
 
 # the head of main read through the other attach marks the place of the removal in the log
 onlyif threadid=1
@@ -556,7 +610,7 @@ BEGIN
 
 onlyif threadid=0
 query TTIII
-CALL ducklake_revert('lake', 17)
+CALL ducklake_revert('lake', 18)
 ----
 main	t3	2	0	0
 
@@ -565,7 +619,7 @@ onlyif threadid=0
 statement error
 COMMIT
 ----
-<REGEX>:.*revert snapshot 17 of branch main - but another transaction has removed the snapshot\n
+<REGEX>:.*revert snapshot 18 of branch main - but another transaction has removed the snapshot\n
 
 onlyif threadid=1
 statement ok
@@ -577,7 +631,7 @@ FROM on_server(free_reads('ducklake_snapshot'))
 
 onlyif threadid=1
 statement ok
-FROM on_server('DELETE FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 17')
+FROM on_server('DELETE FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 18')
 
 # the head of main read through the other attach marks the place of the removal in the log
 onlyif threadid=1
@@ -614,7 +668,7 @@ BEGIN
 
 onlyif threadid=0
 query TTIII
-CALL ducklake_revert('lake', 25)
+CALL ducklake_revert('lake', 26)
 ----
 main	t11	0	0	2
 
@@ -663,7 +717,7 @@ concurrentloop threadid 0 2
 
 onlyif threadid=0
 query TTIII
-CALL ducklake_revert('lake', 20)
+CALL ducklake_revert('lake', 21)
 ----
 main	t6	2	0	0
 
@@ -709,7 +763,7 @@ BEGIN
 
 onlyif threadid=0
 query TTIII
-CALL ducklake_revert('lake', 22)
+CALL ducklake_revert('lake', 23)
 ----
 main	t8	0	0	2
 
@@ -718,7 +772,7 @@ onlyif threadid=0
 statement error
 COMMIT
 ----
-<REGEX>:.*attempting to delete from file with index "21" - but another transaction has deleted from it\n
+<REGEX>:.*attempting to delete from file with index "22" - but another transaction has deleted from it\n
 
 onlyif threadid=1
 statement ok
@@ -762,7 +816,7 @@ BEGIN
 
 onlyif threadid=0
 query TTIII
-CALL ducklake_revert('lake', 27)
+CALL ducklake_revert('lake', 28)
 ----
 main	t13	0	0	2
 
@@ -771,7 +825,7 @@ onlyif threadid=0
 statement error
 COMMIT
 ----
-<REGEX>:.*attempting to delete from file with index "26" - but another transaction has deleted from it\n
+<REGEX>:.*attempting to delete from file with index "27" - but another transaction has deleted from it\n
 
 onlyif threadid=1
 statement ok
@@ -819,7 +873,7 @@ concurrentloop threadid 0 2
 
 onlyif threadid=0
 query TTIII
-CALL ducklake_revert('lake', 21)
+CALL ducklake_revert('lake', 22)
 ----
 main	t7	2	0	0
 
@@ -860,35 +914,36 @@ conflict read, snapshot rows, id counter, row counter, batch
 
 # main holds the commits of the other attaches and behind five of them the commit of a revert
 query IT
-SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 31 ORDER BY snapshot_id
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 34 ORDER BY snapshot_id
 ----
-32	inline_flush:14
-33	inserted_into_table:14,deleted_from_table:14
-34	deleted_from_table:5,inline_flush:5
-35	merge_adjacent:10
-36	deleted_from_table:10
-37	merge_adjacent:12
-38	merge_adjacent:9
-39	rewrite_delete:4
-40	inserted_into_table:4
-41	inserted_into_table:11,deleted_from_table:11
-42	inserted_into_table:6
-43	inserted_into_table:6
-44	deleted_from_table:8
-45	deleted_from_table:13
-46	inserted_into_table:7
-47	inserted_into_table:7
+35	inline_flush:15
+36	inserted_into_table:15,deleted_from_table:15
+37	deleted_from_table:5,inline_flush:5
+38	deleted_from_table:14
+39	merge_adjacent:10
+40	deleted_from_table:10
+41	merge_adjacent:12
+42	merge_adjacent:9
+43	rewrite_delete:4
+44	inserted_into_table:4
+45	inserted_into_table:11,deleted_from_table:11
+46	inserted_into_table:6
+47	inserted_into_table:6
+48	deleted_from_table:8
+49	deleted_from_table:13
+50	inserted_into_table:7
+51	inserted_into_table:7
 
 # the feed of each revert that landed is the inverse of the feed of its commit, row for row
 query IIIII
-SELECT not_inverse('t14', 28, 33), not_inverse('t10', 24, 36), not_inverse('t4', 18, 40), not_inverse('t6', 20, 43),
-    not_inverse('t7', 21, 47)
+SELECT not_inverse('t15', 30, 36), not_inverse('t10', 25, 40), not_inverse('t4', 19, 44), not_inverse('t6', 21, 47),
+    not_inverse('t7', 22, 51)
 ----
 0	0	0	0	0
 
-# t14 reads its old version under row id 1 and its deleted row under a new one, t6 and t7 hold the row of main too
+# t15 reads its old version under row id 1 and its deleted row under a new one, t6 and t7 hold the row of main too
 query TT
-SELECT 't14' AS tbl, list((rowid, i, v) ORDER BY rowid) FROM lake.t14
+SELECT 't15' AS tbl, list((rowid, i, v) ORDER BY rowid) FROM lake.t15
 UNION ALL SELECT 't10', list((rowid, i, v) ORDER BY rowid) FROM lake.t10
 UNION ALL SELECT 't4', list((rowid, i, v) ORDER BY rowid) FROM lake.t4
 UNION ALL SELECT 't6', list((rowid, i, v) ORDER BY rowid) FROM lake.t6
@@ -899,9 +954,9 @@ t4	[(0, 1, a), (1, 2, b), (4, 3, c), (5, 4, d)]
 t6	[(0, 1, a), (1, 2, b), (4, 9, i), (5, 3, c), (6, 4, d)]
 t7	[(0, 1, a), (1, 2, b), (4, 9, i), (5, 3, c), (6, 4, d)]
 t10	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d)]
-t14	[(0, 1, a), (1, 2, b), (2, 3, c), (6, 7, g), (8, 4, d)]
+t15	[(0, 1, a), (1, 2, b), (2, 3, c), (6, 7, g), (8, 4, d)]
 
-# no other call wrote a row, t5 reads its flushed row, t9 and t12 a merged file, t8, t11 and t13 the commit of main
+# no other call wrote a row, t5 and t14 read what a flush moved, t9 and t12 a merged file, t8, t11, t13 a commit of main
 query TT
 SELECT 't1' AS tbl, list((rowid, i, v) ORDER BY rowid) FROM lake.t1
 UNION ALL SELECT 't2', list((rowid, i, v) ORDER BY rowid) FROM lake.t2
@@ -912,6 +967,7 @@ UNION ALL SELECT 't9', list((rowid, i, v) ORDER BY rowid) FROM lake.t9
 UNION ALL SELECT 't11', list((rowid, i, v) ORDER BY rowid) FROM lake.t11
 UNION ALL SELECT 't12', list((rowid, i, v) ORDER BY rowid) FROM lake.t12
 UNION ALL SELECT 't13', list((rowid, i, v) ORDER BY rowid) FROM lake.t13
+UNION ALL SELECT 't14', list((rowid, i, v) ORDER BY rowid) FROM lake.t14
 ORDER BY length(tbl), tbl
 ----
 t1	[(0, 1, a), (1, 2, b)]
@@ -923,13 +979,14 @@ t9	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (4, 5, e), (5, 6, f)]
 t11	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (4, 5, E), (5, 6, f)]
 t12	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (4, 5, e), (5, 6, f)]
 t13	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (5, 6, f)]
+t14	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (5, 6, f)]
 
 # every armed read was released and every held table stands under its name again
 query II
 SELECT * FROM on_server('SELECT (SELECT count(*) FROM duckdb_views() WHERE schema_name = ''main'' AND NOT internal),
     (SELECT last_value FROM duckdb_sequences() WHERE sequence_name = ''read_released'')')
 ----
-0	14
+0	15
 
 # no call left a file behind, the data path holds the files the catalog names and no other
 statement ok
