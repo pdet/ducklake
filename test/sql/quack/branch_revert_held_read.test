@@ -238,10 +238,10 @@ SELECT waited()
 ----
 deletions 1
 
-# the delete map of the revert of the insert of t10 waits, a merge takes the file of the commit
+# the first listing of the feed of the commit of t10 waits, a merge takes the file of the commit
 set variable held ducklake_data_file
 
-set variable read 3
+set variable read 1
 
 include test/template/branch_revert_held_read_round.test_template
 
@@ -274,19 +274,19 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the merge lands behind the delete map and ahead of both scans of t10
+# the merge lands between the listing of the check and the listing of the delete
 query T
 SELECT waited()
 ----
-delete map 1
+insertions 1
 
-# the scans list the merged file, the delete lists its map again and writes a delete file
+# the check reads the file of the commit, the delete the merged file and writes a delete file
 query T
 FROM requests()
 ----
 head of main, commit, snapshot rows, columns, insertions, rewrite markers
-insertions, statistics, delete map, table files, table files, delete map
-conflict read, snapshot rows, id counter, batch
+insertions, statistics, delete map, table files, table files, conflict read
+snapshot rows, id counter, batch
 
 # the listing of the scan of the delete of t12 waits, a merge takes the file of the commit
 set variable held ducklake_data_file
@@ -436,8 +436,7 @@ FROM requests()
 head of main, commit, snapshot rows, columns, rewrite markers, deletions
 statistics, conflict read, snapshot rows, id counter, row counter, batch
 
-# an expiry through an attach of this process ends the request that waits, so the row it takes goes by hand
-# the read of the commit of t1 waits, the row of the snapshot before it goes
+# the read of the commit of t1 waits, the row of the snapshot before it goes by hand
 set variable held ducklake_snapshot
 
 set variable read 3
