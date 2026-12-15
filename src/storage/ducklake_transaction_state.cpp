@@ -1300,6 +1300,14 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		                            "behind the snapshot it continues from",
 		                            name, fork + 1);
 	}
+	auto own_committed = merge.head - fork;
+	if (merge.snapshots.size() != own_committed) {
+		// the count of one link: a snapshot of it without its changes row cannot be compared with main
+		throw InvalidInputException("Cannot merge branch \"%s\", it holds no changes row for %d of its %d snapshots "
+		                            "since snapshot %d, which it continues from, so what they changed cannot be "
+		                            "compared with main",
+		                            name, own_committed - merge.snapshots.size(), own_committed, fork);
+	}
 	if (merge.snapshot_offset == 0) {
 		return;
 	}
@@ -1397,6 +1405,14 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		side.snapshot_id = snapshot.source_snapshot;
 		side.changes = SnapshotChangeInformation::ParseChangesMade(snapshot.changes_made);
 		others.push_back(std::move(side));
+	}
+	auto committed = target_head.snapshot_id - fork;
+	if (others.size() != committed) {
+		// a snapshot of main without its changes row cannot be compared with the branch
+		throw InvalidInputException("Cannot merge branch \"%s\", main holds no changes row for %d of its %d snapshots "
+		                            "since snapshot %d, which the branch continues from, so what they changed cannot "
+		                            "be compared with the branch",
+		                            name, committed - others.size(), committed, fork);
 	}
 	// a row of main counts only where main holds a change list since the fork
 	MergeSideSnapshot unlisted;
