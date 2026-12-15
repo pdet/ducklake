@@ -1159,6 +1159,7 @@
         "test/sql/branches/branch_rename.test",
         "test/sql/branches/branch_rename_attach.test",
         "test/sql/branches/branch_rename_conflict.test",
+        "test/sql/branches/branch_rename_merge.test",
         "test/sql/branches/branch_rename_old_name.test",
         "test/sql/branches/branch_rename_open_transaction.test",
         "test/sql/branches/branch_rename_statement_texts.test",

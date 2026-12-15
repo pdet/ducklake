@@ -2309,7 +2309,9 @@ void DuckLakeTransaction::RefuseBesideBranchRename(const char *action, const str
 
 void DuckLakeTransaction::RenameBranch(const string &name, const string &new_name) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	RefuseBesideBranchRename("rename", name, !state->new_branches.empty() || !state->dropped_branches.empty());
+	RefuseBesideBranchRename("rename", name,
+	                         !state->new_branches.empty() || !state->dropped_branches.empty() ||
+	                             !state->merged_branches.empty());
 	vector<DuckLakeBranchInfo> branches;
 	auto &committed = LoadCommittedBranch(name, "renamed", branches);
 	if (StringUtil::CIEquals(new_name, "main")) {
@@ -2457,6 +2459,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 	auto target_head = GetSnapshot();
 	auto newest_snapshot_id = GetNewestVisibleSnapshotId();
 	lock_guard<mutex> guard(snapshot_tag_lock);
+	RefuseBesideBranchRename("merge", name);
 	if (DuckLakeBranchChain::FindBranch(state->new_branches, name)) {
 		if (state->ResetsBranch(name)) {
 			throw InvalidInputException("Cannot merge branch \"%s\", this transaction reset it", name);

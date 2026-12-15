@@ -1,0 +1,90 @@
+# name: test/sql/branches/branch_rename_merge.test
+# description: a rename and a merge of a branch in one transaction, in both orders
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev continues from snapshot 2, its creation is snapshot 3 of main and its insert its own snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+DETACH dev
+
+# a merge behind a rename of its transaction is refused ahead of its lookup, by the new name
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement error
+CALL ducklake_merge_branch('dl', 'feature')
+----
+Cannot merge branch "feature", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+# a dry run by the old name is refused as well
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+Cannot merge branch "dev", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+# a rename behind a merge of its transaction is refused
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement error
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+----
+Cannot rename branch "dev", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+# the refused transactions wrote nothing
+query II
+SELECT (SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')),
+    (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl'))
+----
+3	[main, dev]
+
+statement ok
+DETACH dl
