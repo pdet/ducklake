@@ -1326,12 +1326,13 @@ struct MergedOtherChange {
 
 //! A data file the branch deleted from and main changed since the fork, it keeps the answer both from its table
 struct MergeBothObstacle {
-	//! What main holds on the file: a delete file or the end of the file, an inlined deletion, no row any more, or
-	//! a deletion of a row the branch deleted as well
-	enum class Kind : uint8_t { NONE, FILE_CHANGE, INLINED_DELETION, NO_ROW, SHARED_DELETION };
+	//! What main holds on the file: a delete file or the end of the file, an inlined deletion, no row any more, a
+	//! deletion of a row the branch deleted as well, or rows it added behind the fork to a file the branch ended
+	enum class Kind : uint8_t { NONE, FILE_CHANGE, INLINED_DELETION, NO_ROW, SHARED_DELETION, LATER_ROWS };
 	Kind kind = Kind::NONE;
 	DataFileIndex data_file_id;
-	//! The first snapshot of the branch that deleted from the file or ended it, or the one that deleted the shared row
+	//! The first snapshot of the branch that deleted from the file or ended it, the one that deleted the shared row,
+	//! or for later rows the one of the end
 	idx_t source_snapshot = 0;
 	//! A row both sides deleted: its position, the commit of main, and why the two deletions are no agreement
 	idx_t position = 0;
@@ -1347,6 +1348,11 @@ string BothObstacleText(const MergeBothObstacle &obstacle, idx_t fork, bool ende
 		                          "file %d, and %s",
 		                          obstacle.source_snapshot, obstacle.main_snapshot, obstacle.position, file_id,
 		                          obstacle.doubt);
+	}
+	if (obstacle.kind == MergeBothObstacle::Kind::LATER_ROWS) {
+		return StringUtil::Format("data file %d holds rows main added since snapshot %d, and snapshot %d of the branch "
+		                          "ended the file",
+		                          file_id, fork, obstacle.source_snapshot);
 	}
 	string held;
 	switch (obstacle.kind) {
@@ -1847,6 +1853,14 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		                            "behind the snapshot it continues from",
 		                            name, fork + 1);
 	}
+	auto own_committed = merge.head - fork;
+	if (merge.snapshots.size() != own_committed) {
+		// the count of one link: a snapshot of it without its changes row cannot be compared with main
+		throw InvalidInputException("Cannot merge branch \"%s\", it holds no changes row for %d of its %d snapshots "
+		                            "since snapshot %d, which it continues from, so what they changed cannot be "
+		                            "compared with main",
+		                            name, own_committed - merge.snapshots.size(), own_committed, fork);
+	}
 	// a call with answers collects every conflict as the list does, the tables that take main are left out
 	bool answered = !merge.answers.empty();
 	bool collect = merge.collect_conflicts || answered;
@@ -1974,6 +1988,14 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		side.snapshot_id = snapshot.source_snapshot;
 		side.changes = SnapshotChangeInformation::ParseChangesMade(snapshot.changes_made);
 		others.push_back(std::move(side));
+	}
+	auto committed = target_head.snapshot_id - fork;
+	if (others.size() != committed) {
+		// a snapshot of main without its changes row cannot be compared with the branch
+		throw InvalidInputException("Cannot merge branch \"%s\", main holds no changes row for %d of its %d snapshots "
+		                            "since snapshot %d, which the branch continues from, so what they changed cannot "
+		                            "be compared with the branch",
+		                            name, committed - others.size(), committed, fork);
 	}
 	// a row of main counts only where main holds a change list since the fork
 	MergeSideSnapshot unlisted;
@@ -2324,6 +2346,21 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		}
 		return side->second.find(file.index) != side->second.end();
 	};
+	// the data files of main the branch ended that hold a row main added behind the fork, with the snapshot of the end
+	map<DataFileIndex, idx_t> later_row_ends;
+	bool later_row_ends_read = false;
+	auto later_rows_end = [&](DataFileIndex file) {
+		if (!later_row_ends_read) {
+			later_row_ends_read = true;
+			auto ends = read(DuckLakeMetadataManager::EndedLaterRowFilesQuery(source, fork),
+			                 "the data files with later rows the branch ended");
+			for (auto &row : *ends) {
+				later_row_ends.emplace(DataFileIndex(row.GetValue<idx_t>(0)), row.GetValue<idx_t>(1));
+			}
+		}
+		auto end = later_row_ends.find(file);
+		return end == later_row_ends.end() ? optional_idx() : optional_idx(end->second);
+	};
 	// the test of the answer both for a table, on the rows of both sides whatever their lists say: a call stops at
 	// the first data file that keeps both from the table, the list is given every such file
 	auto both_obstacle = [&](TableIndex table_id, optional_ptr<set<DataFileIndex>> refused_files) {
@@ -2402,6 +2439,18 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			if (keeps_both_out(file.first, kind, file.second)) {
 				return obstacle;
 			}
+		}
+		for (const auto &file : files) {
+			auto later_rows = later_rows_end(file.first);
+			if (!later_rows.IsValid()) {
+				continue;
+			}
+			// an end takes the whole file, the branch never read the rows main added to it behind the fork
+			if (keeps_both_out(file.first, MergeBothObstacle::Kind::LATER_ROWS, later_rows.GetIndex())) {
+				return obstacle;
+			}
+			inlined_pairs.erase(file.first);
+			file_pairs.erase(file.first);
 		}
 		if (inlined_pairs.empty() && file_pairs.empty()) {
 			return obstacle;
@@ -5754,7 +5803,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	// delete the flushed inlined rows and inlined file deletions after the deletes of the transaction
 	batch_queries += DuckLakeMetadataManager::GenerateDeleteFlushedInlinedData(
 	    flushed_inlined_tables, flushed_inlined_file_deletions, deleted_payloads, context.InlinedColNames(),
-	    context.SupportsRowVisibility());
+	    context.SupportsRowVisibility(), context.commit_chain.OnBranch());
 	// the live files and inlined rows decide the stats that this commit cannot update from memory
 	batch_queries += DuckLakeMetadataManager::RefreshTableSizesSql(refreshed_table_sizes, refreshed_record_counts,
 	                                                               context.SupportsFileVisibilityEvents());

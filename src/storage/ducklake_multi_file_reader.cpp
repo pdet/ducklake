@@ -328,7 +328,22 @@ DuckLakeMultiFileReader::InitializeGlobalState(ClientContext &context, const Mul
 		}
 	}
 	file_list.Cast<DuckLakeMultiFileList>().SetProjection(std::move(projection));
-	file_list.Cast<DuckLakeMultiFileList>().GetFiles();
+	auto &files = file_list.Cast<DuckLakeMultiFileList>().GetFiles();
+	// The name maps of the files too: the open tasks run on the async pool, which the metadata query of a remote
+	// catalog needs for its block reads, so a lookup that misses the cache in an open task holds up the pool it waits
+	// for once the files outnumber its threads.
+	set<idx_t> mapping_ids;
+	for (auto &file : files) {
+		if (file.mapping_id.IsValid()) {
+			mapping_ids.insert(file.mapping_id.index);
+		}
+	}
+	if (!mapping_ids.empty()) {
+		auto transaction = read_info.GetTransaction();
+		for (auto mapping_id : mapping_ids) {
+			transaction->GetMappingById(MappingIndex(mapping_id));
+		}
+	}
 
 	optional_idx deletion_scan_snapshot_col;
 	optional_idx deletion_scan_file_row_number_col;
@@ -400,11 +415,7 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 				DuckLakeScannedDeletes scanned_deletes;
 				scanned_deletes.inherited_inlined_deletions = file_entry.inherited_inlined_deletions;
 				if (!has_local_delete && file_entry.delete_file_id.IsValid()) {
-					auto &committed_delete_file = scanned_deletes.delete_file;
-					committed_delete_file.delete_file_id = file_entry.delete_file_id;
-					committed_delete_file.path = file_entry.delete_file.path;
-					committed_delete_file.branch_id = file_entry.delete_file_branch_id;
-					committed_delete_file.begin_snapshot = file_entry.delete_file_begin_snapshot;
+					scanned_deletes.delete_file = CommittedDeleteFile(file_entry);
 				}
 				delete_map->AddScannedDeletes(reader.GetFileName(), std::move(scanned_deletes),
 				                              std::move(delete_data_copy));
