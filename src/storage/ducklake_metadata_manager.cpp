@@ -8866,14 +8866,14 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetHeadSnapshot(const Duck
 	return ParseSnapshot(*result);
 }
 
-//! The columns a cherry pick reads of a commit, of its changes row and of its snapshot row where it has one
+//! The select list and the join a cherry pick reads a commit with, its changes row as c and its snapshot row as s
 static constexpr const char *PICKED_COMMIT_COLUMNS =
     R"(c.changes_made, c.author, c.commit_message, c.commit_extra_info,
        s.snapshot_id, s.schema_version, s.next_catalog_id, s.next_file_id
 FROM {METADATA_CATALOG}.ducklake_snapshot_changes c
 LEFT JOIN {METADATA_CATALOG}.ducklake_snapshot s ON s.branch_id = c.branch_id AND s.snapshot_id = c.snapshot_id)";
 
-//! Reads those columns into a commit, the first of them stands at the given column of the row
+//! Reads the columns of that select list into a commit, the first of them stands at the given column of the row
 static void ReadPickedCommitRow(const QueryResultRow &row, idx_t col, DuckLakePickedCommit &commit) {
 	if (!row.IsNull(col)) {
 		commit.changes_made = row.GetValue<string>(col);
