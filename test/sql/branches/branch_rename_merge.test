@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_rename_merge.test
-# description: a rename and a merge of one branch, in one transaction and in two that overlap, in both orders
+# description: a rename and a merge of one branch in two transactions that overlap, in both orders
 # group: [branches]
 
 require ducklake
@@ -33,58 +33,6 @@ INSERT INTO dev.t VALUES (10)
 
 statement ok
 DETACH dev
-
-# a merge behind a rename of its transaction is refused ahead of its lookup, by the new name
-statement ok
-BEGIN
-
-statement ok
-CALL ducklake_rename_branch('dl', 'dev', 'feature')
-
-statement error
-CALL ducklake_merge_branch('dl', 'feature')
-----
-Cannot merge branch "feature", a rename is the only branch change of its transaction
-
-statement ok
-ROLLBACK
-
-# a dry run by the old name is refused as well
-statement ok
-BEGIN
-
-statement ok
-CALL ducklake_rename_branch('dl', 'dev', 'feature')
-
-statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
-----
-Cannot merge branch "dev", a rename is the only branch change of its transaction
-
-statement ok
-ROLLBACK
-
-# a rename behind a merge of its transaction is refused
-statement ok
-BEGIN
-
-statement ok
-CALL ducklake_merge_branch('dl', 'dev')
-
-statement error
-CALL ducklake_rename_branch('dl', 'dev', 'feature')
-----
-Cannot rename branch "dev", a rename is the only branch change of its transaction
-
-statement ok
-ROLLBACK
-
-# the refused transactions wrote nothing
-query II
-SELECT (SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')),
-    (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl'))
-----
-3	[main, dev]
 
 statement ok
 SET immediate_transaction_mode=true

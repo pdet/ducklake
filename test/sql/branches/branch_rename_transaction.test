@@ -208,6 +208,36 @@ Cannot reset branch "feature", a rename is the only branch change of its transac
 statement ok
 ROLLBACK
 
+# a merge behind a rename of its transaction is refused ahead of its lookup, by the new name
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement error
+CALL ducklake_merge_branch('dl', 'feature')
+----
+Cannot merge branch "feature", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+# a dry run by the old name is refused as well
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+Cannot merge branch "dev", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
 # a rename behind a creation of its transaction is refused, of the new branch or of another
 statement ok
 BEGIN
@@ -272,6 +302,21 @@ BEGIN
 
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 1)
+
+statement error
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+----
+Cannot rename branch "dev", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+# a rename behind a merge of its transaction is refused
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
 
 statement error
 CALL ducklake_rename_branch('dl', 'dev', 'feature')
