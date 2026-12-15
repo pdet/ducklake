@@ -1,0 +1,92 @@
+# name: test/sql/time_travel/time_travel_below_merge_merged_branch.test
+# description: a scan of main below a merge of files reads the merged file where its sources came from a merged branch
+# group: [time_travel]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO late.t VALUES (20)
+
+statement ok
+INSERT INTO late.t VALUES (21)
+
+# the two files of the branch become files of main at its snapshots 5 and 6
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'late')
+----
+4	5	0	NULL
+5	6	0	NULL
+
+query IIII
+SELECT count(DISTINCT filename), list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
+FROM dl.t AT (VERSION => 6)
+----
+4	[1, 2, 20, 21]	[0, 1, 2, 3]	[2, 3, 5, 6]
+
+# main merges its two files and the two of the branch, four files of one snapshot each
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
+----
+4	1
+
+query II
+SELECT record_count, row_id_start FROM meta.ducklake_data_file WHERE partial_max IS NOT NULL
+----
+4	0
+
+statement ok
+SET VARIABLE merged_file = (SELECT path FROM meta.ducklake_data_file WHERE partial_max IS NOT NULL)
+
+# a scan below the merge of files reads that file alone, each row from the snapshot it came to main at
+query IIIII
+SELECT count(DISTINCT filename), bool_and(ends_with(filename, getvariable('merged_file'))), list(i ORDER BY rowid),
+    list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
+FROM dl.t AT (VERSION => 3)
+----
+1	true	[1, 2]	[0, 1]	[2, 3]
+
+query IIIII
+SELECT count(DISTINCT filename), bool_and(ends_with(filename, getvariable('merged_file'))), list(i ORDER BY rowid),
+    list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
+FROM dl.t AT (VERSION => 5)
+----
+1	true	[1, 2, 20]	[0, 1, 2]	[2, 3, 5]
+
+query IIIII
+SELECT count(DISTINCT filename), bool_and(ends_with(filename, getvariable('merged_file'))), list(i ORDER BY rowid),
+    list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
+FROM dl.t AT (VERSION => 7)
+----
+1	true	[1, 2, 20, 21]	[0, 1, 2, 3]	[2, 3, 5, 6]
+
+query IIII
+SELECT count(DISTINCT filename), list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
+FROM dl.t
+----
+1	[1, 2, 20, 21]	[0, 1, 2, 3]	[2, 3, 5, 6]

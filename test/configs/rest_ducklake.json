@@ -670,6 +670,7 @@
         "test/sql/branches/branch_expire_rewrite_snapshot.test",
         "test/sql/branches/branch_feed_expired_rewrite_snapshot.test",
         "test/sql/time_travel/time_travel_below_merge.test",
+        "test/sql/time_travel/time_travel_below_merge_merged_branch.test",
         "test/sql/time_travel/time_travel_below_merge_removed_file.test"
       ]
     },
