@@ -1066,11 +1066,24 @@
         "test/sql/branches/branch_write_inlined_reset_rows.test",
         "test/sql/branches/branch_write_inlined_reset_writer.test",
         "test/sql/branches/branch_write_inlined_retry.test",
+        "test/sql/branches/branch_write_inlined_since.test",
+        "test/sql/branches/branch_write_inlined_since_chain.test",
         "test/sql/branches/branch_write_inlined_statements.test",
         "test/sql/branches/branch_write_inlined_tables.test",
         "test/sql/branches/branch_write_inlined_two_branches.test",
         "test/sql/branches/branch_write_inlined_update.test",
-        "test/sql/migration/v20_branch_inlined_tables_migration.test"
+        "test/sql/branches/branch_write_orphans_open_transaction.test",
+        "test/sql/branches/branch_write_orphans_other_connection.test",
+        "test/sql/migration/v20_branch_inlined_tables_migration.test",
+        "test/sql/branches/branch_write_inlined_attach_replace_pending.test",
+        "test/sql/branches/branch_write_flush_attach_replace_mark.test",
+        "test/sql/branches/branch_write_inlined_attach_replace_beside.test",
+        "test/sql/migration/v20_branch_inlined_tables_tag_expiry_migration.test",
+        "test/sql/branches/branch_write_inlined_attach_replace_written.test",
+        "test/sql/branches/branch_write_flush_delete_file_sizes.test",
+        "test/sql/branches/branch_name_maps_inlined.test",
+        "test/sql/branches/branch_write_inlined_attach_replace_stale.test",
+        "test/sql/branches/branch_write_inlined_attach_replace_reads.test"
       ]
     },
     {
