@@ -80,7 +80,7 @@ CALL ducklake_expire_snapshots('dev', older_than => now())
 ----
 DuckLake REST catalogs do not support expiring snapshots: run the maintenance functions on the DuckLake that the server serves
 
-foreach change create drop reset
+foreach change create drop merge reset
 
 statement error
 CALL ducklake_{change}_branch('dev', 'dev')
