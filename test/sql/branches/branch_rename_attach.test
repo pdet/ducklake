@@ -185,6 +185,18 @@ SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl'
 ----
 The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
 
+# by the old name the statement that attaches or replaces finds no branch and leaves the attach as it was
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+----
+No branch with the name "dev" exists
+
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
 # the statement that attaches or replaces attaches the alias anew at the branch of the new name
 statement ok
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
