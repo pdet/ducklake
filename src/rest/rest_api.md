@@ -1050,7 +1050,7 @@ dates the rows that the earlier file deleted.
 | `footer_size` | `uint64` (default `0`) | The size of the footer of the delete file. |
 | `row_group_count` | `uint64` (optional) | The number of row groups of the delete file. |
 | `encryption_key` | `base64` (default `""`) | The key the file is encrypted with, if any. |
-| `begin_snapshot` | `uint64` (optional) | The snapshot of the deletes, if it is not the snapshot of the commit. A catalog at a branch does not read it: a delete file begins at its commit there, or at the snapshot that added the delete file that it replaces. |
+| `begin_snapshot` | `uint64` (optional) | The snapshot of the deletes, if it is not the snapshot of the commit. A catalog at a branch does not read it for a delete file of a `delete_data` request: that file begins at its commit there, or at the snapshot that added the delete file that it replaces. |
 | `max_snapshot` | `uint64` (optional) | The last snapshot whose deletes the file holds, for partial delete files. |
 
 ### `DeleteScanEntry`

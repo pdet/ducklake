@@ -728,8 +728,9 @@ structure DeleteFile {
     /// The key the file is encrypted with, if any.
     encryption_key: Base64Binary = ""
 
-    /// The snapshot of the deletes, if it is not the snapshot of the commit. A catalog at a branch does not read it: a
-    /// delete file begins at its commit there, or at the snapshot that added the delete file that it replaces.
+    /// The snapshot of the deletes, if it is not the snapshot of the commit. A catalog at a branch does not read it for
+    /// a delete file of a `delete_data` request: that file begins at its commit there, or at the snapshot that added
+    /// the delete file that it replaces.
     begin_snapshot: UInt64
 
     /// The last snapshot whose deletes the file holds, for partial delete files.
