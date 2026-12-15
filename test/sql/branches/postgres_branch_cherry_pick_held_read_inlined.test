@@ -413,6 +413,13 @@ onlyif threadid=0
 statement ok
 {ended_or_waits}
 
+# the reset returned while the transaction of the pick was open
+onlyif threadid=0
+query I
+SELECT * FROM postgres_query('pg', 'SELECT is_called FROM commit_ended')
+----
+true
+
 onlyif threadid=0
 statement error
 COMMIT
