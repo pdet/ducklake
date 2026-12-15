@@ -570,9 +570,9 @@ string PostgresMetadataManager::GetLatestSnapshotQuery() const {
 	return PostgresQuery(remote_query);
 }
 
-string PostgresMetadataManager::ExpiryCompanionProbeQuery() const {
+string PostgresMetadataManager::ExpiryCompanionProbeQuery(idx_t branch_id) const {
 	// the probe is standard SQL, so the server runs it in one round trip
-	auto remote_query = DuckLakeMetadataManager::ExpiryCompanionProbeQuery();
+	auto remote_query = DuckLakeMetadataManager::ExpiryCompanionProbeQuery(branch_id);
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	return PostgresQuery(remote_query);
