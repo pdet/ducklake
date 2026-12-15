@@ -931,6 +931,17 @@ SELECT * FROM on_server('SELECT (SELECT count(*) FROM duckdb_views() WHERE schem
 ----
 0	14
 
+# no call left a file behind, the data path holds the files the catalog names and no other
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**/*.parquet'))
+
+query I
+SELECT getvariable('files') - named FROM on_server('SELECT (SELECT count(*) FROM main.ducklake_data_file)
+    + (SELECT count(*) FROM main.ducklake_delete_file)
+    + (SELECT count(*) FROM main.ducklake_files_scheduled_for_deletion) AS named')
+----
+0
+
 # no id was given out twice, the counters stand above every id and every file was added once
 include test/template/branch_write_invariants.test_template
 
