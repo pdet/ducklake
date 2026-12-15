@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_rename_merge.test
-# description: a rename and a merge of a branch in one transaction, in both orders
+# description: a rename and a merge of one branch, in one transaction and in two that overlap, in both orders
 # group: [branches]
 
 require ducklake
@@ -85,6 +85,99 @@ SELECT (SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')),
     (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl'))
 ----
 3	[main, dev]
+
+statement ok
+SET immediate_transaction_mode=true
+
+# a merge whose branch was renamed between its call and its commit ends
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to merge branch with name dev - but another transaction has renamed it
+
+# a change of case alone ends it too, the commit compares the stored spelling
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'feature')
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'feature', 'Feature')
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to merge branch with name feature - but another transaction has renamed it
+
+# a rename away and back leaves the row its stored name, the merge by the new name lands
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'FEATURE')
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'Feature', 'away')
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'away', 'Feature')
+
+statement ok con1
+COMMIT
+
+# the merge replays the commit of the branch above the renames and records the stored name
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 2 ORDER BY snapshot_id
+----
+3	{branches_created=[dev]}
+4	{branches_renamed=[dev -> feature]}
+5	{branches_renamed=[feature -> Feature]}
+6	{branches_renamed=[Feature -> away]}
+7	{branches_renamed=[away -> Feature]}
+8	{tables_inserted_into=[1]}
+9	{branches_merged=[Feature]}
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl'))
+----
+[1, 10]	[main]
+
+# a rename whose branch was merged between its call and its commit ends
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement ok con2
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to rename branch with name dev - but another transaction has dropped it already
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 9 ORDER BY snapshot_id
+----
+10	{branches_created=[dev]}
+11	{branches_merged=[dev]}
+
+statement ok
+SET immediate_transaction_mode=false
 
 statement ok
 DETACH dl

@@ -662,6 +662,7 @@ void DuckLakeTransactionState::CheckBranchConflicts(
 		if (!committed) {
 			ThrowNameConflict(branch.name, "merge branch", "dropped or merged it already");
 		}
+		CheckBranchNotRenamed(*committed, branch, "merge branch");
 		if (!StringUtil::CIEquals(committed->name, branch.name)) {
 			// a reset took the name from the row, which stays for a branch that continues from it
 			ThrowNameConflict(branch.name, "merge branch", "reset it already");
