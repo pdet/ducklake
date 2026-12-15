@@ -63,6 +63,26 @@ ORDER BY branch_id
 4	NULL	0	13
 5	ins	4	15
 
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ins (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'ins', DATA_INLINING_ROW_LIMIT 10)
+
+# under the id 5 the name inlines a row of t at 16 into a table of its own and deletes a row of a file of t at 17
+statement ok
+INSERT INTO ins.t VALUES (203, 'new id')
+
+query I
+DELETE FROM ins.t WHERE i = 35
+----
+1
+
+# the feed of those two commits as the id 5 reads it
+statement ok
+INSERT INTO feed_ins SELECT snapshot_id, 't', change_type, rowid, i, v FROM ins.table_changes('t', 16, 17)
+
+statement ok
+DETACH ins
+
 query ITTIIT
 SELECT * FROM feed_ins ORDER BY ALL
 ----
@@ -71,27 +91,36 @@ SELECT * FROM feed_ins ORDER BY ALL
 14	t	insert	81	201	pair
 15	t	update_postimage	81	201	again
 15	t	update_preimage	81	201	pair
+16	t	insert	83	203	new id
+17	t	delete	35	35	a35
 
-# the id 4 keeps what it wrote above 15, three commits, the table of e, a row in each table and the end of 17
-query IT
-SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
-WHERE branch_id = 4 AND changes_made IS NOT NULL ORDER BY snapshot_id
+# the id 4 keeps its three commits above 15, the id 5 holds its own under the numbers 16 and 17
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id > 3 AND changes_made IS NOT NULL ORDER BY ALL
 ----
-14	inlined_insert:1,inlined_delete:2
-15	inlined_insert:1,inlined_delete:1
-16	inlined_insert:1
-17	inlined_delete:1
-18	inlined_insert:2
+4	14	inlined_insert:1,inlined_delete:2
+4	15	inlined_insert:1,inlined_delete:1
+4	16	inlined_insert:1
+4	17	inlined_delete:1
+4	18	inlined_insert:2
+5	16	inlined_insert:1
+5	17	inlined_delete:1
 
+# the id 4 registered the table of e above 15, the id 5 a table of its own for t
 query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
 WHERE branch_id > 3 ORDER BY begin_snapshot
 ----
 4	14	1	ducklake_inlined_data_1_3_4	3
+5	16	1	ducklake_inlined_data_1_4_5	4
 4	18	2	ducklake_inlined_data_2_4_4	4
 
+# above 15 the id 4 holds a row in each of its tables, the row of t under the number at which the id 5 inlined its row
 query TIII
 SELECT '1_3_4', _ducklake_branch_id, _ducklake_begin_snapshot, _ducklake_row_id FROM meta.ducklake_inlined_data_1_3_4
+UNION ALL
+SELECT '1_4_5', _ducklake_branch_id, _ducklake_begin_snapshot, _ducklake_row_id FROM meta.ducklake_inlined_data_1_4_5
 UNION ALL
 SELECT '2_4_4', _ducklake_branch_id, _ducklake_begin_snapshot, _ducklake_row_id FROM meta.ducklake_inlined_data_2_4_4
 ORDER BY ALL
@@ -100,9 +129,10 @@ ORDER BY ALL
 1_3_4	4	14	81
 1_3_4	4	15	81
 1_3_4	4	16	82
+1_4_5	5	16	83
 2_4_4	4	18	80
 
-# it ended a row of 14 at 15, which the name reads, and the other at 17
+# the id 4 ended a row of 14 at 15 and the other at 17, the number at which the id 5 deleted a row of a file
 query IIIIII
 SELECT table_id, row_id, row_branch_id, row_snapshot, branch_id, end_snapshot FROM meta.ducklake_inlined_data_visibility
 WHERE branch_id > 3 ORDER BY end_snapshot
