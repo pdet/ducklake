@@ -117,6 +117,9 @@ tables are those of `main`. The tables `files`, `insertions` and `deletions` end
 only a catalog at a branch sets (see [Arrow](#arrow)). The inlined rows of a `scan` and of `insertions` have no end
 snapshot.
 
+The commits of `main` and of a branch wait in two queues and meet at the id counters, where the commit that comes later
+is retried with the retry settings of its client (see [Commit scheduling](#commit-scheduling)).
+
 A prefix keeps its branch. When the served catalog is attached again at another branch while the server runs, every
 request under its prefix fails with a `501` until it is attached at the branch it was served at. A branch that was
 dropped or reset fails every request under its prefix, with a `400` in place of an answer, and a branch that was reset
