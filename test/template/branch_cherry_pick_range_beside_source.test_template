@@ -301,7 +301,7 @@ SELECT unnamed_files()
 ----
 0
 
-# the files of gone, of low and of the snapshot own lost leave the data path
+# the files of gone and of low leave the data path
 query I
 SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
 ----

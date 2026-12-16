@@ -292,10 +292,7 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')
 ----
 [0, 1, 2, 3, 4, 6, 8, 9, 11, 12, 14, 15, 16, 18, 19, 22, 23, 24, 25, 26, 27, 28]
 
-# the files the expiries scheduled leave the data path, no expiry and no range that ended left a file no row names
-statement ok
-CALL ducklake_cleanup_old_files('lake', cleanup_all => true)
-
+# no expiry and no range that ended left a file no row names
 foreach rows data_file delete_file files_scheduled_for_deletion
 
 statement ok
