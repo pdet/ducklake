@@ -193,12 +193,13 @@ ANTI JOIN data_file_before USING (data_file_id) ORDER BY data_file_id
 10	1	1	11
 11	1	2	12
 
-query IIII
-SELECT branch_id, data_file_id, snapshot_id, is_delete FROM meta.ducklake_file_visibility
+query IIIT
+SELECT branch_id, data_file_id, snapshot_id, CASE WHEN is_delete THEN 'end' ELSE 'add' END
+FROM meta.ducklake_file_visibility
 ANTI JOIN file_visibility_before USING (branch_id, data_file_id, snapshot_id, is_delete) ORDER BY data_file_id
 ----
-2	10	5	false
-2	11	5	false
+2	10	5	add
+2	11	5	add
 
 query IIII
 SELECT delete_file_id, table_id, data_file_id, delete_count FROM meta.ducklake_delete_file
@@ -206,11 +207,12 @@ ANTI JOIN delete_file_before USING (delete_file_id)
 ----
 12	1	0	2
 
-query IIII
-SELECT branch_id, delete_file_id, snapshot_id, is_delete FROM meta.ducklake_delete_file_visibility
+query IIIT
+SELECT branch_id, delete_file_id, snapshot_id, CASE WHEN is_delete THEN 'end' ELSE 'add' END
+FROM meta.ducklake_delete_file_visibility
 ANTI JOIN delete_file_visibility_before USING (branch_id, delete_file_id, snapshot_id, is_delete)
 ----
-2	12	5	false
+2	12	5	add
 
 # the row counter and the file counter moved by three, the record count holds the rows main wrote and stays
 query III

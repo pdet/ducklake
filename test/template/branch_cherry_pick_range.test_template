@@ -290,12 +290,13 @@ ANTI JOIN data_file_before USING (data_file_id) ORDER BY data_file_id
 10	1	1	11
 11	1	2	12
 
-query IIII
-SELECT branch_id, data_file_id, snapshot_id, is_delete FROM meta.ducklake_file_visibility
+query IIIT
+SELECT branch_id, data_file_id, snapshot_id, CASE WHEN is_delete THEN 'end' ELSE 'add' END
+FROM meta.ducklake_file_visibility
 ANTI JOIN file_visibility_before USING (branch_id, data_file_id, snapshot_id, is_delete) ORDER BY data_file_id
 ----
-0	10	5	false
-0	11	5	false
+0	10	5	add
+0	11	5	add
 
 # one delete file on the file of the fork with two positions, the old version of row 1 and row 3
 query IIII
@@ -304,11 +305,12 @@ ANTI JOIN delete_file_before USING (delete_file_id)
 ----
 12	1	0	2
 
-query IIII
-SELECT branch_id, delete_file_id, snapshot_id, is_delete FROM meta.ducklake_delete_file_visibility
+query IIIT
+SELECT branch_id, delete_file_id, snapshot_id, CASE WHEN is_delete THEN 'end' ELSE 'add' END
+FROM meta.ducklake_delete_file_visibility
 ANTI JOIN delete_file_visibility_before USING (branch_id, delete_file_id, snapshot_id, is_delete)
 ----
-0	12	5	false
+0	12	5	add
 
 # the file counter moved by the three files, the row counter by their three rows, the record count by the rows written
 query II
