@@ -88,7 +88,7 @@ CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 10)
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 8)
 ----
-Invalid Input Error: Cannot cherry pick snapshot 8 of branch "dev": it updates row 4 of table "t", which the attached
+<REGEX>:.*snapshot 8 of branch "dev": it updates row 4 of table "t", which the attached branch does not hold\n
 
 # the range from 9 changes a row the first range left alone and a row main held before it, it is snapshot 6 of main
 query TTIII

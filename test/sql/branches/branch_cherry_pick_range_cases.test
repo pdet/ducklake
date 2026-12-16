@@ -74,7 +74,7 @@ COMMIT
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 4)
 ----
-Invalid Input Error: Cannot cherry pick snapshot 4 of branch "dev": it updates row 5 of table "t", which the attached
+<REGEX>:.*snapshot 4 of branch "dev": it updates row 5 of table "t", which the attached branch does not hold\n
 
 # so is a range that starts at 4, whole, its text names 4, the first of its commits that found such a row
 statement error
@@ -95,7 +95,7 @@ CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 9)
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 5)
 ----
-Invalid Input Error: Cannot cherry pick snapshot 5 of branch "dev": it deletes row 3 of table "t", which the attached
+<REGEX>:.*snapshot 5 of branch "dev": it deletes row 3 of table "t", which the attached branch holds with other values\n
 
 statement ok
 UPDATE lake.t SET v = CASE i WHEN 2 THEN 'b' ELSE 'd' END WHERE i IN (2, 4)

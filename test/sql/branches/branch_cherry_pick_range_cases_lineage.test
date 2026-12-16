@@ -117,7 +117,7 @@ DELETE FROM kid.t WHERE i = 3
 statement error
 CALL ducklake_cherry_pick('old', 'kid', 7, end_snapshot => 11)
 ----
-Cannot cherry pick snapshot 7 of branch "kid": it holds the change created_branch:"old", only inserts
+<REGEX>:.*snapshot 7 of branch "kid".*created_branch:"old", only inserts, updates and deletes of rows are picked\n
 
 # the range above it crosses the fork of kid, two commits of main and two of kid are one snapshot of old
 query TTIII

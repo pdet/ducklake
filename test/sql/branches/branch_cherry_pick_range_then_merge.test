@@ -58,7 +58,7 @@ ORDER BY source_snapshot
 statement error
 CALL ducklake_merge_branch('lake', 'upd')
 ----
-Transaction conflict - attempting to merge branch "upd" - but its snapshot 5 meets snapshot 4 of main
+<REGEX>:.*snapshot 5 meets snapshot 4 of main - attempting to delete from table with index "1".*has inserted into it\n
 
 # cut is branch 2 and continues from snapshot 4, its snapshot 5 inserts two rows and 6 deletes one of them
 statement ok
@@ -99,7 +99,7 @@ ORDER BY source_snapshot
 statement error
 CALL ducklake_merge_branch('lake', 'cut')
 ----
-Transaction conflict - attempting to merge branch "cut" - but its snapshot 6 meets snapshot 6 of main
+<REGEX>:.*snapshot 6 meets snapshot 6 of main - attempting to delete from table with index "1".*has inserted into it\n
 
 # ins is branch 3 and continues from snapshot 6, its snapshots 7 and 8 insert a row each
 statement ok
@@ -219,7 +219,7 @@ SELECT source_snapshot, conflict FROM ducklake_merge_branch('lake', 'two', dry_r
 statement error
 CALL ducklake_merge_branch('lake', 'two')
 ----
-Transaction conflict - attempting to merge branch "two" - but its snapshot 17 meets snapshot 21 of main
+<REGEX>:.*snapshot 17 meets snapshot 21 of main - attempting to insert into table with index "1".*has deleted from it\n
 
 # the merge of three is refused as well, its update meets the first insert of main since the fork
 query IT
@@ -230,7 +230,7 @@ SELECT source_snapshot, conflict FROM ducklake_merge_branch('lake', 'three', dry
 statement error
 CALL ducklake_merge_branch('lake', 'three')
 ----
-Transaction conflict - attempting to merge branch "three" - but its snapshot 17 meets snapshot 19 of main
+<REGEX>:.*snapshot 17 meets snapshot 19 of main - attempting to delete from table with index "1".*has inserted into it\n
 
 # the four branches whose merge is refused stand, main holds the two merges and no row of a refused one
 query IT

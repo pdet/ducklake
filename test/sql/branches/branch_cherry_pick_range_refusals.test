@@ -644,7 +644,7 @@ CALL ducklake_cherry_pick('lake', 'dev', 31, end_snapshot => 33)
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 33)
 ----
-Invalid Input Error: Cannot cherry pick snapshot 33 of branch "dev": it deletes row 18 of table "t", which the attached
+<REGEX>:.*snapshot 33 of branch "dev": it deletes row 18 of table "t", which the attached branch does not hold\n
 
 # a range names the first of its commits that finds a row main does not hold, the row of 33 has the lower row id
 statement error
