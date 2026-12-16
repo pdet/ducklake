@@ -103,6 +103,31 @@ COMMIT
 statement ok
 INSERT INTO dev.t VALUES (24, 'z')
 
+# 25 deletes a row from the file that 12 wrote, 26 rewrites that file, 27 inserts a row
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('dev', 't', delete_threshold => 0)
+----
+t	1	1
+
+statement ok
+INSERT INTO dev.t VALUES (27, 'z')
+
+# 28 and 29 are commits by hand that hold no row, 28 lists a delete from u and the list of 29 is NULL, 30 inserts a row
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 28 + k, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot, range(2) r(k) WHERE branch_id = 1 AND snapshot_id = 27
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (28, 'deleted_from_table:2', NULL, NULL, NULL, 1),
+    (29, NULL, NULL, NULL, NULL, 1)
+
+statement ok
+INSERT INTO dev.t VALUES (30, 'z')
+
 # snapshot 14 of dev loses its two rows by hand, as an expiry of an older build removed them
 statement ok
 DELETE FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 14
@@ -135,23 +160,64 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [2])
 ----
 2
 
+# an attach of main that inlines inserts a row into u at 14 and flushes it at 15, main inserts into u at 16
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO inl.u VALUES (14, NULL)
+
+query TTI
+SELECT schema_name, table_name, rows_flushed FROM ducklake_flush_inlined_data('inl')
+----
+main	u	1
+
+statement ok
+DETACH inl
+
+statement ok
+INSERT INTO lake.u VALUES (16, NULL)
+
 # the commits of dev that do not only insert
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
-WHERE branch_id = 1 AND changes_made NOT IN ('inserted_into_table:1', 'inserted_into_table:2', 'inserted_into_table:3')
+WHERE branch_id = 1 AND (changes_made IS NULL OR changes_made NOT IN ('inserted_into_table:1', 'inserted_into_table:2',
+    'inserted_into_table:3'))
 ORDER BY snapshot_id
 ----
 7	deleted_from_table:1
 12	merge_adjacent:1
 22	expired_snapshot:17
 23	inserted_into_table:1,expired_snapshot:20
+25	deleted_from_table:1
+26	rewrite_delete:1
+28	deleted_from_table:2
+29	NULL
+
+# the commits of main that tgt does not hold
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 5
+ORDER BY snapshot_id
+----
+6	created_branch:"tgt"
+7	inserted_into_table:2
+8	created_tag:"v1"
+9	inserted_into_table:2
+10	created_branch:"side"
+11	altered_table:2
+12	dropped_table:3
+13	expired_snapshot:2
+14	inlined_insert:2
+15	inline_flush:2
+16	inserted_into_table:2
 
 query IT
 SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id < 2
 GROUP BY branch_id ORDER BY branch_id
 ----
-0	[0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
-1	[5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 18, 19, 21, 22, 23, 24]
+0	[0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+1	[5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 18, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
 
 # what the catalog and the data path hold ahead of the calls
 foreach rows snapshot snapshot_changes data_file delete_file file_visibility files_scheduled_for_deletion
@@ -212,6 +278,55 @@ statement error
 DELETE FROM lake.t WHERE i IN (SELECT rows_inserted FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6))
 ----
 Binder Error: ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+# so is a range inside an UPDATE and as the source of a MERGE
+statement error
+UPDATE lake.t SET v = 'z'
+WHERE i IN (SELECT rows_inserted FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6))
+----
+Binder Error: ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+MERGE INTO lake.t USING ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6) p ON lake.t.i = 1
+    WHEN MATCHED THEN UPDATE SET v = 'z'
+----
+Binder Error: ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+# a range shares no statement with a flush, a compaction or a ducklake_remove_data_files call, in either order
+statement error
+SELECT p.table_name FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6) p,
+    ducklake_flush_inlined_data('lake') f
+----
+Binder Error: ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
+
+statement error
+SELECT p.table_name FROM ducklake_rewrite_data_files('lake', 't') r,
+    ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6) p
+----
+Binder Error: ducklake_cherry_pick: not beside ducklake_rewrite_data_files, call it in a statement of its own
+
+statement error
+SELECT p.table_name FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6) p,
+    ducklake_merge_adjacent_files('lake') m
+----
+Binder Error: ducklake_cherry_pick: not beside ducklake_merge_adjacent_files, call it in a statement of its own
+
+statement ok
+SET VARIABLE fork_file = (SELECT filename FROM lake.t WHERE i = 1)
+
+statement error
+SELECT filename FROM ducklake_remove_data_files('lake', 't', getvariable('fork_file'))
+UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6)
+----
+Binder Error: ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
+
+# a statement runs a range once, below the recursive term of a recursive CTE the call ends the statement as it starts
+statement error
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL
+    SELECT n + 1 FROM r, ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6) WHERE n < 3)
+SELECT * FROM r
+----
+Invalid Input Error: ducklake_cherry_pick: a statement runs the call once, call it in a statement of its own
 
 # a start above the head names no commit, as a pick of it does
 statement error
@@ -363,6 +478,17 @@ CALL ducklake_cherry_pick('lake', 'dev', 23, end_snapshot => 24)
 ----
 Cannot cherry pick snapshot 23 of branch "dev": it holds the change expired_snapshot:20, only inserts
 
+# a rewrite refuses the range as its last commit and as its first, behind an insert into t and a delete from it
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 24, end_snapshot => 26)
+----
+Cannot cherry pick snapshot 26 of branch "dev": it holds the change rewrite_delete:1, only inserts
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 26, end_snapshot => 27)
+----
+Cannot cherry pick snapshot 26 of branch "dev": it holds the change rewrite_delete:1, only inserts
+
 # a tag and a branch of main refuse a range of main onto tgt, the range names its first commit of another kind
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 7, end_snapshot => 10)
@@ -378,6 +504,22 @@ statement error
 CALL ducklake_cherry_pick('tgt', 'main', 9, end_snapshot => 12)
 ----
 Cannot cherry pick snapshot 10 of branch "main": it holds the change created_branch:"side", only inserts
+
+# so do an ALTER, an inlined insert and a flush of main, each the first commit of its range
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 11, end_snapshot => 12)
+----
+Cannot cherry pick snapshot 11 of branch "main": it holds the change altered_table:2, only inserts
+
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 14, end_snapshot => 16)
+----
+Cannot cherry pick snapshot 14 of branch "main": it holds the change inlined_insert:2, only inserts
+
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 15, end_snapshot => 16)
+----
+Cannot cherry pick snapshot 15 of branch "main": it holds the change inline_flush:2, only inserts
 
 # the kinds are told ahead of the tables, 11 inserts into the table main dropped
 statement error
@@ -485,7 +627,7 @@ logical_opt	<REGEX>:.*Ducklake Cherry Pick.*
 query I
 SELECT id FROM lake.current_snapshot()
 ----
-13
+16
 
 foreach rows snapshot snapshot_changes data_file delete_file file_visibility files_scheduled_for_deletion
 
@@ -504,7 +646,7 @@ true
 query II
 SELECT (SELECT list(i ORDER BY i) FROM lake.t), (SELECT list(k ORDER BY k) FROM lake.u)
 ----
-[1, 2, 3, 4]	[7, 9]
+[1, 2, 3, 4]	[7, 9, 14, 16]
 
 query I
 SELECT list(i ORDER BY i) FROM tgt.t
@@ -516,6 +658,24 @@ query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6)
 ----
 main	t	2	0	0
+
+# a commit that lists a table and holds no row of it and a commit whose list is NULL pass, the range around them lands
+query TTIII
+SELECT * FROM ducklake_cherry_pick('tgt', 'dev', 27, end_snapshot => 30) ORDER BY table_name
+----
+main	t	2	0	0
+main	u	0	0	0
+
+# its snapshot holds the rows of 27 and 30 and lists the delete from u as one that removed no row
+query T
+SELECT list(i ORDER BY i) FROM tgt.t
+----
+[1, 2, 3, 4, 27, 30]
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2
+----
+6	inserted_into_table:1,delete_attempted_on_table:2
 
 include test/template/branch_named_files.test_template
 
