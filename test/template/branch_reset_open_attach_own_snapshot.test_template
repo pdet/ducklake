@@ -1,4 +1,4 @@
-# Open attaches up to a reset to the fork on dl and meta, needs {DUCKLAKE_CONNECTION} and {open_dry_run}
+# Open attaches up to a reset to the fork on dl and meta, needs {DUCKLAKE_CONNECTION}, {open_dry_run}, {open_own_base}
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
