@@ -411,8 +411,8 @@ public:
 	//! Binds the one cherry pick a statement may hold, resolves the chain of its branch and returns the commit unread
 	shared_ptr<DuckLakePickedCommit> BindPickedCommit(ClientContext &context, const string &branch_name,
 	                                                  idx_t snapshot_id);
-	//! Reads the bound commit and the snapshot before it over the chain of its branch, fails unless it is picked
-	void ReadPickedCommit(DuckLakePickedCommit &commit);
+	//! Reads the bound commit, with an end its range as well, over the chain of its branch, fails unless it is picked
+	void ReadPickedCommit(DuckLakePickedCommit &commit, optional_idx end_snapshot_id);
 	//! Fails with a conflict when the branch of the bound commit or a snapshot row that its read found is gone since
 	void CheckPickedSource(const DuckLakePickedCommit &commit);
 	//! Sets the query whose statement holds a cherry pick, MAXIMUM_QUERY_ID while the steps of that pick are planned
@@ -536,6 +536,8 @@ private:
 	//! Reads the head and the target of a listed branch over its chain and queues its reset, or refuses it
 	void ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed,
 	                          const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
+	//! Reads the commits from the bound one to the end of its range and the snapshot before them in one statement
+	void ReadPickedRange(DuckLakePickedCommit &commit, idx_t end_snapshot_id);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none

@@ -445,6 +445,8 @@
         "test/sql/branches/branch_cherry_pick_onto_branch_maintained.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_unknown_publication.test",
         "test/sql/branches/branch_cherry_pick_orphan_cleanup.test",
+        "test/sql/branches/branch_cherry_pick_range_inserts_deletes.test",
+        "test/sql/branches/branch_cherry_pick_range_refusals.test",
         "test/sql/branches/branch_cherry_pick_range_statements.test",
         "test/sql/branches/branch_cherry_pick_reset_chains.test",
         "test/sql/branches/branch_cherry_pick_since.test",

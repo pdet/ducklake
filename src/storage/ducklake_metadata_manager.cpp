@@ -8905,6 +8905,33 @@ WHERE c.branch_id = %llu AND c.snapshot_id = %llu;)",
 	return found;
 }
 
+map<idx_t, DuckLakePickedCommit> DuckLakeMetadataManager::ReadPickedCommits(const DuckLakePickedCommit &commit,
+                                                                            idx_t first_snapshot_id,
+                                                                            idx_t last_snapshot_id) {
+	auto result = Query(StringUtil::Format(R"(
+SELECT c.snapshot_id, c.branch_id, %s
+WHERE c.snapshot_id >= %llu AND c.snapshot_id <= %llu%s
+ORDER BY c.snapshot_id;)",
+	                                       PICKED_COMMIT_COLUMNS, first_snapshot_id, last_snapshot_id,
+	                                       BranchLineageFilter(commit.chain, "c")));
+	result->ThrowIfError("Failed to read the commits of a cherry pick from DuckLake: ");
+	map<idx_t, DuckLakePickedCommit> commits;
+	for (auto &row : *result) {
+		// a commit of the call under the branch that owns it, with the name and the chain of the call
+		DuckLakePickedCommit read;
+		read.branch_name = commit.branch_name;
+		read.chain = commit.chain;
+		read.snapshot.snapshot_id = row.GetValue<idx_t>(0);
+		read.snapshot.branch_id = row.GetValue<idx_t>(1);
+		if (read.snapshot.snapshot_id > 0) {
+			read.previous_branch_id = commit.chain.OwnerOf(read.snapshot.snapshot_id - 1);
+		}
+		ReadPickedCommitRow(row, 2, read);
+		commits.emplace(read.snapshot.snapshot_id, std::move(read));
+	}
+	return commits;
+}
+
 map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableIndex table_id,
                                                                           DuckLakeSnapshot snapshot,
                                                                           const DuckLakeBranchChain &chain) {
