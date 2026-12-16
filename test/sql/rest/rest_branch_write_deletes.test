@@ -59,6 +59,33 @@ JOIN __ducklake_metadata_rest_lake.ducklake_delete_file_visibility v USING (dele
 WHERE f.table_id = (SELECT table_id FROM __ducklake_metadata_rest_lake.ducklake_table WHERE table_name = tbl)
 ORDER BY ALL
 
+# the members a client sends with a file it wrote
+statement ok
+CREATE MACRO written(file) AS (SELECT json_object('path', file_name, 'file_size_bytes', file_size_bytes,
+    'footer_size', footer_size, 'row_group_count', num_row_groups) FROM parquet_file_metadata(file))
+
+# u is the table 3 and its file the data file 4, a delete file without dates over its rows that main deleted inline
+statement ok
+COPY (SELECT '' AS file_path, pos::BIGINT AS pos FROM (VALUES (0), (1), (2)) v(pos))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_delete_u.parquet' (FORMAT PARQUET)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE u_file_value = (SELECT filename FROM rest_lake.u LIMIT 1)
+
+set variable u_file <variable:rest_server_con:u_file_value>
+
+statement ok
+SET VARIABLE body = (SELECT '{"branch_id": 1, "requests": [{"delete_data": {"table_id": 3, "delete_attempted": true,
+    "delete_files": [' || json_merge_patch(written('{TEST_DIR}/{BASE_TEST_NAME}_delete_u.parquet'),
+        json_object('data_file_id', 4, 'data_file_path', '{u_file}', 'delete_count', 3)) || ']}}]}')
+
+# its commit is refused, the delete of the client below is the first snapshot of dev
+query II
+SELECT status, replace(response->>'$.error.message', '{u_file}', 'u_file')
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit', getvariable('body'))
+----
+400	The delete file of data file "u_file" names no max_snapshot: at a branch a delete file over rows that main deleted inline carries the snapshot of each deleted row
+
 # the client deletes a third row of u at dev, the attachment of the server at other deletes the same row
 statement ok
 DELETE FROM dev.u WHERE i = 3
@@ -310,14 +337,15 @@ SELECT list(i ORDER BY i) FROM rest_lake.t
 ----
 [2, 3, 4, 5, 6, 7]
 
-# the members a client sends with a file it wrote
-statement ok
-CREATE MACRO written(file) AS (SELECT json_object('path', file_name, 'file_size_bytes', file_size_bytes,
-    'footer_size', footer_size, 'row_group_count', num_row_groups) FROM parquet_file_metadata(file))
-
-# two delete files of the file of r, the second dates its rows at the delete of main and at the two commits to dev
+# three delete files of the file of r, the first carries no dates, the others date their rows at the delete of main
+# and at the two commits to dev
 statement ok
 COPY (SELECT '' AS file_path, pos::BIGINT AS pos FROM (VALUES (0), (1)) v(pos))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_delete_0.parquet' (FORMAT PARQUET)
+
+statement ok
+COPY (SELECT '' AS file_path, p::BIGINT AS pos, d::BIGINT AS _ducklake_internal_snapshot_id
+        FROM (VALUES (0, 4), (1, 17)) v(p, d))
     TO '{TEST_DIR}/{BASE_TEST_NAME}_delete_1.parquet' (FORMAT PARQUET)
 
 statement ok
@@ -335,7 +363,7 @@ statement ok
 CREATE TABLE commits AS FROM (VALUES
     (17, '{"delete_data": {"table_id": 2, "delete_attempted": true, "delete_files": [' ||
         json_merge_patch(written('{TEST_DIR}/{BASE_TEST_NAME}_delete_1.parquet'), json_object('data_file_id', 1,
-            'data_file_path', '{r_file}', 'delete_count', 2)) || ']}}'),
+            'data_file_path', '{r_file}', 'delete_count', 2, 'max_snapshot', 17)) || ']}}'),
     (18, '{"delete_data": {"table_id": 2, "delete_attempted": true, "delete_files": [' ||
         json_merge_patch(written('{TEST_DIR}/{BASE_TEST_NAME}_delete_2.parquet'), json_object('data_file_id', 1,
             'data_file_path', '{r_file}', 'delete_count', 3, 'max_snapshot', 18)) || ']}}'),
@@ -344,31 +372,27 @@ CREATE TABLE commits AS FROM (VALUES
         ']}}')
 ) v(snapshot_id, request)
 
-# a delete over the delete file of main, the delete file of dev carries no dates
+# the file without dates stands over the delete file of main, which dev did not write, and its commit is refused
 statement ok
-SET VARIABLE body = (SELECT '{"branch_id": 1, "requests": [' || request || ']}' FROM commits WHERE snapshot_id = 17)
+SET VARIABLE body = (SELECT '{"branch_id": 1, "requests": [{"delete_data": {"table_id": 2, "delete_attempted": true,
+    "delete_files": [' || json_merge_patch(written('{TEST_DIR}/{BASE_TEST_NAME}_delete_0.parquet'),
+        json_object('data_file_id', 1, 'data_file_path', '{r_file}', 'delete_count', 2)) || ']}}]}')
 
 query II
-SELECT status, response->>'$.snapshot.snapshot_id'
+SELECT status, replace(response->>'$.error.message', '{r_file}', 'r_file')
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit', getvariable('body'))
 ----
-200	17
+400	The delete file of data file "r_file" names no max_snapshot: at a branch a delete file over a delete file that the branch did not write carries the snapshot of each deleted row
 
-# the feed of dev dates the row that main deleted by the delete file of main, which stands ahead of the file of dev
-query III
-SELECT snapshot_id, change_type, i FROM dev.table_changes('r', 4, 17) ORDER BY ALL
+# dev keeps its head and r its one delete file
+query II rest_db:rest_server_con
+SELECT (SELECT max(snapshot_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE branch_id = 1),
+    (SELECT count(*) FROM delete_files('r'))
 ----
-4	delete	1
-17	delete	2
+16	1
 
-query III rest_db:rest_server_con
-SELECT snapshot_id, change_type, i FROM rest_lake_dev.table_changes('r', 4, 17) ORDER BY ALL
-----
-4	delete	1
-17	delete	2
-
-# a delete over the delete file of dev and the end of the file
-loop snapshot_id 18 20
+# a delete over the delete file of main, a delete over the delete file of dev and the end of the file
+loop snapshot_id 17 20
 
 statement ok
 SET VARIABLE body = (SELECT '{"branch_id": 1, "requests": [' || request || ']}' FROM commits
@@ -408,33 +432,6 @@ query I rest_db:rest_server_con
 SELECT list(i ORDER BY i) FROM rest_lake.r
 ----
 [2, 3, 4]
-
-# raw is a third branch behind the flush of main, its prefix takes the delete file without dates as its snapshot 11
-statement ok rest_db:rest_server_con
-CALL ducklake_create_branch('rest_lake', 'raw')
-
-statement ok rest_db:rest_server_con
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_raw (
-    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'raw')
-
-statement ok rest_db:rest_server_con
-SELECT * FROM ducklake_rest_serve('rest_lake_raw',
-    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
-
-statement ok
-SET VARIABLE body = (SELECT '{"branch_id": 3, "requests": [' || request || ']}' FROM commits WHERE snapshot_id = 17)
-
-query II
-SELECT status, response->>'$.snapshot.snapshot_id'
-FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_raw/transactions/commit', getvariable('body'))
-----
-200	11
-
-# main refuses to merge a branch whose delete file carries no dates over a delete file of main
-statement error rest_db:rest_server_con
-CALL ducklake_merge_branch('rest_lake', 'raw')
-----
-<REGEX>:.*Cannot merge branch "raw", its delete file \S+ holds no snapshot ids for the deletions main made on its data file before the fork.*
 
 # the client writes two files of r and deletes a row of the first in a transaction, the attachment at dev merges them
 statement ok

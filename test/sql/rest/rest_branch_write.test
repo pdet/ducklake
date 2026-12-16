@@ -346,9 +346,11 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_other 
 statement ok rest_db:rest_server_con
 SELECT * FROM ducklake_rest_serve('rest_lake_other', port := {rest_port})
 
-# a delete file of the two first rows of the file of deleted, which is the data file 3 of the table 4
+# a delete file of the two first rows of the file of deleted, which is the data file 3 of the table 4, it dates the
+# first row at the delete of main and the second at the 10 of other
 statement ok
-COPY (SELECT '' AS file_path, pos::BIGINT AS pos FROM (VALUES (0), (1)) v(pos))
+COPY (SELECT '' AS file_path, p::BIGINT AS pos, d::BIGINT AS _ducklake_internal_snapshot_id
+        FROM (VALUES (0, 8), (1, 10)) v(p, d))
     TO '{TEST_DIR}/{BASE_TEST_NAME}_delete.parquet' (FORMAT PARQUET)
 
 statement ok rest_db:rest_server_con
@@ -359,7 +361,8 @@ set variable deleted_file <variable:rest_server_con:deleted_file_value>
 statement ok
 SET VARIABLE delete_value = (SELECT json_object('delete_data', json_object('table_id', 4, 'delete_attempted', true,
     'delete_files', [json_object('path', file_name, 'file_size_bytes', file_size_bytes, 'footer_size', footer_size,
-        'row_group_count', num_row_groups, 'data_file_id', 3, 'data_file_path', '{deleted_file}', 'delete_count', 2)]))
+        'row_group_count', num_row_groups, 'data_file_id', 3, 'data_file_path', '{deleted_file}', 'delete_count', 2,
+        'max_snapshot', 10)]))
     FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_delete.parquet'))
 
 set variable delete <variable:delete_value>
