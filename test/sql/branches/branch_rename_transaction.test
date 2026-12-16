@@ -30,61 +30,41 @@ statement ok
 INSERT INTO dl.t VALUES (2)
 
 # a creation behind a rename of its transaction is refused ahead of every lookup, whatever its name
+loop scene 0 4
+
 statement ok
 BEGIN
 
 statement ok
 CALL ducklake_rename_branch('dl', 'dev', 'feature')
 
+onlyif scene=0
 statement error
 CALL ducklake_create_branch('dl', 'dev')
 ----
 Cannot create branch "dev", a rename is the only branch change of its transaction
 
-statement ok
-ROLLBACK
-
-statement ok
-BEGIN
-
-statement ok
-CALL ducklake_rename_branch('dl', 'dev', 'feature')
-
+onlyif scene=1
 statement error
 CALL ducklake_create_branch('dl', 'Feature')
 ----
 Cannot create branch "Feature", a rename is the only branch change of its transaction
 
-statement ok
-ROLLBACK
-
 # the name main answers the same text, the refusal stands ahead of the check of that word
-statement ok
-BEGIN
-
-statement ok
-CALL ducklake_rename_branch('dl', 'dev', 'feature')
-
+onlyif scene=2
 statement error
 CALL ducklake_create_branch('dl', 'main')
 ----
 Cannot create branch "main", a rename is the only branch change of its transaction
 
-statement ok
-ROLLBACK
-
-statement ok
-BEGIN
-
-statement ok
-CALL ducklake_rename_branch('dl', 'dev', 'feature')
-
+onlyif scene=3
 statement error
 CALL ducklake_create_branch('dl', 'third')
 ----
 Cannot create branch "third", a rename is the only branch change of its transaction
 
 # the refusal ended the transaction and the rename with it
+onlyif scene=3
 statement error
 SELECT * FROM ducklake_branches('dl')
 ----
@@ -92,6 +72,8 @@ Current transaction is aborted (please ROLLBACK)
 
 statement ok
 ROLLBACK
+
+endloop
 
 # so is a drop
 statement ok
