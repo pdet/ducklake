@@ -530,7 +530,7 @@
       ]
     },
     {
-      "reason": "A call of a Quack client reads what is committed when it runs, so no attempt of a range of picks reads the rows of its call behind another commit and a range onto a branch ends in its first attempt behind a removed snapshot of its source, the twins of these tests under test/sql/quack cover the catalog",
+      "reason": "A call of a Quack client reads what is committed when it runs, so no attempt of a range of picks reads the rows of its call behind another commit and a range onto a branch ends in its first attempt behind a removed snapshot of its source, test/sql/quack/branch_cherry_pick_range.test, test/sql/quack/branch_cherry_pick_range_onto_branch_concurrent.test, test/sql/quack/branch_cherry_pick_range_onto_branch_beside_source.test and test/sql/quack/branch_cherry_pick_range_onto_branch_expiry.test cover the catalog",
       "paths": [
         "test/sql/branches/branch_cherry_pick_range_concurrent.test",
         "test/sql/branches/branch_cherry_pick_range_onto_branch_concurrent.test",
