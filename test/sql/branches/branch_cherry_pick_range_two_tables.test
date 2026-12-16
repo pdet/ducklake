@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_range_two_tables.test
-# description: a range over two tables returns zeros for a table whose rows lived inside it, with no delete file
+# description: a range over two tables returns zeros for a table whose rows lived inside it and is checked per table
 # group: [branches]
 
 require ducklake
@@ -50,6 +50,13 @@ DELETE FROM dev.u WHERE k = 10
 
 statement ok
 INSERT INTO dev.t VALUES (10, 'x')
+
+# 8 updates a row of main in u and 9 updates a row of main in t
+statement ok
+UPDATE dev.u SET w = 'Q' WHERE k = 2
+
+statement ok
+UPDATE dev.t SET v = 'B' WHERE i = 2
 
 # the file rows of the catalog ahead of the calls
 foreach rows data_file delete_file file_visibility delete_file_visibility
@@ -116,6 +123,38 @@ SELECT (SELECT count(*) FROM meta.ducklake_data_file) - getvariable('data_file_b
        (SELECT count(*) FROM meta.ducklake_delete_file_visibility) - getvariable('delete_file_visibility_before')
 ----
 2	0	2	0
+
+# snapshot 8 of main changes the row of u that 8 of dev updates and the row of t that 9 of dev updates
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.u SET w = 'z' WHERE k = 2
+
+statement ok
+UPDATE lake.t SET v = 'z' WHERE i = 2
+
+statement ok
+COMMIT
+
+# a pick of 8 is refused by the row of u
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+<REGEX>:.*snapshot 8 of branch "dev": it updates row 1 of table "u", which the attached branch holds with other values\n
+
+# the range 8 to 9 names 9 and the row of t, each table is checked ahead of its writes in the order of the table ids
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 9)
+----
+<REGEX>:.*snapshot 9 of branch "dev": it updates row 1 of table "t", which the attached branch holds with other values\n
+
+# nothing of the refused range landed
+query ITT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(i || v ORDER BY i) FROM lake.t),
+       (SELECT list(k || w ORDER BY k) FROM lake.u)
+----
+8	[1a, 2z, 10x]	[1p, 2z]
 
 include test/template/branch_named_files.test_template
 
