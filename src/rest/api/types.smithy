@@ -692,8 +692,9 @@ structure FileListExtendedEntry {
 ///
 /// At a branch it replaces that file only if the served branch wrote it: a delete file of a branch that the served
 /// branch continues from stays. A delete file that has the deletes of an earlier one carries the snapshot of each
-/// deleted row. Over a delete file that stays, one without snapshots is taken as well: `earlier_delete_files` then
-/// dates the rows that the earlier file deleted, and `ducklake_merge_branch` refuses the branch.
+/// deleted row. Over a delete file that stays, one without snapshots is taken as well: while it is the delete file of
+/// its data file, `earlier_delete_files` dates the rows that the earlier file deleted and `ducklake_merge_branch`
+/// refuses the branch.
 @cppClass("DuckLakeDeleteFile")
 structure DeleteFile {
     /// The data file whose rows are deleted. If it has a delete file at the snapshot of the transaction, the new delete
