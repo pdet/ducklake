@@ -49,11 +49,11 @@ INSERT INTO dev.t2 VALUES (10, 'x')
 statement ok
 INSERT INTO dev.t2 VALUES (11, 'y')
 
-# the logged reads of the snapshot rows a range rests on, by the stretch they name
+# the logged reads of the snapshot rows a range rests on, by the bounds and the chain of the stretch they name
 statement ok
-CREATE MACRO snapshot_reads(stretch) AS (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+CREATE MACRO snapshot_reads(bounds, chain) AS (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
     WHERE contains(query, 'SELECT snapshot_id, branch_id FROM ')
-    AND contains(query, 'ducklake_snapshot WHERE ' || stretch))
+    AND contains(query, 'ducklake_snapshot WHERE (' || bounds || ' AND (' || chain || '))'))
 
 # the files under the data path beyond the data files, the delete files and the scheduled files the catalog counted
 statement ok
@@ -224,8 +224,8 @@ CALL disable_logging()
 
 # every attempt reads the snapshot rows of the range as one stretch, the one that lands behind the stale ones
 query I
-SELECT snapshot_reads('(snapshot_id >= 5 AND snapshot_id <= 7 AND ' ||
-    '((branch_id = 0 AND snapshot_id <= 3) OR branch_id = 2))') - 1
+SELECT snapshot_reads('snapshot_id >= 5 AND snapshot_id <= 7',
+    '(branch_id = 0 AND snapshot_id <= 3) OR branch_id = 2') - 1
 ----
 {stale_attempts}
 
