@@ -2628,11 +2628,11 @@ void DuckLakeTransaction::ReadPickedRange(DuckLakePickedCommit &commit, idx_t en
 	commit = std::move(first->second);
 	VerifyNotExpired(commit);
 	VerifyNotHeld(commit, ducklake_catalog.AttachedChain());
-	// every attached chain holds the first snapshot of the lake, so the first commit has a snapshot before it
-	D_ASSERT(snapshot_id > 0);
-	auto previous = commits.find(snapshot_id - 1);
-	if (previous == commits.end() || previous->second.snapshot_expired) {
-		ThrowPreviousExpired(commit);
+	if (snapshot_id > 0) {
+		auto previous = commits.find(snapshot_id - 1);
+		if (previous == commits.end() || previous->second.snapshot_expired) {
+			ThrowPreviousExpired(commit);
+		}
 	}
 	// the end is told ahead of the commits before it
 	if (commits.find(end_snapshot_id) == commits.end()) {

@@ -197,6 +197,18 @@ DETACH inl
 statement ok
 INSERT INTO lake.u VALUES (16, NULL)
 
+# root is branch 4 by hand, it has no parent, so its snapshots 0 and 1 are its own and its lineage holds no column of t
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (4, 'root', NULL, NULL)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (0, NOW(), 0, 1, 0, 4), (1, NOW(), 0, 1, 0, 4)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (0, 'inserted_into_table:1', NULL, NULL, NULL, 4),
+    (1, 'inserted_into_table:1', NULL, NULL, NULL, 4)
+
 # the commits of dev that do not only insert
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
@@ -588,6 +600,17 @@ statement error
 CALL ducklake_cherry_pick('lake', 'dev', 7, end_snapshot => 9)
 ----
 <REGEX>:.*snapshot 7 of branch "dev": the columns of table "u".*are not the columns it had at that snapshot\n
+
+# the first snapshot of a branch without a parent has none before it, a range from it is told the columns as its pick is
+statement error
+CALL ducklake_cherry_pick('lake', 'root', 0)
+----
+<REGEX>:.*snapshot 0 of branch "root": the columns of table "t".*are not the columns it had at that snapshot\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'root', 0, end_snapshot => 1)
+----
+<REGEX>:.*snapshot 0 of branch "root": the columns of table "t".*are not the columns it had at that snapshot\n
 
 # a range that inserts into a table and deletes from it is folded, here each call is rolled back
 statement ok
