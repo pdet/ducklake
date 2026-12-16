@@ -1,4 +1,4 @@
-# Picks, writers beside source changes, maintenance, needs {DUCKLAKE_CONNECTION}, {branch_meta}, {other}, lake, meta
+# Picks and writers beside source changes, maintenance, needs {DUCKLAKE_CONNECTION}, {branch_meta}, {other}, lake, meta
 
 statement ok
 CREATE TABLE lake.t (id INTEGER, a INTEGER)
