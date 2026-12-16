@@ -1093,6 +1093,8 @@ namespace {
 //! What a snapshot of one side of a merge changed
 struct MergeSideSnapshot {
 	idx_t snapshot_id = 0;
+	//! The change list as the catalog holds it
+	string changes_made;
 	SnapshotChangeInformation changes;
 	//! The tables and views a version row was written for
 	set<TableIndex> renamed_tables;
@@ -1113,6 +1115,16 @@ optional_ptr<MergeSideSnapshot> FindSideSnapshot(vector<MergeSideSnapshot> &side
 	}
 	// a row that names no snapshot of the side counts for its newest one
 	return side.empty() ? nullptr : &side.back();
+}
+
+//! What CheckChangeConflicts reads of a commit of main, commits with equal keys get equal answers from it
+string MergeSideKey(const MergeSideSnapshot &snapshot) {
+	auto id = [](const TableIndex &entry) {
+		return to_string(entry.index);
+	};
+	auto tables = StringUtil::Join(snapshot.renamed_tables, ",", id);
+	auto views = StringUtil::Join(snapshot.renamed_views, ",", id);
+	return tables + ";" + views + ";" + snapshot.changes_made;
 }
 
 //! What a snapshot of a merged branch changed, as the changes of a commit
@@ -1849,6 +1861,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	for (auto &snapshot : DuckLakeMetadataManager::ReadMergedSnapshots(*other_rows, 0)) {
 		MergeSideSnapshot side;
 		side.snapshot_id = snapshot.source_snapshot;
+		side.changes_made = snapshot.changes_made;
 		side.changes = SnapshotChangeInformation::ParseChangesMade(snapshot.changes_made);
 		others.push_back(std::move(side));
 	}
@@ -2049,6 +2062,14 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		kept.snapshots = 1;
 		merge.conflicts.push_back(std::move(kept));
 	};
+	// a commit of main with the key of an older one meets a snapshot as the older one does
+	vector<const_reference<MergeSideSnapshot>> distinct_others;
+	set<string> other_keys;
+	for (const auto &other : others) {
+		if (other_keys.insert(MergeSideKey(other)).second) {
+			distinct_others.push_back(other);
+		}
+	}
 	bool conflicts = false;
 	// what is kept of a snapshot: each rule for a table once, and the first conflict of its other changes
 	set<pair<TableIndex, idx_t>> kept_table_rules;
@@ -2078,7 +2099,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			replayed = WithoutRowChanges(changes, answered_tables);
 		}
 		auto &checked = answered ? replayed : changes;
-		for (auto &other : others) {
+		for (const MergeSideSnapshot &other : distinct_others) {
 			DuckLakeConflictChecks checks;
 			checks.schemas = [&]() {
 				CheckMergedSchemaConflicts(snapshot.changes, other.changes, schema_keys);
