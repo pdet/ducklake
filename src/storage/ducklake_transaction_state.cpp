@@ -1960,17 +1960,17 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		}
 		// the bound is the first snapshot main keeps whose record lies above the id of the delete file
 		idx_t written = target_head.snapshot_id;
-		for (auto &record : other_file_ids) {
+		for (const auto &record : other_file_ids) {
 			if (record.second > delete_file_id) {
 				written = record.first;
 				break;
 			}
 		}
-		for (auto &other : others) {
+		for (const auto &other : others) {
 			if (other.snapshot_id > written) {
 				break;
 			}
-			auto &inlined = other.changes.tables_deleted_inlined;
+			const auto &inlined = other.changes.tables_deleted_inlined;
 			bool deleted = inlined.find(table_id) != inlined.end();
 			bool compacted = false;
 			GetOtherFileChanges(table_id, other.changes, deleted, compacted);
