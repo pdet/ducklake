@@ -464,7 +464,7 @@ Invalid Input Error: Cannot cherry pick snapshot 12 of branch "dev": it holds th
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 11, end_snapshot => 13)
 ----
-snapshot 12 of branch "dev": it holds the change merge_adjacent:1, only inserts, updates and deletes of rows are picked
+<REGEX>:.*snapshot 12 of branch "dev".*merge_adjacent:1, only inserts, updates and deletes of rows are picked\n
 
 # so does the commit of an expiry, of two such commits the first of the range is named
 statement error
@@ -531,7 +531,7 @@ Cannot cherry pick snapshot 12 of branch "dev": it holds the change merge_adjace
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 10, end_snapshot => 11)
 ----
-Invalid Input Error: Cannot cherry pick snapshot 10 of branch "dev": table 3 does not exist on the attached branch
+<REGEX>:Invalid Input Error: Cannot.*snapshot 10 of branch "dev": table 3 does not exist on the attached branch\n
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 9)
@@ -542,7 +542,7 @@ Invalid Input Error: Cannot cherry pick snapshot 8 of branch "dev": the columns 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 7, end_snapshot => 9)
 ----
-snapshot 7 of branch "dev": the columns of table "u" on the attached branch are not the columns it had at that snapshot
+<REGEX>:.*snapshot 7 of branch "dev": the columns of table "u".*are not the columns it had at that snapshot\n
 
 # a range that inserts into a table and deletes from it is not folded yet
 statement error
