@@ -60,8 +60,8 @@ FROM (SELECT *, first_value(statement_id) OVER first_place AS first_id,
 WHERE step = step_name
 ORDER BY position
 
-# a lake of its own for each call that the test lands on main, all with the same commits
-foreach lake_name one_commit
+# two lakes with the same commits, one for the calls without an end and one for the calls with an end
+foreach lake_name one_commit with_end
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}_{lake_name}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{lake_name}',
@@ -406,6 +406,97 @@ FROM step_statements('call of a delete')
 
 statement ok
 DETACH tgt
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}_with_end' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_with_end',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DESCRIBE lake.t
+
+# the pick of snapshot 3 of dev on main with the end at its snapshot, on the lake no call has read
+statement ok
+BEGIN
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 3)
+----
+main	t	1	1	1
+
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO logged FROM logged_as('call with its end')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO logged FROM logged_as('commit with its end')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# an end at the commit itself is the pick of that commit, each statement is the one of the call on main at its place
+query ITT
+FROM step_statements('call with its end')
+----
+1	head	as 1 of the call on main
+2	branch rows	as 2 of the call on main
+3	commit	as 3 of the call on main
+4	snapshot rows	as 4 of the call on main
+5	columns	as 5 of the call on main
+6	rewrites	as 6 of the call on main
+7	deletions	as 7 of the call on main
+8	insertions	as 8 of the call on main
+9	rewrites	as 6 of the call on main
+10	rewrites	as 6 of the call on main
+11	deletions	as 7 of the call on main
+12	insertions	as 8 of the call on main
+13	rewrites	as 6 of the call on main
+14	rewrites	as 6 of the call on main
+15	deletions	as 7 of the call on main
+16	insertions	as 8 of the call on main
+17	rewrites	as 6 of the call on main
+18	rewrites	as 6 of the call on main
+19	deletions	as 7 of the call on main
+20	statistics	as 20 of the call on main
+21	files of the delete	as 21 of the call on main
+22	files of a scan	as 22 of the call on main
+23	files of a scan	as 22 of the call on main
+
+query ITT
+FROM step_statements('commit with its end')
+----
+1	conflict read	as 1 of the commit on main
+2	snapshot rows	as 4 of the call on main
+3	id counter	as 3 of the commit on main
+4	row counters	as 4 of the commit on main
+5	batch	as 5 of the commit on main
+
+# the two lists hold the same texts in the same order
+query II
+SELECT count(*), count(*) FILTER (WHERE a.statement = b.statement)
+FROM logged a JOIN logged b ON b.position = a.position AND b.step = replace(a.step, 'on main', 'with its end')
+WHERE a.step LIKE '%on main'
+----
+28	28
 
 statement ok
 DETACH lake
