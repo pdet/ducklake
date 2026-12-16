@@ -436,6 +436,39 @@ CALL ducklake_merge_branch('rest_lake', 'raw')
 ----
 <REGEX>:.*Cannot merge branch "raw", its delete file \S+ holds no snapshot ids for the deletions main made on its data file before the fork.*
 
+# the client writes two files of r and deletes a row of the first in a transaction, the attachment at dev merges them
+statement ok
+INSERT INTO dev.r VALUES (7), (8)
+
+statement ok
+INSERT INTO dev.r VALUES (9)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.r WHERE i = 7
+
+query TTII rest_db:rest_server_con
+SELECT * FROM ducklake_merge_adjacent_files('rest_lake_dev')
+----
+main	r	2	1
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**'))
+
+# the delete was computed against a file that the merge replaced, the COMMIT is refused and the client removes its file
+statement error
+COMMIT
+----
+but another transaction has compacted it
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.r),
+    getvariable('files') - (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**'))
+----
+[7, 8, 9]	1
+
 statement ok
 DETACH dev
 
