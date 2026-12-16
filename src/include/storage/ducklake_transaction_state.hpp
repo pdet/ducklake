@@ -298,6 +298,8 @@ public:
 	//! Fails when the row of a branch that a reset or a rename names is gone or holds another name
 	static void CheckBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch,
 	                           const char *action);
+	//! Fails when another branch holds the new name of a rename
+	static void CheckNewBranchNameFree(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchRename &rename);
 	//! Fails when a drop, reset, merge, creation or rename of this commit conflicts with a committed or a new branch
 	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches,
 	                          const map<idx_t, optional_ptr<const DuckLakeBranchInfo>> &continuing) const;

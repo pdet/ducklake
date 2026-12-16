@@ -2535,6 +2535,8 @@ vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
 		}
 	}
 	for (auto &rename : state->renamed_branches) {
+		// a new name that another branch holds ends the listing as it ends the commit
+		DuckLakeTransactionState::CheckNewBranchNameFree(result, rename);
 		for (auto &branch : result) {
 			if (branch.branch_id == rename.branch.branch_id) {
 				branch.name = rename.new_name;
@@ -2974,10 +2976,10 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 	                state->expired_snapshot_tags.find(name) != state->expired_snapshot_tags.end();
 	bool branch_gone = DuckLakeBranchChain::FindBranch(state->dropped_branches, name);
 	// a branch this transaction renames answers to its new name, its old name names no branch
-	optional_ptr<const DuckLakeBranchInfo> renamed;
+	optional_ptr<const DuckLakeBranchRename> renamed;
 	for (auto &rename : state->renamed_branches) {
 		if (StringUtil::CIEquals(name, rename.new_name)) {
-			renamed = &rename.branch;
+			renamed = &rename;
 		} else if (StringUtil::CIEquals(name, rename.branch.name)) {
 			branch_gone = true;
 		}
@@ -3005,7 +3007,7 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 	}
 	if (!resolved.IsValid() && !branch_gone) {
 		// the committed rows hold a renamed branch under its stored name
-		auto &committed_name = renamed ? renamed->name : name;
+		auto &committed_name = renamed ? renamed->branch.name : name;
 		auto branch = committed_branch_names.find(committed_name);
 		if (branch == committed_branch_names.end()) {
 			// the tags are not asked again, the tag this transaction dropped or expired can still be listed
