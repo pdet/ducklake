@@ -277,6 +277,8 @@
         "test/sql/branches/branch_merge_resolve_main_open_transaction.test",
         "test/sql/branches/branch_merge_stats_late_inlined_only.test",
         "test/sql/branches/branch_merge_stats_late_inlined_table.test",
+        "test/sql/branches/branch_merge_beside_open_main.test",
+        "test/sql/branches/branch_merge_maintained_between.test",
         "test/sql/branches/branch_merge_written_concurrent.test",
         "test/sql/branches/branch_write_beside_checkpoint.test",
         "test/sql/branches/branch_write_beside_expiry.test",
