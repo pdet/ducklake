@@ -105,26 +105,26 @@ the name of its branch. A catalog at `main` returns no name, and a client that n
 it. So a client that names no branch connects to a catalog at `main` only. A branch that no catalog is served at is read
 through a catalog at `main` by its name, as long as its head is a snapshot of `main`.
 
-A catalog at a branch differs from a catalog at `main` in this. It takes the commits that a DuckLake attached at a
-branch makes, which add data files, add delete files and end data files, and a client at a branch is writable as such an
-attachment is. A commit names the branch (`branch_id`) and fails with a `400` unless the catalog is attached at that
-branch. It starts from the fork of the branch or from a snapshot of the branch and fails with a `400` when it names an
-older snapshot, and its conflicts are those with the later commits of the branch. A schema change, an option and a file
-with a name map fail with a `501`, every other change fails the commit with a `409`, and `compact` fails with a `501`. A
-catalog at a branch that is attached read only fails every commit with a `400`: one at a snapshot, or one with
-`READ_ONLY`, which on a DuckDB file attaches only in a database that holds no writable attachment of the DuckLake.
-`snapshots/latest` and `snapshots/at` return no statistics and `scan` answers no aggregate, as the statistics of the
-tables are those of `main`. The tables `files`, `insertions` and `deletions` end with the columns of the members that
-only a catalog at a branch sets (see [Arrow](#arrow)). The inlined rows of a `scan` and of `insertions` have no end
-snapshot.
+A catalog at a branch differs from a catalog at `main` in this. It takes the commits of a DuckLake attached at a branch
+that add data files, add delete files and end data files, and a client at a branch is writable as such an attachment is.
+A commit names the branch (`branch_id`) and fails with a `400` unless the catalog is attached at that branch. It starts
+from the fork of the branch or from a snapshot of the branch and fails with a `400` when it names an older snapshot, and
+its conflicts are those with the later commits of the branch. A schema change, an option and a file with a name map fail
+with a `501`, every other change fails the commit with a `409`, and `compact` fails with a `501`. A catalog at a branch
+that is attached read only fails every commit with a `400`: one at a snapshot, one with `READ_ONLY`, which on a DuckDB
+file attaches only in a database that holds no writable attachment of the DuckLake, or one whose metadata catalog reads
+at READ COMMITTED. `snapshots/latest` and `snapshots/at` return no statistics and `scan` answers no aggregate, as the
+statistics of the tables are those of `main`. The tables `files`, `insertions` and `deletions` end with the columns of
+the members that only a catalog at a branch sets (see [Arrow](#arrow)). The inlined rows of a `scan` and of `insertions`
+have no end snapshot.
 
 The commits of `main` and of a branch wait in two queues and meet at the id counters, where the commit that comes later
 is retried with the retry settings of its client (see [Commit scheduling](#commit-scheduling)). With the default retry
 count a commit at a branch can fail after its retries while clients of `main` commit in a row, with a `409` that names
 the `ducklake_max_retry_count` setting. The server writes a delete file that carries snapshots again when the commit
 gets another snapshot than the client expected. With a retry count of 0 such a commit can then fail at the id counters
-and leave the file that the server wrote, at a branch as at `main`: `ducklake_delete_orphaned_files` on the DuckLake
-that the server serves removes it.
+and leave the file that the server wrote, at a branch as at `main`: `ducklake_delete_orphaned_files` on an attachment of
+the DuckLake that the server serves, at `main` or at a branch, removes it once its time bound reaches the file.
 
 A prefix keeps its branch. When the served catalog is attached again at another branch while the server runs, every
 request under its prefix fails with a `501` until it is attached at the branch it was served at. A branch that was
