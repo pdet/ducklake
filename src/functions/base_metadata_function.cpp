@@ -208,6 +208,10 @@ DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext 
 			throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
 		}
 		if (base->branch_id == DConstants::INVALID_INDEX) {
+			if (transaction.ResetsBranch(name)) {
+				throw InvalidInputException(
+				    "Branch \"%s\" is reset by this transaction and can be compared after its commit", name);
+			}
 			throw InvalidInputException(
 			    "Branch \"%s\" is created by this transaction and can be compared after its commit", name);
 		}

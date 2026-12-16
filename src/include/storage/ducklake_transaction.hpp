@@ -407,6 +407,8 @@ public:
 	vector<DuckLakeBranchInfo> GetBranches();
 	//! The committed branches this transaction drops or resets
 	vector<DuckLakeBranchInfo> GetDroppedBranches();
+	//! Whether this transaction resets the branch of the name
+	bool ResetsBranch(const string &name);
 
 	//! The catalog of the attached metadata database
 	Catalog &GetMetadataCatalog();
