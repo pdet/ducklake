@@ -2324,7 +2324,7 @@ void DuckLakeTransaction::RenameBranch(const string &name, const string &new_nam
 		// a rename to the spelling the row holds writes no snapshot
 		return;
 	}
-	// the answer kept under the stored name is forgotten, the new name asks the rows of now
+	// the kept answer of the stored name goes and a read by the new name lists the branches again
 	committed_branch_names.erase(committed.name);
 	state->renamed_branches.push_back({committed, new_name});
 }
