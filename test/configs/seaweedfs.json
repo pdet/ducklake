@@ -78,6 +78,13 @@
       "paths": [
         "test/sql/branches/branch_cherry_pick_orphan_cleanup.test"
       ]
+    },
+    {
+      "reason": "Opens a delete file that a cleanup removed, which the remote file cache of DuckLake can still serve on an object store, so a call that ends at that open on a local data path can land here.",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_range_beside_source.test",
+        "test/sql/branches/branch_cherry_pick_range_beside_source_sqlite.test"
+      ]
     }
   ]
 }
