@@ -1160,6 +1160,7 @@
         "test/sql/branches/branch_cherry_pick_orphan_cleanup.test",
         "test/sql/branches/branch_cherry_pick_range.test",
         "test/sql/branches/branch_cherry_pick_range_cases.test",
+        "test/sql/branches/branch_cherry_pick_range_cases_lineage.test",
         "test/sql/branches/branch_cherry_pick_range_info.test",
         "test/sql/branches/branch_cherry_pick_range_inserts_deletes.test",
         "test/sql/branches/branch_cherry_pick_range_one_commit.test",
