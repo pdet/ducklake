@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_beside_source_sqlite.test
-# description: on SQLite in WAL mode a pick is whole beside changes and maintenance of its source, whose writer ends
+# description: SQLite in WAL mode, a pick lands or ends whole beside source changes and maintenance, whose writer ends
 # group: [branches]
 
 require ducklake
