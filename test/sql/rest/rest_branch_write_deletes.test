@@ -337,8 +337,7 @@ SELECT list(i ORDER BY i) FROM rest_lake.t
 ----
 [2, 3, 4, 5, 6, 7]
 
-# three delete files of the file of r, the first carries no dates, the others date their rows at the delete of main
-# and at the two commits to dev
+# three delete files of the file of r, the first has no dates, the others date the delete of main and the commits to dev
 statement ok
 COPY (SELECT '' AS file_path, pos::BIGINT AS pos FROM (VALUES (0), (1)) v(pos))
     TO '{TEST_DIR}/{BASE_TEST_NAME}_delete_0.parquet' (FORMAT PARQUET)

@@ -346,8 +346,7 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_other 
 statement ok rest_db:rest_server_con
 SELECT * FROM ducklake_rest_serve('rest_lake_other', port := {rest_port})
 
-# a delete file of the two first rows of the file of deleted, which is the data file 3 of the table 4, it dates the
-# first row at the delete of main and the second at the 10 of other
+# a delete file of the two first rows of the file of deleted, the data file 3 of the table 4, dated at 8 and at 10
 statement ok
 COPY (SELECT '' AS file_path, p::BIGINT AS pos, d::BIGINT AS _ducklake_internal_snapshot_id
         FROM (VALUES (0, 8), (1, 10)) v(p, d))
