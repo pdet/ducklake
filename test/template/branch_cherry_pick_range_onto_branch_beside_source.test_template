@@ -382,7 +382,98 @@ SELECT unnamed_files()
 ----
 0
 
-# main took the commits of its own statements alone, the branches, two resets of own, the drop and the reset of low
+# 10 and 11 of dev delete a row of t3 each
+statement ok
+DELETE FROM dev.t3 WHERE id = 4
+
+statement ok
+DELETE FROM dev.t3 WHERE id = 3
+
+# tgt inserts into the table of that range and dev is dropped behind the call, two reasons for a commit to end
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'dev', 10, end_snapshot => 11)
+----
+main	t3	0	0	2
+
+statement ok
+INSERT INTO tgt.t3 VALUES (5, 'e')
+
+statement ok
+CALL ducklake_drop_branch('lake', 'dev')
+
+# the conflict of the tables is checked first and leads over the snapshot that is gone
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from table with index "3" - but another transaction has inserted into it\n
+
+# tgt holds its insert and the two rows the range deletes
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()) - 2 * {view_lands},
+    (SELECT list((id, v) ORDER BY id) FROM tgt.t3 WHERE id < 70)
+----
+10	[(2, T), (3, c), (4, d), (5, e)]
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# tgt2 is a second target, it continues from snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('lake', 'tgt2', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'tgt2', DATA_INLINING_ROW_LIMIT 0)
+
+# tgt2 and tidy are dropped behind the call of a range of tidy onto tgt2, two reasons again
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt2', 'tidy', 4, end_snapshot => 5)
+----
+main	t3	2	0	0
+
+statement ok
+CALL ducklake_drop_branch('lake', 'tgt2')
+
+statement ok
+CALL ducklake_drop_branch('lake', 'tidy')
+
+# the snapshot that is gone leads over the drop of the target
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 4 of branch tidy - but another transaction has removed the snapshot\n
+
+statement ok
+DETACH tgt2
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# main took the commits of its own statements alone, the branches, their resets and their drops
 query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 9 ORDER BY snapshot_id
 ----
@@ -390,16 +481,18 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 11	{branches_created=[own], branches_dropped=[own]}
 12	{branches_dropped=[gone]}
 13	{branches_created=[low], branches_dropped=[low]}
+14	{branches_dropped=[dev]}
+15	{branches_created=[tgt2]}
+16	{branches_dropped=[tgt2]}
+17	{branches_dropped=[tidy]}
 
-# the resets to a snapshot of its own left the rows of own without a name, the drop and the reset to the fork left none
+# the resets to a snapshot of its own left the rows of own without a name, the drops and the reset to the fork left none
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
 ----
 0	main	NULL	NULL
 1	tgt	0	3
-2	dev	0	3
 3	NULL	0	3
-6	tidy	0	3
 8	own	3	4
 9	low	0	3
 
@@ -407,6 +500,4 @@ query IT
 SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id NOT IN (0, 1)
 GROUP BY branch_id ORDER BY branch_id
 ----
-2	[4, 5, 6, 7, 8, 9]
 3	[4, 5, 6, 7]
-6	[4, 5, 6, 7, 8, 9]

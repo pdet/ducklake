@@ -385,7 +385,45 @@ SELECT unnamed_files()
 ----
 0
 
-# main holds the ranges that landed and the resets and the drop, a range that ended left no snapshot
+# main inserts into the table of a range of deletes and dev is dropped behind the call, two reasons for a commit to end
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 9, end_snapshot => 10)
+----
+main	t4	0	0	2
+
+statement ok
+INSERT INTO lake.t4 VALUES (5, 'e')
+
+statement ok
+CALL ducklake_drop_branch('lake', 'dev')
+
+# the conflict of the tables is checked first and leads over the snapshot that is gone
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from table with index "4" - but another transaction has inserted into it\n
+
+query IT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((id, v) ORDER BY id) FROM lake.t4)
+----
+21	[(1, a), (2, b), (3, c), (4, d), (5, e)]
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# main holds the ranges that landed, its insert, the resets and the drops, a range that ended left no snapshot
 query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 4 ORDER BY snapshot_id
 ----
@@ -404,13 +442,14 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 17	{branches_created=[low], branches_dropped=[low]}
 18	{tables_inserted_into=[3]}
 19	{tables_inserted_into=[3], tables_deleted_from=[3]}
+20	{tables_inserted_into=[4]}
+21	{branches_dropped=[dev]}
 
-# the resets to a snapshot of its own left the rows of own without a name, the drop and the reset to the fork left none
+# the resets to a snapshot of its own left the rows of own without a name, the drops and the reset to the fork left none
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
 ----
 0	main	NULL	NULL
-1	dev	0	4
 2	NULL	0	4
 5	tidy	0	4
 7	own	2	5
@@ -420,6 +459,5 @@ query IT
 SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id <> 0
 GROUP BY branch_id ORDER BY branch_id
 ----
-1	[5, 6, 7, 8, 9, 10, 11, 12]
 2	[5, 6, 7, 8]
 5	[5, 6, 7, 8, 9, 10]
