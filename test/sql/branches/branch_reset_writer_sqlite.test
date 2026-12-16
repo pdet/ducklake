@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_reset_writer_sqlite.test
-# description: on SQLite in WAL mode a reset beside real writers of its branch ends a writer of the old row
+# description: on SQLite in WAL mode a reset, or a drop or merge with a new creation, ends a writer of the old row
 # group: [branches]
 
 require ducklake

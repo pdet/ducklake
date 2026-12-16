@@ -1,4 +1,4 @@
-# A reset beside real writers on dl and meta, needs {writer_meta}, {writer_attempts}, {reset_batches}, {deleting_writer}
+# Writers beside resets, a drop or a merge, needs {writer_meta}, {writer_attempts}, {reset_batches}, {deleting_writer}
 
 # the setting is global, a commit of any connection is sent again without a wait
 statement ok

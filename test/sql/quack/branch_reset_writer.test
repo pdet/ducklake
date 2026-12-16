@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_reset_writer.test
-# description: on Quack a reset beside real writers of its branch, a writer of the old row ends in its first attempt
+# description: on Quack a reset ends a writer of the old row in its first attempt, a drop or merge and a creation end it
 # group: [quack]
 
 require ducklake

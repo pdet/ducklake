@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_reset_writer.test
-# description: a reset beside real writers of its branch, a writer of the row without a name ends at its commit
+# description: a reset, or a drop or a merge with a new creation of the name, ends a writer of the old row at its commit
 # group: [branches]
 
 require ducklake

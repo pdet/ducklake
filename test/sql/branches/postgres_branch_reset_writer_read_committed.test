@@ -1,5 +1,5 @@
 # name: test/sql/branches/postgres_branch_reset_writer_read_committed.test
-# description: under READ COMMITTED a reset of main beside real writers of its branch, which commit at repeatable read
+# description: a reset, or a drop or merge and a creation, by main at READ COMMITTED beside writers at repeatable read
 # group: [branches]
 
 require ducklake
