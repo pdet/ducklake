@@ -260,7 +260,7 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	1
 
-# the batch of the drop deletes the rows of the eight files behind the deletes by branch and schedules the files
+# behind the deletes by branch the batch of the drop schedules each kind of the eight files ahead of its rows
 query II
 SELECT regexp_extract_all(query, '(?:DELETE FROM|INSERT INTO) \S+ducklake_(data_file|file_column_stats|' ||
                                  'file_variant_stats|file_partition_value|delete_file|files_scheduled_for_deletion)\b',
@@ -268,7 +268,7 @@ SELECT regexp_extract_all(query, '(?:DELETE FROM|INSERT INTO) \S+ducklake_(data_
        len(regexp_extract_all(query, ', NOW\(\)\)'))
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-[data_file, file_column_stats, file_variant_stats, file_partition_value, delete_file, files_scheduled_for_deletion]	8
+[files_scheduled_for_deletion, data_file, file_column_stats, file_variant_stats, file_partition_value, files_scheduled_for_deletion, delete_file]	8
 
 # the files of main are left, the eight files of the two rows are scheduled and still on storage
 query IIIT
