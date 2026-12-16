@@ -106,6 +106,21 @@ SELECT (SELECT count(*) FROM ducklake_snapshots_since('lake', 'dev')),
 ----
 1	0
 
+# a transaction that resets dev through its attach keeps the row of dev among the rows it resets, the call answers
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dev', 'dev', version => 3)
+
+query II
+FROM ducklake_shared_snapshot('dev', 'main')
+----
+0	2
+
+statement ok
+ROLLBACK
+
 # an expiry through the attach of dev takes a snapshot above the shared one
 query I
 SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [4])

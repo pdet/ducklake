@@ -216,6 +216,10 @@ DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext 
 	// the base can continue from a branch this transaction resets, which the listing leaves out
 	auto dropped = transaction.GetDroppedBranches();
 	branches.insert(branches.end(), dropped.begin(), dropped.end());
+	if (!DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId())) {
+		// the row of the attached branch is gone, the call ends as its next transaction does
+		transaction.GetMetadataManager().VerifyAttachedBranch(branches);
+	}
 	auto &chain = catalog.AttachedChain();
 	optional_idx shared;
 	if (!DuckLakeBranchChain::SharedSnapshot(chain, DuckLakeBranchChain::Resolve(branches, base_id), shared)) {

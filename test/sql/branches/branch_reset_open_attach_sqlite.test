@@ -30,6 +30,9 @@ SET VARIABLE open_dry_run = '[3, 4, 6]'
 
 set variable open_dry_run <variable:open_dry_run>
 
+# by those rows the name of its branch is the row of its branch id, which shares its head with itself
+set variable open_own_base 7
+
 include test/template/branch_reset_open_attach_own_snapshot.test_template
 
 # the catalog keeps the snapshot of the open transaction, it reads the dropped commit on to its end, also by the name
@@ -39,5 +42,13 @@ SELECT (SELECT id FROM at_new.current_snapshot()), (SELECT list(i ORDER BY i) FR
     (SELECT list(i ORDER BY i) FROM at_new.t AT (VERSION => 'dev'))
 ----
 5	[1, 2, 3, 4, 30, 40, 55]	[0, 1, 2, 3, 4, 5]	[1, 2, 3, 4, 30, 40, 55]
+
+# its listing of the branches holds the row of its branch id, the functions that describe the branch answer as before
+query III con1
+SELECT (SELECT snapshot_id FROM ducklake_shared_snapshot('at_new', 'main')),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots_since('at_new', 'main')),
+    (SELECT list(i ORDER BY i) FROM ducklake_table_changes_since('at_new', 'main', 't', 'main'))
+----
+2	[3, 4, 5]	[30, 40, 55]
 
 include test/template/branch_reset_open_attach_fork.test_template
