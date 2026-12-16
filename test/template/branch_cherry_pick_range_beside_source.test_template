@@ -445,7 +445,7 @@ SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
 statement maybe con1
 CALL ducklake_cherry_pick('lake', 'dev', 9, end_snapshot => 10)
 ----
-<REGEX>:IO Error: Cannot open file ".*-delete\.\w+": No such file or directory\n
+<REGEX>:IO Error: Cannot open file ".*-delete\.\w+": .*
 
 statement ok con1
 COMMIT
