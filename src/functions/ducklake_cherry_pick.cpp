@@ -48,9 +48,13 @@ static vector<LogicalType> CherryPickStepTypes() {
 	return types;
 }
 
-//! Fails for a commit that holds no row to write
+//! Fails for a commit that holds no row to write, and for a range whose net change holds none
 [[noreturn]] static void ThrowChangedNoRows(const DuckLakePickedCommit &commit) {
-	DuckLakeTransaction::ThrowCannotCherryPick(commit, "it changed no rows");
+	if (commit.range.empty()) {
+		DuckLakeTransaction::ThrowCannotCherryPick(commit, "it changed no rows");
+	}
+	DuckLakeTransaction::ThrowCannotCherryPick(
+	    commit, StringUtil::Format("its range to snapshot %d changed no rows", commit.Last().snapshot.snapshot_id));
 }
 
 class DuckLakeCherryPickGlobalState : public GlobalSinkState {
