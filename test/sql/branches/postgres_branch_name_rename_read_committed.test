@@ -185,34 +185,13 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 2
 29	{branches_renamed=[Free -> kept]}
 
 # a branch listing waits in the server while it is the first one counted, and returns the rows it began with
-statement ok
-CALL postgres_execute('pg', 'CREATE SEQUENCE branch_name_rename_rc.listing_began')
+set variable schema branch_name_rename_rc
 
-statement ok
-CALL postgres_execute('pg', 'CREATE SEQUENCE branch_name_rename_rc.listing_released')
+include test/template/branch_listing_gate.test_template
 
+# the next branch listing is the first one counted
 statement ok
-CALL postgres_execute('pg', 'CREATE FUNCTION branch_name_rename_rc.hold_first_listing() RETURNS BOOLEAN
-LANGUAGE plpgsql VOLATILE AS $f$
-BEGIN
-    IF nextval(''branch_name_rename_rc.listing_began'') = 1 THEN
-        FOR tick IN 1..2400 LOOP
-            IF (SELECT is_called FROM branch_name_rename_rc.listing_released) THEN
-                RETURN true;
-            END IF;
-            PERFORM pg_sleep(0.05);
-        END LOOP;
-        RAISE EXCEPTION ''the branch listing was never released'';
-    END IF;
-    RETURN true;
-END $f$')
-
-statement ok
-CALL postgres_execute('pg', 'ALTER TABLE branch_name_rename_rc.ducklake_branch RENAME TO ducklake_branch_rows')
-
-statement ok
-CALL postgres_execute('pg', 'CREATE VIEW branch_name_rename_rc.ducklake_branch AS
-    SELECT * FROM branch_name_rename_rc.ducklake_branch_rows WHERE branch_name_rename_rc.hold_first_listing()')
+{arm}
 
 concurrentloop threadid 0 2
 
@@ -226,16 +205,7 @@ No snapshot tag with the name "kept" exists, nor does a branch
 # the other thread starts once the listing of the reader waits
 onlyif threadid=1
 statement ok
-CALL postgres_execute('pg', 'DO $w$
-BEGIN
-    FOR tick IN 1..1200 LOOP
-        IF (SELECT is_called FROM branch_name_rename_rc.listing_began) THEN
-            RETURN;
-        END IF;
-        PERFORM pg_sleep(0.05);
-    END LOOP;
-    RAISE EXCEPTION ''the reader never listed the branches'';
-END $w$')
+{began}
 
 onlyif threadid=1
 statement ok
@@ -243,14 +213,13 @@ CALL ducklake_rename_branch('dl', 'kept', 'held')
 
 onlyif threadid=1
 statement ok
-CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''branch_name_rename_rc.listing_released''); END $r$')
+{release}
 
 endloop
 
 # the next branch listing is the first one counted again
 statement ok
-CALL postgres_execute('pg', 'SELECT setval(''branch_name_rename_rc.listing_began'', 1, false),
-    setval(''branch_name_rename_rc.listing_released'', 1, false)')
+{arm}
 
 concurrentloop threadid 0 2
 
@@ -263,16 +232,7 @@ SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'feature')
 
 onlyif threadid=1
 statement ok
-CALL postgres_execute('pg', 'DO $w$
-BEGIN
-    FOR tick IN 1..1200 LOOP
-        IF (SELECT is_called FROM branch_name_rename_rc.listing_began) THEN
-            RETURN;
-        END IF;
-        PERFORM pg_sleep(0.05);
-    END LOOP;
-    RAISE EXCEPTION ''the reader never listed the branches'';
-END $w$')
+{began}
 
 onlyif threadid=1
 statement ok
@@ -280,14 +240,13 @@ CALL ducklake_rename_branch('dl', 'feature', 'Feature')
 
 onlyif threadid=1
 statement ok
-CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''branch_name_rename_rc.listing_released''); END $r$')
+{release}
 
 endloop
 
 # the next branch listing is the first one counted again
 statement ok
-CALL postgres_execute('pg', 'SELECT setval(''branch_name_rename_rc.listing_began'', 1, false),
-    setval(''branch_name_rename_rc.listing_released'', 1, false)')
+{arm}
 
 concurrentloop threadid 0 2
 
@@ -300,16 +259,7 @@ attempting to reset branch with name held - but another transaction has renamed 
 
 onlyif threadid=1
 statement ok
-CALL postgres_execute('pg', 'DO $w$
-BEGIN
-    FOR tick IN 1..1200 LOOP
-        IF (SELECT is_called FROM branch_name_rename_rc.listing_began) THEN
-            RETURN;
-        END IF;
-        PERFORM pg_sleep(0.05);
-    END LOOP;
-    RAISE EXCEPTION ''the call never listed the branches'';
-END $w$')
+{began}
 
 onlyif threadid=1
 statement ok
@@ -317,7 +267,7 @@ CALL ducklake_rename_branch('dl', 'held', 'settled')
 
 onlyif threadid=1
 statement ok
-CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''branch_name_rename_rc.listing_released''); END $r$')
+{release}
 
 endloop
 
@@ -366,8 +316,7 @@ endloop
 # the listing of the read is the first one counted behind the call of the rename
 onlyif threadid=1
 statement ok
-CALL postgres_execute('pg', 'SELECT setval(''branch_name_rename_rc.listing_began'', 1, false),
-    setval(''branch_name_rename_rc.listing_released'', 1, false)')
+{arm}
 
 onlyif threadid=1
 statement ok
@@ -375,16 +324,7 @@ COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed.csv'
 
 onlyif threadid=1
 statement ok
-CALL postgres_execute('pg', 'DO $w$
-BEGIN
-    FOR tick IN 1..1200 LOOP
-        IF (SELECT is_called FROM branch_name_rename_rc.listing_began) THEN
-            RETURN;
-        END IF;
-        PERFORM pg_sleep(0.05);
-    END LOOP;
-    RAISE EXCEPTION ''the reader never listed the branches'';
-END $w$')
+{began}
 
 onlyif threadid=1
 statement ok
@@ -396,7 +336,7 @@ CALL ducklake_rename_branch('dl', 'WANTED', 'theirs')
 
 onlyif threadid=1
 statement ok
-CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''branch_name_rename_rc.listing_released''); END $r$')
+{release}
 
 endloop
 
