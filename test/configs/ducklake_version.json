@@ -468,6 +468,7 @@
         "test/sql/branches/branch_cherry_pick_range_one_commit.test",
         "test/sql/branches/branch_cherry_pick_range_onto_branch.test",
         "test/sql/branches/branch_cherry_pick_range_onto_branch_concurrent.test",
+        "test/sql/branches/branch_cherry_pick_range_onto_branch_concurrent_net_change.test",
         "test/sql/branches/branch_cherry_pick_range_random.test_slow",
         "test/sql/branches/branch_cherry_pick_range_refusals.test",
         "test/sql/branches/branch_cherry_pick_range_statements.test",
