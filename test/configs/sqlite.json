@@ -237,6 +237,7 @@
         "test/sql/branches/branch_cherry_pick_range_concurrent.test",
         "test/sql/branches/branch_cherry_pick_range_beside_source.test",
         "test/sql/branches/branch_cherry_pick_range_concurrent_net_change.test",
+        "test/sql/branches/branch_cherry_pick_range_onto_branch_concurrent.test",
         "test/sql/branches/branch_cherry_pick_two_attaches.test",
         "test/sql/branches/branch_reset_commit_concurrent.test",
         "test/sql/branches/branch_reset_drop_concurrent.test",
