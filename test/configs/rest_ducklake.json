@@ -904,6 +904,7 @@
         "test/sql/branches/branch_drop_written_hand_rows.test",
         "test/sql/branches/branch_expire_dry_run.test",
         "test/sql/branches/branch_expire_inherited_tag.test",
+        "test/sql/branches/branch_expire_probe_attached_branch.test",
         "test/sql/branches/branch_expire_inlined_end_only.test",
         "test/sql/branches/branch_expire_main_versions.test",
         "test/sql/branches/branch_expire_rewritten.test",

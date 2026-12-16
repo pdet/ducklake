@@ -1,0 +1,115 @@
+# name: test/sql/branches/branch_expire_probe_attached_branch.test
+# description: an expiry through an attach of a branch probes the delete events of that branch, not those of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+# the creation is snapshot 4 of main, dev continues from 3 and commits its snapshots 4 to 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+# main ends its second file behind the fork, the only delete event of the catalog is one of main
+statement ok
+DELETE FROM dl.t WHERE i = 4
+
+query II
+SELECT branch_id, data_file_id FROM meta.ducklake_file_visibility WHERE is_delete
+----
+0	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [5])
+----
+5
+
+statement ok
+CALL disable_logging()
+
+# the file arms of the probe name the branch of the attach, and with no delete event of dev no unused file is read
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_file_visibility WHERE branch_id = 1 AND is_delete)%'
+        AND query LIKE '%ducklake_delete_file_visibility WHERE branch_id = 1 AND is_delete)%'),
+    count(*) FILTER (WHERE query LIKE '%WHERE branch_id = 0 AND is_delete)%'),
+    count(*) FILTER (WHERE query LIKE '%ASOF LEFT JOIN%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0	0
+
+# dev ends its first file at its snapshot 8, behind the snapshot 7 of its expiry, which opens the read of its files
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_expire_snapshots('dev', versions => [4, 6, 7])
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT f.data_file_id, f.table_id%ASOF LEFT JOIN%'),
+    count(*) FILTER (WHERE query LIKE '%SELECT f.delete_file_id, f.table_id%ASOF LEFT JOIN%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1
+
+# the file of dev went, the ended file of main waits for an expiry of main
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+    (SELECT count(*) FROM meta.ducklake_file_visibility WHERE is_delete)
+----
+1	1
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+[1, 2, 3, 4, 11, 12]	[1, 2, 3]
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
