@@ -597,5 +597,67 @@ FROM step_statements('commit of a pick and a range') WHERE kind = 'snapshot rows
 ----
 2	snapshot rows	SELECT snapshot_id, branch_id FROM "meta"."main".ducklake_snapshot WHERE (branch_id = 1 AND snapshot_id = 6) OR (branch_id = 1 AND snapshot_id = 5) OR (snapshot_id >= 3 AND snapshot_id <= 5 AND ((branch_id = 0 AND snapshot_id <= 2) OR branch_id = 1))
 
+# a range whose end names no commit is refused by its read, logged
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4, end_snapshot => 99)
+----
+No snapshot found at version 99 of branch "dev"
+
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO logged FROM logged_as('range refused by its read')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# main gains a column, so the same range of inserts is refused behind its read, by the columns of t, logged
+statement ok
+ALTER TABLE lake.t ADD COLUMN w INTEGER
+
+statement ok
+DESCRIBE lake.t
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4, end_snapshot => 5)
+----
+the columns of table "t" on the attached branch are not the columns it had at that snapshot
+
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO logged FROM logged_as('range refused behind its read')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a range that its read refuses found no stretch and reads none, it lists the branch rows again
+query ITT
+FROM step_statements('range refused by its read')
+----
+1	head	as 1 of the call on main
+2	branch rows	as 2 of the call on main
+3	commits	\nSELECT c.snapshot_id, c.branch_id, c.changes_made, c.author, c.commit_message, c.commit_extra_info,\n       s.snapshot_id, s.schema_version, s.next_catalog_id, s.next_file_id\nFROM "meta"."main".ducklake_snapshot_changes c\nLEFT JOIN "meta"."main".ducklake_snapshot s ON s.branch_id = c.branch_id AND s.snapshot_id = c.snapshot_id\nWHERE c.snapshot_id >= 3 AND c.snapshot_id <= 99 AND ((c.branch_id = 0 AND c.snapshot_id <= 2) OR c.branch_id = 1)\nORDER BY c.snapshot_id;
+4	branch rows	as 2 of the call on main
+
+# a range refused behind its read reads its stretch again as its commit would, ahead of the branch rows
+query ITT
+FROM step_statements('range refused behind its read')
+----
+1	head	as 1 of the call on main
+2	branch rows	as 2 of the call on main
+3	commits	as 3 of the call of a range
+4	columns	as 5 of the call of an insert
+5	snapshot rows	as 2 of the commit of a range
+6	branch rows	as 2 of the call on main
+
 statement ok
 DETACH lake
