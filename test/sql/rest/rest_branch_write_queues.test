@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_branch_write_queues.test
-# description: REST clients of main and of a branch commit at once and in groups, beside a drop or a reset of the branch
+# description: REST clients of main and of a branch commit at once and in groups, beside its drop, reset or merge
 # group: [rest]
 
 require json
@@ -239,6 +239,28 @@ WHERE branch_id > 1 ORDER BY branch_id
 NULL	0	15
 back	0	1
 own	4	16
+
+# the client of dev writes in a transaction, dev is merged into main and the COMMIT is refused as at a dropped branch
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (600)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_merge_branch('rest_lake', 'dev')
+
+statement error
+COMMIT
+----
+Failed to commit: The branch "dev" that DuckLake "rest_lake_dev" is attached at was dropped
+
+# the client removed the file that it wrote, main holds its rows and those of dev and not the row of that transaction
+query III rest_db:rest_server_con
+SELECT (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')),
+    (SELECT count(*) FROM rest_lake.t), (SELECT count(*) FROM rest_lake.t WHERE i = 600)
+----
+27	25	0
 
 foreach client own back gone pin dev main_client
 
