@@ -235,7 +235,24 @@ main	t	1	0	0
 statement ok
 COMMIT
 
-# each of the six transactions is one snapshot of main
+# behind the extra info of a pick a range passes its two commits without an author and takes the three of ann
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	1	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 5)
+----
+main	t	3	0	0
+
+statement ok
+COMMIT
+
+# each of the seven transactions is one snapshot of main
 query ITTTT
 SELECT snapshot_id, changes, author, commit_message, commit_extra_info FROM ducklake_snapshots('lake')
 WHERE snapshot_id >= 9 ORDER BY snapshot_id
@@ -246,15 +263,17 @@ WHERE snapshot_id >= 9 ORDER BY snapshot_id
 12	{tables_inserted_into=[1]}	ann	first	NULL
 13	{tables_inserted_into=[1]}	ann	first	NULL
 14	{tables_inserted_into=[1]}	bob	second	{"ticket": 7}
+15	{tables_inserted_into=[1]}	ann	first	NULL
 
 # the rows of a snapshot are those of its range and its pick
 query IT
-SELECT snapshot_id, list(i ORDER BY i) FROM lake.table_changes('t', 11, 14) GROUP BY snapshot_id ORDER BY snapshot_id
+SELECT snapshot_id, list(i ORDER BY i) FROM lake.table_changes('t', 11, 15) GROUP BY snapshot_id ORDER BY snapshot_id
 ----
 11	[3, 4, 8]
 12	[4, 5, 8]
 13	[5, 6, 7]
 14	[3, 4, 6]
+15	[3, 4, 4, 5]
 
 # where a commit message is required, a range counts when one of its commits holds an author or a message
 statement ok
@@ -294,10 +313,10 @@ COMMIT
 
 query ITTTT
 SELECT snapshot_id, changes, author, commit_message, commit_extra_info FROM ducklake_snapshots('lake')
-WHERE snapshot_id >= 15 ORDER BY snapshot_id
+WHERE snapshot_id >= 16 ORDER BY snapshot_id
 ----
-15	{tables_inserted_into=[1]}	ann	first	NULL
-16	{tables_inserted_into=[1]}	NULL	no author	NULL
+16	{tables_inserted_into=[1]}	ann	first	NULL
+17	{tables_inserted_into=[1]}	NULL	no author	NULL
 
 # a refused range ends the transaction with the insert it held, its commit lands nothing
 statement ok
@@ -322,7 +341,7 @@ COMMIT
 query II
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t WHERE i = 100)
 ----
-16	0
+17	0
 
 # so does a refused range behind a range of the same transaction
 statement ok
@@ -358,11 +377,11 @@ Cannot merge branch "dev", a branch is merged in a transaction of its own
 statement ok
 ROLLBACK
 
-# main holds the rows of its sixteen snapshots and nothing of the three transactions
+# main holds the rows of its seventeen snapshots and nothing of the three transactions
 query II
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t)
 ----
-16	37
+17	41
 
 include test/template/branch_named_files.test_template
 
