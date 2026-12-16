@@ -560,6 +560,12 @@ CALL ducklake_cherry_pick('tgt', 'dev', 28)
 ----
 <REGEX>:Invalid Input Error: Cannot cherry pick snapshot 28 of branch "dev": it changed no rows\n
 
+# and a range whose one row lived inside it, 31 inserts the row that 32 deletes
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 31, end_snapshot => 32)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 31 of branch "dev": its range to snapshot 32 changed no rows\n
+
 # the kinds are told ahead of the tables, 11 inserts into the table main dropped
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 10, end_snapshot => 13)
@@ -583,16 +589,39 @@ CALL ducklake_cherry_pick('lake', 'dev', 7, end_snapshot => 9)
 ----
 <REGEX>:.*snapshot 7 of branch "dev": the columns of table "u".*are not the columns it had at that snapshot\n
 
-# a range that inserts into a table and deletes from it is not folded yet
-statement error
+# a range that inserts into a table and deletes from it is folded, here each call is rolled back
+statement ok
+BEGIN
+
+query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 7)
 ----
-Not implemented Error: ducklake_cherry_pick: a range that writes and removes rows of one table is not picked yet
+main	t	1	0	1
 
-statement error
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 7)
 ----
-<REGEX>:.*ducklake_cherry_pick: a range that writes and removes rows of one table is not picked yet\n
+main	t	2	0	1
+
+statement ok
+ROLLBACK
+
+# a row the range removes that main does not hold refuses it, the text names 33, the commit that found the row
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 31, end_snapshot => 33)
+----
+<REGEX>:.*snapshot 33 of branch "dev": it deletes row 18 of table "t", which the attached branch does not hold\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 33)
+----
+Invalid Input Error: Cannot cherry pick snapshot 33 of branch "dev": it deletes row 18 of table "t", which the attached
 
 # a range names the first of its commits that finds a row main does not hold, the row of 33 has the lower row id
 statement error
@@ -625,11 +654,6 @@ statement error
 DESCRIBE SELECT * FROM ducklake_cherry_pick('lake', 'dev', 10, end_snapshot => 11)
 ----
 Cannot cherry pick snapshot 10 of branch "dev": table 3 does not exist on the attached branch
-
-statement error
-EXPLAIN CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 7)
-----
-ducklake_cherry_pick: a range that writes and removes rows of one table is not picked yet
 
 statement error
 PREPARE refused AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 99)
@@ -667,6 +691,12 @@ query II
 EXPLAIN CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6)
 ----
 logical_opt	<REGEX>:.*Ducklake Cherry Pick.*
+
+# so is a range that inserts into a table and deletes from it, its plan holds the check and the write of new versions
+query II
+EXPLAIN CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 7)
+----
+logical_opt	<REGEX>:.*Ducklake Cherry Pick.*Ducklake Cherry Pick Check.*Ducklake Cherry Pick Update.*
 
 # no call wrote a snapshot, a row of the catalog or a file
 query I

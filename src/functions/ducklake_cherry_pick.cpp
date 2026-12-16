@@ -513,24 +513,6 @@ static unique_ptr<LogicalOperator> ScanPickedSnapshots(ClientContext &context, B
 	return PlanScan(binder, table, std::move(scan_function), std::move(bind_data), table_columns, virtual_columns);
 }
 
-//! The scan of the rows the picked commit inserted into the table or removed from it
-static unique_ptr<LogicalOperator> ScanPickedChanges(ClientContext &context, Binder &binder,
-                                                     DuckLakeTransaction &transaction,
-                                                     const DuckLakePickedCommit &commit, DuckLakeTableEntry &table,
-                                                     DuckLakeScanType scan_type, bool table_columns, bool row_ids,
-                                                     bool snapshot_ids = false) {
-	vector<column_t> virtual_columns;
-	if (row_ids) {
-		virtual_columns.push_back(COLUMN_IDENTIFIER_ROW_ID);
-	}
-	if (snapshot_ids) {
-		virtual_columns.push_back(DuckLakeMultiFileReader::COLUMN_IDENTIFIER_SNAPSHOT_ID);
-	}
-	// the scan reads from the first commit of the call to its last, one commit is both
-	return ScanPickedSnapshots(context, binder, transaction, commit, table, commit.snapshot, commit.Last().snapshot,
-	                           scan_type, table_columns, virtual_columns);
-}
-
 //! The scan of the rows the attached branch holds in the table, with the changes of this transaction
 static unique_ptr<LogicalOperator> ScanAttachedRows(ClientContext &context, Binder &binder, DuckLakeTableEntry &table,
                                                     bool table_columns, const vector<column_t> &virtual_columns) {
@@ -572,6 +554,49 @@ static unique_ptr<LogicalOperator> JoinRowIds(ClientContext &context, Binder &bi
 	                                         std::move(right), std::move(condition));
 }
 
+//! The scan of the rows the picked commit inserted into the table or removed from it, of a range their net change
+static unique_ptr<LogicalOperator> ScanPickedChanges(ClientContext &context, Binder &binder,
+                                                     DuckLakeTransaction &transaction,
+                                                     const DuckLakePickedCommit &commit, DuckLakeTableEntry &table,
+                                                     DuckLakeScanType scan_type, bool table_columns, bool row_ids,
+                                                     bool net_change, bool snapshot_ids = false) {
+	vector<column_t> virtual_columns;
+	if (row_ids) {
+		virtual_columns.push_back(COLUMN_IDENTIFIER_ROW_ID);
+	}
+	if (!net_change) {
+		if (snapshot_ids) {
+			virtual_columns.push_back(DuckLakeMultiFileReader::COLUMN_IDENTIFIER_SNAPSHOT_ID);
+		}
+		// the scan reads from the first commit of the call to its last, one commit is both
+		return ScanPickedSnapshots(context, binder, transaction, commit, table, commit.snapshot, commit.Last().snapshot,
+		                           scan_type, table_columns, virtual_columns);
+	}
+	D_ASSERT(row_ids);
+	// a removed row counts unless the range wrote it before, a written row unless the range removes it later
+	bool removed = scan_type == DuckLakeScanType::SCAN_DELETIONS;
+	virtual_columns.push_back(DuckLakeMultiFileReader::COLUMN_IDENTIFIER_SNAPSHOT_ID);
+	// the scan that filters is planned first and so lists its files ahead of the scan whose rows are returned
+	auto other_rows = ScanPickedSnapshots(
+	    context, binder, transaction, commit, table, commit.snapshot, commit.Last().snapshot,
+	    removed ? DuckLakeScanType::SCAN_INSERTIONS : DuckLakeScanType::SCAN_DELETIONS, false, virtual_columns);
+	auto other = ColumnRefs(*other_rows);
+	auto rows = ScanPickedSnapshots(context, binder, transaction, commit, table, commit.snapshot,
+	                                commit.Last().snapshot, scan_type, table_columns, virtual_columns);
+	auto row = ColumnRefs(*rows);
+	auto &row_id = *row[row.size() - 2];
+	auto &snapshot_id = *row.back();
+	auto net_rows = JoinRowIds(context, binder, JoinType::ANTI, std::move(rows), row_id, std::move(other_rows),
+	                           *other[0], &snapshot_id, other[1].get(),
+	                           removed ? ExpressionType::COMPARE_GREATERTHAN : ExpressionType::COMPARE_LESSTHAN);
+	if (!snapshot_ids) {
+		row.pop_back();
+	}
+	auto result = make_uniq<LogicalProjection>(binder.GenerateTableIndex(), std::move(row));
+	result->children.push_back(std::move(net_rows));
+	return std::move(result);
+}
+
 static unique_ptr<Expression> IsNotNull(unique_ptr<Expression> child) {
 	auto result = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN);
 	result->GetChildrenMutable().push_back(std::move(child));
@@ -586,21 +611,23 @@ static unique_ptr<LogicalOperator> PlanPickedCheck(ClientContext &context, Binde
 	auto column_count = table.GetColumns().PhysicalColumnCount();
 	// a removed row of a range comes with the snapshot of the commit that found it
 	bool range = !commit->range.empty();
-	auto removed_rows = ScanPickedChanges(context, binder, transaction, *commit, table,
-	                                      DuckLakeScanType::SCAN_DELETIONS, true, true, range);
+	auto removed_rows =
+	    ScanPickedChanges(context, binder, transaction, *commit, table, DuckLakeScanType::SCAN_DELETIONS, true, true,
+	                      range && table_inserted_into, range);
 	auto removed = ColumnRefs(*removed_rows);
 	auto attached_rows = ScanAttachedRows(context, binder, table, true, {COLUMN_IDENTIFIER_ROW_ID});
 	auto attached = ColumnRefs(*attached_rows);
 	auto rows = JoinRowIds(context, binder, JoinType::LEFT, std::move(removed_rows), *removed[column_count],
 	                       std::move(attached_rows), *attached[column_count]);
-	// a removed row that the commit wrote again under its row id is a row it updated
+	// a removed row that its commit wrote again under its row id is a row that commit updated
 	unique_ptr<Expression> updated = make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
 	if (table_inserted_into) {
 		auto written_rows = ScanPickedChanges(context, binder, transaction, *commit, table,
-		                                      DuckLakeScanType::SCAN_INSERTIONS, false, true);
+		                                      DuckLakeScanType::SCAN_INSERTIONS, false, true, false, range);
 		auto written = ColumnRefs(*written_rows);
 		rows = JoinRowIds(context, binder, JoinType::LEFT, std::move(rows), *removed[column_count],
-		                  std::move(written_rows), *written[0]);
+		                  std::move(written_rows), *written[0], range ? removed[column_count + 1].get() : nullptr,
+		                  range ? written[1].get() : nullptr);
 		updated = IsNotNull(std::move(written[0]));
 	}
 	vector<unique_ptr<Expression>> same_values;
@@ -634,8 +661,8 @@ static unique_ptr<LogicalOperator> PlanPickedDelete(ClientContext &context, Bind
                                                     const DuckLakePickedCommit &commit, DuckLakeTableEntry &table,
                                                     bool table_inserted_into) {
 	auto attached_rows = ScanAttachedRows(context, binder, table, false, table.GetRowIdColumns());
-	auto removed_rows =
-	    ScanPickedChanges(context, binder, transaction, commit, table, DuckLakeScanType::SCAN_DELETIONS, false, true);
+	auto removed_rows = ScanPickedChanges(context, binder, transaction, commit, table, DuckLakeScanType::SCAN_DELETIONS,
+	                                      false, true, !commit.range.empty() && table_inserted_into);
 	auto del = make_uniq<LogicalDelete>(table, binder.GenerateTableIndex());
 	// the row id and the place of a row in its file, as the delete of the table takes them
 	del->expressions = ColumnRefs(*attached_rows);
@@ -649,11 +676,13 @@ static unique_ptr<LogicalOperator> PlanPickedDelete(ClientContext &context, Bind
 static unique_ptr<LogicalOperator> ScanWrittenRows(ClientContext &context, Binder &binder,
                                                    DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
                                                    DuckLakeTableEntry &table, bool updated_rows) {
-	auto written_rows =
-	    ScanPickedChanges(context, binder, transaction, commit, table, DuckLakeScanType::SCAN_INSERTIONS, true, true);
+	// the commit wrote rows of the table and removed rows of it, the scans of a range return its net change
+	bool net_change = !commit.range.empty();
+	auto written_rows = ScanPickedChanges(context, binder, transaction, commit, table,
+	                                      DuckLakeScanType::SCAN_INSERTIONS, true, true, net_change);
 	auto written = ColumnRefs(*written_rows);
-	auto removed_rows =
-	    ScanPickedChanges(context, binder, transaction, commit, table, DuckLakeScanType::SCAN_DELETIONS, false, true);
+	auto removed_rows = ScanPickedChanges(context, binder, transaction, commit, table, DuckLakeScanType::SCAN_DELETIONS,
+	                                      false, true, net_change);
 	auto removed = ColumnRefs(*removed_rows);
 	// a row is updated by the commit when its row id stands among the rows it removed as well
 	auto rows = JoinRowIds(context, binder, updated_rows ? JoinType::SEMI : JoinType::ANTI, std::move(written_rows),
@@ -713,7 +742,7 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
 			insert->children.push_back(ScanWrittenRows(context, binder, transaction, *commit, table, false));
 		} else {
 			insert->children.push_back(ScanPickedChanges(context, binder, transaction, *commit, table,
-			                                             DuckLakeScanType::SCAN_INSERTIONS, true, false));
+			                                             DuckLakeScanType::SCAN_INSERTIONS, true, false, false));
 		}
 		steps.push_back(PlanStepResult(binder, table, std::move(insert), ROWS_INSERTED_COLUMN));
 	}
@@ -755,13 +784,8 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	vector<unique_ptr<LogicalOperator>> steps;
 	for (auto &table_id : tables) {
 		auto &table = GetPickedTable(transaction, *commit, table_id);
-		bool table_inserted_into = inserted_tables.count(table_id) > 0;
-		bool table_deleted_from = deleted_tables.count(table_id) > 0;
-		if (!commit->range.empty() && table_inserted_into && table_deleted_from) {
-			throw NotImplementedException(
-			    "ducklake_cherry_pick: a range that writes and removes rows of one table is not picked yet");
-		}
-		PlanPickedTable(context, binder, transaction, commit, table, table_inserted_into, table_deleted_from, steps);
+		PlanPickedTable(context, binder, transaction, commit, table, inserted_tables.count(table_id) > 0,
+		                deleted_tables.count(table_id) > 0, steps);
 	}
 	return binder.UnionOperators(std::move(steps), CherryPickStepTypes().size());
 }

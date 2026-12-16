@@ -259,11 +259,11 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 ----
 3	inserted_into_table:1
 
-# a range that inserts and deletes in one table is not folded yet
+# a range that inserts and deletes in one table is folded, main took the delete of 7 above and holds its row no longer
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 7)
 ----
-ducklake_cherry_pick: a range that writes and removes rows of one table is not picked yet
+<REGEX>:.*snapshot 7 of branch "dev": it deletes row 0 of table "t", which the attached branch does not hold\n
 
 # dev reads what it read
 query IT
