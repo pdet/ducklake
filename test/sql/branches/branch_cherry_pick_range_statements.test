@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_range_statements.test
-# description: the statements a cherry pick of one commit issues at its call and at its commit, on a DuckDB file
+# description: the statements a cherry pick of one commit and of a range of inserts issues, on a DuckDB file
 # group: [branches]
 
 require ducklake
@@ -33,6 +33,7 @@ CREATE MACRO statement_kind(statement) AS CASE
     WHEN statement LIKE 'SELECT snapshot_id, schema_version, next_catalog_id, next_file_id,%' THEN 'head'
     WHEN statement LIKE '%FROM %ducklake_branch;' THEN 'branch rows'
     WHEN statement LIKE '%SELECT c.changes_made, c.author, c.commit_message, c.commit_extra_info,%' THEN 'commit'
+    WHEN statement LIKE '%SELECT c.snapshot_id, c.branch_id, c.changes_made, c.author,%' THEN 'commits'
     WHEN statement LIKE 'SELECT snapshot_id, branch_id FROM %' THEN 'snapshot rows'
     WHEN statement LIKE '%SELECT column_id, column_name, column_type, parent_column, initial_default%' THEN 'columns'
     WHEN statement LIKE '%rewrite_delete:%' THEN 'rewrites'
@@ -497,6 +498,104 @@ FROM logged a JOIN logged b ON b.position = a.position AND b.step = replace(a.st
 WHERE a.step LIKE '%on main'
 ----
 28	28
+
+# the range of the snapshots 4 and 5 of dev on main, its call and its commit logged apart
+statement ok
+BEGIN
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4, end_snapshot => 5)
+----
+main	t	2	0	0
+
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO logged FROM logged_as('call of a range')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO logged FROM logged_as('commit of a range')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# one statement reads the commits of the range and the snapshot before them, a table it only wrote is listed once
+query ITT
+FROM step_statements('call of a range')
+----
+1	head	as 1 of the call on main
+2	branch rows	as 2 of the call on main
+3	commits	\nSELECT c.snapshot_id, c.branch_id, c.changes_made, c.author, c.commit_message, c.commit_extra_info,\n       s.snapshot_id, s.schema_version, s.next_catalog_id, s.next_file_id\nFROM "meta"."main".ducklake_snapshot_changes c\nLEFT JOIN "meta"."main".ducklake_snapshot s ON s.branch_id = c.branch_id AND s.snapshot_id = c.snapshot_id\nWHERE c.snapshot_id >= 3 AND c.snapshot_id <= 5 AND ((c.branch_id = 0 AND c.snapshot_id <= 2) OR c.branch_id = 1)\nORDER BY c.snapshot_id;
+4	columns	as 5 of the call of an insert
+5	insertions	\nSELECT data.path AS data_path, data.path_is_relative AS data_path_is_relative, data.file_size_bytes AS data_file_size_bytes, data.footer_size AS data_footer_size, CASE WHEN data.file_format = 'parquet' THEN NULL ELSE data.file_format END AS data_unsupported_format, data.row_id_start, data.begin_snapshot, data.partial_max, data.mapping_id, del.path AS del_path, del.path_is_relative AS del_path_is_relative, del.file_size_bytes AS del_file_size_bytes, del.footer_size AS del_footer_size, del.format AS del_format, data.begin_segment\nFROM (SELECT f.*, v.begin_snapshot, v.end_snapshot, v.begin_segment FROM "meta"."main".ducklake_data_file f JOIN (SELECT v.table_id, v.data_file_id, MIN(CASE WHEN v.is_delete = FALSE THEN v.snapshot_id END) AS begin_snapshot, MIN(CASE WHEN v.is_delete = TRUE THEN v.snapshot_id END) AS end_snapshot, MIN(CASE WHEN v.is_delete = FALSE THEN CASE v.branch_id WHEN 0 THEN 0 WHEN 1 THEN 1 END END) AS begin_segment FROM "meta"."main".ducklake_file_visibility v WHERE (v.branch_id = 0 AND v.snapshot_id <= 2) OR v.branch_id = 1 GROUP BY v.table_id, v.data_file_id HAVING MIN(CASE WHEN v.is_delete = FALSE THEN v.snapshot_id END) IS NOT NULL) v ON v.data_file_id = f.data_file_id AND v.table_id = f.table_id WHERE f.table_id = 1) data\nLEFT JOIN (\n\tSELECT *\n    FROM (\n        SELECT del_src.*, ROW_NUMBER() OVER (PARTITION BY del_src.data_file_id, del_src.begin_snapshot ORDER BY del_src.begin_segment DESC, del_src.delete_file_id DESC) AS delete_file_rank\n        FROM (SELECT f.*, v.begin_snapshot, v.end_snapshot, v.begin_segment FROM "meta"."main".ducklake_delete_file f JOIN (SELECT v.table_id, v.delete_file_id, MIN(CASE WHEN v.is_delete = FALSE THEN v.snapshot_id END) AS begin_snapshot, MIN(CASE WHEN v.is_delete = TRUE THEN v.snapshot_id END) AS end_snapshot, MIN(CASE WHEN v.is_delete = FALSE THEN CASE v.branch_id WHEN 0 THEN 0 WHEN 1 THEN 1 END END) AS begin_segment FROM "meta"."main".ducklake_delete_file_visibility v WHERE (v.branch_id = 0 AND v.snapshot_id <= 2) OR v.branch_id = 1 GROUP BY v.table_id, v.delete_file_id HAVING MIN(CASE WHEN v.is_delete = FALSE THEN v.snapshot_id END) IS NOT NULL) v ON v.delete_file_id = f.delete_file_id AND v.table_id = f.table_id WHERE f.table_id = 1) del_src\n        WHERE table_id=1 AND begin_snapshot >= 4 AND begin_snapshot <= 5\n    ) ranked\n    WHERE delete_file_rank = 1\n) del ON del.data_file_id = data.data_file_id AND del.begin_snapshot = data.begin_snapshot AND data.partial_max IS NULL\nWHERE data.table_id=1 AND data.begin_snapshot <= 5 AND (\n\t(data.begin_snapshot >= 4) OR\n\t(data.partial_max IS NOT NULL AND data.partial_max >= 4)\n);\n\t\t
+6	rewrites	\nSELECT changes.snapshot_id\nFROM "meta"."main".ducklake_snapshot_changes changes\nJOIN "meta"."main".ducklake_snapshot snap ON snap.snapshot_id = changes.snapshot_id\nWHERE changes.snapshot_id >= 4 AND changes.snapshot_id <= 5 AND ((changes.branch_id = 0 AND changes.snapshot_id <= 2) OR changes.branch_id = 1) AND ((snap.branch_id = 0 AND snap.snapshot_id <= 2) OR snap.branch_id = 1)\nAND ',' || regexp_replace(changes.changes_made, '"[^"]*"', '', 'g') || ',' LIKE '%,rewrite_delete:1,%'\n
+7	statistics	as 20 of the call on main
+
+# the commit reads the snapshot rows of the range as one stretch, from the snapshot before its first commit to its last
+query ITT
+FROM step_statements('commit of a range') WHERE kind <> 'batch'
+----
+1	conflict read	as 1 of the commit of two picks
+2	snapshot rows	SELECT snapshot_id, branch_id FROM "meta"."main".ducklake_snapshot WHERE (snapshot_id >= 3 AND snapshot_id <= 5 AND ((branch_id = 0 AND snapshot_id <= 2) OR branch_id = 1))
+3	id counter	as 3 of the commit on main
+4	row counters	as 4 of the commit on main
+
+# its batch is its last statement, it names the files the insert of the range wrote
+query IT
+SELECT count(*), last(statement_kind(statement) ORDER BY position) FROM logged WHERE step = 'commit of a range'
+----
+5	batch
+
+# the pick of snapshot 6 of dev and the same range in one transaction of main, its commit logged
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	0	0	1
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4, end_snapshot => 5)
+----
+main	t	2	0	0
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO logged FROM logged_as('commit of a pick and a range')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# one statement reads the snapshot rows of both calls, the two pairs of the pick ahead of the stretch of the range
+query ITT
+FROM step_statements('commit of a pick and a range') WHERE kind = 'snapshot rows'
+----
+2	snapshot rows	SELECT snapshot_id, branch_id FROM "meta"."main".ducklake_snapshot WHERE (branch_id = 1 AND snapshot_id = 6) OR (branch_id = 1 AND snapshot_id = 5) OR (snapshot_id >= 3 AND snapshot_id <= 5 AND ((branch_id = 0 AND snapshot_id <= 2) OR branch_id = 1))
 
 statement ok
 DETACH lake
