@@ -359,5 +359,86 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 3
 35	{branches_renamed=[theirs -> moved]}
 36	{branches_renamed=[WANTED -> theirs]}
 
+# a transaction renames moved, the first listing of its read by taken waits while another connection creates taken
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL ducklake_rename_branch('dl', 'moved', 'taken')
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_taken_called.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_taken_armed.csv', 1, {wait})
+
+endloop
+
+# the read finds moved under the id 5 and no row named taken, its second listing holds the branch created meanwhile
+onlyif threadid=0
+statement error
+SELECT * FROM dl.t AT (VERSION => 'taken')
+----
+attempting to rename branch with name moved - but another transaction has given the name "taken" to another branch
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_taken_called.csv', 1, {wait})
+
+endloop
+
+# the listing of the read is the first one counted behind the call of the rename
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_taken_armed.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_create_branch('dl', 'taken')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# the creation committed through the view, the id 9 continues from snapshot 36 and the id 5 keeps the name moved
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	Feature	0	2
+3	settled	0	2
+5	moved	0	13
+8	theirs	0	28
+9	taken	0	36
+
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 37 ORDER BY snapshot_id
+----
+37	{branches_created=[taken]}
+
 statement ok
 DETACH dl
