@@ -692,8 +692,8 @@ structure FileListExtendedEntry {
 ///
 /// At a branch it replaces that file only if the served branch wrote it: a delete file of a branch that the served
 /// branch continues from stays. A delete file that has the deletes of an earlier one carries the snapshot of each
-/// deleted row. Over a delete file that stays, and over rows that `main` deleted inline, one without snapshots, which
-/// names no `max_snapshot`, fails the commit with a `400`.
+/// deleted row. At a branch one that names no `max_snapshot` fails the commit with a `400` when its data file has a
+/// delete file at the snapshot of the transaction or rows that `main` deleted inline up to the fork of the branch.
 @cppClass("DuckLakeDeleteFile")
 structure DeleteFile {
     /// The data file whose rows are deleted. If it has a delete file at the snapshot of the transaction, the new delete

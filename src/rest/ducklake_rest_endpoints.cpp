@@ -1246,11 +1246,11 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 				// a branch replaces a delete file of its own alone, the file of an ancestor stays as it is
 				if (existing->second.branch_id == catalog.AttachedBranchId()) {
 					file.overwritten_delete_file = existing->second;
-				} else if (!file.max_snapshot.IsValid()) {
-					// over the deletes of an ancestor a delete file carries the snapshot of each deleted row
-					auto deletes = existing->second.delete_file_id.IsValid()
-					                   ? "a delete file that the branch did not write"
-					                   : "rows that main deleted inline";
+				}
+				if (catalog.OnBranch() && !file.max_snapshot.IsValid()) {
+					// at a branch a delete file over earlier deletes carries the snapshot of each deleted row
+					auto deletes = existing->second.delete_file_id.IsValid() ? "an earlier delete file"
+					                                                         : "rows that main deleted inline";
 					throw InvalidInputException("The delete file of data file \"%s\" names no max_snapshot: at a "
 					                            "branch a delete file over %s carries the snapshot of each deleted row",
 					                            file.data_file_path, deletes);
