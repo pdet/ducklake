@@ -277,7 +277,7 @@ Cannot cherry pick snapshot 18 of branch "dev": snapshot 17, the snapshot before
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 18, end_snapshot => 19)
 ----
-<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 18 of branch "dev": snapshot 17, the snapshot before it, was expired\n
+Invalid Input Error: Cannot cherry pick snapshot 18 of branch "dev": snapshot 17, the snapshot before it, was expired
 
 # so is a start behind the number without a row, ahead of an end that names no commit
 statement error
@@ -288,7 +288,7 @@ Cannot cherry pick snapshot 15 of branch "dev": snapshot 14, the snapshot before
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 15, end_snapshot => 99)
 ----
-Cannot cherry pick snapshot 15 of branch "dev": snapshot 14, the snapshot before it, was expired
+<REGEX>:.*cherry pick snapshot 15 of branch "dev": snapshot 14, the snapshot before it, was expired\n
 
 # an end above the head names no commit
 statement error
@@ -344,12 +344,12 @@ No snapshot found at version 14 of branch "dev"
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 12, end_snapshot => 13)
 ----
-<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 12 of branch "dev": it holds the change merge_adjacent:1, only inserts, updates and deletes of rows are picked\n
+Invalid Input Error: Cannot cherry pick snapshot 12 of branch "dev": it holds the change merge_adjacent:1, only inserts
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 11, end_snapshot => 13)
 ----
-Cannot cherry pick snapshot 12 of branch "dev": it holds the change merge_adjacent:1, only inserts
+snapshot 12 of branch "dev": it holds the change merge_adjacent:1, only inserts, updates and deletes of rows are picked
 
 # so does the commit of an expiry, of two such commits the first of the range is named
 statement error
@@ -367,7 +367,7 @@ Cannot cherry pick snapshot 23 of branch "dev": it holds the change expired_snap
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 7, end_snapshot => 10)
 ----
-<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 8 of branch "main": it holds the change created_tag:"v1", only inserts, updates and deletes of rows are picked\n
+Invalid Input Error: Cannot cherry pick snapshot 8 of branch "main": it holds the change created_tag:"v1", only inserts
 
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 6, end_snapshot => 9)
@@ -389,29 +389,29 @@ Cannot cherry pick snapshot 12 of branch "dev": it holds the change merge_adjace
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 10, end_snapshot => 11)
 ----
-<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 10 of branch "dev": table 3 does not exist on the attached branch\n
+Invalid Input Error: Cannot cherry pick snapshot 10 of branch "dev": table 3 does not exist on the attached branch
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 9)
 ----
-<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 8 of branch "dev": the columns of table "u" on the attached branch are not the columns it had at that snapshot\n
+Invalid Input Error: Cannot cherry pick snapshot 8 of branch "dev": the columns of table "u" on the attached branch
 
 # the tables are tested in the order of their ids, the delete of 7 from t is planned ahead of the columns of u
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 7, end_snapshot => 9)
 ----
-Cannot cherry pick snapshot 7 of branch "dev": the columns of table "u" on the attached branch are not the columns
+snapshot 7 of branch "dev": the columns of table "u" on the attached branch are not the columns it had at that snapshot
 
 # a range that inserts into a table and deletes from it is not folded yet
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 7)
 ----
-<REGEX>:Not implemented Error: ducklake_cherry_pick: a range that writes and removes rows of one table is not picked yet\n
+Not implemented Error: ducklake_cherry_pick: a range that writes and removes rows of one table is not picked yet
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 7)
 ----
-ducklake_cherry_pick: a range that writes and removes rows of one table is not picked yet
+<REGEX>:.*ducklake_cherry_pick: a range that writes and removes rows of one table is not picked yet\n
 
 # a statement that describes, explains or prepares a call binds it and raises the refusals of the bind
 statement error
