@@ -5,6 +5,7 @@
 #include "storage/ducklake_insert.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
 #include "storage/ducklake_multi_file_list.hpp"
+#include "storage/ducklake_multi_file_reader.hpp"
 #include "storage/ducklake_scan.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
@@ -247,12 +248,19 @@ class DuckLakeCherryPickCheckState : public GlobalSinkState {
 public:
 	//! The count of the removed rows
 	idx_t row_count = 0;
-	//! The lowest row id among the removed rows that a transaction numbered for itself
+	//! The lowest row id that a transaction numbered for itself among the rows the first such commit removed
 	optional_idx local_row;
-	//! The lowest row id among the removed rows that the attached branch does not hold as the commit found them
+	idx_t local_snapshot = 0;
+	//! The lowest row id that the attached branch does not hold as found among the rows the first such commit removed
 	optional_idx refused_row;
+	idx_t refused_snapshot = 0;
 	bool refused_row_held = false;
 	bool refused_row_updated = false;
+
+	//! Whether a row of a commit stands ahead of the row kept so far, an earlier commit or a lower row id of the same
+	static bool IsFirst(idx_t snapshot_id, idx_t row_id, idx_t kept_snapshot_id, const optional_idx &kept_row) {
+		return !kept_row.IsValid() || make_pair(snapshot_id, row_id) < make_pair(kept_snapshot_id, kept_row.GetIndex());
+	}
 };
 
 //! Counts the rows a commit removed from a table, refuses the pick unless the attached branch holds each as it was
@@ -289,21 +297,28 @@ public:
 		auto held = chunk.data[1].Values<bool>();
 		auto same = chunk.data[2].Values<bool>();
 		auto updated = chunk.data[3].Values<bool>();
+		// and the snapshot of the commit that found it
+		auto snapshot_ids = chunk.data[4].Values<int64_t>();
 		for (idx_t row_idx = 0; row_idx < chunk.size(); row_idx++) {
 			auto row_id = NumericCast<idx_t>(row_ids[row_idx].GetValue());
+			auto snapshot_id = NumericCast<idx_t>(snapshot_ids[row_idx].GetValue());
 			if (DuckLakeConstants::IsTransactionLocalRowId(row_ids[row_idx].GetValue())) {
-				if (!gstate.local_row.IsValid() || row_id < gstate.local_row.GetIndex()) {
+				if (DuckLakeCherryPickCheckState::IsFirst(snapshot_id, row_id, gstate.local_snapshot,
+				                                          gstate.local_row)) {
 					gstate.local_row = row_id;
+					gstate.local_snapshot = snapshot_id;
 				}
 				continue;
 			}
 			if (held[row_idx].GetValue() && same[row_idx].GetValue()) {
 				continue;
 			}
-			if (gstate.refused_row.IsValid() && gstate.refused_row.GetIndex() <= row_id) {
+			if (!DuckLakeCherryPickCheckState::IsFirst(snapshot_id, row_id, gstate.refused_snapshot,
+			                                           gstate.refused_row)) {
 				continue;
 			}
 			gstate.refused_row = row_id;
+			gstate.refused_snapshot = snapshot_id;
 			gstate.refused_row_held = held[row_idx].GetValue();
 			gstate.refused_row_updated = updated[row_idx].GetValue();
 		}
@@ -313,14 +328,16 @@ public:
 	SinkFinalizeType Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
 	                          OperatorSinkFinalizeInput &input) const override {
 		auto &gstate = input.global_state.Cast<DuckLakeCherryPickCheckState>();
+		// a refusal names the commit of the call that found the row
 		if (gstate.local_row.IsValid()) {
 			DuckLakeTransaction::ThrowCannotCherryPick(
-			    commit, StringUtil::Format("row %d of table \"%s\" has a transaction local row id",
-			                               gstate.local_row.GetIndex(), table_name));
+			    commit.At(gstate.local_snapshot),
+			    StringUtil::Format("row %d of table \"%s\" has a transaction local row id", gstate.local_row.GetIndex(),
+			                       table_name));
 		}
 		if (gstate.refused_row.IsValid()) {
 			DuckLakeTransaction::ThrowCannotCherryPick(
-			    commit,
+			    commit.At(gstate.refused_snapshot),
 			    StringUtil::Format("it %s row %d of table \"%s\", which the attached branch %s",
 			                       gstate.refused_row_updated ? "updates" : "deletes", gstate.refused_row.GetIndex(),
 			                       table_name, gstate.refused_row_held ? "holds with other values" : "does not hold"));
@@ -500,10 +517,14 @@ static unique_ptr<LogicalOperator> ScanPickedSnapshots(ClientContext &context, B
 static unique_ptr<LogicalOperator> ScanPickedChanges(ClientContext &context, Binder &binder,
                                                      DuckLakeTransaction &transaction,
                                                      const DuckLakePickedCommit &commit, DuckLakeTableEntry &table,
-                                                     DuckLakeScanType scan_type, bool table_columns, bool row_ids) {
+                                                     DuckLakeScanType scan_type, bool table_columns, bool row_ids,
+                                                     bool snapshot_ids = false) {
 	vector<column_t> virtual_columns;
 	if (row_ids) {
 		virtual_columns.push_back(COLUMN_IDENTIFIER_ROW_ID);
+	}
+	if (snapshot_ids) {
+		virtual_columns.push_back(DuckLakeMultiFileReader::COLUMN_IDENTIFIER_SNAPSHOT_ID);
 	}
 	// the scan reads from the first commit of the call to its last, one commit is both
 	return ScanPickedSnapshots(context, binder, transaction, commit, table, commit.snapshot, commit.Last().snapshot,
@@ -563,8 +584,10 @@ static unique_ptr<LogicalOperator> PlanPickedCheck(ClientContext &context, Binde
                                                    const shared_ptr<DuckLakePickedCommit> &commit,
                                                    DuckLakeTableEntry &table, bool table_inserted_into) {
 	auto column_count = table.GetColumns().PhysicalColumnCount();
-	auto removed_rows =
-	    ScanPickedChanges(context, binder, transaction, *commit, table, DuckLakeScanType::SCAN_DELETIONS, true, true);
+	// a removed row of a range comes with the snapshot of the commit that found it
+	bool range = !commit->range.empty();
+	auto removed_rows = ScanPickedChanges(context, binder, transaction, *commit, table,
+	                                      DuckLakeScanType::SCAN_DELETIONS, true, true, range);
 	auto removed = ColumnRefs(*removed_rows);
 	auto attached_rows = ScanAttachedRows(context, binder, table, true, {COLUMN_IDENTIFIER_ROW_ID});
 	auto attached = ColumnRefs(*attached_rows);
@@ -591,8 +614,12 @@ static unique_ptr<LogicalOperator> PlanPickedCheck(ClientContext &context, Binde
 	verdict.push_back(BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(same_values)));
 	verdict.push_back(std::move(updated));
 	// the snapshot of the commit that found the removed row
-	verdict.push_back(
-	    make_uniq<BoundConstantExpression>(Value::BIGINT(NumericCast<int64_t>(commit->snapshot.snapshot_id))));
+	if (range) {
+		verdict.push_back(std::move(removed[column_count + 1]));
+	} else {
+		verdict.push_back(
+		    make_uniq<BoundConstantExpression>(Value::BIGINT(NumericCast<int64_t>(commit->snapshot.snapshot_id))));
+	}
 	auto verdicts = make_uniq<LogicalProjection>(binder.GenerateTableIndex(), std::move(verdict));
 	verdicts->children.push_back(std::move(rows));
 	auto check =

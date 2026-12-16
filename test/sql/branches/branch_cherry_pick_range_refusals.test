@@ -594,6 +594,12 @@ CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 7)
 ----
 <REGEX>:.*ducklake_cherry_pick: a range that writes and removes rows of one table is not picked yet\n
 
+# a range names the first of its commits that finds a row main does not hold, the row of 33 has the lower row id
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 32, end_snapshot => 33)
+----
+<REGEX>:.*snapshot 32 of branch "dev": it deletes row 19 of table "t", which the attached branch does not hold\n
+
 # a statement that describes, explains or prepares a call binds it and raises the refusals of the bind
 statement error
 DESCRIBE SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 5)
@@ -715,6 +721,24 @@ query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2
 ----
 6	inserted_into_table:1,delete_attempted_on_table:2
+
+# the file of snapshot 30 numbers its row from 10^18 by hand, as a file that kept the row ids of its transaction does
+statement ok
+SET VARIABLE local_file = (SELECT data_file_id FROM meta.ducklake_file_visibility
+    WHERE branch_id = 1 AND snapshot_id = 30 AND NOT is_delete)
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 1000000000000000001 WHERE data_file_id = getvariable('local_file')
+
+# the range of the two deletes names 33, its commit that removes the row of that file
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 32, end_snapshot => 33)
+----
+<REGEX>:.*snapshot 33 of branch "dev": row 1000000000000000001 of table "t" has a transaction local row id\n
+
+# the file numbers its row from 18 again
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 18 WHERE data_file_id = getvariable('local_file')
 
 include test/template/branch_named_files.test_template
 
