@@ -10,7 +10,7 @@ require sqlite_scanner
 
 test-env DATA_PATH {TEST_DIR}
 
-# the SQLite config skips errors about locks, which no statement of this test may end with
+# the SQLite config skips errors about locks, this test expects the one a reset beside an open expiry ends with
 set ignore_error_messages
 
 set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db

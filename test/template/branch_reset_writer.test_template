@@ -730,6 +730,163 @@ SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM 
 ----
 15	[1, 2, 3, 4, 123]	[1, 2, 3, 4, 123]
 
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+# dev commits its snapshots 16 to 19 under the id 8, a file of t, a delete on that file and two more files
+statement ok
+INSERT INTO dev.t VALUES (130), (131)
+
+statement ok
+DELETE FROM dev.t WHERE i = 130
+
+statement ok
+INSERT INTO dev.t VALUES (132)
+
+statement ok
+INSERT INTO dev.t VALUES (133)
+
+# a compaction, a rewrite and an expiry of dev are called at the head 19 in transactions that stay open
+statement ok con_compact
+BEGIN
+
+query II con_compact
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+2	1
+
+statement ok con_rewrite
+BEGIN
+
+query II con_rewrite
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
+----
+1	1
+
+statement ok con_expire
+BEGIN
+
+query I con_expire
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dev', versions => [16])
+----
+[16]
+
+foreach catalog <variable:catalog_type>
+
+# on SQLite the call of the expiry holds the lock of the catalog, no reset lands until that transaction is rolled back
+onlyif catalog=sqlite
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 18)
+----
+Failed to flush changes into DuckLake: database is locked
+
+onlyif catalog=sqlite
+statement ok con_expire
+ROLLBACK
+
+endloop
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# a reset of dev to its snapshot 18 leaves the row of the id 8 without a name, the name stands under the id 9
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 18)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+5	twin	0	9
+8	NULL	0	15
+9	dev	8	18
+
+# the commits of the compaction and of the rewrite end with the text of a reset, as the commit of a writer does
+statement error con_compact
+COMMIT
+----
+<REGEX>:TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again\n
+
+statement error con_rewrite
+COMMIT
+----
+<REGEX>:TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again\n
+
+foreach catalog <variable:catalog_type>
+
+# so does the commit of the expiry
+skipif catalog=sqlite
+skipif catalog=quack
+statement error con_expire
+COMMIT
+----
+<REGEX>:TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again\n
+
+# on Quack an expiry reads the head of its transaction at the commit, which ends at that read with one line
+onlyif catalog=quack
+statement error con_expire
+COMMIT
+----
+<REGEX>:TransactionContext Error: Failed to commit: The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again\n
+
+endloop
+
+# the compaction and the rewrite removed the file each had written
+query I
+SELECT getvariable('files_before') - (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+2
+
+# nothing of a refused commit stays, the id 8 holds its four snapshots and the key of the reset above them
+query III
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 8),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 8),
+    (SELECT changes_made IS NULL FROM meta.ducklake_snapshot_changes WHERE branch_id = 8 AND snapshot_id = 20)
+----
+[16, 17, 18, 19]	[16, 17, 18, 19, 20]	true
+
+# its three data files and its delete file stand as they were added, no event ends one of them
+query TIT
+SELECT 'data file', snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility WHERE branch_id = 8
+UNION ALL SELECT 'delete file', snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file_visibility
+WHERE branch_id = 8 ORDER BY ALL
+----
+data file	16	false
+data file	18	false
+data file	19	false
+delete file	17	false
+
+# the next statement of each connection on the attach of the id 8 ends with the text of a reset as well
+statement error con_compact
+CALL ducklake_merge_adjacent_files('dev')
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error con_rewrite
+CALL ducklake_rewrite_data_files('dev', delete_threshold => 0)
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error con_expire
+CALL ducklake_expire_snapshots('dev', versions => [16])
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_meta}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the name reads its snapshot 18 under the id 9, the versions 16 and 17 read the rows they held
+query IIII
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t),
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 16)),
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 17))
+----
+18	[1, 2, 3, 4, 123, 131, 132]	[1, 2, 3, 4, 123, 130, 131]	[1, 2, 3, 4, 123, 131]
+
 query I
 SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
 ----
