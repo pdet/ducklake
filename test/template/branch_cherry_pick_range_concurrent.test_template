@@ -301,6 +301,40 @@ SELECT unnamed_files()
 ----
 0
 
+# main deletes a row of the table a range of inserts writes, the commit ends
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 7)
+----
+main	t2	2	0	0
+
+statement ok
+DELETE FROM lake.t2 WHERE id = 1
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to insert into table with index "2" - but another transaction has deleted from it\n
+
+query IT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((id, v) ORDER BY id, rowid) FROM lake.t2)
+----
+15	[(2, b), (3, c), (4, d), (5, e), (10, x), (10, x), (10, x), (10, x), (11, y), (11, y), (11, y), (11, y)]
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
 # main adds a column to the table the range inserts into, the commit ends
 statement ok con1
 BEGIN
@@ -321,7 +355,7 @@ COMMIT
 query II
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t2)
 ----
-15	13
+16	12
 
 foreach rows data_file delete_file files_scheduled_for_deletion
 
@@ -350,4 +384,5 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 12	{tables_inserted_into=[2]}
 13	{tables_inserted_into=[2]}
 14	{tables_inserted_into=[2]}
-15	{tables_altered=[2]}
+15	{tables_deleted_from=[2]}
+16	{tables_altered=[2]}
