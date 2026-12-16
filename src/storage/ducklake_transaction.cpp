@@ -2566,6 +2566,27 @@ static set<pair<idx_t, idx_t>> ReadPickedSnapshots(DuckLakeMetadataManager &meta
 	    snapshots, stretches);
 }
 
+//! Fails for a picked commit whose snapshot row is gone
+static void VerifyNotExpired(const DuckLakePickedCommit &commit) {
+	if (commit.snapshot_expired) {
+		DuckLakeTransaction::ThrowCannotCherryPick(commit, "the snapshot was expired");
+	}
+}
+
+//! Fails for a picked commit whose snapshot the attached chain holds
+static void VerifyNotHeld(const DuckLakePickedCommit &commit, const DuckLakeBranchChain &attached_chain) {
+	if (attached_chain.Contains(commit.snapshot.branch_id, commit.snapshot.snapshot_id)) {
+		DuckLakeTransaction::ThrowCannotCherryPick(commit, "the attached branch holds it already");
+	}
+}
+
+//! Fails for a picked commit behind a snapshot whose row is gone
+[[noreturn]] static void ThrowPreviousExpired(const DuckLakePickedCommit &commit) {
+	DuckLakeTransaction::ThrowCannotCherryPick(
+	    commit,
+	    StringUtil::Format("snapshot %d, the snapshot before it, was expired", commit.snapshot.snapshot_id - 1));
+}
+
 void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit, optional_idx end_snapshot_id) {
 	auto &metadata_manager = GetMetadataManager();
 	auto snapshot_id = commit.snapshot.snapshot_id;
@@ -2577,12 +2598,8 @@ void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit, optiona
 	if (!metadata_manager.ReadPickedCommit(commit)) {
 		ThrowNoSnapshotOfBranch(snapshot_id, commit.branch_name);
 	}
-	if (commit.snapshot_expired) {
-		ThrowCannotCherryPick(commit, "the snapshot was expired");
-	}
-	if (ducklake_catalog.AttachedChain().Contains(commit.snapshot.branch_id, snapshot_id)) {
-		ThrowCannotCherryPick(commit, "the attached branch holds it already");
-	}
+	VerifyNotExpired(commit);
+	VerifyNotHeld(commit, ducklake_catalog.AttachedChain());
 	if (snapshot_id == 0) {
 		// the first snapshot of a lineage has none before it
 		commit.snapshots_found = true;
@@ -2593,8 +2610,7 @@ void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit, optiona
 	auto snapshots = DuckLakeTransactionState::PickedSnapshots(commit);
 	auto existing = ReadPickedSnapshots(metadata_manager, snapshots);
 	if (existing.find(snapshots.back()) == existing.end()) {
-		ThrowCannotCherryPick(commit,
-		                      StringUtil::Format("snapshot %d, the snapshot before it, was expired", snapshot_id - 1));
+		ThrowPreviousExpired(commit);
 	}
 	commit.snapshots_found = true;
 }
@@ -2610,17 +2626,12 @@ void DuckLakeTransaction::ReadPickedRange(DuckLakePickedCommit &commit, idx_t en
 		ThrowNoSnapshotOfBranch(snapshot_id, commit.branch_name);
 	}
 	commit = std::move(first->second);
-	if (commit.snapshot_expired) {
-		ThrowCannotCherryPick(commit, "the snapshot was expired");
-	}
-	if (ducklake_catalog.AttachedChain().Contains(commit.snapshot.branch_id, snapshot_id)) {
-		ThrowCannotCherryPick(commit, "the attached branch holds it already");
-	}
+	VerifyNotExpired(commit);
+	VerifyNotHeld(commit, ducklake_catalog.AttachedChain());
 	if (snapshot_id > 0) {
 		auto previous = commits.find(snapshot_id - 1);
 		if (previous == commits.end() || previous->second.snapshot_expired) {
-			ThrowCannotCherryPick(
-			    commit, StringUtil::Format("snapshot %d, the snapshot before it, was expired", snapshot_id - 1));
+			ThrowPreviousExpired(commit);
 		}
 	}
 	// the end is told ahead of the commits before it
@@ -2633,9 +2644,7 @@ void DuckLakeTransaction::ReadPickedRange(DuckLakePickedCommit &commit, idx_t en
 		if (later == commits.end()) {
 			ThrowNoSnapshotOfBranch(later_id, commit.branch_name);
 		}
-		if (later->second.snapshot_expired) {
-			ThrowCannotCherryPick(later->second, "the snapshot was expired");
-		}
+		VerifyNotExpired(later->second);
 		commit.range.push_back(std::move(later->second));
 	}
 	commit.snapshots_found = true;
