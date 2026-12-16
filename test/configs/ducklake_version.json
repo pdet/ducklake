@@ -467,6 +467,7 @@
         "test/sql/branches/branch_cherry_pick_range_nightly.test",
         "test/sql/branches/branch_cherry_pick_range_one_commit.test",
         "test/sql/branches/branch_cherry_pick_range_onto_branch.test",
+        "test/sql/branches/branch_cherry_pick_range_onto_branch_beside_source.test",
         "test/sql/branches/branch_cherry_pick_range_onto_branch_concurrent.test",
         "test/sql/branches/branch_cherry_pick_range_onto_branch_concurrent_net_change.test",
         "test/sql/branches/branch_cherry_pick_range_random.test_slow",
