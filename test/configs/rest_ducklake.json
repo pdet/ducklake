@@ -1207,6 +1207,8 @@
         "test/sql/branches/branch_merge_table_rules.test",
         "test/sql/branches/branch_merge_unknown_publication_files.test",
         "test/sql/branches/branch_merge_written.test",
+        "test/sql/branches/branch_merge_beside_open_main.test",
+        "test/sql/branches/branch_merge_maintained_between.test",
         "test/sql/branches/branch_merge_written_concurrent.test",
         "test/sql/branches/branch_merge_written_encrypted.test",
         "test/sql/branches/branch_merge_written_inlined_deletions.test",
