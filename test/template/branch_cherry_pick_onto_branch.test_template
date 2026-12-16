@@ -1016,3 +1016,39 @@ query II
 SELECT count(*) - count(DISTINCT rowid), count(*) - 9 - {view_lands} FROM dev.t
 ----
 0	0
+
+# a statement of a pick and an expiry of dev commits both as one snapshot of dev, the row of snapshot 30 of main
+query TI
+SELECT p.table_name, e.snapshot_id FROM ducklake_cherry_pick('dev', 'main', 30) p,
+    ducklake_expire_snapshots('dev', versions => [5]) e
+----
+t	5
+
+query III
+SELECT (SELECT count(*) FROM dev.snapshots() WHERE snapshot_id = 5), (SELECT count(*) FROM dev.t WHERE id = 9),
+    (SELECT count(*) - count(DISTINCT rowid) FROM dev.t)
+----
+0	1	0
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1
+----
+inserted_into_table:1,expired_snapshot:5
+
+# that snapshot is 16 of dev, 17 where the pick behind the drop landed, and late is refused a pick of it by its kind
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET VARIABLE dev_head = 16 + {view_lands}
+
+set variable dev_head <variable:dev_head>
+
+statement error
+CALL ducklake_cherry_pick('late', 'dev', {dev_head})
+----
+Cannot cherry pick snapshot {dev_head} of branch "dev": it holds the change expired_snapshot:5, only inserts, updates and deletes of rows are picked
+
+statement ok
+DETACH late
