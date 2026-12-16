@@ -123,9 +123,10 @@ The commits of `main` and of a branch wait in two queues and meet at the id coun
 is retried with the retry settings of its client (see [Commit scheduling](#commit-scheduling)). With the default retry
 count a commit at a branch can fail after its retries while clients of `main` commit in a row, with a `409` that names
 the `ducklake_max_retry_count` setting. The server writes a delete file that carries snapshots again when the commit
-gets another snapshot than the client expected. With a retry count of 0 such a commit can then fail at the id counters
-and leave the file that the server wrote, at a branch as at `main`: `ducklake_delete_orphaned_files` on an attachment of
-the DuckLake that the server serves, at `main` or at a branch, removes it once its time bound reaches the file.
+gets another snapshot than the client expected. Such a commit that then fails for good leaves the file that the server
+wrote: with a retry count of 0 at the id counters, or when a compaction, a drop or a merge of its branch lands between
+two of its attempts. `ducklake_delete_orphaned_files` on an attachment of the DuckLake that the server serves, at `main`
+or at a branch, removes it once its time bound reaches the file.
 
 A prefix keeps its branch. When the served catalog is attached again at another branch while the server runs, every
 request under its prefix fails with a `501` until it is attached at the branch it was served at. A branch that was
