@@ -76,40 +76,27 @@ ROLLBACK
 endloop
 
 # so is a drop
+loop scene 0 3
+
 statement ok
 BEGIN
 
 statement ok
 CALL ducklake_rename_branch('dl', 'dev', 'feature')
 
+onlyif scene=0
 statement error
 CALL ducklake_drop_branch('dl', 'dev')
 ----
 Cannot drop branch "dev", a rename is the only branch change of its transaction
 
-statement ok
-ROLLBACK
-
-statement ok
-BEGIN
-
-statement ok
-CALL ducklake_rename_branch('dl', 'dev', 'feature')
-
+onlyif scene=1
 statement error
 CALL ducklake_drop_branch('dl', 'feature')
 ----
 Cannot drop branch "feature", a rename is the only branch change of its transaction
 
-statement ok
-ROLLBACK
-
-statement ok
-BEGIN
-
-statement ok
-CALL ducklake_rename_branch('dl', 'dev', 'feature')
-
+onlyif scene=2
 statement error
 CALL ducklake_drop_branch('dl', 'OTHER')
 ----
@@ -118,41 +105,30 @@ Cannot drop branch "OTHER", a rename is the only branch change of its transactio
 statement ok
 ROLLBACK
 
+endloop
+
 # so is a second rename, of the renamed branch under either name or of another branch
+loop scene 0 3
+
 statement ok
 BEGIN
 
 statement ok
 CALL ducklake_rename_branch('dl', 'dev', 'feature')
 
+onlyif scene=0
 statement error
 CALL ducklake_rename_branch('dl', 'dev', 'again')
 ----
 Cannot rename branch "dev", a rename is the only branch change of its transaction
 
-statement ok
-ROLLBACK
-
-statement ok
-BEGIN
-
-statement ok
-CALL ducklake_rename_branch('dl', 'dev', 'feature')
-
+onlyif scene=1
 statement error
 CALL ducklake_rename_branch('dl', 'feature', 'again')
 ----
 Cannot rename branch "feature", a rename is the only branch change of its transaction
 
-statement ok
-ROLLBACK
-
-statement ok
-BEGIN
-
-statement ok
-CALL ducklake_rename_branch('dl', 'dev', 'feature')
-
+onlyif scene=2
 statement error
 CALL ducklake_rename_branch('dl', 'other', 'dev')
 ----
@@ -161,27 +137,24 @@ Cannot rename branch "other", a rename is the only branch change of its transact
 statement ok
 ROLLBACK
 
+endloop
+
 # so is a reset, under either name
+loop scene 0 2
+
 statement ok
 BEGIN
 
 statement ok
 CALL ducklake_rename_branch('dl', 'dev', 'feature')
 
+onlyif scene=0
 statement error
 CALL ducklake_reset_branch('dl', 'dev', version => 1)
 ----
 Cannot reset branch "dev", a rename is the only branch change of its transaction
 
-statement ok
-ROLLBACK
-
-statement ok
-BEGIN
-
-statement ok
-CALL ducklake_rename_branch('dl', 'dev', 'feature')
-
+onlyif scene=1
 statement error
 CALL ducklake_reset_branch('dl', 'feature', version => 1)
 ----
@@ -190,28 +163,25 @@ Cannot reset branch "feature", a rename is the only branch change of its transac
 statement ok
 ROLLBACK
 
+endloop
+
 # a merge behind a rename of its transaction is refused ahead of its lookup, by the new name
+loop scene 0 2
+
 statement ok
 BEGIN
 
 statement ok
 CALL ducklake_rename_branch('dl', 'dev', 'feature')
 
+onlyif scene=0
 statement error
 CALL ducklake_merge_branch('dl', 'feature')
 ----
 Cannot merge branch "feature", a rename is the only branch change of its transaction
 
-statement ok
-ROLLBACK
-
 # a dry run by the old name is refused as well
-statement ok
-BEGIN
-
-statement ok
-CALL ducklake_rename_branch('dl', 'dev', 'feature')
-
+onlyif scene=1
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
@@ -220,27 +190,24 @@ Cannot merge branch "dev", a rename is the only branch change of its transaction
 statement ok
 ROLLBACK
 
+endloop
+
 # a rename behind a creation of its transaction is refused, of the new branch or of another
+loop scene 0 2
+
 statement ok
 BEGIN
 
 statement ok
 CALL ducklake_create_branch('dl', 'third')
 
+onlyif scene=0
 statement error
 CALL ducklake_rename_branch('dl', 'third', 'fourth')
 ----
 Cannot rename branch "third", a rename is the only branch change of its transaction
 
-statement ok
-ROLLBACK
-
-statement ok
-BEGIN
-
-statement ok
-CALL ducklake_create_branch('dl', 'third')
-
+onlyif scene=1
 statement error
 CALL ducklake_rename_branch('dl', 'dev', 'feature')
 ----
@@ -248,28 +215,25 @@ Cannot rename branch "dev", a rename is the only branch change of its transactio
 
 statement ok
 ROLLBACK
+
+endloop
 
 # and behind a drop, of the dropped branch or of another
+loop scene 0 2
+
 statement ok
 BEGIN
 
 statement ok
 CALL ducklake_drop_branch('dl', 'dev')
 
+onlyif scene=0
 statement error
 CALL ducklake_rename_branch('dl', 'dev', 'feature')
 ----
 Cannot rename branch "dev", a rename is the only branch change of its transaction
 
-statement ok
-ROLLBACK
-
-statement ok
-BEGIN
-
-statement ok
-CALL ducklake_drop_branch('dl', 'dev')
-
+onlyif scene=1
 statement error
 CALL ducklake_rename_branch('dl', 'other', 'dev')
 ----
@@ -277,6 +241,8 @@ Cannot rename branch "other", a rename is the only branch change of its transact
 
 statement ok
 ROLLBACK
+
+endloop
 
 # and behind a reset, which queues a new row and the row it retires or drops
 statement ok
