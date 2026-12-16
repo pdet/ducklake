@@ -165,6 +165,18 @@ SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, v) ORDER BY id
 ----
 6	[(10, x), (11, y), (20, o), (21, o)]
 
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
 # own is reset to its snapshot 4 below the range behind the call, the range lands as it was named
 statement ok con1
 BEGIN
@@ -316,6 +328,18 @@ statement error
 CALL ducklake_cherry_pick('tgt', 'gone', 4, end_snapshot => 5)
 ----
 A branch with the name "gone" does not exist
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
 
 # low is reset to its fork behind the call, which removes the snapshots of the range as the drop does
 statement ok con1

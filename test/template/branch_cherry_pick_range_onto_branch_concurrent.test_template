@@ -365,6 +365,24 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG '{branch_meta}', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
 
+# a new attach of the name reads the fork, no row of a range and no commit of tgt
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, v) ORDER BY id, rowid) FROM tgt.t2)
+----
+3	[(1, a), (2, b), (3, c), (4, d)]
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
 # tgt is dropped behind the call of a range onto it, the commit ends with the text of a drop
 statement ok con1
 BEGIN
