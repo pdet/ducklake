@@ -1,0 +1,190 @@
+# name: test/sql/branches/branch_merge_resolve_maintained_both.test
+# description: the list and the answer both of a merge for a branch that flushed inlined data or rewrote a data file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# a, b and c are the tables 1 to 3, each with one data file of 100 rows, snapshots 1 to 6
+statement ok
+CREATE TABLE dl.a (i INTEGER)
+
+statement ok
+CREATE TABLE dl.b (i INTEGER)
+
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+statement ok
+INSERT INTO dl.a SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.b SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.c SELECT range FROM range(100)
+
+# the creations are the snapshots 7 to 9 of main, the branches 1 to 3 continue from 6 to 8
+statement ok
+CALL ducklake_create_branch('dl', 'quiet')
+
+statement ok
+CALL ducklake_create_branch('dl', 'flushed')
+
+statement ok
+CALL ducklake_create_branch('dl', 'rewrote')
+
+# quiet inlines two rows of a and flushes them
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_quiet (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'quiet')
+
+statement ok
+INSERT INTO at_quiet.a VALUES (1000), (1001)
+
+statement ok
+CALL ducklake_flush_inlined_data('at_quiet')
+
+statement ok
+DETACH at_quiet
+
+# flushed inlines deletions of three rows of the file of b and two rows, its flush writes a delete file and a data file
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_flushed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'flushed')
+
+statement ok
+DELETE FROM at_flushed.b WHERE i BETWEEN 10 AND 12
+
+statement ok
+INSERT INTO at_flushed.b VALUES (1000), (1001)
+
+statement ok
+CALL ducklake_flush_inlined_data('at_flushed')
+
+statement ok
+DETACH at_flushed
+
+# rewrote writes a file of 50 rows of c, deletes 30 of them and rewrites the file
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_rewrote (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'rewrote')
+
+statement ok
+INSERT INTO at_rewrote.c SELECT range FROM range(1000, 1050)
+
+statement ok
+DELETE FROM at_rewrote.c WHERE i BETWEEN 1000 AND 1029
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('at_rewrote', 'c', delete_threshold => 0)
+----
+1	1
+
+statement ok
+DETACH at_rewrote
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id > 0 ORDER BY ALL
+----
+1	7	inlined_insert:1
+1	8	inline_flush:1
+2	8	inlined_delete:2
+2	9	inlined_insert:2
+2	10	deleted_from_table:2,inline_flush:2
+3	9	inserted_into_table:3
+3	10	deleted_from_table:3
+3	11	rewrite_delete:3
+
+# main deletes a row of b that the branch deleted and one it kept at 10, and a row of c at 11
+statement ok
+DELETE FROM dl.b WHERE i IN (11, 50)
+
+statement ok
+DELETE FROM dl.c WHERE i = 5
+
+# the list of a branch that flushed has no row where nothing conflicts, and a key names no conflict
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'quiet')
+----
+0
+
+statement error
+CALL ducklake_merge_branch('dl', 'quiet', resolve_tables => MAP {1: 'both'})
+----
+resolve_tables names table 1, which has no conflict in this merge
+
+# the changes of the two other branches meet the deletions of main and take both
+query TITTIIT
+SELECT unit, table_id, branch_change, main_change, first_source_snapshot, main_snapshot, answers::VARCHAR
+FROM ducklake_merge_conflicts('dl', 'flushed') ORDER BY ALL
+----
+data file	2	NULL	NULL	8	10	[both]
+table	2	inlined_insert	inlined_delete	9	10	[both]
+
+query TITTIIT
+SELECT unit, table_id, branch_change, main_change, first_source_snapshot, main_snapshot, answers::VARCHAR
+FROM ducklake_merge_conflicts('dl', 'rewrote') ORDER BY ALL
+----
+table	3	inserted_into_table	inlined_delete	9	11	[both]
+
+query IITIT
+SELECT source_snapshot, snapshot, changes::VARCHAR, rewritten_files, resolved::VARCHAR
+FROM ducklake_merge_branch('dl', 'flushed', resolve_tables => MAP {2: 'both'})
+----
+8	12	{inlined_delete=[2]}	1	{both=[2]}
+9	13	{inlined_insert=[2]}	1	{both=[2]}
+10	14	{tables_deleted_from=[2], flushed_inlined=[2]}	0	{both=[2]}
+
+# main holds the deletions of both sides and the two rows of the branch
+query IIII
+SELECT count(*), count(*) FILTER (WHERE i IN (10, 11, 12, 50)), count(*) FILTER (WHERE i >= 1000),
+    count(DISTINCT rowid) FROM dl.b
+----
+98	0	2	98
+
+query ITI
+SELECT snapshot_id, change_type, count(*) FROM dl.table_changes('b', 10, 15) GROUP BY ALL ORDER BY ALL
+----
+10	delete	2
+12	delete	2
+13	insert	2
+
+query IITIT
+SELECT source_snapshot, snapshot, changes::VARCHAR, rewritten_files, resolved::VARCHAR
+FROM ducklake_merge_branch('dl', 'rewrote', resolve_tables => MAP {3: 'both'})
+----
+9	16	{tables_inserted_into=[3]}	0	{both=[3]}
+10	17	{tables_deleted_from=[3]}	0	{both=[3]}
+11	18	{rewrite_delete=[3]}	0	{both=[3]}
+
+# main holds its deletion and the twenty rows the rewrite kept, at the rewrite and behind it
+query IIII
+SELECT count(*), count(*) FILTER (WHERE i = 5), count(*) FILTER (WHERE i >= 1000), count(DISTINCT rowid) FROM dl.c
+----
+119	0	20	119
+
+query III
+SELECT (SELECT count(*) FROM dl.c AT (VERSION => 16)), (SELECT count(*) FROM dl.c AT (VERSION => 17)),
+    (SELECT count(*) FROM dl.c AT (VERSION => 18))
+----
+149	119	119
+
+query ITI
+SELECT snapshot_id, change_type, count(*) FROM dl.table_changes('c', 11, 19) GROUP BY ALL ORDER BY ALL
+----
+11	delete	1
+16	insert	50
+17	delete	30
+
+statement ok
+DETACH dl

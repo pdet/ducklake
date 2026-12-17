@@ -2367,18 +2367,10 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			}
 		}
 	}
-	for (auto &snapshot : own) {
-		auto &changes = snapshot.changes;
-		if (!changes.tables_compacted.empty()) {
+	for (const auto &snapshot : own) {
+		if (!snapshot.changes.tables_compacted.empty()) {
 			throw NotImplementedException(
 			    refusal + StringUtil::Format("snapshot %d of the branch lists a compaction of an older version",
-			                                 snapshot.snapshot_id));
-		}
-		bool maintained = !changes.tables_flushed_inlined.empty() || !changes.tables_rewrite_delete.empty();
-		if (maintained && collect) {
-			// no answer reads the files a flush or a rewrite of the branch wrote yet
-			throw NotImplementedException(
-			    refusal + StringUtil::Format("snapshot %d of the branch flushed inlined data or rewrote data files",
 			                                 snapshot.snapshot_id));
 		}
 	}
