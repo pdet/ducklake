@@ -839,6 +839,11 @@ private:
 	void RemapNameMap(DuckLakeDataFile &file);
 	//! Deletes inlined rows, which are in the inlined data of any schema version of the table
 	void AddInlinedDeletes(DuckLakeTableEntry &table, const set<idx_t> &row_ids);
+	//! At a branch the data files that a request drops are looked up with the data files of its delete files
+	void AddDroppedFiles(const RESTDeleteDataRequest &parameters, set<idx_t> &data_file_ids);
+	//! Fails for a file that a request drops and that the lookup of a branch found to be no file of the table
+	void VerifyDroppedFiles(DuckLakeTableEntry &table, const RESTDeleteDataRequest &parameters,
+	                        const map<idx_t, DuckLakeOverwrittenDeleteFile> &data_files);
 	//! Maps the id of a partitioning that the client set to the id of the partitioning of the table
 	void RegisterPartition(DuckLakeTableEntry &table, optional_idx client_partition_id);
 	//! Files written for a partitioning that the transaction set refer to the partitioning of the client
@@ -1236,9 +1241,49 @@ void DuckLakeRESTCommit::AddInlinedDeletes(DuckLakeTableEntry &table, const set<
 	}
 }
 
+//! Fails for a data file that a branch found to be no file of the table of its request
+static void VerifyTableFile(const DuckLakeOverwrittenDeleteFile &data_file, const DuckLakeTableEntry &table,
+                            const string &path, idx_t data_file_id) {
+	if (data_file.foreign_data_file) {
+		throw InvalidInputException("File \"%s\" with id %llu is not a data file of table \"%s\"", path, data_file_id,
+		                            table.name.GetIdentifierName());
+	}
+}
+
+void DuckLakeRESTCommit::AddDroppedFiles(const RESTDeleteDataRequest &parameters, set<idx_t> &data_file_ids) {
+	if (!catalog.OnBranch()) {
+		return;
+	}
+	for (auto &file : parameters.dropped_files) {
+		if (!DuckLakeTransaction::IsTransactionLocal(file.data_file_id)) {
+			data_file_ids.insert(file.data_file_id);
+		}
+	}
+}
+
+void DuckLakeRESTCommit::VerifyDroppedFiles(DuckLakeTableEntry &table, const RESTDeleteDataRequest &parameters,
+                                            const map<idx_t, DuckLakeOverwrittenDeleteFile> &data_files) {
+	for (auto &file : parameters.dropped_files) {
+		auto entry = data_files.find(file.data_file_id);
+		if (entry != data_files.end()) {
+			VerifyTableFile(entry->second, table, file.path, file.data_file_id);
+		}
+	}
+}
+
 void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 	auto &table = GetTable(GetTableId(parameters.table_id));
 	auto table_id = table.GetTableId();
+	if (parameters.delete_files.empty()) {
+		// a request without delete files looks up the data files that it drops at a branch
+		set<idx_t> dropped_file_ids;
+		AddDroppedFiles(parameters, dropped_file_ids);
+		if (!dropped_file_ids.empty()) {
+			auto &metadata_manager = transaction.GetMetadataManager();
+			VerifyDroppedFiles(table, parameters,
+			                   metadata_manager.GetDeleteFiles(table, transaction.GetSnapshot(), dropped_file_ids));
+		}
+	}
 	if (!parameters.delete_files.empty()) {
 		// a delete file replaces the delete file that its data file has
 		set<idx_t> data_file_ids;
@@ -1252,17 +1297,15 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 				data_file_ids.insert(file.data_file_id.index);
 			}
 		}
+		AddDroppedFiles(parameters, data_file_ids);
 		auto existing_delete_files =
 		    transaction.GetMetadataManager().GetDeleteFiles(table, transaction.GetSnapshot(), data_file_ids);
+		VerifyDroppedFiles(table, parameters, existing_delete_files);
 		for (auto &file : parameters.delete_files) {
 			auto existing = existing_delete_files.find(file.data_file_id.index);
 			if (existing != existing_delete_files.end()) {
-				if (existing->second.foreign_data_file) {
-					// a branch takes a delete file for a data file of the table of its request alone
-					throw InvalidInputException("File \"%s\" with id %llu is not a data file of table \"%s\"",
-					                            file.data_file_path, file.data_file_id.index,
-					                            table.name.GetIdentifierName());
-				}
+				// a branch takes a delete file for a data file of the table of its request alone
+				VerifyTableFile(existing->second, table, file.data_file_path, file.data_file_id.index);
 				if (existing->second.ended_data_file) {
 					// a data file that left the table at or before the snapshot of the commit takes no delete file
 					auto snapshot_id = transaction.GetSnapshot().snapshot_id;
