@@ -844,6 +844,7 @@
         "test/sql/quack/branch_cherry_pick_onto_branch_failed_call.test",
         "test/sql/quack/branch_cherry_pick_onto_branch_held_read.test",
         "test/sql/quack/branch_cherry_pick_range.test",
+        "test/sql/quack/branch_cherry_pick_range_held_read.test",
         "test/sql/quack/branch_cherry_pick_range_onto_branch_beside_source.test",
         "test/sql/quack/branch_cherry_pick_range_onto_branch_concurrent.test",
         "test/sql/quack/branch_cherry_pick_range_onto_branch_expiry.test",
