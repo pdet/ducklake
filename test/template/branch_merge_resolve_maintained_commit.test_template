@@ -58,13 +58,13 @@ DELETE FROM dl.t WHERE i = 10
 statement ok con1
 COMMIT
 
-query III
+query IIT
 SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t),
-    (SELECT count(*) FROM dl.t WHERE i IN (9, 10, 100, 101))
+    (SELECT list(i ORDER BY i)::VARCHAR FROM dl.t WHERE i IN (9, 10, 100, 101))
 ----
-10	20	2
+10	20	[100, 101]
 
-# rewrote writes a file of 20 rows of u, deletes five of them and rewrites the file, main deletes a row of u
+# rewrote writes a file of 20 rows of u, deletes fifteen of them and rewrites the file, main deletes a row of u
 statement ok
 CALL ducklake_create_branch('dl', 'rewrote')
 
@@ -146,10 +146,11 @@ COMMIT
 with answers - but the branch has committed since the call, its newest snapshot was 18 and is 19
 
 # main and the branch stay as they were
-query II
-SELECT (SELECT count(*) FROM ducklake_branches('dl')), (SELECT count(*) FROM dl.t WHERE i = 300)
+query III
+SELECT (SELECT count(*) FROM ducklake_branches('dl')), (SELECT count(*) FROM dl.t WHERE i = 300),
+    (SELECT count(*) FROM moved.t WHERE i = 300)
 ----
-2	0
+2	0	1
 
 statement ok
 DETACH moved
