@@ -161,8 +161,8 @@ public:
 			throw InvalidInputException("%s: a statement runs the call once, call it in a statement of its own",
 			                            commit.FunctionName());
 		}
-		// the steps write as they run, so the transaction commits only once the sink has recorded the pick
-		DuckLakeTransaction::Get(current.GetClientContext(), catalog).BeginPick();
+		// the steps write as they run, so the transaction commits only once the sink has recorded the call
+		DuckLakeTransaction::Get(current.GetClientContext(), catalog).BeginPick(commit.FunctionName());
 		PhysicalOperator::BuildPipelines(current, meta_pipeline);
 	}
 

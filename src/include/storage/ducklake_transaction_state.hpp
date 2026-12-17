@@ -536,8 +536,8 @@ public:
 	bool merge_refused = false;
 	//! The commits of branches this transaction picked
 	vector<DuckLakePickedCommit> picked_commits;
-	//! The cherry picks whose steps began to run and that this transaction has not recorded
-	idx_t picks_in_flight = 0;
+	//! The cherry picks and reverts whose steps began to run and that this transaction has not recorded, by function
+	map<string, idx_t> picks_in_flight;
 	//! The commit of the pick a statement holds in its plan, expires with the plan
 	weak_ptr<DuckLakePickedCommit> bound_pick;
 	//! The query that bound a cherry pick, none while that pick plans its own steps

@@ -906,11 +906,14 @@ void DuckLakeTransaction::UndoConfigOptions() {
 }
 
 void DuckLakeTransaction::Commit() {
-	if (state->picks_in_flight > 0) {
-		// a pick of this transaction began to run and was not recorded
-		Rollback();
-		throw TransactionException(
-		    "Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back");
+	for (auto &entry : state->picks_in_flight) {
+		if (entry.second > 0) {
+			// a call of the function began to run in this transaction and was not recorded
+			auto function_name = entry.first;
+			Rollback();
+			throw TransactionException(
+			    "Cannot commit: %s ended with an error in this transaction, which was rolled back", function_name);
+		}
 	}
 	if (connection) {
 		GetConnection();
@@ -1003,7 +1006,7 @@ void DuckLakeTransaction::Rollback() {
 	state->reset_branch_heads.clear();
 	state->merged_branches.clear();
 	state->picked_commits.clear();
-	state->picks_in_flight = 0;
+	state->picks_in_flight.clear();
 	pending_name_map_cache_invalidations.clear();
 	SetRequiresNewInlinedTable(false);
 	ClearSchemaCachePins();
@@ -2705,15 +2708,15 @@ void DuckLakeTransaction::BindWithoutPick(ClientContext &context, const string &
 	state->queries_without_pick[function_name] = context.transaction.GetActiveQuery();
 }
 
-void DuckLakeTransaction::BeginPick() {
+void DuckLakeTransaction::BeginPick(const string &function_name) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	state->picks_in_flight++;
+	state->picks_in_flight[function_name]++;
 }
 
 void DuckLakeTransaction::AddPickedCommit(const DuckLakePickedCommit &commit) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	state->picked_commits.push_back(commit);
-	state->picks_in_flight--;
+	state->picks_in_flight[commit.FunctionName()]--;
 	if (commit.revert) {
 		// the commit of a revert keeps the author, message and extra info of its own transaction
 		return;
