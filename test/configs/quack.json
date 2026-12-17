@@ -430,7 +430,8 @@
       "paths": [
         "test/sql/branches/branch_merge_concurrent_attempts.test",
         "test/sql/branches/branch_merge_fork_above_main.test",
-        "test/sql/branches/branch_merge_refusal_retry_words.test"
+        "test/sql/branches/branch_merge_refusal_retry_words.test",
+        "test/sql/branches/branch_merge_plan_refusal_rule.test"
       ]
     },
     {
