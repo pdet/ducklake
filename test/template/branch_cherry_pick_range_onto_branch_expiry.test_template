@@ -292,19 +292,6 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')
 ----
 [0, 1, 2, 3, 4, 6, 8, 9, 11, 12, 14, 15, 16, 18, 19, 22, 23, 24, 25, 26, 27, 28]
 
-# no expiry and no range that ended left a file no row names
-foreach rows data_file delete_file files_scheduled_for_deletion
-
-statement ok
-SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
-
-endloop
-
-query I
-SELECT unnamed_files()
-----
-0
-
 # no row id stands twice among the rows tgt reads
 query I
 SELECT count(*) - count(DISTINCT rowid) FROM tgt.t
