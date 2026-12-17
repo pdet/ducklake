@@ -1626,11 +1626,11 @@ void DuckLakeTransaction::FlushChanges() {
 	auto retry_config = DuckLakeRetryConfig::FromContext(*context.lock());
 	auto transaction_changes = GetTransactionChanges();
 	if (ducklake_catalog.OnBranch()) {
-		// a commit on a branch writes files, their events, inlined rows, their ends and file deletions, or a flush
+		// a commit on a branch writes data, a flush, a compaction or an expiry, and changes no schema, tag or option
 		bool holds_flush = HoldsBranchFlush();
 		bool flushed_nothing = GetFlushedInlinedTables().empty() && GetFlushedInlinedFileDeletions().empty();
 		bool data_changes_alone = transaction_changes.OnlyWritesData(holds_flush) && (holds_flush || flushed_nothing) &&
-		                          !HasNewNameMaps() && ConfigOptionLockSql().empty() && !ExpiresSnapshotsOnCommit();
+		                          !HasNewNameMaps() && ConfigOptionLockSql().empty();
 		if (!data_changes_alone) {
 			// LCOV_EXCL_START
 			CleanupFiles();
@@ -1641,8 +1641,10 @@ void DuckLakeTransaction::FlushChanges() {
 			// a transaction that flushes on a branch commits its flush alone
 			bool flush_alone = transaction_changes.tables_inserted_into.empty() &&
 			                   transaction_changes.tables_inserted_inlined.empty() &&
-			                   transaction_changes.tables_deleted_inlined.empty() && !HasDroppedFiles() &&
-			                   !state->local_changes.HasRegularDeleteFiles();
+			                   transaction_changes.tables_deleted_inlined.empty() &&
+			                   transaction_changes.tables_merge_adjacent.empty() &&
+			                   transaction_changes.tables_rewrite_delete.empty() && !HasDroppedFiles() &&
+			                   !state->local_changes.HasRegularDeleteFiles() && !ExpiresSnapshotsOnCommit();
 			if (!flush_alone) {
 				CleanupFiles();
 				ThrowBranchFlushNotAlone();
@@ -2539,7 +2541,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		                           committed.name, fork, target_head.snapshot_id);
 	}
 	DuckLakeTransactionState::PlanBranchMerge(
-	    merge, target_head, [&]() { return GetMetadataManager().ListInlinedTables(vector<idx_t>()); },
+	    merge, target_head, [&]() { return GetMetadataManager().ListInlinedTables({}); },
 	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
 	auto &snapshots = merge.snapshots;
 	bool conflicts = false;
@@ -2691,6 +2693,10 @@ set<idx_t> DuckLakeTransaction::TaggedSnapshotsInternal() {
 
 vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::ExpiredSnapshotTagsInternal() {
 	vector<DuckLakeSnapshotTagInfo> result;
+	if (ducklake_catalog.OnBranch()) {
+		// a branch attach changes no tag, an expiry of main ends the tags past their time
+		return result;
+	}
 	for (auto &tag : GetSnapshotTagsInternal(false)) {
 		if (SnapshotTagExpired(tag)) {
 			result.push_back(std::move(tag));
