@@ -528,7 +528,7 @@ static unique_ptr<Expression> CompareValues(ClientContext &context, Binder &bind
 	ErrorData error;
 	auto result = expression_binder.CreateBoundComparison(comparison, std::move(left), std::move(right), error);
 	if (!result) {
-		error.Throw(); // LCOV_EXCL_LINE: the engine finds a common type for the two sides of every equality
+		error.Throw(); // LCOV_EXCL_LINE: the two sides of every comparison bound here have one type
 	}
 	return result;
 }
