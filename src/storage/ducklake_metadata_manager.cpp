@@ -7167,7 +7167,9 @@ map<idx_t, DuckLakeOverwrittenDeleteFile> DuckLakeMetadataManager::GetDeleteFile
 	}
 	if (transaction.GetCatalog().OnBranch()) {
 		// a branch has the delete file that its file list chose, with the branch and the begin of that file
+		set<idx_t> unlisted_files = data_file_ids;
 		for (auto &file_entry : GetFilesForTable(table, snapshot, nullptr, false)) {
+			unlisted_files.erase(file_entry.file_id.index);
 			// a data file whose rows an ancestor deleted inline has an entry without a delete file
 			bool has_deletes = file_entry.delete_file_id.IsValid() || !file_entry.inherited_inlined_deletions.empty();
 			if (!has_deletes || data_file_ids.count(file_entry.file_id.index) == 0) {
@@ -7178,6 +7180,26 @@ map<idx_t, DuckLakeOverwrittenDeleteFile> DuckLakeMetadataManager::GetDeleteFile
 			delete_file.path = file_entry.delete_file.path;
 			delete_file.branch_id = file_entry.delete_file_branch_id;
 			delete_file.begin_snapshot = file_entry.delete_file_begin_snapshot;
+		}
+		if (unlisted_files.empty()) {
+			return result;
+		}
+		// the id counter is read ahead of the rows, so a file that gets its row in between counts as not reached
+		auto id_counter = ParseIdCounter(*Query(ReadIdCounterSql()));
+		// a data file that the list does not hold is foreign if the catalog has it for another table
+		auto other_tables = Query(
+		    StringUtil::Format("SELECT data_file_id FROM {METADATA_CATALOG}.ducklake_data_file WHERE data_file_id "
+		                       "IN (%s) AND table_id <> %d",
+		                       GenerateIDList(unlisted_files), table.GetTableId().index));
+		other_tables->ThrowIfError("Failed to get the data files of other tables from DuckLake: ");
+		for (auto &row : *other_tables) {
+			result[row.GetValue<idx_t>(0)].foreign_data_file = true;
+		}
+		// so is an id that the id counter had not reached, a file that a merge of files removed is below it
+		for (auto data_file_id : unlisted_files) {
+			if (data_file_id >= id_counter.next_file_id) {
+				result[data_file_id].foreign_data_file = true;
+			}
 		}
 		return result;
 	}

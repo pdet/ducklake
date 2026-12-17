@@ -1242,6 +1242,12 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 		for (auto &file : parameters.delete_files) {
 			auto existing = existing_delete_files.find(file.data_file_id.index);
 			if (existing != existing_delete_files.end()) {
+				if (existing->second.foreign_data_file) {
+					// a branch takes a delete file for a data file of the table of its request alone
+					throw InvalidInputException("File \"%s\" with id %llu is not a data file of table \"%s\"",
+					                            file.data_file_path, file.data_file_id.index,
+					                            table.name.GetIdentifierName());
+				}
 				file.overwrites_existing_delete = true;
 				// a branch replaces a delete file of its own alone, the file of an ancestor stays as it is
 				if (existing->second.branch_id == catalog.AttachedBranchId()) {
