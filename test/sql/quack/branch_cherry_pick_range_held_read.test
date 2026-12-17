@@ -210,6 +210,12 @@ CALL ducklake_cherry_pick('lake', '{change}_{form}', 21, end_snapshot => 22)
 
 # an error of this kind ends the transaction under either policy, its commit is a rollback
 onlyif threadid=0&&form=transaction
+statement error
+SELECT 42
+----
+<REGEX>:.*Current transaction is aborted \(please ROLLBACK\)\n
+
+onlyif threadid=0&&form=transaction
 statement ok
 COMMIT
 
@@ -305,6 +311,12 @@ statement error
 CALL ducklake_cherry_pick('lake', 'guard_{form}', 21, end_snapshot => 22)
 ----
 <REGEX>:.*"guard_(call|transaction)" changed while the call ran, call it again in a statement of its own\n
+
+onlyif threadid=0&&form=transaction
+statement error
+SELECT 42
+----
+<REGEX>:.*Current transaction is aborted \(please ROLLBACK\)\n
 
 onlyif threadid=0&&form=transaction
 statement ok
@@ -661,6 +673,12 @@ CALL ducklake_cherry_pick('tgt', 'main', 43, end_snapshot => 44)
 <REGEX>:.*cherry pick snapshot 44 of branch main - but another transaction has removed the snapshot\n
 
 onlyif threadid=0&&form=transaction
+statement error
+SELECT 42
+----
+<REGEX>:.*Current transaction is aborted \(please ROLLBACK\)\n
+
+onlyif threadid=0&&form=transaction
 statement ok
 COMMIT
 
@@ -873,6 +891,12 @@ statement error
 CALL ducklake_cherry_pick('lake', 'behind_{form}', 21, end_snapshot => 22)
 ----
 <REGEX>:IO Error: Cannot open file ".*/main/behind_(call|transaction)/ducklake-[0-9a-f-]+\.parquet": .*
+
+onlyif threadid=0&&form=transaction&&place=behind
+statement error
+SELECT 42
+----
+<REGEX>:.*Current transaction is aborted \(please ROLLBACK\)\n
 
 onlyif threadid=0&&form=transaction
 statement ok
