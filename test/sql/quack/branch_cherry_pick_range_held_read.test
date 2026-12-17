@@ -123,6 +123,11 @@ CREATE MACRO reads_beside_marks(caller, kind) AS (
     FROM logged() l, (SELECT min(marked) AS began, max(marked) AS ended FROM marks) c
     WHERE l.catalog = caller AND regexp_matches(l.query, kind))
 
+# the calls of the commit function of the server by an attach, a commit with a range runs on the loop of its client
+statement ok
+CREATE MACRO server_commits(caller) AS (SELECT count(*) FROM logged() WHERE catalog = caller
+    AND contains(query, 'ducklake_commit('))
+
 # the listings of the files of a table that a call makes for its scans, of insertions and of deletions
 statement ok
 SET VARIABLE listings = 'SELECT data\.path AS data_path|WITH main_results AS'
@@ -453,6 +458,12 @@ SELECT reads_beside('{caller}', 'other', '{listings}'), reads_beside('{caller}',
 ----
 13 before 0 around 0 behind	0 before 1 around 0 behind
 
+# the attempts of the commit ran on the loop of the client
+query I
+SELECT server_commits('{caller}')
+----
+0
+
 # main holds the rows it held, the snapshot it gained is that of the drop
 onlyif caller=lake
 query II
@@ -604,11 +615,11 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the listing that waited stands around the rows of the expiry
-query I
-SELECT reads_beside_marks('tgt', '{listings}') = '{before} before 1 around {behind} behind'
+# the listing that waited stands around the rows of the expiry, the commit function of the server is not called
+query II
+SELECT reads_beside_marks('tgt', '{listings}') = '{before} before 1 around {behind} behind', server_commits('tgt')
 ----
-true
+true	0
 
 # tgt holds the rows it held and no snapshot of the call
 query II
@@ -810,8 +821,7 @@ DETACH src
 
 # the fifth listing stands around the two commits of the branch, the commit function of the server is not called
 query TI
-SELECT reads_beside('lake', 'src', '{listings}'),
-    (SELECT count(*) FROM logged() WHERE catalog = 'lake' AND contains(query, 'ducklake_commit('))
+SELECT reads_beside('lake', 'src', '{listings}'), server_commits('lake')
 ----
 4 before 1 around 8 behind	0
 
@@ -957,6 +967,12 @@ SELECT reads_beside('lake', 'src', '{listings}')
 ----
 6 before 1 around 6 behind
 
+# the commit function of the server is not called
+query I
+SELECT server_commits('lake')
+----
+0
+
 # main holds the net change of the range as its next snapshot, or the rows it held and no snapshot of the call
 onlyif place=ahead
 query III
@@ -1071,11 +1087,11 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the last listing stands around the commit of main
-query T
-SELECT reads_beside('lake', 'writer', '{listings}')
+# the last listing stands around the commit of main, the commit function of the server is not called
+query TI
+SELECT reads_beside('lake', 'writer', '{listings}'), server_commits('lake')
 ----
-12 before 1 around 0 behind
+12 before 1 around 0 behind	0
 
 # main holds its own commit alone, the rows it held beside the rows it inserted
 query II
