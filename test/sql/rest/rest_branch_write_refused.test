@@ -53,6 +53,15 @@ CALL ducklake_flush_inlined_data('dev')
 ----
 A DuckLake attached at a branch does not support flushing inlined data yet
 
+foreach change create drop
+
+statement error
+CALL ducklake_{change}_branch('dev', 'dev')
+----
+A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+
+endloop
+
 # a merge of files and a CHECKPOINT are sent to the catalog at the branch, which refuses to compact
 statement error
 CALL ducklake_merge_adjacent_files('dev')
@@ -64,7 +73,7 @@ CHECKPOINT dev
 ----
 Failed to perform CHECKPOINT; in DuckLake:  Maintaining a branch through a DuckLake REST server is not supported yet
 
-# a cleanup, an expiry and a change of a branch answer the text of every REST client
+# a cleanup, an expiry, a merge and a reset of a branch answer the text of every REST client
 statement error
 CALL ducklake_cleanup_old_files('dev', cleanup_all => true)
 ----
@@ -80,7 +89,7 @@ CALL ducklake_expire_snapshots('dev', older_than => now())
 ----
 DuckLake REST catalogs do not support expiring snapshots: run the maintenance functions on the DuckLake that the server serves
 
-foreach change create drop merge reset
+foreach change merge reset
 
 statement error
 CALL ducklake_{change}_branch('dev', 'dev')
