@@ -1125,6 +1125,7 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 	vector<DuckLakeOverwrittenDeleteFile> rewritten_files;
 	vector<DuckLakePath> rewritten_paths;
 	set<DataFileIndex> kept_dated_files;
+	string moved_ends;
 	for (auto &file : files) {
 		auto &table_path = table_paths[file.table_id.index];
 		if (file.data_file_ended) {
@@ -1168,12 +1169,18 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 		auto successor = DuckLakeTransaction::GetNewDeleteFile(file.table_id, commit_state, written_file);
 		successor.begin_snapshot = begin_snapshot;
 		successor_paths.push_back(DuckLakeMetadataManager::GetRelativePath(successor.path, table_path, separator));
+		if (file.end_snapshot.IsValid()) {
+			// the end the branch gave the file is the end of its successor and moves with the events of the branch
+			moved_ends += DuckLakeMetadataManager::MoveDeleteFileEndSql(merge.branch.branch_id, file.delete_file_id,
+			                                                            successor.id);
+		}
 		// the statements below name the successor, whose event stands where it belongs
 		file.delete_file_id = successor.id;
 		file.begin_snapshot = begin_snapshot;
 		successors.push_back(std::move(successor));
 	}
-	auto result = DuckLakeMetadataManager::DeleteOverwrittenDeleteFiles(rewritten_files, rewritten_paths, true);
+	auto result =
+	    moved_ends + DuckLakeMetadataManager::DeleteOverwrittenDeleteFiles(rewritten_files, rewritten_paths, true);
 	result += DuckLakeMetadataManager::WriteNewDeleteFiles(successors, successor_paths, context.SupportsV1_1Metadata(),
 	                                                       true, context.commit_chain);
 	result += DuckLakeMetadataManager::MoveDeleteFileSnapshotsSql(kept_dated_files, merge.snapshot_offset);
@@ -2362,10 +2369,17 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	}
 	for (auto &snapshot : own) {
 		auto &changes = snapshot.changes;
-		if (!changes.tables_compacted.empty() || !changes.tables_rewrite_delete.empty()) {
-			// a commit that rewrote data files is not replayed yet, one that merged adjacent files is
+		if (!changes.tables_compacted.empty()) {
 			throw NotImplementedException(
-			    refusal + StringUtil::Format("snapshot %d of the branch rewrote data files", snapshot.snapshot_id));
+			    refusal + StringUtil::Format("snapshot %d of the branch lists a compaction of an older version",
+			                                 snapshot.snapshot_id));
+		}
+		bool maintained = !changes.tables_flushed_inlined.empty() || !changes.tables_rewrite_delete.empty();
+		if (maintained && collect) {
+			// no answer reads the files a flush or a rewrite of the branch wrote yet
+			throw NotImplementedException(
+			    refusal + StringUtil::Format("snapshot %d of the branch flushed inlined data or rewrote data files",
+			                                 snapshot.snapshot_id));
 		}
 	}
 	// the data files a side ended since the fork with the snapshot of each end, read once for the tables the answer
