@@ -240,6 +240,14 @@ constexpr TableRule DELETE_ATTEMPT_RULES[] = {
     {&SnapshotChangeInformation::tables_inserted_inlined, "delete from table", "inserted into it", "inlined_insert",
      true}};
 
+//! The rule for a table the commit flushed the inlined rows of
+constexpr TableRule FLUSH_RULES[] = {
+    {&SnapshotChangeInformation::dropped_tables, "flush inline data", "dropped it", "dropped_table", false}};
+
+//! The rule for a table the commit rewrote or merged the files of
+constexpr TableRule COMPACT_RULES[] = {
+    {&SnapshotChangeInformation::dropped_tables, "compact table", "dropped it", "dropped_table", false}};
+
 //! Whether a rule sets a change of the commit against a drop of the table by the others
 bool IsDropRule(const TableRule &rule) {
 	return rule.other_tables == &SnapshotChangeInformation::dropped_tables;
@@ -297,6 +305,12 @@ vector<TableConflict> CollectTableConflicts(const TransactionChangeInformation &
 	                      other_changes, rule_order, conflicts);
 	CollectTableConflicts(changes.tables_deleted_inlined, "inlined_delete", DELETE_RULES, other_changes, rule_order,
 	                      conflicts);
+	CollectTableConflicts(changes.tables_flushed_inlined, "inline_flush", FLUSH_RULES, other_changes, rule_order,
+	                      conflicts);
+	CollectTableConflicts(changes.tables_merge_adjacent, "merge_adjacent", COMPACT_RULES, other_changes, rule_order,
+	                      conflicts);
+	CollectTableConflicts(changes.tables_rewrite_delete, "rewrite_delete", COMPACT_RULES, other_changes, rule_order,
+	                      conflicts);
 	return conflicts;
 }
 
@@ -317,6 +331,9 @@ TransactionChangeInformation WithoutTableRules(TransactionChangeInformation chan
 	changes.tables_inserted_inlined.clear();
 	changes.tables_deleted_from.clear();
 	changes.tables_delete_attempted.clear();
+	changes.tables_flushed_inlined.clear();
+	changes.tables_merge_adjacent.clear();
+	changes.tables_rewrite_delete.clear();
 	set<TableIndex> unlisted;
 	std::set_intersection(changes.tables_deleted_inlined.begin(), changes.tables_deleted_inlined.end(),
 	                      ended_main_rows.begin(), ended_main_rows.end(), std::inserter(unlisted, unlisted.end()));
@@ -1474,8 +1491,7 @@ struct MergedTableChanges {
 		AddOtherChange(snapshot_id, rest.altered_tables, "altered");
 		AddOtherChange(snapshot_id, rest.tables_deleted_inlined, "ended an inlined row of main in");
 		AddOtherChange(snapshot_id, snapshot.renamed_tables, "created or renamed");
-		AddOtherChange(snapshot_id, SnapshotTables(snapshot, WithoutMaintenance(rest)),
-		               "changed more than the rows of");
+		AddOtherChange(snapshot_id, SnapshotTables(snapshot, rest), "changed more than the rows of");
 		for (auto &file : snapshot.files) {
 			// a table that only a file of the snapshot names has no entry that says what was done to it
 			if (changed.insert(file.second).second) {

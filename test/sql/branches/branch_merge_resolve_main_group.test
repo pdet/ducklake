@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_resolve_main_group.test
-# description: a table takes the answer main only with every table in the same snapshots of the branch
+# description: a table takes the answer main only with every table the same snapshots of the branch changed rows of
 # group: [branches]
 
 require ducklake

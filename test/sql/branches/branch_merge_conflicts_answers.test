@@ -345,7 +345,7 @@ GROUP BY ALL
 ----
 9	true
 
-# a flush, a rewrite or a merge of files of a branch beside a delete changes no row, main stays an answer: lists by hand
+# a flush, a rewrite or a merge of files beside a delete keeps main an answer, main's drop meets it as a table row
 foreach change inline_flush rewrite_delete merge_adjacent
 
 statement ok
@@ -356,7 +356,7 @@ query IT
 SELECT count(*), list_contains(answers, 'main') FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 2
 GROUP BY ALL
 ----
-5	true
+6	true
 
 endloop
 
