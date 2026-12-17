@@ -111,6 +111,18 @@ CREATE MACRO reads_beside(caller, committer, kind) AS (
         AND (query LIKE '%BEGIN TRANSACTION;%COMMIT;%' OR contains(query, 'ducklake_commit('))) c
     WHERE l.catalog = caller AND regexp_matches(l.query, kind))
 
+# the moments the other thread marks around a change it makes by hand
+statement ok
+CREATE TABLE marks (marked TIMESTAMP WITH TIME ZONE)
+
+# where the reads of a kind of one attach stand to those marks
+statement ok
+CREATE MACRO reads_beside_marks(caller, kind) AS (
+    SELECT format('{} before {} around {} behind', count(*) FILTER (l.ended < c.began),
+        count(*) FILTER (l.idle_since < c.began AND l.ended > c.ended), count(*) FILTER (l.idle_since > c.ended))
+    FROM logged() l, (SELECT min(marked) AS began, max(marked) AS ended FROM marks) c
+    WHERE l.catalog = caller AND regexp_matches(l.query, kind))
+
 # the listings of the files of a table that a call makes for its scans, of insertions and of deletions
 statement ok
 SET VARIABLE listings = 'SELECT data\.path AS data_path|WITH main_results AS'
@@ -507,7 +519,7 @@ statement ok
 SET VARIABLE head = (SELECT id FROM tgt.current_snapshot())
 
 # the first listing of each scan of a net change of the range 43 to 46 of main onto tgt waits while that expiry lands
-foreach read 1 5 8 11 14 17
+foreach read,before,behind 1,0,12 5,3,9 8,5,7 11,7,5 14,9,3 17,11,1
 
 foreach form call transaction
 
@@ -516,6 +528,15 @@ FROM on_server(hold_reads('ducklake_data_file'))
 
 statement ok
 FROM on_server(arm_read({read}))
+
+statement ok
+DELETE FROM marks
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 concurrentloop threadid 0 2
 
@@ -552,13 +573,30 @@ FROM on_server(free_reads('ducklake_data_file'))
 
 onlyif threadid=1
 statement ok
+INSERT INTO marks VALUES (now())
+
+onlyif threadid=1
+statement ok
 FROM on_server(put_tables('behind'))
+
+onlyif threadid=1
+statement ok
+INSERT INTO marks VALUES (now())
 
 onlyif threadid=1
 statement ok
 {release}
 
 endloop
+
+statement ok
+CALL disable_logging()
+
+# the listing that waited stands around the rows of the expiry
+query I
+SELECT reads_beside_marks('tgt', '{listings}') = '{before} before 1 around {behind} behind'
+----
+true
 
 # tgt holds the rows it held and no snapshot of the call
 query II
@@ -600,6 +638,15 @@ FROM on_server(hold_reads('ducklake_data_file'))
 statement ok
 FROM on_server(arm_read(1))
 
+statement ok
+DELETE FROM marks
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 concurrentloop threadid 0 2
 
 onlyif threadid=0&&form=transaction
@@ -627,13 +674,30 @@ FROM on_server(free_reads('ducklake_data_file'))
 
 onlyif threadid=1
 statement ok
+INSERT INTO marks VALUES (now())
+
+onlyif threadid=1
+statement ok
 FROM on_server('DELETE FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 44')
+
+onlyif threadid=1
+statement ok
+INSERT INTO marks VALUES (now())
 
 onlyif threadid=1
 statement ok
 {release}
 
 endloop
+
+statement ok
+CALL disable_logging()
+
+# the first listing stands around the removal of the row, the twelve others behind it
+query T
+SELECT reads_beside_marks('tgt', '{listings}')
+----
+0 before 1 around 12 behind
 
 query II
 SELECT (SELECT list((id, a) ORDER BY id) FROM tgt.m), (SELECT id FROM tgt.current_snapshot()) - getvariable('head')
