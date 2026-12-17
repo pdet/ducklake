@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_revert_failed_call_flush.test
-# description: on Quack a revert that a flush of main ends between two tables leaves its transaction unable to commit
+# description: on Quack a revert that a flush of main ends between two tables or inside its commit lands nothing
 # group: [quack]
 
 require ducklake
