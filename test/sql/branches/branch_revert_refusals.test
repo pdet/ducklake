@@ -299,6 +299,12 @@ INSERT INTO lake.t VALUES (6, 'f')
 statement ok
 CALL ducklake_expire_snapshots('lake', versions => [11])
 
+# the lake loads its catalog behind the expiry, ahead of the calls it logs
+query I
+SELECT count(*) FROM lake.t
+----
+5
+
 # a commit whose snapshot row an expiry removed is refused, it reads its commit and no snapshot row again
 statement ok
 CALL truncate_duckdb_logs()
