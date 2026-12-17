@@ -26,6 +26,16 @@
       ]
     },
     {
+      "reason": "Puts a view with a DuckDB function in the place of a metadata table, which only a DuckDB catalog runs",
+      "paths": [
+        "test/sql/branches/branch_merge_conflicts_failed_listing.test",
+        "test/sql/branches/branch_merge_failed_listing.test",
+        "test/sql/branches/branch_merge_failed_read.test",
+        "test/sql/branches/branch_merge_inlined_table_gone.test",
+        "test/sql/branches/branch_merge_inlined_table_gone_failed_listing.test"
+      ]
+    },
+    {
       "reason": "Test requires a Quack metadata catalog",
       "paths": [
         "test/sql/quack/inlined_superseded_drop_failure.test",
@@ -167,6 +177,7 @@
         "test/sql/branches/postgres_branch_name_drop_read_committed.test",
         "test/sql/branches/postgres_branch_name_reset_read_committed.test",
         "test/sql/branches/postgres_branch_read_committed.test",
+        "test/sql/branches/postgres_branch_merge_held_call.test",
         "test/sql/branches/postgres_branch_merge_held_listing.test",
         "test/sql/branches/postgres_branch_since_read_committed.test",
         "test/sql/branches/postgres_branch_reset_held_listing.test",
@@ -194,18 +205,17 @@
         "test/sql/branches/branch_write_beside_main_read_committed_postgres.test",
         "test/sql/data_inlining/postgres_inlined_end_stays_beside_version.test",
         "test/sql/data_inlining/postgres_inlined_end_waits_for_late_payload.test",
+        "test/sql/branches/postgres_branch_merge_held_read.test",
+        "test/sql/branches/postgres_branch_merge_resolve_held_read.test",
+        "test/sql/branches/postgres_branch_merge_resolve_held_call.test",
+        "test/sql/branches/postgres_branch_merge_resolve_held_listing.test",
         "test/sql/branches/branch_drop_inlined_tables_postgres.test",
         "test/sql/branches/branch_write_inlined_file_delete_postgres.test",
         "test/sql/branches/branch_write_inlined_statements_postgres.test",
         "test/sql/migration/postgres_branch_inlined_tables_concurrent_migration.test",
-        "test/sql/branches/postgres_branch_merge_held_call.test",
-        "test/sql/branches/postgres_branch_merge_held_read.test",
         "test/sql/branches/branch_merge_inlined_open_read_schema_case_postgres.test",
         "test/sql/branches/postgres_branch_merge_inlined_held_tables.test",
-        "test/sql/branches/postgres_branch_merge_inlined_held_read.test",
-        "test/sql/branches/postgres_branch_merge_resolve_held_read.test",
-        "test/sql/branches/postgres_branch_merge_resolve_held_call.test",
-        "test/sql/branches/postgres_branch_merge_resolve_held_listing.test"
+        "test/sql/branches/postgres_branch_merge_inlined_held_read.test"
       ]
     },
     {
@@ -270,6 +280,12 @@
         "test/sql/branches/branch_merge_replay_data_files_retried.test",
         "test/sql/branches/branch_merge_replay_delete_files_concurrent.test",
         "test/sql/branches/branch_merge_replay_delete_files_retried.test",
+        "test/sql/branches/branch_merge_resolve_both_commit.test",
+        "test/sql/branches/branch_merge_resolve_commit_answered_table.test",
+        "test/sql/branches/branch_merge_resolve_commit_attempts.test",
+        "test/sql/branches/branch_merge_resolve_commit_branch_moved.test",
+        "test/sql/branches/branch_merge_resolve_commit_new_table.test",
+        "test/sql/branches/branch_merge_resolve_main_open_transaction.test",
         "test/sql/branches/branch_merge_stats_late_inlined_only.test",
         "test/sql/branches/branch_merge_stats_late_inlined_table.test",
         "test/sql/branches/branch_merge_beside_open_main.test",
@@ -289,6 +305,7 @@
         "test/sql/branches/branch_write_two_branches.test",
         "test/sql/branches/branch_write_main_maintenance_frame.test",
         "test/sql/branches/branch_merge_reset_concurrent.test",
+        "test/sql/branches/branch_merge_resolve_reset_concurrent.test",
         "test/sql/branches/branch_drop_inlined_tables_reader.test",
         "test/sql/branches/branch_drop_writer_inlined.test",
         "test/sql/branches/branch_write_flush_conflict.test",
@@ -311,24 +328,7 @@
         "test/sql/branches/branch_merge_inlined_branch_ends.test",
         "test/sql/branches/branch_merge_inlined_failed_table_read.test",
         "test/sql/branches/branch_merge_inlined_branch_reset.test",
-        "test/sql/branches/branch_merge_resolve_both_commit.test",
-        "test/sql/branches/branch_merge_resolve_commit_answered_table.test",
-        "test/sql/branches/branch_merge_resolve_commit_attempts.test",
-        "test/sql/branches/branch_merge_resolve_commit_branch_moved.test",
-        "test/sql/branches/branch_merge_resolve_commit_new_table.test",
-        "test/sql/branches/branch_merge_resolve_inlined_main_row_end_commit.test",
-        "test/sql/branches/branch_merge_resolve_main_open_transaction.test",
-        "test/sql/branches/branch_merge_resolve_reset_concurrent.test"
-      ]
-    },
-    {
-      "reason": "Puts a view with a DuckDB function in the place of a metadata table, which only a DuckDB catalog runs",
-      "paths": [
-        "test/sql/branches/branch_merge_failed_listing.test",
-        "test/sql/branches/branch_merge_failed_read.test",
-        "test/sql/branches/branch_merge_inlined_table_gone.test",
-        "test/sql/branches/branch_merge_inlined_table_gone_failed_listing.test",
-        "test/sql/branches/branch_merge_conflicts_failed_listing.test"
+        "test/sql/branches/branch_merge_resolve_inlined_main_row_end_commit.test"
       ]
     }
   ]
