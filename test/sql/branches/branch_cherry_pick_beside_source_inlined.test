@@ -17,7 +17,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TE
 # the branches attach with the metadata catalog of lake
 set variable branch_meta meta
 
-# the attach that picks drops and resets the branches itself
+# the attach that picks drops, resets and merges the branches itself
 set variable other lake
 
 # the branches of the first rounds inline, an inlined update takes no row id and four files await their removal
