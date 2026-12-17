@@ -1,0 +1,6 @@
+# A writer that begins behind the rename of its branch ends at its head read, needs part 1
+
+statement error
+INSERT INTO at_later.t VALUES (31)
+----
+The branch "later" that DuckLake "at_later" is attached at was renamed to "latest": detach and attach it again

@@ -1,0 +1,681 @@
+# Attaches at a branch across renames of it, needs dl, meta and {DUCKLAKE_CONNECTION}, leaves at_later behind a rename
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'old', version => 2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+# the attaches name no mode, a read only attach of a DuckDB file catalog does not stand beside its writable attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# the attach spells the name in another case than the row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'OLD')
+
+# an attach at the branch pinned at a snapshot reads that snapshot
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_pin (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', SNAPSHOT_VERSION 2)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_pin.t), (SELECT id FROM at_pin.current_snapshot())
+----
+[1]	2
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT id FROM at_dev.current_snapshot())
+----
+[1, 2]	3
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_old.t), (SELECT id FROM at_old.current_snapshot())
+----
+[1]	2
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 3)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'dev')),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'main'))
+----
+[1, 2]	[1, 2]	[1, 2]
+
+query I
+SELECT COUNT(*) FROM ducklake_expire_snapshots('at_dev', dry_run => true, versions => [3, 4])
+----
+0
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+# the row keeps its id and its fork, the attach holds the id and the name it was given
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	feature	0	3
+2	old	0	2
+
+# the next transaction on the attach made under the old name is refused, the text names the name the row holds now
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+statement error
+SELECT id FROM at_dev.current_snapshot()
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+# the listing of the snapshots reads the head first as well
+statement error
+SELECT snapshot_id FROM ducklake_snapshots('at_dev')
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+# a snapshot id the branch read is no way around it, nor is the old name, the new name or the name main
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 3)
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'dev')
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'feature')
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'main')
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+statement ok
+BEGIN
+
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+statement ok
+ROLLBACK
+
+# the attach pinned at a snapshot is refused as well
+statement error
+SELECT list(i ORDER BY i) FROM at_pin.t
+----
+The branch "dev" that DuckLake "at_pin" is attached at was renamed to "feature": detach and attach it again
+
+statement ok
+DETACH at_pin
+
+# the attach of another branch reads on
+query I
+SELECT list(i ORDER BY i) FROM at_old.t
+----
+[1]
+
+# the listing of the branches reads no head, it shows the new name
+query I
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('at_dev')
+----
+[main, feature, old]
+
+# the dry run of an expiry lists the branches before it reads a head, it ends as the read does
+statement error
+SELECT COUNT(*) FROM ducklake_expire_snapshots('at_dev', dry_run => true, versions => [3, 4])
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+# the listing of the tags is the view of the attached branch, it reads the head first
+statement error
+SELECT tag_name FROM ducklake_tags('at_dev')
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+# a writer under the old name ends at its first statement
+statement error
+INSERT INTO at_dev.t VALUES (10)
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+# so does the maintenance of a branch attach, a merge of its files, a rewrite, an expiry and a checkpoint
+statement error
+CALL ducklake_merge_adjacent_files('at_dev')
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+statement error
+CALL ducklake_rewrite_data_files('at_dev')
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+statement error
+CALL ducklake_expire_snapshots('at_dev', older_than => now())
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+statement error
+CHECKPOINT at_dev
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+# the options of the attach keep the name as it was typed
+query I
+SELECT options['branch'] FROM duckdb_databases() WHERE database_name = 'at_dev'
+----
+dev
+
+# a statement that reads every attached catalog fails while the attach made under the old name stands
+statement error
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl'
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+# by the old name the statement that attaches or replaces finds no branch and leaves the attach as it was
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+----
+No branch with the name "dev" exists
+
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+# the statement that attaches or replaces attaches the alias anew at the branch of the new name
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'feature')
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 2]
+
+statement ok
+DETACH at_dev
+
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl'
+----
+t
+
+# a new attach by the old name finds no branch, by the new name it stands at the same branch
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+----
+No branch with the name "dev" exists
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'feature')
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT id FROM at_dev.current_snapshot())
+----
+[1, 2]	3
+
+# an attach of main pinned by the new name reads the snapshot the branch continues from
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_fork (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 'feature')
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_fork.t), (SELECT id FROM at_fork.current_snapshot())
+----
+[1, 2]	3
+
+statement ok
+DETACH at_fork
+
+# a change of case alone ends no attach, also where the attach spells the name in a third case
+statement ok
+CALL ducklake_rename_branch('dl', 'old', 'Old')
+
+statement ok
+CALL ducklake_rename_branch('dl', 'feature', 'FEATURE')
+
+query I
+SELECT list(i ORDER BY i) FROM at_old.t
+----
+[1]
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 2]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_old.t AT (VERSION => 'old')),
+    (SELECT COUNT(*) FROM ducklake_expire_snapshots('at_old', dry_run => true, versions => [3, 4]))
+----
+[1]	0
+
+query II
+SELECT database_name, options['branch'] FROM duckdb_databases() WHERE database_name IN ('at_dev', 'at_old')
+ORDER BY database_name
+----
+at_dev	feature
+at_old	OLD
+
+# the text of a renamed branch repeats the name of the attach as it was typed
+statement ok
+CALL ducklake_rename_branch('dl', 'OLD', 'aged')
+
+statement error
+SELECT list(i ORDER BY i) FROM at_old.t
+----
+The branch "OLD" that DuckLake "at_old" is attached at was renamed to "aged": detach and attach it again
+
+# with the name back the attach reads again, in whatever case the name comes back
+statement ok
+CALL ducklake_rename_branch('dl', 'aged', 'olD')
+
+query I
+SELECT list(i ORDER BY i) FROM at_old.t
+----
+[1]
+
+# a rename away and back between two transactions of the attach ends nothing
+statement ok
+CALL ducklake_rename_branch('dl', 'old', 'aged')
+
+statement ok
+CALL ducklake_rename_branch('dl', 'aged', 'old')
+
+query I
+SELECT list(i ORDER BY i) FROM at_old.t
+----
+[1]
+
+# behind two renames the text names the name of now
+statement ok
+CALL ducklake_rename_branch('dl', 'old', 'aged')
+
+statement ok
+CALL ducklake_rename_branch('dl', 'aged', 'ancient')
+
+statement error
+SELECT list(i ORDER BY i) FROM at_old.t
+----
+The branch "OLD" that DuckLake "at_old" is attached at was renamed to "ancient": detach and attach it again
+
+# another branch takes the old name, the attach stays at the renamed one and still names the row of its id
+statement ok
+CALL ducklake_create_branch('dl', 'old')
+
+statement error
+SELECT list(i ORDER BY i) FROM at_old.t
+----
+The branch "OLD" that DuckLake "at_old" is attached at was renamed to "ancient": detach and attach it again
+
+statement error
+SELECT COUNT(*) FROM ducklake_expire_snapshots('at_old', dry_run => true, versions => [3, 4])
+----
+The branch "OLD" that DuckLake "at_old" is attached at was renamed to "ancient": detach and attach it again
+
+# a new attach by the old name stands at the other branch
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_new_old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'old')
+
+query I
+SELECT list(i ORDER BY i) FROM at_new_old.t
+----
+[1, 2, 3]
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	FEATURE	0	3
+2	ancient	0	2
+3	old	0	15
+
+# the renamed branch is dropped, no row of its id is left and the name stands under another id as behind a reset
+statement ok
+CALL ducklake_drop_branch('dl', 'ancient')
+
+statement error
+SELECT list(i ORDER BY i) FROM at_old.t
+----
+The branch "OLD" that DuckLake "at_old" is attached at was reset: detach and attach it again
+
+statement ok
+DETACH at_old
+
+statement ok
+DETACH at_new_old
+
+# a branch is renamed and then dropped before the next transaction of its attach, the text is the one of a drop
+statement ok
+CALL ducklake_create_branch('dl', 'gone')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_gone (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'gone')
+
+query I
+SELECT list(i ORDER BY i) FROM at_gone.t
+----
+[1, 2, 3]
+
+statement ok
+CALL ducklake_rename_branch('dl', 'gone', 'going')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'going')
+
+statement error
+SELECT list(i ORDER BY i) FROM at_gone.t
+----
+The branch "gone" that DuckLake "at_gone" is attached at was dropped
+
+statement ok
+DETACH at_gone
+
+# by hand the row of an attach loses its name, it is no renamed row and its attach ends with the text of a drop
+statement ok
+CALL ducklake_create_branch('dl', 'bare')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_bare (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'bare')
+
+query I
+SELECT list(i ORDER BY i) FROM at_bare.t
+----
+[1, 2, 3]
+
+statement ok
+SET VARIABLE bare = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'bare')
+
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = NULL WHERE branch_id = getvariable('bare')
+
+statement error
+SELECT list(i ORDER BY i) FROM at_bare.t
+----
+The branch "bare" that DuckLake "at_bare" is attached at was dropped
+
+statement error
+SELECT COUNT(*) FROM ducklake_expire_snapshots('at_bare', dry_run => true, versions => [3, 4])
+----
+The branch "bare" that DuckLake "at_bare" is attached at was dropped
+
+# the name back by hand in another case, the attach reads again
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = 'Bare' WHERE branch_id = getvariable('bare')
+
+query I
+SELECT list(i ORDER BY i) FROM at_bare.t
+----
+[1, 2, 3]
+
+statement ok
+DETACH at_bare
+
+# a child of a renamed branch, written by hand, holds the id of its parent and its attach reads on
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (20, 'kid', 1, 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid')
+
+query I
+SELECT list(i ORDER BY i) FROM at_kid.t
+----
+[1, 2]
+
+statement ok
+CALL ducklake_rename_branch('dl', 'feature', 'trunk')
+
+query I
+SELECT list(i ORDER BY i) FROM at_kid.t
+----
+[1, 2]
+
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+The branch "feature" that DuckLake "at_dev" is attached at was renamed to "trunk": detach and attach it again
+
+statement ok
+DETACH at_kid
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 20
+
+statement ok
+DETACH at_dev
+
+# an attach of main, with and without the name main, reads on beside a rename
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_main (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'main')
+
+query I
+SELECT list(i ORDER BY i) FROM at_main.t
+----
+[1, 2, 3]
+
+statement ok
+CALL ducklake_rename_branch('dl', 'trunk', 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM at_main.t
+----
+[1, 2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+statement ok
+DETACH at_main
+
+# an attach made inside the renaming transaction lists the committed rows, it finds the old name alone
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 2]
+
+query I
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')
+----
+[main, feature, old, Bare]
+
+statement ok
+COMMIT
+
+# behind the commit the attach made under the old name ends at its first transaction
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+statement ok
+DETACH at_dev
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'feature', 'dev')
+
+# the refused attach ends the transaction and the rename with it
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+----
+No branch with the name "dev" exists
+
+statement error
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+ROLLBACK
+
+query I
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')
+----
+[main, feature, old, Bare]
+
+# under immediate_transaction_mode the BEGIN that follows the rename reads the head of the old attach and fails
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'feature')
+
+statement ok
+CALL ducklake_rename_branch('dl', 'feature', 'dev')
+
+statement ok
+SET immediate_transaction_mode=true
+
+statement error
+BEGIN
+----
+The branch "feature" that DuckLake "at_dev" is attached at was renamed to "dev": detach and attach it again
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH at_dev
+
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+statement ok
+COMMIT
+
+statement ok
+SET immediate_transaction_mode=false
+
+# the one part USE asks the default database for a schema of the name first, the two part form leaves the attach
+statement ok
+CALL ducklake_create_branch('dl', 'home')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_home (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'home')
+
+statement ok con3
+USE at_home
+
+statement ok
+CALL ducklake_rename_branch('dl', 'home', 'house')
+
+statement error con3
+USE dl
+----
+The branch "home" that DuckLake "at_home" is attached at was renamed to "house": detach and attach it again
+
+statement error con3
+DETACH at_home
+----
+Cannot detach database "at_home" because it is the default database
+
+statement ok con3
+USE dl.main
+
+statement ok con3
+DETACH at_home
+
+# a transaction that read its head before the rename keeps reading, the next one on the attach fails
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late')
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM at_late.t
+----
+[1, 2, 3]
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'late', 'later')
+
+query I con1
+SELECT list(i ORDER BY i) FROM at_late.t
+----
+[1, 2, 3]
+
+# the name of the attach reads its head while the row of its id stands, the dry run of an expiry answers too
+query II con1
+SELECT (SELECT list(i ORDER BY i) FROM at_late.t AT (VERSION => 'late')),
+    (SELECT COUNT(*) FROM ducklake_expire_snapshots('at_late', dry_run => true, versions => [3, 4]))
+----
+[1, 2, 3]	0
+
+statement ok con1
+COMMIT
+
+statement error con1
+SELECT list(i ORDER BY i) FROM at_late.t
+----
+The branch "late" that DuckLake "at_late" is attached at was renamed to "later": detach and attach it again
+
+statement ok
+DETACH at_late
+
+# a writer that begins behind the rename ends at its head read, before it writes a file or a row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_later (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'later')
+
+statement ok
+SET VARIABLE later = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'later')
+
+statement ok
+CALL ducklake_rename_branch('dl', 'later', 'latest')

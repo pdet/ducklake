@@ -1,0 +1,31 @@
+# The refused writer left the lake as it was, then a writer is open across a rename, needs parts 1 and 2 and lake_state
+
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+statement ok
+DETACH at_later
+
+# a commit that was open across the rename meets the key another writer of the branch took and ends for good
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_latest (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'latest')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO at_latest.t VALUES (32)
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'latest', 'last')
+
+# a writer attached under the new name takes the next key of the branch
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_last (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'last')
+
+statement ok
+INSERT INTO at_last.t VALUES (33)

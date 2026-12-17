@@ -1,0 +1,6 @@
+# The commit that was open across the rename meets the key of another writer and ends, needs part 3
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "latest" that DuckLake "at_latest" is attached at was renamed to "last": detach and attach it again.*

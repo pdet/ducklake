@@ -1,0 +1,77 @@
+# The refused commit left no row, then renames beside writers of the branch, needs the parts in front and lake_state
+
+# the refused commit left no row, the one file its insert wrote is gone
+query II
+SELECT count(DISTINCT meta), arg_min(files, r) - arg_max(files, r)
+FROM (SELECT rowid AS r, meta, files FROM lake_state ORDER BY r DESC LIMIT 2)
+----
+1	1
+
+query I
+SELECT list(i ORDER BY i) FROM at_last.t
+----
+[1, 2, 3, 33]
+
+query I
+SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('later')
+----
+1
+
+statement ok
+DETACH at_latest
+
+# a change of case alone ends no writer, its commit finds the row of its id under the name of the attach
+statement ok
+CALL ducklake_rename_branch('dl', 'last', 'LAST')
+
+statement ok
+INSERT INTO at_last.t VALUES (34)
+
+query I
+SELECT list(i ORDER BY i) FROM at_last.t
+----
+[1, 2, 3, 33, 34]
+
+# a commit that is sent once behind another writer of the branch answers the rename, no retry count
+statement ok con1
+SET ducklake_max_retry_count = 0
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO at_last.t VALUES (35)
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'LAST', 'final')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_final (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'final')
+
+statement ok
+INSERT INTO at_final.t VALUES (36)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "last" that DuckLake "at_last" is attached at was renamed to "final".*
+
+statement ok con1
+RESET ducklake_max_retry_count
+
+query I
+SELECT list(i ORDER BY i) FROM at_final.t
+----
+[1, 2, 3, 33, 34, 36]
+
+statement ok
+DETACH at_final
+
+statement ok
+DETACH at_last
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4]
