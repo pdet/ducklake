@@ -175,7 +175,7 @@ SELECT reads_begun() - getvariable('reads_before')
 ----
 22
 
-# a scan of a net change lists the files it filters by first, a deletion listing ends with a third request
+# a scan of a net change lists the files it filters by first, a deletion listing ends with its earlier delete files
 query T
 SELECT string_agg(CASE WHEN query LIKE '%SELECT data.path AS data_path%' THEN 'I' WHEN query LIKE
     '%WITH main_results AS%' THEN 'D' WHEN query LIKE '%SELECT earlier.data_file_id%' THEN 'e' END, '' ORDER BY ended)
@@ -402,7 +402,7 @@ SELECT unnamed_files()
 ----
 0
 
-# the first deletion listing of a call waits ahead of its third request while its branch is dropped
+# the first deletion listing of a call waits ahead of its read of the earlier delete files while its branch is dropped
 foreach form call transaction
 
 statement ok
@@ -461,7 +461,7 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the second listing stands around the commit of the drop, its third request and the eleven later listings behind it
+# the second listing stands around the commit of the drop, its last request and the eleven later listings behind it
 query TT
 SELECT reads_beside('lake', 'other', '{listings}'), reads_beside('lake', 'other', 'SELECT earlier\.data_file_id')
 ----
