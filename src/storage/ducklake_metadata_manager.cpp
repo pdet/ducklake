@@ -1591,8 +1591,6 @@ vector<DuckLakeMetadataManager::BranchKeyedTable> DuckLakeMetadataManager::Branc
 	tables.push_back(
 	    {RowVisibilityTableName("inlined_data"), {"branch_id", "row_branch_id"}, {"end_snapshot", "row_snapshot"}});
 	tables.push_back({"ducklake_schema_versions", {"branch_id"}, {"begin_snapshot"}});
-	// the registrations of a branch go with the branch, no merge moves them
-	tables.push_back({"ducklake_branch_inlined_data_tables", {"branch_id"}, {}});
 	tables.push_back({"ducklake_snapshot_remap", {"branch_id"}, {}});
 	tables.push_back({"ducklake_branch_inlined_data_tables", {"branch_id"}, {}});
 	tables.push_back({"ducklake_snapshot_changes", {"branch_id"}, {"snapshot_id"}});
