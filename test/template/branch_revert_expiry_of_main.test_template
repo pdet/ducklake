@@ -1,0 +1,241 @@
+# A revert beside an expiry of main in its statement, its transaction and another connection, needs lake with inlining 0
+
+# snapshot 1 creates a table, 2 inserts four rows, 3 deletes a row
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+statement ok
+DELETE FROM lake.t WHERE i = 1
+
+# snapshot 4 inserts a row, updates a row and deletes a row
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (10, 'x')
+
+statement ok
+UPDATE lake.t SET v = 'C' WHERE i = 3
+
+statement ok
+DELETE FROM lake.t WHERE i = 4
+
+statement ok
+COMMIT
+
+# the snapshots 5 to 9 insert a row each
+foreach i,v 5,e 6,f 7,g 8,h 9,i
+
+statement ok
+INSERT INTO lake.t VALUES ({i}, '{v}')
+
+endloop
+
+# the snapshots of main, the values of t by row id and the files under the data path that no row of the catalog names
+statement ok
+CREATE MACRO lake_state() AS TABLE SELECT
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')) AS snapshots,
+    (SELECT string_agg(v, '' ORDER BY rowid) FROM lake.t) AS t_values,
+    (SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)) AS unnamed
+
+query TTI
+FROM lake_state()
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]	bCxefghi	0
+
+# an expiry of the snapshot before the reverted one in the statement of the revert ends the statement at its commit
+statement error
+SELECT r.table_name, e.snapshot_id FROM ducklake_revert('lake', 4) r,
+    ducklake_expire_snapshots('lake', versions => [3]) e
+----
+<REGEX>:.*revert snapshot 4 of branch main - but another transaction has removed the snapshot before it\n
+
+# so does an expiry of the reverted snapshot
+statement error
+SELECT r.table_name, e.snapshot_id FROM ducklake_revert('lake', 4) r,
+    ducklake_expire_snapshots('lake', versions => [4]) e
+----
+<REGEX>:.*revert snapshot 4 of branch main - but another transaction has removed the snapshot\n
+
+# behind an expiry of the snapshot before it in its transaction the call is refused, the rollback takes the expiry back
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [3])
+----
+3
+
+statement error
+CALL ducklake_revert('lake', 4)
+----
+Invalid Input Error: Cannot revert snapshot 4 of branch "main": snapshot 3, the snapshot before it, was expired
+
+statement ok
+ROLLBACK
+
+# so it is behind an expiry of the reverted snapshot
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [4])
+----
+4
+
+statement error
+CALL ducklake_revert('lake', 4)
+----
+Invalid Input Error: Cannot revert snapshot 4 of branch "main": the snapshot was expired
+
+statement ok
+ROLLBACK
+
+# an expiry of the snapshot before it behind the call ends the commit, which takes the call and the expiry back
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 4)
+----
+main	t	1	1	1
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [3])
+----
+3
+
+statement error
+COMMIT
+----
+<REGEX>:.*revert snapshot 4 of branch main - but another transaction has removed the snapshot before it\n
+
+# so does an expiry of the reverted snapshot behind the call
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 4)
+----
+main	t	1	1	1
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [4])
+----
+4
+
+statement error
+COMMIT
+----
+<REGEX>:.*revert snapshot 4 of branch main - but another transaction has removed the snapshot\n
+
+# none of the six wrote a row, a snapshot or a file that stays
+query TTI
+FROM lake_state()
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]	bCxefghi	0
+
+# an expiry of another snapshot shares the statement of a revert and its snapshot
+query TI
+SELECT r.table_name, e.snapshot_id FROM ducklake_revert('lake', 4) r,
+    ducklake_expire_snapshots('lake', versions => [2]) e
+----
+t	2
+
+# and the transaction of a revert, in either order
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [1])
+----
+1
+
+query TTIII
+CALL ducklake_revert('lake', 8)
+----
+main	t	0	0	1
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 7)
+----
+main	t	0	0	1
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [10])
+----
+10
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 9 ORDER BY snapshot_id
+----
+10	inserted_into_table:1,deleted_from_table:1,expired_snapshot:2
+11	deleted_from_table:1,expired_snapshot:1
+12	deleted_from_table:1,expired_snapshot:10
+
+query TTI
+FROM lake_state()
+----
+[0, 3, 4, 5, 6, 7, 8, 9, 11, 12]	bcefid	0
+
+# another connection expires the snapshot before the reverted one between the call and its commit, which ends
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 9)
+----
+main	t	0	0	1
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [8])
+----
+8
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*revert snapshot 9 of branch main - but another transaction has removed the snapshot before it\n
+
+# so does the commit behind an expiry of the reverted snapshot by another connection
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 6)
+----
+main	t	0	0	1
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [6])
+----
+6
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*revert snapshot 6 of branch main - but another transaction has removed the snapshot\n
+
+# main holds the two expiries alone behind them, no call left a row or a file
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 12 ORDER BY snapshot_id
+----
+13	expired_snapshot:8
+14	expired_snapshot:6
+
+query TTI
+FROM lake_state()
+----
+[0, 3, 4, 5, 7, 9, 11, 12, 13, 14]	bcefid	0

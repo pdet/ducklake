@@ -74,7 +74,8 @@
         "test/sql/retry/retry_conflict_read_branch_events_sqlite.test",
         "test/sql/retry/branch_shared_ids_recompute_row_counter_sqlite.test",
         "test/sql/branches/branchless_commit_texts_sqlite.test",
-        "test/sql/branches/branch_revert_open_transaction_sqlite.test"
+        "test/sql/branches/branch_revert_open_transaction_sqlite.test",
+        "test/sql/branches/branch_revert_expiry_of_main_sqlite.test"
       ]
     },
     {
@@ -492,6 +493,12 @@
         "test/sql/branches/branch_revert_inlined_flush.test",
         "test/sql/branches/branch_revert_inlined_later_commits.test",
         "test/sql/branches/branch_revert_inlined_superseded.test"
+      ]
+    },
+    {
+      "reason": "On Quack the expiry of a transaction runs at its commit, so a revert beside an expiry of its snapshot in one statement or transaction lands with it, where this test pins that the call or the commit ends",
+      "paths": [
+        "test/sql/branches/branch_revert_expiry_of_main.test"
       ]
     },
     {
