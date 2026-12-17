@@ -36,9 +36,9 @@ insert	7	11	11
 statement ok
 UPDATE lake.t SET a = 1 WHERE id = 1
 
-# the head of main, one snapshot further on a catalog whose pick of the expired snapshot landed
+# where the pick of the expired snapshot of tidy landed main stands one snapshot and one row id further
 statement ok
-SET VARIABLE main_head = (SELECT id FROM lake.current_snapshot())
+SET VARIABLE landed = (SELECT count(*) FROM lake.t WHERE id = 71)
 
 # a transaction picks 6, dev flushes its inlined rows and its deletion rows into files, the transaction picks 5
 statement ok con1
@@ -65,32 +65,36 @@ COMMIT
 
 # both picks landed whole in one snapshot of main
 query IT
-SELECT snapshot_id - getvariable('main_head'), changes FROM ducklake_snapshots('lake')
-WHERE snapshot_id > getvariable('main_head') ORDER BY snapshot_id
+SELECT snapshot_id - getvariable('landed'), changes FROM ducklake_snapshots('lake')
+WHERE snapshot_id - getvariable('landed') > 19 ORDER BY snapshot_id
 ----
-1	{tables_inserted_into=[1], tables_deleted_from=[1]}
+20	{tables_inserted_into=[1], tables_deleted_from=[1]}
 
-# main lost the deleted row and holds the inserted row under its newest row id
+# main lost the deleted row and holds the inserted row under a new row id, its other rows stand as they stood
 query III
-SELECT id, a, rowid = (SELECT max(rowid) FROM lake.t) FROM lake.t WHERE id IN (1, 11)
+SELECT rowid - getvariable('landed') * (id = 11)::INTEGER, id, a FROM lake.t WHERE id <> 71 ORDER BY rowid
 ----
-11	11	true
+1	2	21
+9	60	60
+14	70	70
+18	11	11
 
-# its feed is the feed dev read ahead of the flush, the deleted row under its row id, the inserted row under a new one
+# its feed is the feed dev read ahead of the flush, the inserted row under a new row id
 statement ok
 CREATE TABLE feed_main AS SELECT change_type, rowid AS row_id, id, a
-    FROM lake.table_changes('t', getvariable('main_head') + 1, getvariable('main_head') + 1)
+    FROM lake.table_changes('t', 20 + getvariable('landed'), 20 + getvariable('landed'))
 
-query IIII
+query III
 SELECT (SELECT count(*) FROM feed_main), (SELECT count(*) FROM feed_dev),
     (SELECT count(*) FROM (
-        (SELECT change_type, id, a FROM feed_dev EXCEPT SELECT change_type, id, a FROM feed_main)
+        (SELECT change_type, row_id + (11 + getvariable('landed')) * (change_type = 'insert')::INTEGER, id, a
+         FROM feed_dev EXCEPT SELECT * FROM feed_main)
         UNION ALL
-        (SELECT change_type, id, a FROM feed_main EXCEPT SELECT change_type, id, a FROM feed_dev))),
-    (SELECT count(*) FROM feed_main m JOIN feed_dev d USING (change_type, id)
-     WHERE (m.row_id = d.row_id) = (change_type = 'delete'))
+        (SELECT * FROM feed_main EXCEPT
+         SELECT change_type, row_id + (11 + getvariable('landed')) * (change_type = 'insert')::INTEGER, id, a
+         FROM feed_dev)))
 ----
-2	2	0	2
+2	2	0
 
 # the flush is the commit 7 of dev, behind it dev holds no inlined row and no deletion row and reads what it read
 query IT
