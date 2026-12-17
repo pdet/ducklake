@@ -80,6 +80,12 @@ SELECT count(*) = 2 * (5 - (SELECT id FROM lake.current_snapshot())) FROM lake.t
 ----
 true
 
+# the rows the range does not name stand, the row dev deleted above it among them
+query I
+SELECT list(id ORDER BY id) FROM lake.t1 WHERE id IN (1, 2)
+----
+[1, 2]
+
 # a DuckDB file, SQLite and Postgres list in the state their transaction read first, Quack lists the files of now
 query I
 SELECT count(*) = 2 * (SELECT count(*) FROM duckdb_databases()
@@ -130,6 +136,12 @@ query I
 SELECT count(*) = 2 * (3 - (SELECT id FROM tgt.current_snapshot())) FROM tgt.t2 WHERE id IN (3, 4)
 ----
 true
+
+# the rows the range does not name stand on tgt as they do on main
+query I
+SELECT list(id ORDER BY id) FROM tgt.t2 WHERE id IN (1, 2)
+----
+[1, 2]
 
 # the catalogs split as they do with main as the target
 query I
