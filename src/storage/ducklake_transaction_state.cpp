@@ -535,10 +535,13 @@ void DuckLakeTransactionState::CheckChangeConflicts(const TransactionChangeInfor
 		ConflictCheck(table_id, other_changes.inserted_tables, "delete from table", "inserted into it");
 		ConflictCheck(table_id, other_changes.tables_inserted_inlined, "delete from table", "inserted into it");
 	}
-	ConflictCheck(changes.tables_flushed_inlined, "flush inline data",
-	              {{other_changes.dropped_tables, "dropped it"},
-	               {other_changes.tables_deleted_inlined, "deleted from it"},
-	               {other_changes.tables_flushed_inlined, "flushed it"}});
+	for (auto &table_id : changes.tables_flushed_inlined) {
+		ConflictCheck(table_id, other_changes.dropped_tables, "flush inline data", "dropped it");
+		if (checks.flush_meets_inlined_writers) {
+			ConflictCheck(table_id, other_changes.tables_deleted_inlined, "flush inline data", "deleted from it");
+			ConflictCheck(table_id, other_changes.tables_flushed_inlined, "flush inline data", "flushed it");
+		}
+	}
 	for (auto &table_id : changes.tables_merge_adjacent) {
 		ConflictCheck(table_id, other_changes.dropped_tables, "compact table", "dropped it");
 		if (checks.branches_read_merged_files && !other_changes.created_branches.empty()) {
@@ -1121,6 +1124,7 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 	vector<DuckLakePath> successor_paths;
 	vector<DuckLakeOverwrittenDeleteFile> rewritten_files;
 	vector<DuckLakePath> rewritten_paths;
+	set<DataFileIndex> kept_dated_files;
 	for (auto &file : files) {
 		auto &table_path = table_paths[file.table_id.index];
 		if (file.data_file_ended) {
@@ -1134,6 +1138,10 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 		}
 		auto &written_file = file.rewritten;
 		if (written_file.file_name.empty() && !file.IsEmptied()) {
+			if (file.partial_max.IsValid() && file.partial_max.GetIndex() > fork) {
+				// a file the merge keeps holds no snapshot inside, its row names the newest one of its deletions
+				kept_dated_files.insert(file.delete_file_id);
+			}
 			continue;
 		}
 		DuckLakeOverwrittenDeleteFile predecessor;
@@ -1168,6 +1176,7 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 	auto result = DuckLakeMetadataManager::DeleteOverwrittenDeleteFiles(rewritten_files, rewritten_paths, true);
 	result += DuckLakeMetadataManager::WriteNewDeleteFiles(successors, successor_paths, context.SupportsV1_1Metadata(),
 	                                                       true, context.commit_chain);
+	result += DuckLakeMetadataManager::MoveDeleteFileSnapshotsSql(kept_dated_files, merge.snapshot_offset);
 	return result + DuckLakeMetadataManager::ReplaceMergedDeleteFilesSql(files, merge.branch.branch_id, fork, data_path,
 	                                                                     separator);
 }
@@ -2226,6 +2235,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			checks.tables_deleted_inlined_rows = snapshot.tables_deleted_inlined_rows;
 			// a flush of main rehomes the ends a branch made on rows of main and moves nothing else of a branch
 			checks.flush_meets_every_inlined_delete = false;
+			// a branch flushes the versions it bore alone, which no commit of main ends or moves
+			checks.flush_meets_inlined_writers = false;
 			// a branch merges files it added itself, which lie above every branch main created since the fork
 			checks.branches_read_merged_files = false;
 			if (collect) {
@@ -2351,12 +2362,10 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	}
 	for (auto &snapshot : own) {
 		auto &changes = snapshot.changes;
-		if (!changes.tables_flushed_inlined.empty() || !changes.tables_compacted.empty() ||
-		    !changes.tables_rewrite_delete.empty()) {
-			// the files such a commit writes hold rows whose ids and snapshots no merge reads yet
+		if (!changes.tables_compacted.empty() || !changes.tables_rewrite_delete.empty()) {
+			// a commit that rewrote data files is not replayed yet, one that merged adjacent files is
 			throw NotImplementedException(
-			    refusal + StringUtil::Format("snapshot %d of the branch flushed inlined data or rewrote data files",
-			                                 snapshot.snapshot_id));
+			    refusal + StringUtil::Format("snapshot %d of the branch rewrote data files", snapshot.snapshot_id));
 		}
 	}
 	// the data files a side ended since the fork with the snapshot of each end, read once for the tables the answer

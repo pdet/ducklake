@@ -124,6 +124,7 @@
         "test/sql/branches/postgres_branch_create_beside_expiry_read_committed.test",
         "test/sql/branches/postgres_branch_drop_read_committed.test",
         "test/sql/branches/postgres_branch_merge_held_call.test",
+        "test/sql/branches/postgres_branch_merge_flush_held_read.test",
         "test/sql/branches/postgres_branch_merge_held_listing.test",
         "test/sql/branches/postgres_branch_name_create_read_committed.test",
         "test/sql/branches/postgres_branch_name_drop_read_committed.test",
@@ -427,7 +428,8 @@
         "test/sql/branches/branch_merge_attempt_file_gone.test",
         "test/sql/branches/branch_merge_resolve_both_inlined_deletions_delete_file_commit.test",
         "test/sql/branches/branch_merge_resolve_commit_attempts.test",
-        "test/sql/branches/branch_merge_inlined_retried.test"
+        "test/sql/branches/branch_merge_inlined_retried.test",
+        "test/sql/branches/branch_merge_branch_flush_retried.test"
       ]
     },
     {
