@@ -733,7 +733,8 @@ structure DeleteFile {
     /// the delete file that it replaces.
     begin_snapshot: UInt64
 
-    /// The last snapshot whose deletes the file holds, for partial delete files.
+    /// The last snapshot whose deletes the file holds, for partial delete files. The server takes it at the word of the
+    /// client and opens no delete file to check it: a file that names it has to carry the snapshot of each deleted row.
     max_snapshot: UInt64
 }
 
