@@ -741,6 +741,7 @@
         "test/sql/branches/branch_revert_kinds.test",
         "test/sql/branches/branch_revert_later_commits.test",
         "test/sql/branches/branch_revert_later_commits_stand.test",
+        "test/sql/branches/branch_revert_merged_branch.test",
         "test/sql/branches/branch_revert_named_files.test",
         "test/sql/branches/branch_revert_open_transaction.test",
         "test/sql/branches/branch_revert_oracle.test",
