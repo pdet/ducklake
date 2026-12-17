@@ -10217,7 +10217,7 @@ optional_idx DuckLakeMetadataManager::ResolveSnapshotTagName(const string &name)
 
 optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_t newest_snapshot_id,
                                                         bool ask_tags_again,
-                                                        optional_ptr<const DuckLakeBranchInfo> renamed) {
+                                                        optional_ptr<const DuckLakeBranchRename> renamed) {
 	auto &catalog = transaction.GetCatalog();
 	// a branch row without a name reads as an empty name, which names no branch
 	if (!catalog.SupportsBranching() || name.empty()) {
@@ -10228,9 +10228,13 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 	if (!StringUtil::CIEquals(name, "main")) {
 		branches = LoadBranches();
 		auto branch = DuckLakeBranchChain::FindBranch(branches, name);
-		if (renamed && (!branch || branch->branch_id != renamed->branch_id)) {
-			// the name left the row this transaction renames, the read ends as its commit would
-			DuckLakeTransactionState::CheckBranchRow(branches, *renamed, "rename branch");
+		if (renamed) {
+			if (!branch || branch->branch_id != renamed->branch.branch_id) {
+				// the name left the row this transaction renames, the read ends as its commit would
+				DuckLakeTransactionState::CheckBranchRow(branches, renamed->branch, "rename branch");
+			}
+			// another branch that holds the new name ends the read the same way
+			DuckLakeTransactionState::CheckNewBranchNameFree(branches, *renamed);
 		}
 		if (catalog.OnBranch() && StringUtil::CIEquals(name, catalog.AttachedBranchName()) &&
 		    DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId())) {
@@ -10270,6 +10274,10 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 		if (!branch || !StringUtil::CIEquals(branch->name, name)) {
 			// the name left its row behind the first listing, the rows of now answer it
 			return ResolveBranchName(name, newest_snapshot_id, ask_tags_again, renamed);
+		}
+		if (renamed) {
+			// a branch that took the new name behind the first listing ends the read as well
+			DuckLakeTransactionState::CheckNewBranchNameFree(branches, *renamed);
 		}
 		if (!head) {
 			throw InvalidInputException("Branch \"%s\" holds no snapshot", name);

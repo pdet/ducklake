@@ -902,9 +902,9 @@ public:
 	//! The snapshot a live snapshot tag of the name reads, unset when no live tag has the name
 	optional_idx ResolveSnapshotTagName(const string &name);
 	//! The snapshot a branch or the attach of the name reads, a live tag found when ask_tags_again is set answers first
-	//! renamed is the row this transaction renames, a name that left that row fails as its commit would
+	//! renamed is the rename of this transaction, the read fails when the name left its row or its new name is taken
 	optional_idx ResolveBranchName(const string &name, idx_t newest_snapshot_id, bool ask_tags_again,
-	                               optional_ptr<const DuckLakeBranchInfo> renamed = nullptr);
+	                               optional_ptr<const DuckLakeBranchRename> renamed = nullptr);
 	//! Fails for the name of a branch that reads a snapshot outside the attached chain
 	[[noreturn]] static void ThrowBranchNotAttached(const string &name);
 	//! Fails for a name that neither a live snapshot tag nor a branch has

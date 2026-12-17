@@ -231,3 +231,56 @@ ROLLBACK
 # the branch of the id 6 takes its name back
 statement ok
 CALL ducklake_rename_branch('dl', 'away', 'dev')
+
+# three transactions rename dev to taken, then another connection creates a branch under that name
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'dev', 'taken')
+
+statement ok con3
+BEGIN
+
+statement ok con3
+CALL ducklake_rename_branch('dl', 'dev', 'taken')
+
+statement ok con4
+BEGIN
+
+statement ok con4
+CALL ducklake_rename_branch('dl', 'dev', 'taken')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'taken')
+
+# the listing would name two rows taken, it ends as the commit of the rename would
+statement error con1
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')
+----
+attempting to rename branch with name dev - but another transaction has given the name "taken" to another branch
+
+statement ok con1
+ROLLBACK
+
+# a read by the new name ends as that commit would
+statement error con3
+SELECT * FROM dl.t AT (VERSION => 'taken')
+----
+attempting to rename branch with name dev - but another transaction has given the name "taken" to another branch
+
+statement ok con3
+ROLLBACK
+
+# so does a function that takes the new name as its base branch
+statement error con4
+FROM ducklake_shared_snapshot('dl', 'taken')
+----
+attempting to rename branch with name dev - but another transaction has given the name "taken" to another branch
+
+statement ok con4
+ROLLBACK
+
+# the branch of the other connection is dropped, the id 6 keeps the name dev
+statement ok
+CALL ducklake_drop_branch('dl', 'taken')

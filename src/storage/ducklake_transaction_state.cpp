@@ -638,6 +638,14 @@ void DuckLakeTransactionState::CheckBranchRow(const vector<DuckLakeBranchInfo> &
 	}
 }
 
+void DuckLakeTransactionState::CheckNewBranchNameFree(const vector<DuckLakeBranchInfo> &branches,
+                                                      const DuckLakeBranchRename &rename) {
+	if (DuckLakeBranchChain::FindBranch(branches, rename.new_name, {rename.branch})) {
+		auto conflict = StringUtil::Format("given the name \"%s\" to another branch", rename.new_name);
+		ThrowNameConflict(rename.branch.name, "rename branch", conflict.c_str());
+	}
+}
+
 void DuckLakeTransactionState::CheckBranchConflicts(
     const vector<DuckLakeBranchInfo> &branches,
     const map<idx_t, optional_ptr<const DuckLakeBranchInfo>> &continuing) const {
@@ -681,12 +689,8 @@ void DuckLakeTransactionState::CheckBranchConflicts(
 		}
 	}
 	for (auto &rename : renamed_branches) {
-		auto &branch = rename.branch;
-		CheckBranchRow(branches, branch, "rename branch");
-		if (DuckLakeBranchChain::FindBranch(branches, rename.new_name, {branch})) {
-			auto conflict = StringUtil::Format("given the name \"%s\" to another branch", rename.new_name);
-			ThrowNameConflict(branch.name, "rename branch", conflict.c_str());
-		}
+		CheckBranchRow(branches, rename.branch, "rename branch");
+		CheckNewBranchNameFree(branches, rename);
 	}
 }
 

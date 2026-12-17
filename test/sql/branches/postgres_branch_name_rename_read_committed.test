@@ -36,7 +36,7 @@ statement ok con1
 CALL ducklake_rename_branch('dl', 'dev', 'mine')
 
 statement ok con2
-INSERT INTO dl.t VALUES (22)
+INSERT INTO dl.t VALUES (24)
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -57,10 +57,10 @@ SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%d
 1
 
 query II
-SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 22 ORDER BY snapshot_id
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 24 ORDER BY snapshot_id
 ----
-22	{tables_inserted_into=[1]}
-23	{branches_renamed=[dev -> mine]}
+24	{tables_inserted_into=[1]}
+25	{branches_renamed=[dev -> mine]}
 
 # a drop of the branch between them
 statement ok con1
@@ -172,17 +172,17 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 1	feature	0	2
 3	kept	0	2
 5	theirs	0	13
-7	WANTED	0	26
+8	WANTED	0	28
 
 query II
-SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 24 ORDER BY snapshot_id
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 26 ORDER BY snapshot_id
 ----
-24	{branches_dropped=[mine]}
-25	{branches_renamed=[newest -> ducklake_x_pkey]}
-26	{branches_renamed=[ducklake_x_pkey -> theirs]}
-27	{branches_created=[WANTED]}
-28	{branches_renamed=[latest -> Free]}
-29	{branches_renamed=[Free -> kept]}
+26	{branches_dropped=[mine]}
+27	{branches_renamed=[newest -> ducklake_x_pkey]}
+28	{branches_renamed=[ducklake_x_pkey -> theirs]}
+29	{branches_created=[WANTED]}
+30	{branches_renamed=[latest -> Free]}
+31	{branches_renamed=[Free -> kept]}
 
 # a branch listing waits in the server while it is the first one counted, and returns the rows it began with
 set variable schema branch_name_rename_rc
@@ -348,16 +348,97 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 1	Feature	0	2
 3	settled	0	2
 5	moved	0	13
-7	theirs	0	26
+8	theirs	0	28
 
 query II
-SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 30 ORDER BY snapshot_id
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 32 ORDER BY snapshot_id
 ----
-30	{branches_renamed=[kept -> held]}
-31	{branches_renamed=[feature -> Feature]}
-32	{branches_renamed=[held -> settled]}
-33	{branches_renamed=[theirs -> moved]}
-34	{branches_renamed=[WANTED -> theirs]}
+32	{branches_renamed=[kept -> held]}
+33	{branches_renamed=[feature -> Feature]}
+34	{branches_renamed=[held -> settled]}
+35	{branches_renamed=[theirs -> moved]}
+36	{branches_renamed=[WANTED -> theirs]}
+
+# a transaction renames moved, the first listing of its read by taken waits while another connection creates taken
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL ducklake_rename_branch('dl', 'moved', 'taken')
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_taken_called.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_taken_armed.csv', 1, {wait})
+
+endloop
+
+# the read finds moved under the id 5 and no row named taken, its second listing holds the branch created meanwhile
+onlyif threadid=0
+statement error
+SELECT * FROM dl.t AT (VERSION => 'taken')
+----
+attempting to rename branch with name moved - but another transaction has given the name "taken" to another branch
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_taken_called.csv', 1, {wait})
+
+endloop
+
+# the listing of the read is the first one counted behind the call of the rename
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_taken_armed.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_create_branch('dl', 'taken')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# the creation committed through the view, the id 9 continues from snapshot 36 and the id 5 keeps the name moved
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	Feature	0	2
+3	settled	0	2
+5	moved	0	13
+8	theirs	0	28
+9	taken	0	36
+
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 37 ORDER BY snapshot_id
+----
+37	{branches_created=[taken]}
 
 statement ok
 DETACH dl
