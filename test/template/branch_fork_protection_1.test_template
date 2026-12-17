@@ -1,0 +1,38 @@
+# A transaction creates a branch and expires its fork, its commit lands behind an insert of main, on dl
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# a transaction creates a branch at the head, snapshot 3, and expires that snapshot, which selects nothing
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'dev')
+
+query I con1
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [3])
+----
+
+statement ok con2
+INSERT INTO dl.t VALUES (3)
+
+# the commit is retried behind the insert and selects again, snapshot 3 is no longer the head
+statement ok con1
+COMMIT
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')
+----
+[0, 1, 2, 3, 4, 5]
+
+query III
+SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0
+----
+dev	0	3
