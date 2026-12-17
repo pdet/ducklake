@@ -134,6 +134,12 @@ CREATE MACRO call_read(query) AS CASE
     WHEN query LIKE '%SELECT c.changes_made, c.author, c.commit_message, c.commit_extra_info,%' THEN 'commit'
     ELSE query END
 
+# own loads its catalog ahead of the calls it logs
+query I
+SELECT count(*) FROM own.t
+----
+5
+
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
