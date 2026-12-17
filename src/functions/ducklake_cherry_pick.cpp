@@ -139,8 +139,8 @@ public:
 		}
 		auto &transaction = DuckLakeTransaction::Get(context, catalog);
 		if (changed_rows == 0) {
-			// the rows were listed behind the branch of a pick and the snapshots of a revert, a loss is told first
-			transaction.CheckPickedBranchRow(commit);
+			// the rows were listed behind the source, a drop, a reset, a merge or an expiry since is told first
+			transaction.CheckPickedSource(commit);
 			ThrowChangedNoRows(commit);
 		}
 		transaction.AddPickedCommit(commit);
@@ -161,6 +161,8 @@ public:
 			throw InvalidInputException("%s: a statement runs the call once, call it in a statement of its own",
 			                            commit.FunctionName());
 		}
+		// the steps write as they run, so the transaction commits only once the sink has recorded the pick
+		DuckLakeTransaction::Get(current.GetClientContext(), catalog).BeginPick();
 		PhysicalOperator::BuildPipelines(current, meta_pipeline);
 	}
 
@@ -673,10 +675,11 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
 	}
 }
 
-//! Plans the steps that write the changes of the read commit or undo them, fails for a commit it does not take
+//! Reads the bound commit and plans the steps that write its changes or undo them, fails for a commit it does not take
 static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Binder &binder,
                                                     DuckLakeTransaction &transaction,
                                                     const shared_ptr<DuckLakePickedCommit> &commit) {
+	transaction.ReadPickedCommit(*commit);
 	string other_change;
 	// a revert reads the inlined rows of its commit, the scans of a pick list no inlined data table
 	if (SnapshotChangeInformation::FindChangeNotPicked(commit->changes_made, commit->revert, other_change)) {
@@ -728,17 +731,11 @@ static unique_ptr<LogicalOperator> BindPick(ClientContext &context, TableFunctio
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	auto commit = transaction.BindPickedCommit(context, branch_name, snapshot_id, revert);
 	unique_ptr<LogicalOperator> child;
-	// set once the read of the commit returned, a revert whose read is refused reads no snapshot row again
-	bool commit_read = false;
 	try {
-		transaction.ReadPickedCommit(*commit);
-		commit_read = true;
 		child = PlanPickedCommit(context, *input.binder, transaction, commit);
 	} catch (InvalidInputException &) {
-		// a refusal rests on rows read behind the branch of a pick or the snapshots of a revert, a loss is told first
-		if (!revert || commit_read) {
-			transaction.CheckPickedBranchRow(*commit);
-		}
+		// a refusal rests on rows read behind the source, a drop, a reset, a merge or an expiry since is told first
+		transaction.CheckPickedSource(*commit);
 		throw;
 	}
 	return_names = {"schema_name", "table_name", "rows_inserted", "rows_updated", "rows_deleted"};

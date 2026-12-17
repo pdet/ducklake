@@ -70,12 +70,17 @@ string DuckLakeInitializer::GetAttachOptions() {
 void DuckLakeInitializer::Initialize() {
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	if (transaction.GetMetadataManager().IsRemote()) {
-		if (!options.branch_name.empty() && !StringUtil::CIEquals(options.branch_name, "main")) {
-			throw NotImplementedException("BRANCH attaches through a REST catalog are not supported yet");
-		}
 		catalog.ConnectREST();
 		// a remote metadata server has no metadata database to attach or migrate
 		LoadExistingDuckLake(transaction);
+		ResolveAttachedChain(transaction.GetMetadataManager());
+		if (catalog.OnBranch()) {
+			// a REST client at a branch is read only
+			if (options.names_access_mode && options.access_mode == AccessMode::READ_WRITE) {
+				catalog.ThrowUnsupportedOnBranch("writes through a REST catalog");
+			}
+			catalog.GetAttached().SetReadOnlyDatabase();
+		}
 		if (options.at_clause) {
 			transaction.GetSnapshot();
 		}
@@ -121,6 +126,7 @@ void DuckLakeInitializer::Initialize() {
 		VerifyCanChangeLayout();
 		try {
 			InitializeNewDuckLake(transaction, has_explicit_schema);
+			transaction.MarkCatalogCreated();
 		} catch (std::exception &ex) {
 			// another attach may have created the same DuckLake at the same time
 			ErrorData error(ex);
@@ -142,12 +148,7 @@ void DuckLakeInitializer::Initialize() {
 		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
 	}
 	if (!options.branch_name.empty() && !StringUtil::CIEquals(options.branch_name, "main")) {
-		auto branches = current_metadata_manager.LoadBranches();
-		auto branch = DuckLakeBranchChain::FindBranch(branches, options.branch_name);
-		if (!branch) {
-			throw InvalidInputException("No branch with the name \"%s\" exists", options.branch_name);
-		}
-		catalog.SetAttachedChain(DuckLakeBranchChain::Resolve(branches, branch->branch_id));
+		ResolveAttachedChain(current_metadata_manager);
 		if (!transaction.SupportsBranchWrites()) {
 			// an attach that names no access mode has the mode of the process and is read only here
 			if (options.names_access_mode && options.access_mode == AccessMode::READ_WRITE) {
@@ -160,6 +161,18 @@ void DuckLakeInitializer::Initialize() {
 		// if the user specified a snapshot try to load it to trigger an error if it does not exist
 		transaction.GetSnapshot();
 	}
+}
+
+void DuckLakeInitializer::ResolveAttachedChain(DuckLakeMetadataManager &metadata_manager) {
+	if (options.branch_name.empty() || StringUtil::CIEquals(options.branch_name, "main")) {
+		return;
+	}
+	auto branches = metadata_manager.LoadBranches();
+	auto branch = DuckLakeBranchChain::FindBranch(branches, options.branch_name);
+	if (!branch) {
+		throw InvalidInputException("No branch with the name \"%s\" exists", options.branch_name);
+	}
+	catalog.SetAttachedChain(DuckLakeBranchChain::Resolve(branches, branch->branch_id));
 }
 
 void DuckLakeInitializer::VerifyCanChangeLayout() const {
@@ -394,6 +407,9 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 		if (tag.key == "version" && !metadata_manager.IsRemote()) {
 			// every check passed, migrate the catalog to the target version
 			migrating = catalog_version < target_version || !missing_step.empty();
+			if (migrating) {
+				transaction.MarkCatalogMigrated();
+			}
 			if (catalog_version == DuckLakeVersion::V0_1) {
 				metadata_manager.MigrateV01();
 				catalog_version = DuckLakeVersion::V0_2;
