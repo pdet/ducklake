@@ -1,0 +1,43 @@
+# A rename beside a transaction that keeps the state it read, on dl and meta, leaves dev under the name feature
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev has the id 1 and continues from snapshot 2 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+SET immediate_transaction_mode=true
+
+# a transaction reads its state when it begins, a rename commits behind it
+statement ok con2
+BEGIN
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+# the transaction lists the old name and reads the branch by it
+query II con2
+SELECT (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev'))
+----
+[main, dev]	[1]
+
+# a creation of the old name is refused at its call, also behind the commit of the rename
+statement error con2
+CALL ducklake_create_branch('dl', 'dev')
+----
+A branch with the name "dev" already exists
+
+statement ok con2
+ROLLBACK
+
+statement ok
+SET immediate_transaction_mode=false
