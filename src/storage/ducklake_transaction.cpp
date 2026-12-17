@@ -915,8 +915,8 @@ void DuckLakeTransaction::Commit() {
 	if (state->picks_in_flight > 0) {
 		// a pick of this transaction began to run and was not recorded
 		Rollback();
-		throw TransactionException("Cannot commit: ducklake_cherry_pick ended with an error in this transaction after "
-		                           "it changed rows, roll the transaction back");
+		throw TransactionException(
+		    "Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back");
 	}
 	if (connection) {
 		GetConnection();
@@ -1129,7 +1129,7 @@ bool DuckLakeTransaction::CommitChangesMade() const {
 
 bool DuckLakeTransaction::ChangesMadeBesidesMerges() const {
 	return CommitChangesMade() || ExpiresSnapshotsOnCommit() || !config_option_undo.empty() || metadata_written ||
-	       removed_scheduled_files;
+	       removed_scheduled_files || HasPickedCommits();
 }
 
 bool DuckLakeTransaction::ExpiresSnapshotsOnCommit() const {
