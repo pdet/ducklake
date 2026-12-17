@@ -56,6 +56,15 @@ public:
 	static constexpr const char *KEY = "ducklake_internal_connection";
 };
 
+//! Marks the connection that runs the steps of a CHECKPOINT with the catalog it was called on
+class DuckLakeCheckpointState : public ClientContextState {
+public:
+	static constexpr const char *KEY = "ducklake_checkpoint";
+	explicit DuckLakeCheckpointState(const DuckLakeCatalog &catalog) : catalog(catalog) {
+	}
+	const DuckLakeCatalog &catalog;
+};
+
 struct FlushedInlinedTableInfo {
 	DuckLakeInlinedTableInfo inlined_table;
 	idx_t flush_snapshot_id;
@@ -228,6 +237,8 @@ public:
 	DuckLakeSnapshotCommit GetCommitInfo();
 	//! Execute SQL on the metadata connection without placeholder substitution or metadata-manager wrapping.
 	unique_ptr<QueryResult> ExecuteRaw(string query);
+	//! Runs a read outside the metadata transaction, on a connection that sees every commit made so far
+	unique_ptr<QueryResult> ExecuteRawAtHead(string query);
 	//! Execute a statement on the metadata connection, logged with its query text like ExecuteRaw.
 	unique_ptr<QueryResult> ExecuteStatement(unique_ptr<SQLStatement> statement);
 	Connection &GetConnection();
@@ -326,7 +337,15 @@ public:
 	void RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &files);
 	//! Whether the metadata transaction expired snapshots, which a rollback restores
 	bool ExpiredSnapshotsInMetadataTransaction();
+	//! Whether statements of this transaction wrote to its metadata transaction
+	bool WroteMetadata();
 	void MarkMetadataWritten();
+	//! Whether this transaction created the DuckLake, which no other transaction writes before it commits
+	bool CreatedCatalog() const;
+	void MarkCatalogCreated();
+	//! Whether this transaction migrated the DuckLake and has not committed every step
+	bool MigratedCatalog() const;
+	void MarkCatalogMigrated();
 	//! Marks the inlined data flushed up to the snapshot, the commit deletes its rows and the rehomed ends
 	void MarkInlinedDataForDeletion(DuckLakeInlinedTableInfo inlined_table, idx_t flush_snapshot_id, bool wrote_files,
 	                                vector<DuckLakeRehomedEnd> rehomed_ends);
@@ -342,6 +361,12 @@ public:
 	[[noreturn]] void ThrowBranchFlushNotAlone() const;
 
 	bool ChangesMade() const;
+	//! Whether the transaction holds writes, also the options, expiries, cleanups and flushes that write no snapshot
+	bool HasPendingWrites();
+	//! The name of the database when the transaction started
+	const Identifier &GetNameAtStart() const {
+		return name_at_start;
+	}
 	//! Whether an attach at a branch can write, a catalog that shows concurrent commits must commit each statement
 	bool SupportsBranchWrites() const;
 	//! Refuses the writes of an attach at a branch that cannot write
@@ -392,6 +417,10 @@ public:
 	void DropBranch(const string &name);
 	//! Moves the name of a branch to a new branch at the snapshot of the AT clause in its lineage, at the expected head
 	void ResetBranch(const string &name, const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
+	//! The snapshots a merge of the branch gives main, the commit of the transaction merges unless it is a dry run
+	vector<DuckLakeMergedSnapshot> MergeBranch(const string &name, bool dry_run, bool changes_made);
+	//! Whether the transaction changed or is to change anything besides the branches it merges
+	bool ChangesMadeBesidesMerges() const;
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
 	//! Binds the one cherry pick a statement may hold, resolves the chain of its branch and returns the commit unread
@@ -399,8 +428,8 @@ public:
 	                                                  idx_t snapshot_id);
 	//! Reads the bound commit and the snapshot before it over the chain of its branch, fails unless it is picked
 	void ReadPickedCommit(DuckLakePickedCommit &commit);
-	//! Fails with a conflict when the branch of the bound commit was dropped or reset since
-	void CheckPickedBranchRow(const DuckLakePickedCommit &commit);
+	//! Fails with a conflict when the branch of the bound commit or a snapshot row that its read found is gone since
+	void CheckPickedSource(const DuckLakePickedCommit &commit);
 	//! Sets the query whose statement holds a cherry pick, MAXIMUM_QUERY_ID while the steps of that pick are planned
 	void SetPickQuery(idx_t query);
 	//! Fails for a delete, an update or a merge of a statement that holds a cherry pick
@@ -412,9 +441,11 @@ public:
 	//! Records a pick, whose commit takes the author, message and extra info of the picked commit if it has none
 	void AddPickedCommit(const DuckLakePickedCommit &commit);
 	//! Whether this transaction picked a commit, whose snapshots every attempt of its commit reads
-	bool HasPickedCommits();
+	bool HasPickedCommits() const;
 	//! Fails with the reason a commit is not picked
 	[[noreturn]] static void ThrowCannotCherryPick(const DuckLakePickedCommit &commit, const string &reason);
+	//! The committed branches this transaction drops or resets
+	vector<DuckLakeBranchInfo> GetDroppedBranches();
 
 	//! The catalog of the attached metadata database
 	Catalog &GetMetadataCatalog();
@@ -475,6 +506,7 @@ public:
 
 private:
 	void FlushChanges();
+	unique_ptr<Connection> NewMetadataConnection();
 	void BeginMetadataTransaction();
 	void ReportMetadataQuery(const string &query, std::chrono::steady_clock::duration elapsed);
 	void FlushNameMapCacheInvalidations();
@@ -537,6 +569,8 @@ private:
 	//! What the commit attempt expires, what the statements expired for the first attempt
 	DuckLakeExpiry ExpiredSnapshotsForCommit(idx_t attempt, idx_t latest_snapshot_id);
 	bool ChangesMadeBesidesExpiry() const;
+	//! Whether the commit holds a change besides the branches it merges and the snapshots it expires
+	bool CommitChangesMade() const;
 	//! Whether this transaction added a name map
 	bool HasNewNameMaps() const;
 
@@ -551,16 +585,19 @@ private:
 private:
 	DuckLakeCatalog &ducklake_catalog;
 	DatabaseInstance &db;
+	const Identifier name_at_start;
 	unique_ptr<DuckLakeMetadataManager> metadata_manager;
 	mutex connection_lock;
 	bool metadata_transaction_released = false;
 	unique_ptr<Connection> connection;
+	//! Reads at the head of the catalog, it holds no transaction between two statements
+	unique_ptr<Connection> head_connection;
 	//! Flushes of several tables finalize in parallel while scans check the flushed tables
 	mutex flushed_inlined_lock;
 	//! The delete and insert actions of a MERGE finalize in parallel
 	mutex delete_attempted_lock;
 	//! The tag functions of one statement execute in parallel
-	mutex snapshot_tag_lock;
+	mutable mutex snapshot_tag_lock;
 	//! A statement sets the commit info while its scans read it for the queries they send
 	mutex commit_info_lock;
 	//! The ducklake_add_data_files calls of one statement read the next column id of a table in parallel
@@ -572,6 +609,10 @@ private:
 	optional_idx expiry_snapshot_id;
 	//! Whether statements wrote to the metadata transaction, which a retried commit rolls back
 	bool metadata_written = false;
+	//! Whether statements removed files scheduled for deletion, also on a catalog that commits each statement
+	bool removed_scheduled_files = false;
+	bool catalog_created = false;
+	bool catalog_migrated = false;
 	bool snapshots_expired = false;
 	//! Whether statements removed files after expiring snapshots, which a rollback restores without their files
 	bool removed_files_after_expiry = false;
