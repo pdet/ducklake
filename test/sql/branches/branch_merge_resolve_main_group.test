@@ -138,7 +138,7 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables
 ----
 Cannot merge branch "dev" yet, table 2 cannot take main: snapshot 7 of the branch altered table 3, which is in the same snapshots
 
-# a flush in the list of the branch keeps main from its table and from the group, a dry run without answers shows its rows
+# a flush in the list of the branch, written by hand, ties its table to no other: main for the group leaves it in
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1,flushed_inlined:3'
 WHERE branch_id = 1 AND snapshot_id = 7
@@ -148,10 +148,12 @@ SELECT count(*) FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
 2
 
-statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'main'})
+query ITT
+SELECT source_snapshot, changes::VARCHAR, resolved::VARCHAR
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'main'})
 ----
-Cannot merge branch "dev" yet, table 1 cannot take main: snapshot 7 of the branch changed more than the rows of table 3, which is in the same snapshots
+6	{}	{main=[1, 2]}
+7	{flushed_inlined=[3]}	{main=[1]}
 
 # the list written by hand is set back to what the branch wrote, the merge commits with every key of the group
 statement ok

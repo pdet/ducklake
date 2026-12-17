@@ -273,7 +273,12 @@ string SnapshotChangeInformation::WithoutRowChanges(const string &changes_made, 
 		                  entry.change_type == ChangeType::DELETED_FROM_TABLE ||
 		                  entry.change_type == ChangeType::DELETE_ATTEMPTED_ON_TABLE ||
 		                  entry.change_type == ChangeType::DELETED_FROM_TABLE_INLINED;
-		if (!row_change || tables.find(TableIndex(StringUtil::ToUnsigned(entry.change_value))) == tables.end()) {
+		// a flush, a rewrite and a merge of files change no row, what they wrote goes with the rows
+		bool maintenance = entry.change_type == ChangeType::FLUSHED_INLINE_DATA_FOR_TABLE ||
+		                   entry.change_type == ChangeType::MERGE_ADJACENT ||
+		                   entry.change_type == ChangeType::REWRITE_DELETE;
+		bool of_rows = row_change || maintenance;
+		if (!of_rows || tables.find(TableIndex(StringUtil::ToUnsigned(entry.change_value))) == tables.end()) {
 			if (!result.empty()) {
 				result += ",";
 			}

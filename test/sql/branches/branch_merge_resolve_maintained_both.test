@@ -123,19 +123,19 @@ CALL ducklake_merge_branch('dl', 'quiet', resolve_tables => MAP {1: 'both'})
 ----
 resolve_tables names table 1, which has no conflict in this merge
 
-# the changes of the two other branches meet the deletions of main and take both
+# the changes of the two other branches meet the deletions of main and take either answer
 query TITTIIT
 SELECT unit, table_id, branch_change, main_change, first_source_snapshot, main_snapshot, answers::VARCHAR
 FROM ducklake_merge_conflicts('dl', 'flushed') ORDER BY ALL
 ----
-data file	2	NULL	NULL	8	10	[both]
-table	2	inlined_insert	inlined_delete	9	10	[both]
+data file	2	NULL	NULL	8	10	[main, both]
+table	2	inlined_insert	inlined_delete	9	10	[main, both]
 
 query TITTIIT
 SELECT unit, table_id, branch_change, main_change, first_source_snapshot, main_snapshot, answers::VARCHAR
 FROM ducklake_merge_conflicts('dl', 'rewrote') ORDER BY ALL
 ----
-table	3	inserted_into_table	inlined_delete	9	11	[both]
+table	3	inserted_into_table	inlined_delete	9	11	[main, both]
 
 query IITIT
 SELECT source_snapshot, snapshot, changes::VARCHAR, rewritten_files, resolved::VARCHAR

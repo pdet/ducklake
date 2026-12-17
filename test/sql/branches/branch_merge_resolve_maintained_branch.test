@@ -49,17 +49,22 @@ DETACH compacted
 statement ok
 INSERT INTO dl.t VALUES (900)
 
-# a compaction of the branch takes the answer main from its table, both stays
+# a compaction of the branch keeps both answers for its table
 query ITTIIT
 SELECT table_id, branch_change, main_change, first_source_snapshot, main_snapshot, answers
 FROM ducklake_merge_conflicts('dl', 'compacted')
 ----
-1	deleted_from_table	inserted_into_table	6	4	[both]
+1	deleted_from_table	inserted_into_table	6	4	[main, both]
 
-statement error
-CALL ducklake_merge_branch('dl', 'compacted', resolve_tables => MAP {1: 'main'})
+# main would leave the merged file out with the rows and the delete
+query ITT
+SELECT source_snapshot, changes::VARCHAR, resolved::VARCHAR
+FROM ducklake_merge_branch('dl', 'compacted', dry_run => true, resolve_tables => MAP {1: 'main'})
 ----
-Cannot merge branch "compacted" yet, table 1 cannot take main: snapshot 5 of the branch compacted it
+3	{}	{main=[1]}
+4	{}	{main=[1]}
+5	{}	{main=[1]}
+6	{}	{main=[1]}
 
 # with both the merge writes the merged file and its delete file again
 query IIITT
@@ -84,7 +89,7 @@ SELECT list(i ORDER BY i), count(DISTINCT rowid) FROM dl.t
 ----
 [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 101, 900]	12
 
-# a rewrite of the branch takes the answer main from its table, both stays
+# a rewrite of the branch keeps both answers for its table
 statement ok
 CALL ducklake_create_branch('dl', 'rewritten')
 
@@ -113,12 +118,15 @@ query ITTIIIT
 SELECT table_id, branch_change, main_change, first_source_snapshot, main_snapshot, snapshots, answers
 FROM ducklake_merge_conflicts('dl', 'rewritten')
 ----
-1	inserted_into_table	deleted_from_table	10	11	1	[both]
+1	inserted_into_table	deleted_from_table	10	11	1	[main, both]
 
-statement error
-CALL ducklake_merge_branch('dl', 'rewritten', resolve_tables => MAP {1: 'main'})
+query ITT
+SELECT source_snapshot, changes::VARCHAR, resolved::VARCHAR
+FROM ducklake_merge_branch('dl', 'rewritten', dry_run => true, resolve_tables => MAP {1: 'main'})
 ----
-Cannot merge branch "rewritten" yet, table 1 cannot take main: snapshot 12 of the branch changed more than the rows of it
+10	{}	{main=[1]}
+11	{}	{main=[1]}
+12	{}	{main=[1]}
 
 # the plan of both replays the rewrite behind the insert and the delete
 query IITT

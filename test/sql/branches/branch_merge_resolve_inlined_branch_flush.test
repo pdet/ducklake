@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_resolve_inlined_branch_flush.test
-# description: a merge with answers of a branch that flushed: rows take both, deletions take main or both
+# description: a merge with answers of a branch that flushed its rows or its deletions
 # group: [branches]
 
 require ducklake
@@ -75,7 +75,7 @@ SELECT table_id, branch_change, main_change, answers::VARCHAR FROM ducklake_merg
 ----
 1	inlined_insert	inlined_delete	[main, both]
 
-# the branch flushes the two rows into a data file of its own at 12, which takes main from the answers of the table
+# the branch flushes the two rows into a data file of its own at 12, the insert keeps both answers
 statement ok
 CALL ducklake_flush_inlined_data('at_rows')
 
@@ -85,12 +85,15 @@ DETACH at_rows
 query ITTT
 SELECT table_id, branch_change, main_change, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'flushed_rows')
 ----
-1	inlined_insert	inlined_delete	[both]
+1	inlined_insert	inlined_delete	[main, both]
 
-statement error
-CALL ducklake_merge_branch('dl', 'flushed_rows', resolve_tables => MAP {1: 'main'})
+# main would leave the rows and their flush out
+query ITT
+SELECT source_snapshot, changes::VARCHAR, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'flushed_rows',
+    dry_run => true, resolve_tables => MAP {1: 'main'})
 ----
-table 1 cannot take main: snapshot 12 of the branch changed more than the rows of it
+11	{}	{main=[1]}
+12	{}	{main=[1]}
 
 query IIT
 SELECT source_snapshot, snapshot, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'flushed_rows',

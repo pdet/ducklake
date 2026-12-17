@@ -339,6 +339,14 @@ TransactionChangeInformation WithoutRowChanges(TransactionChangeInformation chan
 	return changes;
 }
 
+//! The changes of a commit without its flushes of inlined rows, rewrites and merges of files, which change no row
+TransactionChangeInformation WithoutMaintenance(TransactionChangeInformation changes) {
+	changes.tables_flushed_inlined.clear();
+	changes.tables_merge_adjacent.clear();
+	changes.tables_rewrite_delete.clear();
+	return changes;
+}
+
 [[noreturn]] void ThrowNameConflict(const string &name, const char *action, const char *conflict_action) {
 	throw TransactionException("Transaction conflict - attempting to %s with name %s"
 	                           " - but another transaction has %s",
@@ -1429,11 +1437,22 @@ struct MergedTableChanges {
 	//! The snapshots that changed a table and the tables a snapshot changed
 	map<TableIndex, set<idx_t>> snapshots;
 	map<idx_t, set<TableIndex>> tables;
+	//! The tables of a snapshot that it did more to than flush inlined rows, rewrite or merge files
+	map<idx_t, set<TableIndex>> tied;
 	//! The tables a snapshot did more to than insert, delete or try to delete rows, each with the first such change
 	map<TableIndex, MergedOtherChange> other_changes;
 	//! How many data files and delete files the branch added to a table
 	map<TableIndex, idx_t> data_files;
 	map<TableIndex, idx_t> delete_files;
+
+	//! The tables a snapshot ties to a table, the table alone where the snapshot only maintained it
+	set<TableIndex> TiedTables(idx_t snapshot_id, TableIndex table_id) const {
+		auto &tied_tables = tied.at(snapshot_id);
+		if (tied_tables.find(table_id) == tied_tables.end()) {
+			return {table_id};
+		}
+		return tied_tables;
+	}
 
 	//! Keeps a change that is more than rows for the tables that hold none yet
 	void AddOtherChange(idx_t snapshot_id, const set<TableIndex> &changed, const char *action) {
@@ -1448,15 +1467,19 @@ struct MergedTableChanges {
 		auto snapshot_id = snapshot.snapshot_id;
 		auto &changed = tables[snapshot_id];
 		changed = SnapshotTables(snapshot, changes);
+		// main leaves what a flush, a rewrite or a merge of files wrote out with the rows of the table
+		auto &tied_tables = tied[snapshot_id];
+		tied_tables = SnapshotTables(snapshot, WithoutMaintenance(changes));
 		AddOtherChange(snapshot_id, rest.dropped_tables, "dropped");
 		AddOtherChange(snapshot_id, rest.altered_tables, "altered");
 		AddOtherChange(snapshot_id, rest.tables_deleted_inlined, "ended an inlined row of main in");
-		AddOtherChange(snapshot_id, rest.tables_merge_adjacent, "compacted");
 		AddOtherChange(snapshot_id, snapshot.renamed_tables, "created or renamed");
-		AddOtherChange(snapshot_id, SnapshotTables(snapshot, rest), "changed more than the rows of");
+		AddOtherChange(snapshot_id, SnapshotTables(snapshot, WithoutMaintenance(rest)),
+		               "changed more than the rows of");
 		for (auto &file : snapshot.files) {
 			// a table that only a file of the snapshot names has no entry that says what was done to it
 			if (changed.insert(file.second).second) {
+				tied_tables.insert(file.second);
 				AddOtherChange(snapshot_id, {file.second}, "changed a file without listing");
 			}
 		}
@@ -1475,13 +1498,14 @@ set<TableIndex> TablesInSameSnapshots(TableIndex table_id, const MergedTableChan
 	set<TableIndex> group {table_id};
 	vector<TableIndex> pending {table_id};
 	while (!pending.empty()) {
-		auto snapshots = changes.snapshots.find(pending.back());
+		auto table = pending.back();
 		pending.pop_back();
+		auto snapshots = changes.snapshots.find(table);
 		if (snapshots == changes.snapshots.end()) {
 			continue;
 		}
 		for (auto &snapshot_id : snapshots->second) {
-			for (auto &other : changes.tables.at(snapshot_id)) {
+			for (auto &other : changes.TiedTables(snapshot_id, table)) {
 				if (group.insert(other).second) {
 					pending.push_back(other);
 				}
@@ -1595,7 +1619,7 @@ void CheckMergeAnswers(const DuckLakeBranchMerge &merge, const MergedTableChange
 			continue;
 		}
 		for (auto &snapshot_id : snapshots->second) {
-			for (auto &table_id : changes.tables.at(snapshot_id)) {
+			for (auto &table_id : changes.TiedTables(snapshot_id, answer.first)) {
 				if (!takes_main(table_id)) {
 					throw InvalidInputException("Cannot merge branch \"%s\", table %d cannot take main alone: snapshot "
 					                            "%d of the branch also changed table %d, which has no answer 'main'",
@@ -2224,6 +2248,12 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		}
 		if (answered) {
 			replayed = WithoutRowChanges(changes, answered_tables, snapshot.tables_deleted_inlined_rows);
+			for (auto &table_id : left_out) {
+				// what a flush, a rewrite or a merge of files wrote for a table that takes main goes with its rows
+				replayed.tables_flushed_inlined.erase(table_id);
+				replayed.tables_merge_adjacent.erase(table_id);
+				replayed.tables_rewrite_delete.erase(table_id);
+			}
 		}
 		auto &checked = answered ? replayed : changes;
 		for (const MergeSideSnapshot &other : distinct_others) {

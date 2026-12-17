@@ -1,0 +1,235 @@
+# name: test/sql/branches/branch_merge_resolve_maintained_main.test
+# description: the answer main of a merge for a table the branch flushed, rewrote or compacted
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# a to d are the tables 1 to 4, each with one data file of 100 rows, snapshots 1 to 8
+statement ok
+CREATE TABLE dl.a (i INTEGER)
+
+statement ok
+CREATE TABLE dl.b (i INTEGER)
+
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+statement ok
+CREATE TABLE dl.d (i INTEGER)
+
+statement ok
+INSERT INTO dl.a SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.b SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.c SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.d SELECT range FROM range(100)
+
+# the creations are the snapshots 9 to 11 of main, the branches 1 to 3 continue from 8 to 10
+statement ok
+CALL ducklake_create_branch('dl', 'flushed')
+
+statement ok
+CALL ducklake_create_branch('dl', 'rewrote')
+
+statement ok
+CALL ducklake_create_branch('dl', 'compacted')
+
+# flushed inlines two rows of a and a row of b and flushes both tables in one snapshot
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_flushed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'flushed')
+
+statement ok
+INSERT INTO at_flushed.a VALUES (1000), (1001)
+
+statement ok
+INSERT INTO at_flushed.b VALUES (2000)
+
+statement ok
+CALL ducklake_flush_inlined_data('at_flushed')
+
+statement ok
+DETACH at_flushed
+
+# rewrote writes a file of 50 rows of c, deletes 30 of them and rewrites the file
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_rewrote (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'rewrote')
+
+statement ok
+INSERT INTO at_rewrote.c SELECT range FROM range(1000, 1050)
+
+statement ok
+DELETE FROM at_rewrote.c WHERE i BETWEEN 1000 AND 1029
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('at_rewrote', 'c', delete_threshold => 0)
+----
+1	1
+
+statement ok
+DETACH at_rewrote
+
+# compacted writes two files of d and merges them
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_compacted (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'compacted')
+
+statement ok
+INSERT INTO at_compacted.d SELECT range FROM range(1000, 1020)
+
+statement ok
+INSERT INTO at_compacted.d SELECT range FROM range(1020, 1040)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('at_compacted', 'd')
+----
+2	1
+
+statement ok
+DETACH at_compacted
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id > 0 ORDER BY ALL
+----
+1	9	inlined_insert:1
+1	10	inlined_insert:2
+1	11	inline_flush:1,inline_flush:2
+2	10	inserted_into_table:3
+2	11	deleted_from_table:3
+2	12	rewrite_delete:3
+3	11	inserted_into_table:4
+3	12	inserted_into_table:4
+3	13	merge_adjacent:4
+
+# main deletes a row of a, of c and of d at 12 to 14
+statement ok
+DELETE FROM dl.a WHERE i = 5
+
+statement ok
+DELETE FROM dl.c WHERE i = 5
+
+statement ok
+DELETE FROM dl.d WHERE i = 5
+
+# each insert meets the deletion of main and takes either answer, the flush ties a to no other table
+query ITTTT
+SELECT table_id, branch_change, main_change, answers::VARCHAR, tables_in_same_snapshots::VARCHAR
+FROM ducklake_merge_conflicts('dl', 'flushed') ORDER BY ALL
+----
+1	inlined_insert	inlined_delete	[main, both]	[]
+
+query ITTTT
+SELECT table_id, branch_change, main_change, answers::VARCHAR, tables_in_same_snapshots::VARCHAR
+FROM ducklake_merge_conflicts('dl', 'rewrote') ORDER BY ALL
+----
+3	inserted_into_table	inlined_delete	[main, both]	[]
+
+query ITTTT
+SELECT table_id, branch_change, main_change, answers::VARCHAR, tables_in_same_snapshots::VARCHAR
+FROM ducklake_merge_conflicts('dl', 'compacted') ORDER BY ALL
+----
+4	inserted_into_table	inlined_delete	[main, both]	[]
+
+# main for a leaves its rows and its flushed file out, the flush of b lands with its row
+query IITT
+SELECT source_snapshot, snapshot, changes::VARCHAR, resolved::VARCHAR
+FROM ducklake_merge_branch('dl', 'flushed', resolve_tables => MAP {1: 'main'})
+----
+9	15	{}	{main=[1]}
+10	16	{inlined_insert=[2]}	{}
+11	17	{flushed_inlined=[2]}	{main=[1]}
+
+query IIII
+SELECT (SELECT count(*) FROM dl.a), (SELECT count(*) FROM dl.a WHERE i >= 1000 OR i = 5), (SELECT count(*) FROM dl.b),
+    (SELECT count(*) FROM dl.b WHERE i = 2000)
+----
+99	0	101	1
+
+# main for c leaves the insert, the delete and the rewrite out
+query IITT
+SELECT source_snapshot, snapshot, changes::VARCHAR, resolved::VARCHAR
+FROM ducklake_merge_branch('dl', 'rewrote', resolve_tables => MAP {3: 'main'})
+----
+10	19	{}	{main=[3]}
+11	20	{}	{main=[3]}
+12	21	{}	{main=[3]}
+
+# main for d leaves the two inserts and the merged file out
+query IITT
+SELECT source_snapshot, snapshot, changes::VARCHAR, resolved::VARCHAR
+FROM ducklake_merge_branch('dl', 'compacted', resolve_tables => MAP {4: 'main'})
+----
+11	23	{}	{main=[4]}
+12	24	{}	{main=[4]}
+13	25	{}	{main=[4]}
+
+query IIII
+SELECT (SELECT count(*) FROM dl.c), (SELECT count(*) FROM dl.c WHERE i >= 1000 OR i = 5), (SELECT count(*) FROM dl.d),
+    (SELECT count(*) FROM dl.d WHERE i >= 1000 OR i = 5)
+----
+99	0	99	0
+
+# the catalog holds the file of main alone for a, c and d, the lists of the replayed snapshots name b alone
+query II
+SELECT table_id, count(*) FROM meta.ducklake_data_file GROUP BY ALL ORDER BY ALL
+----
+1	1
+2	2
+3	1
+4	1
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 14
+ORDER BY snapshot_id
+----
+15	NULL
+16	inlined_insert:2
+17	inline_flush:2
+18	merged_branch:"flushed",resolved_main:1
+19	NULL
+20	NULL
+21	NULL
+22	merged_branch:"rewrote",resolved_main:3
+23	NULL
+24	NULL
+25	NULL
+26	merged_branch:"compacted",resolved_main:4
+
+# the seven files the branches wrote for a, c and d and the file of b the merge wrote again are scheduled for deletion
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+8
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+query IIII
+SELECT (SELECT count(*) FROM dl.a), (SELECT count(*) FROM dl.b), (SELECT count(*) FROM dl.c),
+    (SELECT count(*) FROM dl.d)
+----
+99	101	99	99
+
+statement ok
+DETACH dl

@@ -345,8 +345,23 @@ GROUP BY ALL
 ----
 9	true
 
+# a flush, a rewrite or a merge of files of a branch beside a delete changes no row, main stays an answer: lists by hand
+foreach change inline_flush rewrite_delete merge_adjacent
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:2,{change}:2'
+WHERE branch_id = 1 AND snapshot_id = 21
+
+query IT
+SELECT count(*), list_contains(answers, 'main') FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 2
+GROUP BY ALL
+----
+5	true
+
+endloop
+
 # main is no answer for a table the branch did more to than change rows, in each of its rows: lists written by hand
-foreach change altered_table merge_adjacent dropped_table
+foreach change altered_table dropped_table
 
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:2,{change}:2'
