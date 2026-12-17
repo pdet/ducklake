@@ -73,7 +73,10 @@ CREATE TABLE lake.m AS SELECT * FROM (VALUES (1, 1, 1), (2, 2, 2), (3, 3, 3), (4
 statement ok
 CALL ducklake_create_branch('lake', 'tgt')
 
-# 55 of main inserts a row that 56 deletes, 57 writes a version of row 3 that 58 updates
+# 55 of main inserts a row, 56 inserts a row that 57 deletes, 58 writes a version of row 3 that 59 updates
+statement ok
+INSERT INTO lake.m VALUES (21, 21, 21)
+
 statement ok
 INSERT INTO lake.m VALUES (20, 20, 20)
 
@@ -742,7 +745,7 @@ statement ok
 CREATE MACRO put_tables(copy) AS array_to_string(list_transform(expiry_tables(), lambda tbl: format(
     'DELETE FROM main.ducklake_{1}; INSERT INTO main.ducklake_{1} SELECT * FROM main.{0}_{1};', copy, tbl)), ' ')
 
-# main expires 55 and 57 through an attach of its own, their rows go with the files that 56 and 58 ended
+# main expires 56 and 58 through an attach of its own, their rows go with the files that 57 and 59 ended
 statement ok
 FROM on_server(keep_tables('ahead'))
 
@@ -750,9 +753,9 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'seed_meta', DATA_INLINING_ROW_LIMIT 0)
 
 query I
-SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('seed', versions => [55, 57])
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('seed', versions => [56, 58])
 ----
-[55, 57]
+[56, 58]
 
 statement ok
 DETACH seed
@@ -774,7 +777,7 @@ FROM on_server(put_tables('ahead'))
 statement ok
 SET VARIABLE head = (SELECT id FROM tgt.current_snapshot())
 
-# the first listing of each scan of a net change of the range 55 to 58 of main onto tgt waits while that expiry lands
+# the first listing of each scan of a net change of the range 55 to 59 of main onto tgt waits while that expiry lands
 foreach read,before,behind 1,0,12 5,3,9 8,5,7 11,7,5 14,9,3 17,11,1
 
 foreach form call transaction
@@ -796,12 +799,12 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 concurrentloop threadid 0 2
 
-# every scan returns the net change of the range, the first attempt of the commit reads the rows of now and names 55
+# every scan returns the net change of the range, the first attempt of the commit names 56, the first row that is gone
 onlyif threadid=0&&form=call
 statement error
-CALL ducklake_cherry_pick('tgt', 'main', 55, end_snapshot => 58)
+CALL ducklake_cherry_pick('tgt', 'main', 55, end_snapshot => 59)
 ----
-<REGEX>:.*cherry pick snapshot 55 of branch main - but another transaction has removed the snapshot\n
+<REGEX>:.*cherry pick snapshot 56 of branch main - but another transaction has removed the snapshot\n
 
 onlyif threadid=0&&form=transaction
 statement ok
@@ -809,15 +812,15 @@ BEGIN
 
 onlyif threadid=0&&form=transaction
 query TTIII
-CALL ducklake_cherry_pick('tgt', 'main', 55, end_snapshot => 58)
+CALL ducklake_cherry_pick('tgt', 'main', 55, end_snapshot => 59)
 ----
-main	m	0	1	0
+main	m	1	1	0
 
 onlyif threadid=0&&form=transaction
 statement error
 COMMIT
 ----
-<REGEX>:.*cherry pick snapshot 55 of branch main - but another transaction has removed the snapshot\n
+<REGEX>:.*cherry pick snapshot 56 of branch main - but another transaction has removed the snapshot\n
 
 onlyif threadid=1
 statement ok
@@ -879,13 +882,13 @@ SELECT unnamed_files()
 
 endloop
 
-# the range 55 to 56 of main changes no rows, its call ends behind its listings
+# the range 56 to 57 of main changes no rows, its call ends behind its listings
 statement error
-CALL ducklake_cherry_pick('tgt', 'main', 55, end_snapshot => 56)
+CALL ducklake_cherry_pick('tgt', 'main', 56, end_snapshot => 57)
 ----
-<REGEX>:.*Cannot cherry pick snapshot 55 of branch "main": its range to snapshot 56 changed no rows\n
+<REGEX>:.*Cannot cherry pick snapshot 56 of branch "main": its range to snapshot 57 changed no rows\n
 
-# the first listing of that call waits behind its read of its commits while the snapshot row of 56 goes
+# the first listing of that call waits behind its read of its commits while the snapshot row of 57 goes
 foreach form call transaction
 
 statement ok
@@ -912,9 +915,9 @@ BEGIN
 # the call finds no row to write, reads its snapshot rows again and is told of the row ahead of its own reason
 onlyif threadid=0
 statement error
-CALL ducklake_cherry_pick('tgt', 'main', 55, end_snapshot => 56)
+CALL ducklake_cherry_pick('tgt', 'main', 56, end_snapshot => 57)
 ----
-<REGEX>:.*cherry pick snapshot 56 of branch main - but another transaction has removed the snapshot\n
+<REGEX>:.*cherry pick snapshot 57 of branch main - but another transaction has removed the snapshot\n
 
 onlyif threadid=0&&form=transaction
 statement error
@@ -940,7 +943,7 @@ INSERT INTO marks VALUES (now())
 
 onlyif threadid=1
 statement ok
-FROM on_server('DELETE FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 56')
+FROM on_server('DELETE FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 57')
 
 onlyif threadid=1
 statement ok
@@ -1352,40 +1355,40 @@ endloop
 
 # main holds the changes beside the calls and the four ranges that landed on it behind its own range on m
 query IT
-SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 58 ORDER BY snapshot_id
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 59 ORDER BY snapshot_id
 ----
-59	{branches_created=[reset_call], branches_dropped=[reset_call]}
-60	{branches_created=[reset_transaction], branches_dropped=[reset_transaction]}
-61	{branches_dropped=[drop_call]}
-62	{branches_dropped=[drop_transaction]}
-63	{tables_inserted_into=[5]}
-64	{tables_inserted_into=[5], tables_deleted_from=[5]}
-65	{branches_merged=[merge_call]}
-66	{tables_inserted_into=[6]}
-67	{tables_inserted_into=[6], tables_deleted_from=[6]}
-68	{branches_merged=[merge_transaction]}
-69	{tables_altered=[7]}
-70	{branches_dropped=[columns_call]}
-71	{tables_altered=[8]}
-72	{branches_dropped=[columns_transaction]}
-73	{branches_dropped=[guard_call]}
-74	{branches_dropped=[guard_transaction]}
-75	{branches_created=[torn_call], branches_dropped=[torn_call]}
-76	{branches_created=[torn_transaction], branches_dropped=[torn_transaction]}
-77	{branches_dropped=[twice_call]}
-78	{branches_dropped=[twice_transaction]}
-79	{branches_dropped=[lake_call]}
-80	{branches_dropped=[lake_transaction]}
-81	{branches_dropped=[tgt_call]}
-82	{branches_dropped=[tgt_transaction]}
-83	{tables_inserted_into=[19], tables_deleted_from=[19]}
-84	{tables_inserted_into=[20], tables_deleted_from=[20]}
-85	{tables_inserted_into=[21], tables_deleted_from=[21]}
-86	{tables_inserted_into=[22], tables_deleted_from=[22]}
-87	{tables_inserted_into=[25]}
-88	{tables_inserted_into=[26]}
-89	{tables_inserted_into=[25], tables_deleted_from=[25]}
-90	{tables_inserted_into=[26], tables_deleted_from=[26]}
+60	{branches_created=[reset_call], branches_dropped=[reset_call]}
+61	{branches_created=[reset_transaction], branches_dropped=[reset_transaction]}
+62	{branches_dropped=[drop_call]}
+63	{branches_dropped=[drop_transaction]}
+64	{tables_inserted_into=[5]}
+65	{tables_inserted_into=[5], tables_deleted_from=[5]}
+66	{branches_merged=[merge_call]}
+67	{tables_inserted_into=[6]}
+68	{tables_inserted_into=[6], tables_deleted_from=[6]}
+69	{branches_merged=[merge_transaction]}
+70	{tables_altered=[7]}
+71	{branches_dropped=[columns_call]}
+72	{tables_altered=[8]}
+73	{branches_dropped=[columns_transaction]}
+74	{branches_dropped=[guard_call]}
+75	{branches_dropped=[guard_transaction]}
+76	{branches_created=[torn_call], branches_dropped=[torn_call]}
+77	{branches_created=[torn_transaction], branches_dropped=[torn_transaction]}
+78	{branches_dropped=[twice_call]}
+79	{branches_dropped=[twice_transaction]}
+80	{branches_dropped=[lake_call]}
+81	{branches_dropped=[lake_transaction]}
+82	{branches_dropped=[tgt_call]}
+83	{branches_dropped=[tgt_transaction]}
+84	{tables_inserted_into=[19], tables_deleted_from=[19]}
+85	{tables_inserted_into=[20], tables_deleted_from=[20]}
+86	{tables_inserted_into=[21], tables_deleted_from=[21]}
+87	{tables_inserted_into=[22], tables_deleted_from=[22]}
+88	{tables_inserted_into=[25]}
+89	{tables_inserted_into=[26]}
+90	{tables_inserted_into=[25], tables_deleted_from=[25]}
+91	{tables_inserted_into=[26], tables_deleted_from=[26]}
 
 # tgt holds the two ranges that landed on it behind the drop of their branch
 query IT
