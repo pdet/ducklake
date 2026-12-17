@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_beside_source_inlined.test
-# description: a cherry pick on main beside a commit, a flush, a drop and a reset of a source that inlines lands or ends
+# description: a pick beside commit, flush, drop or reset of a source that inlines, a merge or maintenance lands or ends
 # group: [branches]
 
 require ducklake
