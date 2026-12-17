@@ -1,0 +1,164 @@
+# The record of a rename in the changes of a snapshot, by hand and by the function, on dl and meta with inlining limit 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, s VARCHAR)
+
+# Parquet stores no bounds for the long string, so s has a NULL and unknown bounds
+statement ok
+INSERT INTO dl.t VALUES (1, NULL), (2, repeat(chr(1076), 200))
+
+# this commit finds that s holds values
+statement ok
+INSERT INTO dl.t VALUES (3, 'c')
+
+statement ok
+SET VARIABLE t3 = (SELECT snapshot_time FROM meta.ducklake_snapshot WHERE snapshot_id = 3)
+
+# snapshot 4 of main written by hand, its changes rename a branch
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, 0 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (4, 'renamed_branch:"a"."b"', NULL, NULL, NULL, 0)
+
+# the listing shows the old and the new name
+query I
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 4
+----
+{branches_renamed=[a -> b]}
+
+# this commit reads the changes of snapshot 4 to see that no value of s was removed
+statement ok
+INSERT INTO dl.t VALUES (4, 'd')
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made =
+    'dropped_branch:"old",renamed_branch:"b"."c",renamed_branch:"a"."b",created_branch:"dev"'
+    WHERE snapshot_id = 4 AND branch_id = 0
+
+# the key stands between the created and the dropped branches, its renames in the order of the row
+query I
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 4
+----
+{branches_created=[dev], branches_renamed=[b -> c, a -> b], branches_dropped=[old]}
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'renamed_branch:"a ""q"", b.c -> d"."e.f",created_tag:"v"'
+    WHERE snapshot_id = 4 AND branch_id = 0
+
+# a name with a quote, a comma, a dot and the arrow comes back whole, and the entry behind it is read
+query II
+SELECT changes['branches_renamed'][1], changes['tags_created'][1] FROM ducklake_snapshots('dl') WHERE snapshot_id = 4
+----
+a "q", b.c -> d -> e.f	v
+
+# a record of one name, of three names and of none is refused
+foreach record renamed_branch:"a" renamed_branch:"a"."b"."c" renamed_branch:
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = '{record}' WHERE snapshot_id = 4 AND branch_id = 0
+
+statement error
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 4
+----
+Failed to parse renamed branch - expected the old and the new name
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'renamed_branch:a.b' WHERE snapshot_id = 4 AND branch_id = 0
+
+# names without quotes fail where the list is read
+statement error
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 4
+----
+Failed to parse quoted value - expected a quote
+
+# names that hold the marker of an expiry and of a rewrite
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'renamed_branch:"expired_snapshot:7"."rewrite_delete:1"'
+    WHERE snapshot_id = 4 AND branch_id = 0
+
+# time travel by timestamp reads the rows above its snapshot that hold the marker of an expiry
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('t3'))
+----
+[1, 2, 3]
+
+# the cleanup of an expiry reads the rows of standing snapshots that hold the marker of a rewrite
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+# an expiry returns the snapshot with its record, in a dry run too
+query II
+SELECT snapshot_id, changes['branches_renamed'][1] FROM ducklake_expire_snapshots('dl', dry_run => true,
+    versions => [4])
+----
+4	expired_snapshot:7 -> rewrite_delete:1
+
+query II
+SELECT snapshot_id, changes['branches_renamed'][1] FROM ducklake_expire_snapshots('dl', versions => [4])
+----
+4	expired_snapshot:7 -> rewrite_delete:1
+
+statement ok
+SET immediate_transaction_mode=true
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (5, NULL)
+
+# snapshot 8 of main written by hand while the transaction is open
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 8, NOW(), schema_version, next_catalog_id, next_file_id, 0 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 7 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (8, 'renamed_branch:"c"."d"', NULL, NULL, NULL, 0)
+
+statement ok con1
+COMMIT
+
+statement ok
+SET immediate_transaction_mode=false
+
+# the commit read the record among the changes since its snapshot and landed above it
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 8 ORDER BY snapshot_id
+----
+8	{branches_renamed=[c -> d]}
+9	{tables_inserted_into=[1]}
+
+# the function writes the record as the rows by hand hold it, the old name as its row stored it and both names quoted
+statement ok
+CALL ducklake_create_branch('dl', 'A')
+
+statement ok
+CALL ducklake_rename_branch('dl', 'a', 'a "q", b.c -> d')
+
+statement ok
+CALL ducklake_rename_branch('dl', 'A "Q", B.C -> D', 'e.f')
+
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id >= 11 AND branch_id = 0
+ORDER BY snapshot_id
+----
+11	renamed_branch:"A"."a ""q"", b.c -> d"
+12	renamed_branch:"a ""q"", b.c -> d"."e.f"
+
+# the listing reads both names of each record back whole
+query II
+SELECT snapshot_id, changes['branches_renamed'][1] FROM ducklake_snapshots('dl') WHERE snapshot_id >= 11
+ORDER BY snapshot_id
+----
+11	A -> a "q", b.c -> d
+12	a "q", b.c -> d -> e.f
