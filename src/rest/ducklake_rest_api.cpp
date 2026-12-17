@@ -2238,6 +2238,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTAlt
 	result.Add("alter", RESTWriteValue<RESTAlterationCodec>(writer, value.alter));
 	RESTWriteOptional<RESTUInt64Codec>(writer, result, "partition_id", value.partition_id,
 	                                   !RESTIsNull(value.partition_id));
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "next_column_id", value.next_column_id,
+	                                   !RESTIsNull(value.next_column_id));
 	return result;
 }
 
@@ -2248,6 +2250,7 @@ RESTAlterRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadValue<RESTInt64Codec>(in.Get("entry_id"), result.entry_id);
 	RESTReadValue<RESTAlterationCodec>(in.Get("alter"), result.alter);
 	RESTReadOptional<RESTUInt64Codec>(in, "partition_id", result.partition_id);
+	RESTReadOptional<RESTUInt64Codec>(in, "next_column_id", result.next_column_id);
 	return result;
 }
 
@@ -2361,6 +2364,38 @@ RESTDeleteDataRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	return result;
 }
 
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTCreateBranchRequest &value) {
+	auto result = writer.CreateObject();
+	result.Add("branch_name", RESTWriteValue<RESTStringCodec>(writer, value.branch_name));
+	result.Add("snapshot_id", RESTWriteValue<RESTUInt64Codec>(writer, value.snapshot_id));
+	return result;
+}
+
+template <>
+RESTCreateBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "CreateBranchRequest");
+	RESTCreateBranchRequest result;
+	RESTReadValue<RESTStringCodec>(in.Get("branch_name"), result.branch_name);
+	RESTReadValue<RESTUInt64Codec>(in.Get("snapshot_id"), result.snapshot_id);
+	return result;
+}
+
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTDropBranchRequest &value) {
+	auto result = writer.CreateObject();
+	result.Add("branch_name", RESTWriteValue<RESTStringCodec>(writer, value.branch_name));
+	result.Add("branch_id", RESTWriteValue<RESTUInt64Codec>(writer, value.branch_id));
+	return result;
+}
+
+template <>
+RESTDropBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "DropBranchRequest");
+	RESTDropBranchRequest result;
+	RESTReadValue<RESTStringCodec>(in.Get("branch_name"), result.branch_name);
+	RESTReadValue<RESTUInt64Codec>(in.Get("branch_id"), result.branch_id);
+	return result;
+}
+
 //===--------------------------------------------------------------------===//
 // Commit requests
 //===--------------------------------------------------------------------===//
@@ -2395,6 +2430,12 @@ optional_idx RESTCommitRequest::TypeFromPath(const string &path) {
 	if (path == "delete_data") {
 		return static_cast<idx_t>(RESTCommitRequestType::DELETE_DATA);
 	}
+	if (path == "create_branch") {
+		return static_cast<idx_t>(RESTCommitRequestType::CREATE_BRANCH);
+	}
+	if (path == "drop_branch") {
+		return static_cast<idx_t>(RESTCommitRequestType::DROP_BRANCH);
+	}
 	return optional_idx();
 }
 
@@ -2421,6 +2462,10 @@ static unique_ptr<RESTCommitRequest> ReadCommitRequest(RESTCommitRequestType typ
 		return make_uniq<RESTInsertFilesRequest>(DuckLakeRESTSerializer::Read<RESTInsertFilesRequest>(parameters));
 	case RESTCommitRequestType::DELETE_DATA:
 		return make_uniq<RESTDeleteDataRequest>(DuckLakeRESTSerializer::Read<RESTDeleteDataRequest>(parameters));
+	case RESTCommitRequestType::CREATE_BRANCH:
+		return make_uniq<RESTCreateBranchRequest>(DuckLakeRESTSerializer::Read<RESTCreateBranchRequest>(parameters));
+	case RESTCommitRequestType::DROP_BRANCH:
+		return make_uniq<RESTDropBranchRequest>(DuckLakeRESTSerializer::Read<RESTDropBranchRequest>(parameters));
 	default:
 		throw InternalException("Unsupported RESTCommitRequestType");
 	}
@@ -2459,6 +2504,12 @@ JSONMutableValue RESTCommitRequestCodec::Write(JSONWriter &writer, const RESTCom
 		break;
 	case RESTCommitRequestType::DELETE_DATA:
 		result.Add("delete_data", DuckLakeRESTSerializer::Write(writer, value.Cast<RESTDeleteDataRequest>()));
+		break;
+	case RESTCommitRequestType::CREATE_BRANCH:
+		result.Add("create_branch", DuckLakeRESTSerializer::Write(writer, value.Cast<RESTCreateBranchRequest>()));
+		break;
+	case RESTCommitRequestType::DROP_BRANCH:
+		result.Add("drop_branch", DuckLakeRESTSerializer::Write(writer, value.Cast<RESTDropBranchRequest>()));
 		break;
 	default:
 		throw InternalException("Unsupported RESTCommitRequestType");
@@ -2511,6 +2562,12 @@ void DuckLakeRESTCommitHandler::Apply(RESTCommitRequest &request) {
 		break;
 	case RESTCommitRequestType::DELETE_DATA:
 		DeleteData(request.Cast<RESTDeleteDataRequest>());
+		break;
+	case RESTCommitRequestType::CREATE_BRANCH:
+		CreateBranch(request.Cast<RESTCreateBranchRequest>());
+		break;
+	case RESTCommitRequestType::DROP_BRANCH:
+		DropBranch(request.Cast<RESTDropBranchRequest>());
 		break;
 	default:
 		throw InternalException("Unsupported RESTCommitRequestType");
