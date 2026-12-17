@@ -126,7 +126,7 @@ statement ok
 CREATE MACRO unnamed_files() AS (SELECT count(*) - getvariable('data_file') - getvariable('delete_file')
     - getvariable('files_scheduled_for_deletion') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 
-# a range that nothing disturbs lands as the net change of its two commits and reads the data files twenty two times
+# a range that nothing disturbs returns the net change of its two commits and reads the data files twenty two times
 statement ok
 FROM on_server(hold_reads('ducklake_data_file'))
 
