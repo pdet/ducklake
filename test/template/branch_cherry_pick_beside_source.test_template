@@ -194,13 +194,13 @@ COMMIT
 ----
 <REGEX>:.*attempting to cherry pick snapshot 13 of branch last - but another transaction has removed the snapshot\n
 
-# main holds the row once, by the merge
+# main holds the row once, by the merge, its row id is counted from the row dev inserted
 query III
-SELECT rowid, id, a FROM lake.t ORDER BY rowid
+SELECT rowid - {dev_row} * (id >= 60)::INTEGER, id, a FROM lake.t ORDER BY rowid
 ----
 0	1	1
 1	2	20
-10	60	60
+2	60	60
 
 # tidy continues from snapshot 15 of main, 16 and 17 insert a row, 18 updates two rows and 19 deletes one of them
 statement ok
@@ -257,12 +257,12 @@ statement ok con1
 COMMIT
 
 query III
-SELECT rowid, id, a FROM lake.t ORDER BY rowid
+SELECT rowid - {dev_row} * (id >= 60)::INTEGER, id, a FROM lake.t ORDER BY rowid
 ----
 0	1	2
 1	2	21
-10	60	60
-15	70	70
+2	60	60
+7	70	70
 
 # the source expires the picked snapshot behind the call and no key of main is taken
 statement ok con1

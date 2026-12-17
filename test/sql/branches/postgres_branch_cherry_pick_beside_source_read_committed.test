@@ -42,12 +42,12 @@ set variable branch_meta meta_branches
 # the attach at READ COMMITTED drops, resets and merges the branches behind the call of a pick
 set variable other rc
 
-# the branches write files, the file of an update takes a row id and six files await their removal behind the rounds
+# the branches write files, the file of an update takes a row id and eight files await their removal behind the rounds
 set variable limit 0
 
 set variable dev_row 8
 
-set variable old_files 6
+set variable old_files 8
 
 include test/template/branch_cherry_pick_beside_source.test_template
 

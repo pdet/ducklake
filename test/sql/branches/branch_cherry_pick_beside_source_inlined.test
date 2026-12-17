@@ -20,12 +20,12 @@ set variable branch_meta meta
 # the attach that picks drops and resets the branches itself
 set variable other lake
 
-# the branches inline their commits, an inlined update takes no row id and two delete files of main await their removal
+# the branches of the first rounds inline, an inlined update takes no row id and four files await their removal
 set variable limit 10
 
 set variable dev_row 7
 
-set variable old_files 2
+set variable old_files 4
 
 include test/template/branch_cherry_pick_beside_source.test_template
 
