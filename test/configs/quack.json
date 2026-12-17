@@ -501,6 +501,12 @@
       ]
     },
     {
+      "reason": "Closes the external access of the session, which a Quack client needs to reach its server, test/sql/quack/branch_revert_failed_call_flush.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_revert_failed_call_files.test"
+      ]
+    },
+    {
       "reason": "Closes the external access of the session, which a Quack client needs to reach its server",
       "paths": [
         "test/sql/branches/branch_cherry_pick_orphan_cleanup.test"
