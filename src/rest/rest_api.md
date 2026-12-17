@@ -88,14 +88,6 @@ client directly, so the data path has to be accessible from both the client and 
 
 ### Branches
 
-A server serves the `main` branch of its DuckLake. A catalog that is attached at a branch is not served, and when
-the served catalog is attached again at a branch while the server runs, every request fails with a `501` until it
-is attached at `main` again. A client cannot attach with a `BRANCH` other than `main`. A client of a catalog at
-`main` creates and drops branches with `ducklake_create_branch` and `ducklake_drop_branch`. They are changes of
-its transaction and travel in its commit (`create_branch`, `drop_branch`). A client lists the branches with
-`ducklake_branches` (`GET /v1/branches`) and reads `main`, a snapshot tag or a branch by its name wherever it
-names a version; a branch that holds a snapshot of its own is not read through the server. A client refuses a
-read by the name of a branch in the transaction that creates or drops the branch, until that transaction commits.
 A served catalog reads one branch of its DuckLake: `main`, or the branch that it is attached at. A branch is served as
 `main` is: a catalog that is attached with `BRANCH` in the database of the server is served by its name, under a prefix
 of its own, and the requests under that prefix answer for that branch. `config` and a commit name the branch that they
@@ -148,9 +140,11 @@ prefix serves its branch again. The server compares the id of the branch alone: 
 at another DuckLake, at a branch with the id of the served one, answers on, also the commits of the clients that stayed
 attached.
 
-Branches are created, dropped, merged and reset on the DuckLake that the server serves. A client lists them with
-`ducklake_branches` (`GET /v1/branches`) and reads `main`, a snapshot tag or a branch by its name wherever it
-names a version.
+Branches are merged and reset on the DuckLake that the server serves. A client of a catalog at `main` creates and drops
+branches with `ducklake_create_branch` and `ducklake_drop_branch`. They are changes of its transaction and travel in its
+commit (`create_branch`, `drop_branch`). A client lists the branches with `ducklake_branches` (`GET /v1/branches`) and
+reads `main`, a snapshot tag or a branch by its name wherever it names a version. A client refuses a read by the name of
+a branch in the transaction that creates or drops the branch, until that transaction commits.
 
 ### Commit scheduling
 
