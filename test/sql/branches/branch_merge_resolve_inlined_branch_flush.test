@@ -212,7 +212,7 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 15	inlined_delete:5
 16	deleted_from_table:4,deleted_from_table:5
 
-# the flush lists both tables, so main for d alone would leave half a snapshot
+# a flush of deletions alone lists a delete of each table, as a delete of both would: main for d alone is refused
 statement error
 CALL ducklake_merge_branch('dl', 'two_tables', resolve_tables => MAP {4: 'main'})
 ----

@@ -1485,8 +1485,13 @@ struct MergedTableChanges {
 		auto &changed = tables[snapshot_id];
 		changed = SnapshotTables(snapshot, changes);
 		// main leaves what a flush, a rewrite or a merge of files wrote out with the rows of the table
+		auto tying = WithoutMaintenance(changes);
+		if (!changes.tables_flushed_inlined.empty()) {
+			// a flush of a branch commits alone, the deletes it lists are the inlined deletions it flushed
+			tying.tables_deleted_from.clear();
+		}
 		auto &tied_tables = tied[snapshot_id];
-		tied_tables = SnapshotTables(snapshot, WithoutMaintenance(changes));
+		tied_tables = SnapshotTables(snapshot, tying);
 		AddOtherChange(snapshot_id, rest.dropped_tables, "dropped");
 		AddOtherChange(snapshot_id, rest.altered_tables, "altered");
 		AddOtherChange(snapshot_id, rest.tables_deleted_inlined, "ended an inlined row of main in");

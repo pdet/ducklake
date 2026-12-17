@@ -231,5 +231,61 @@ SELECT (SELECT count(*) FROM dl.a), (SELECT count(*) FROM dl.b), (SELECT count(*
 ----
 99	101	99	99
 
+# mixed inlines a deletion of a row of b and of c and a row of d, its flush lists two deletes beside the flush of d
+statement ok
+CALL ducklake_create_branch('dl', 'mixed')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_mixed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'mixed')
+
+statement ok
+DELETE FROM at_mixed.b WHERE i = 7
+
+statement ok
+DELETE FROM at_mixed.c WHERE i = 7
+
+statement ok
+INSERT INTO at_mixed.d VALUES (3000)
+
+statement ok
+CALL ducklake_flush_inlined_data('at_mixed')
+
+statement ok
+DETACH at_mixed
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 4 ORDER BY snapshot_id
+----
+inlined_delete:2
+inlined_delete:3
+inlined_insert:4
+deleted_from_table:2,deleted_from_table:3,inline_flush:4
+
+# main inserts into b: a flush ties no tables, the deletion of b takes main alone, that of c and the row of d land
+statement ok
+INSERT INTO dl.b VALUES (2001)
+
+query ITT
+SELECT DISTINCT table_id, answers::VARCHAR, tables_in_same_snapshots::VARCHAR
+FROM ducklake_merge_conflicts('dl', 'mixed')
+----
+2	[main, both]	[]
+
+query TT
+SELECT changes::VARCHAR, resolved::VARCHAR
+FROM ducklake_merge_branch('dl', 'mixed', resolve_tables => MAP {2: 'main'})
+----
+{}	{main=[2]}
+{inlined_delete=[3]}	{}
+{inlined_insert=[4]}	{}
+{tables_deleted_from=[3], flushed_inlined=[4]}	{main=[2]}
+
+query III
+SELECT (SELECT count(*) FROM dl.b WHERE i = 7), (SELECT count(*) FROM dl.c WHERE i = 7),
+    (SELECT count(*) FROM dl.d WHERE i = 3000)
+----
+1	0	1
+
 statement ok
 DETACH dl
