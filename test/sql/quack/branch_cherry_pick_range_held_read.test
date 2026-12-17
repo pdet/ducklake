@@ -479,7 +479,7 @@ statement ok
 FROM on_server(keep_tables('ahead'))
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'seed_meta')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'seed_meta', DATA_INLINING_ROW_LIMIT 0)
 
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('seed', versions => [43, 45])
