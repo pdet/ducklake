@@ -47,7 +47,7 @@ query TITIIIT
 SELECT unit, table_id, table_name, first_source_snapshot, main_snapshot, snapshots, answers
 FROM ducklake_merge_conflicts('dl', 'own')
 ----
-data file	1	t	3	4	2	[main]
+data file	1	t	3	4	2	[main, both]
 
 query IITTIT
 SELECT * FROM ducklake_merge_branch('dl', 'own', dry_run => true, resolve_tables => MAP {1: 'main'})
