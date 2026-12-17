@@ -407,7 +407,7 @@ onlyif threadid=0
 statement error
 COMMIT
 ----
-Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction after it changed rows,
+Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back
 
 onlyif threadid=1
 statement ok
@@ -464,7 +464,7 @@ onlyif threadid=0
 statement error
 COMMIT
 ----
-ducklake_cherry_pick ended with an error in this transaction after it changed rows, roll the transaction back
+ducklake_cherry_pick ended with an error in this transaction, which was rolled back
 
 onlyif threadid=1
 statement ok
@@ -524,7 +524,7 @@ onlyif threadid=0
 statement error
 COMMIT
 ----
-Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction after it changed rows,
+Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back
 
 onlyif threadid=1
 statement ok

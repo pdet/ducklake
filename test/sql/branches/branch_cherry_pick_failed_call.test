@@ -106,7 +106,7 @@ SELECT rowid, i, v FROM lake.t WHERE i = 7
 statement error
 COMMIT
 ----
-Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction after it changed rows,
+Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back
 
 query I
 SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
@@ -135,7 +135,7 @@ SELECT count(*) FILTER (v = 'big'), new_files() FROM lake.t
 statement error
 COMMIT
 ----
-ducklake_cherry_pick ended with an error in this transaction after it changed rows, roll the transaction back
+ducklake_cherry_pick ended with an error in this transaction, which was rolled back
 
 query II
 SELECT count(*) FILTER (v = 'big'), new_files() FROM lake.t
@@ -159,7 +159,7 @@ main	t	0	1	0
 statement error
 COMMIT
 ----
-Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction after it changed rows,
+Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back
 
 # the refused commit takes the other statements of its transaction with it
 statement ok
@@ -176,7 +176,7 @@ CALL ducklake_cherry_pick('lake', 'dev', 6)
 statement error
 COMMIT
 ----
-ducklake_cherry_pick ended with an error in this transaction after it changed rows, roll the transaction back
+ducklake_cherry_pick ended with an error in this transaction, which was rolled back
 
 query I
 SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
@@ -209,7 +209,7 @@ SELECT count(*), rows_changed(), new_files() FROM lake.t
 statement error
 COMMIT
 ----
-Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction after it changed rows,
+Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back
 
 query I
 SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
