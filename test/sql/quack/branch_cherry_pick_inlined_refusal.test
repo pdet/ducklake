@@ -59,7 +59,7 @@ CALL ducklake_cherry_pick('lake', 'dev', 8)
 
 include test/template/branch_lake_state.test_template
 
-# a refused call reads the head of main, the branch rows twice, the commit and its snapshot rows, no row of a table
+# a refused call reads the head of main, the commit and twice the branch rows and its snapshot rows, no row of a table
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
@@ -76,7 +76,7 @@ SELECT count(*), count(*) FILTER (contains(query, 'inlined_data') OR contains(qu
     OR contains(query, 'ducklake_column') OR contains(query, 'inlined_delete'))
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'lake'
 ----
-5	0
+6	0
 
 statement ok
 CALL truncate_duckdb_logs()
