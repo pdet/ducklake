@@ -92,7 +92,7 @@ SELECT files_processed, files_created FROM ducklake_rewrite_data_files('rewritte
 statement error
 CALL ducklake_merge_branch('dl', 'rewritten')
 ----
-snapshot 11 of the branch flushed inlined data or rewrote data files
+snapshot 11 of the branch rewrote data files
 
 query I
 SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0

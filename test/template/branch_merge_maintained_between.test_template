@@ -146,7 +146,7 @@ SELECT files_processed, files_created FROM ducklake_rewrite_data_files('rewritte
 statement error con1
 COMMIT
 ----
-snapshot 15 of the branch flushed inlined data or rewrote data files
+snapshot 15 of the branch rewrote data files
 
 query IT
 SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
