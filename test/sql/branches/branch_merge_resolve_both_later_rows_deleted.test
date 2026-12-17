@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_resolve_both_later_rows_deleted.test
-# description: both names what main holds on an ended data file ahead of the rows main added to that file
+# description: both names the rows main added to a data file the branch ended, also where main deleted from it
 # group: [branches]
 
 require ducklake
@@ -81,11 +81,12 @@ SELECT DISTINCT table_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', '
 1	[main]
 2	[main]
 
-# the file of t holds the deletion of main and the rows main added: the refusal names the deletion
+# the file of t holds a deletion of main and the rows main added: the end would land above the deletion, the
+# added rows stop it
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
 ----
-table 1 cannot take both: main holds an inlined deletion made since snapshot 4 on data file 3, which snapshot 5 of the branch deleted from
+table 1 cannot take both: data file 3 holds rows main added since snapshot 4, and snapshot 5 of the branch ended the file
 
 # the file of k holds the added rows alone
 statement error
