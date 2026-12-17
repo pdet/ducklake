@@ -194,10 +194,10 @@ FROM raw_commit('{"delete_data": {"table_id": 1, "file_row_deletes": [{"data_fil
 
 # rows in JSON and a request that the API does not have are refused when the body is read, as at the prefix of main
 query II
-FROM raw_commit('{"insert_rows": {"table_id": 1}}') UNION ALL FROM raw_commit('{"create_branch": {}}') ORDER BY ALL
+FROM raw_commit('{"insert_rows": {"table_id": 1}}') UNION ALL FROM raw_commit('{"reset_branch": {}}') ORDER BY ALL
 ----
 400	The request 0 inserts rows, and has no part "rows.0" with the rows
-400	Unsupported request "create_branch" in commit_transaction
+400	Unsupported request "reset_branch" in commit_transaction
 
 # no commit without a client is a snapshot of dev
 query II rest_db:rest_server_con
