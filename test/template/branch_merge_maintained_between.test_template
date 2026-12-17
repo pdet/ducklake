@@ -151,10 +151,11 @@ SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM d
 ----
 17	[1, 2, 3, 4, 5, 26, 27, 28, 29]
 
-query T
+# the merge ended the branch, its attach reads no more
+statement error
 SELECT list(i ORDER BY i) FROM rewritten.t WHERE i > 5
 ----
-[26, 27, 28, 29]
+The branch "rewritten" that DuckLake "rewritten" is attached at was dropped
 
 statement ok
 DETACH rewritten
