@@ -51,36 +51,44 @@ set variable branch_meta meta_branches
 
 include test/template/branch_cherry_pick_inlined_refusal.test_template
 
-# the attach that names the level on the metadata catalog of lake is refused a commit with an inlined kind by that kind
-foreach x 3 6
-
-statement error
-CALL ducklake_cherry_pick('late', 'dev', {x})
-----
-<REGEX>:.*inlined_insert:1, a commit with inlined rows is not picked on this metadata catalog yet\n
-
-endloop
-
-foreach x 4 5 8
-
-statement error
-CALL ducklake_cherry_pick('late', 'dev', {x})
-----
-<REGEX>:.*inlined_delete:1, a commit with inlined rows is not picked on this metadata catalog yet\n
-
-endloop
-
-# it picks the commit of files, its transaction is rolled back
+# the attach that names the level on the metadata catalog of lake picks the commits with inlined rows as lake does
 statement ok
 BEGIN
 
+query TTIII
+CALL ducklake_cherry_pick('late', 'dev', 3)
+----
+main	t	2	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('late', 'dev', 5)
+----
+main	t	0	0	2
+
+query TTIII
+CALL ducklake_cherry_pick('late', 'dev', 6)
+----
+main	t	0	1	0
+
+# it picks the commit of files and the commit that holds both kinds, its transaction is rolled back
 query TTIII
 CALL ducklake_cherry_pick('late', 'dev', 7)
 ----
 main	t	30	0	12
 
+query TTIII
+CALL ducklake_cherry_pick('late', 'dev', 8)
+----
+main	t	30	0	1
+
 statement ok
 ROLLBACK
+
+# the delete of a row dev inlined is refused by its row and by no kind
+statement error
+CALL ducklake_cherry_pick('late', 'dev', 4)
+----
+Cannot cherry pick snapshot 4 of branch "dev": it deletes row 30 of table "t", which the attached branch does not hold
 
 # no call through it wrote a snapshot of main
 query I
@@ -88,7 +96,7 @@ SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
 ----
 3
 
-# lake picks the commits that late is refused, through the same metadata catalog
+# lake picks the commits that late picked and rolled back, through the same metadata catalog
 include test/template/branch_cherry_pick_inlined_refusal_picks.test_template
 
 include test/template/branch_write_invariants.test_template

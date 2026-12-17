@@ -686,7 +686,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		    *commit, StringUtil::Format("it holds the change %s, only inserts, updates and deletes of rows are picked",
 		                                other_change));
 	}
-	if (transaction.GetMetadataManager().ShowsConcurrentCommits() &&
+	if (transaction.GetMetadataManager().CommitsEachStatement() &&
 	    SnapshotChangeInformation::FindChangeNotPicked(commit->changes_made, false, other_change)) {
 		// a flush of the branch between two reads of the call moves the inlined rows of the commit
 		DuckLakeTransaction::ThrowCannotCherryPick(
