@@ -18,8 +18,8 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG '{branch_meta}', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
 
-# the snapshots 4 to 22 of main insert a row each, the row of a snapshot holds its number
-loop i 4 23
+# the snapshots 4 to 35 of main insert a row each, the row of a snapshot holds its number
+loop i 4 36
 
 statement ok
 INSERT INTO lake.t VALUES ({i}, 'm')
@@ -286,11 +286,144 @@ SELECT unnamed_files()
 ----
 0
 
-# main holds the snapshots no expiry took and one snapshot for each of its six expiries, none of a range or of tgt
+# main expires the snapshot before the range and tgt commits to another table, the commit names the first commit
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'main', 24, end_snapshot => 25)
+----
+main	t	2	0	0
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [23])
+----
+23
+
+statement ok
+INSERT INTO tgt.side VALUES (5)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*cherry pick snapshot 24 of branch main - but another transaction has removed the snapshot before it\n
+
+# tgt holds its commit to the other table and no row of the range
+query II
+SELECT (SELECT id FROM tgt.current_snapshot()) - getvariable('tgt_head'), (SELECT count(*) FROM tgt.t WHERE id >= 10)
+----
+5	0
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# a pick and a range in one transaction, main expires the last commit of the range and the commit names it
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'main', 27)
+----
+main	t	1	0	0
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'main', 29, end_snapshot => 30)
+----
+main	t	2	0	0
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [30])
+----
+30
+
+statement ok
+INSERT INTO tgt.side VALUES (6)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 30 of branch main - but another transaction has removed the snapshot\n
+
+# tgt holds its commit to the other table and no row of the pick or of the range
+query II
+SELECT (SELECT id FROM tgt.current_snapshot()) - getvariable('tgt_head'), (SELECT count(*) FROM tgt.t WHERE id >= 10)
+----
+6	0
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# main expires the commit of a pick and the last commit of a range called ahead of it, the commit names the range
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'main', 34, end_snapshot => 35)
+----
+main	t	2	0	0
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'main', 32)
+----
+main	t	1	0	0
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [32, 35]) ORDER BY snapshot_id
+----
+32
+35
+
+statement ok
+INSERT INTO tgt.side VALUES (7)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 35 of branch main - but another transaction has removed the snapshot\n
+
+# tgt holds its commit to the other table and no row of the range or of the pick
+query II
+SELECT (SELECT id FROM tgt.current_snapshot()) - getvariable('tgt_head'), (SELECT count(*) FROM tgt.t WHERE id >= 10)
+----
+7	0
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# main holds the snapshots no expiry took and one snapshot for each of its nine expiries, none of a call or of tgt
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')
+GROUP BY snapshot_id > 22 ORDER BY min(snapshot_id)
 ----
-[0, 1, 2, 3, 4, 6, 8, 9, 11, 12, 14, 15, 16, 18, 19, 22, 23, 24, 25, 26, 27, 28]
+[0, 1, 2, 3, 4, 6, 8, 9, 11, 12, 14, 15, 16, 18, 19, 22]
+[24, 25, 26, 27, 28, 29, 31, 33, 34, 36, 37, 38, 39, 40, 41, 42, 43, 44]
 
 # no row id stands twice among the rows tgt reads
 query I
