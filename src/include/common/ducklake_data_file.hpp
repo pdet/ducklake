@@ -42,6 +42,8 @@ struct DuckLakeOverwrittenDeleteFile {
 	optional_idx begin_snapshot;
 	//! Whether the data file is no file of the table, only set at a branch
 	bool foreign_data_file = false;
+	//! Whether the chain ended the data file at or before the snapshot, only set at a branch
+	bool ended_data_file = false;
 };
 
 struct DuckLakeDeleteFile {

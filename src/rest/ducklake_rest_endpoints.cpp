@@ -1263,6 +1263,14 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 					                            file.data_file_path, file.data_file_id.index,
 					                            table.name.GetIdentifierName());
 				}
+				if (existing->second.ended_data_file) {
+					// a data file that left the table at or before the snapshot of the commit takes no delete file
+					auto snapshot_id = transaction.GetSnapshot().snapshot_id;
+					throw InvalidInputException("File \"%s\" with id %llu was removed from table \"%s\" at or before "
+					                            "snapshot %llu, which this commit starts from",
+					                            file.data_file_path, file.data_file_id.index,
+					                            table.name.GetIdentifierName(), snapshot_id);
+				}
 				file.overwrites_existing_delete = true;
 				// a branch replaces a delete file of its own alone, the file of an ancestor stays as it is
 				if (existing->second.branch_id == catalog.AttachedBranchId()) {

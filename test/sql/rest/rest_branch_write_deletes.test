@@ -435,6 +435,14 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transacti
 
 endloop
 
+# the last commit ended the file of r at dev, a delete file for it is refused
+query II
+SELECT status, replace(response->>'$.error.message', '{r_file}', 'r_file')
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
+    '{"branch_id": 1, "requests": [' || getvariable('dated') || ']}')
+----
+400	File "r_file" with id 1 was removed from table "r" at or before snapshot 19, which this commit starts from
+
 # the delete file of main stays, the one of dev begins at the first commit and its first file is scheduled for deletion
 query IIII rest_db:rest_server_con
 FROM delete_files('r')
