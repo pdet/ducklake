@@ -20,6 +20,16 @@ struct DuckLakeBranchData : public TableFunctionData {
 	optional_idx expected_snapshot_id;
 };
 
+//! The gate of a creation and a drop of a branch, a REST catalog passes because its commit carries both
+static DuckLakeCatalog &GetBranchChangeCatalog(ClientContext &context, TableFunctionBindInput &input) {
+	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
+	if (DuckLakeTransaction::Get(context, catalog).GetMetadataManager().IsRemote()) {
+		// the server checks the version of the DuckLake
+		return catalog;
+	}
+	return DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
+}
+
 //! Refuses a branch function on an attach of a branch
 static void RefuseBranchAttach(const DuckLakeCatalog &catalog, const string &action = "creating or dropping branches",
                                const string &hint = "create and drop branches on an attach of main") {
@@ -30,7 +40,7 @@ static void RefuseBranchAttach(const DuckLakeCatalog &catalog, const string &act
 
 static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
+	auto &catalog = GetBranchChangeCatalog(context, input);
 	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog,
 	                                                DatabaseModificationType::CREATE_CATALOG_ENTRY);
 	RefuseBranchAttach(catalog);
@@ -72,7 +82,7 @@ static void RenameBranchExecute(ClientContext &context, TableFunctionInput &data
 
 static unique_ptr<FunctionData> DropBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
+	auto &catalog = GetBranchChangeCatalog(context, input);
 	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog,
 	                                                DatabaseModificationType::DROP_CATALOG_ENTRY);
 	RefuseBranchAttach(catalog);
