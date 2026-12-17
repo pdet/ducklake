@@ -81,12 +81,24 @@ DELETE FROM ducklake_file_variant_stats WHERE data_file_id IN (1)
 DELETE FROM ducklake_file_partition_value WHERE data_file_id IN (1)
 DELETE FROM ducklake_delete_file WHERE delete_file_id IN (2)
 
-# both files are scheduled by one statement, with their paths in the data path
-query I
-SELECT count(*) FROM batch WHERE statement LIKE 'INSERT INTO ducklake_files_scheduled_for_deletion VALUES (1, %' AND
-    regexp_matches(statement, 'main/t/ducklake-[0-9a-f-]+\.parquet.*\(2, .*main/t/ducklake-[0-9a-f-]+-delete\.p')
+# each file is scheduled by a statement of its own, with its path in the data path
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(statement, 'VALUES \(1, .*main/t/ducklake-[0-9a-f-]+\.parquet')),
+    count(*) FILTER (WHERE regexp_matches(statement, 'VALUES \(2, .*main/t/ducklake-[0-9a-f-]+-delete\.p'))
+FROM batch WHERE statement LIKE 'INSERT INTO ducklake_files_scheduled_for_deletion%'
 ----
-1
+1	1
+
+# and ahead of the statement that deletes its row, which holds the size the schedule reads
+query II
+SELECT (SELECT position FROM batch WHERE statement LIKE 'INSERT INTO ducklake_files_scheduled_for_deletion%'
+        AND regexp_matches(statement, 'VALUES \(1, '))
+    < (SELECT position FROM batch WHERE statement = 'DELETE FROM ducklake_data_file WHERE data_file_id IN (1)'),
+    (SELECT position FROM batch WHERE statement LIKE 'INSERT INTO ducklake_files_scheduled_for_deletion%'
+        AND regexp_matches(statement, 'VALUES \(2, '))
+    < (SELECT position FROM batch WHERE statement = 'DELETE FROM ducklake_delete_file WHERE delete_file_id IN (2)')
+----
+true	true
 
 # they stand behind the snapshot rows and ahead of every statement that gives rows of the branch to main
 query III
@@ -97,7 +109,7 @@ SELECT (SELECT min(position) FROM batch WHERE statement LIKE 'UPDATE ducklake_sn
 FROM (SELECT min(position) AS first, max(position) AS last FROM batch
     WHERE statement LIKE 'DELETE FROM %IN (%' OR statement LIKE '%ducklake_files_scheduled_for_deletion%') left_out
 ----
-true	true	7
+true	true	8
 
 # the copied lists of the two snapshots that changed the table are set to NULL behind the copy
 query T
