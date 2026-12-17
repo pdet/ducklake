@@ -509,7 +509,8 @@
     {
       "reason": "Closes the external access of the session, which a Quack client needs to reach its server",
       "paths": [
-        "test/sql/branches/branch_cherry_pick_orphan_cleanup.test"
+        "test/sql/branches/branch_cherry_pick_orphan_cleanup.test",
+        "test/sql/branches/branch_revert_failed_call_beside_pick.test"
       ]
     },
     {

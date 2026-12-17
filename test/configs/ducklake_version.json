@@ -726,6 +726,7 @@
         "test/sql/branches/branch_revert.test",
         "test/sql/branches/branch_revert_call_reads.test",
         "test/sql/branches/branch_revert_commits.test",
+        "test/sql/branches/branch_revert_failed_call_beside_pick.test",
         "test/sql/branches/branch_revert_failed_call_files.test",
         "test/sql/branches/branch_revert_files.test",
         "test/sql/branches/branch_revert_inlined.test",
