@@ -22,7 +22,7 @@ SET VARIABLE open_dry_run = '[3, 6]'
 
 set variable open_dry_run <variable:open_dry_run>
 
-# by those rows the name of its branch is the new row, which continues from snapshot 4 of the row of its branch id
+# by those rows the name of its branch is the new row, which continues from snapshot 4 of its old row
 set variable open_own_base 4
 
 include test/template/branch_reset_open_attach_own_snapshot.test_template
@@ -35,7 +35,7 @@ SELECT (SELECT id FROM at_new.current_snapshot()), (SELECT list(i ORDER BY i) FR
 ----
 5	[1, 2, 3, 4, 30, 40]	[0, 1, 2, 3, 4]	[1, 2, 3, 4]
 
-# the row of its branch id is gone, a function that describes the branch ends as the next transaction of the attach does
+# the row of its branch id is gone, the functions that describe the branch end as its next transaction does
 statement error con1
 FROM ducklake_shared_snapshot('at_new', 'dev')
 ----

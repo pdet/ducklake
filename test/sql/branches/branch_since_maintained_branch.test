@@ -106,7 +106,7 @@ SELECT (SELECT count(*) FROM ducklake_snapshots_since('lake', 'dev')),
 ----
 1	0
 
-# a transaction that resets dev through its attach keeps the row of dev among the rows it resets, the call answers
+# a transaction that resets dev through its attach keeps the row among its own, the call answers
 statement ok
 BEGIN
 

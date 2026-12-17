@@ -152,7 +152,7 @@ SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'dev')
 ----
 [1, 2, 3, 4, 30, 40, 50, 60, 70]
 
-# the row of its branch id stands, the functions that describe the branch against main answer as before the reset
+# the row of its branch id stands, against main the functions answer as before the reset
 query IIIII con1
 SELECT (SELECT snapshot_id FROM ducklake_shared_snapshot('at_dev', 'main')),
     (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots_since('at_dev', 'main')
@@ -163,7 +163,7 @@ SELECT (SELECT snapshot_id FROM ducklake_shared_snapshot('at_dev', 'main')),
 ----
 2	[3, 4, 5, 6, 7]	[30, 40, 50, 60, 70]	0	[30, 40, 50, 60, 70]
 
-# against the name of its branch the row that holds the name answers, the including file holds the snapshot they share
+# as the base the name of its branch is the row that holds it, the including file sets the shared snapshot
 query II con1
 FROM ducklake_shared_snapshot('at_dev', 'dev')
 ----
