@@ -56,6 +56,15 @@ public:
 	static constexpr const char *KEY = "ducklake_internal_connection";
 };
 
+//! Marks the connection that runs the steps of a CHECKPOINT with the catalog it was called on
+class DuckLakeCheckpointState : public ClientContextState {
+public:
+	static constexpr const char *KEY = "ducklake_checkpoint";
+	explicit DuckLakeCheckpointState(const DuckLakeCatalog &catalog) : catalog(catalog) {
+	}
+	const DuckLakeCatalog &catalog;
+};
+
 class DuckLakeTransaction;
 
 //! The inlined data tables of branches that the DuckLake transactions of the transaction of a client read
