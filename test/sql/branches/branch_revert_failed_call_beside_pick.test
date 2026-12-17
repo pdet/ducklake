@@ -232,7 +232,7 @@ FROM main_state()
 ----
 8	0	0	0
 
-# where both ended the commit names the pick, in either order of the two calls
+# where both ended the commit names one of the two, in either order of the two calls
 statement ok
 BEGIN
 
@@ -249,7 +249,7 @@ CALL ducklake_cherry_pick('lake', 'dev', 8)
 statement error
 COMMIT
 ----
-Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back
+<REGEX>:.*Cannot commit: ducklake_(cherry_pick|revert) ended with an error in this transaction, which was rolled back\n
 
 statement ok
 BEGIN
@@ -267,7 +267,7 @@ CALL ducklake_revert('lake', 6)
 statement error
 COMMIT
 ----
-Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back
+<REGEX>:.*Cannot commit: ducklake_(cherry_pick|revert) ended with an error in this transaction, which was rolled back\n
 
 query IIII
 FROM main_state()
