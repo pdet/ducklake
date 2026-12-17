@@ -1,4 +1,4 @@
-# Picks the inlined commits of dev, then commits through dev and flushes it, needs lake, dev and the commits template
+# Picks the inlined commits of dev, then dev commits, flushes and expires, needs lake, dev and the commits template
 
 # the inlined insert lands with new row ids
 query TTIII
@@ -236,6 +236,115 @@ SELECT count(*) FROM (SELECT data_file_id FROM meta.ducklake_file_visibility GRO
     HAVING count(DISTINCT branch_id) > 1)
 ----
 0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+0
+
+# dev inlines two rows at 14, deletes one of them at 15, and at 16 inlines a row and the deletion of a row of the file
+statement ok
+INSERT INTO dev.t VALUES (500, 'e'), (501, 'e b')
+
+statement ok
+DELETE FROM dev.t WHERE i = 500
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (502, 'e c')
+
+statement ok
+DELETE FROM dev.t WHERE i = 6
+
+statement ok
+COMMIT
+
+# dev expires its snapshot 14 through its attach, the expiry is its snapshot 17
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [14])
+----
+14
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 13
+ORDER BY snapshot_id
+----
+14	inlined_insert:1
+15	inlined_delete:1
+16	inlined_insert:1,inlined_delete:1
+17	expired_snapshot:14
+
+# the cleanup of the expiry took the row that 15 deleted with its end, the two other rows stand
+query IIIT
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, i, v FROM meta.ducklake_inlined_data_1_2_1 ORDER BY ALL
+----
+159	14	501	e b
+160	16	502	e c
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_visibility
+----
+0
+
+# the feed of dev for the commit above the expired snapshot, read through its attach
+statement ok
+CREATE TABLE feed_dev_above AS SELECT change_type, rowid AS row_id, i, v FROM dev.table_changes('t', 16, 16)
+
+query TIIT
+SELECT * FROM feed_dev_above ORDER BY ALL
+----
+delete	6	6	a6
+insert	160	502	e c
+
+# the expired commit and the commit behind the expired snapshot are refused
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 14)
+----
+Cannot cherry pick snapshot 14 of branch "dev": the snapshot was expired
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 15)
+----
+Cannot cherry pick snapshot 15 of branch "dev": snapshot 14, the snapshot before it, was expired
+
+# the commit above them lands whole, the commit of the expiry is refused by its kind
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 16)
+----
+main	t	1	0	1
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 17)
+----
+it holds the change expired_snapshot:14, only inserts, updates and deletes of rows are picked
+
+# the feed of main for the pick is the feed dev read, the deleted row under its row id, the inserted row under a new one
+statement ok
+CREATE TABLE feed_main_above AS SELECT change_type, rowid AS row_id, i, v FROM lake.table_changes('t', 12, 12)
+
+query TIIT
+SELECT * FROM feed_main_above ORDER BY ALL
+----
+delete	6	6	a6
+insert	161	502	e c
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 11
+----
+12	inlined_insert:1,inlined_delete:1
+
+# main and dev differ by the row that 4 deleted and the row of the expired commit, no refused pick left a file
+query III
+SELECT count(*), sum(i), count(*) FILTER (v IN ('upd', 'late upd')) FROM lake.t
+----
+78	17596	2
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (v IN ('upd', 'late upd')) FROM dev.t
+----
+78	17997	2
 
 query I
 SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)

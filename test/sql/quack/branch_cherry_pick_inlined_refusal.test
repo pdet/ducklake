@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_cherry_pick_inlined_refusal.test
-# description: on Quack a cherry pick refuses a commit that holds inlined rows before it reads them, also behind a flush
+# description: on Quack a pick refuses a commit with inlined rows before it reads them, also behind a flush or an expiry
 # group: [quack]
 
 require ducklake
@@ -296,6 +296,62 @@ statement error
 CALL ducklake_cherry_pick('lake', 'dev', 11)
 ----
 <REGEX>:.*inlined_delete:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+# dev inlines two rows at 13, deletes one of them at 14, and at 15 inlines a row and the deletion of a row of the file
+statement ok
+INSERT INTO dev.t VALUES (500, 'e'), (501, 'e b')
+
+statement ok
+DELETE FROM dev.t WHERE i = 500
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (502, 'e c')
+
+statement ok
+DELETE FROM dev.t WHERE i = 9
+
+statement ok
+COMMIT
+
+# dev expires its snapshot 13 through its attach, the expiry is its snapshot 16
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [13])
+----
+13
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 12
+ORDER BY snapshot_id
+----
+13	inlined_insert:1
+14	inlined_delete:1
+15	inlined_insert:1,inlined_delete:1
+16	expired_snapshot:13
+
+# the expired commit and the commit behind the expired snapshot are refused as on every catalog
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 13)
+----
+Cannot cherry pick snapshot 13 of branch "dev": the snapshot was expired
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 14)
+----
+Cannot cherry pick snapshot 14 of branch "dev": snapshot 13, the snapshot before it, was expired
+
+# the commit above them is refused by its kind, the commit of the expiry as on every catalog
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 15)
+----
+<REGEX>:.*inlined_insert:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 16)
+----
+it holds the change expired_snapshot:13, only inserts, updates and deletes of rows are picked
 
 # main holds the two picks of commits of files alone and no refused call left a file
 query IT
