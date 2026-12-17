@@ -1,0 +1,333 @@
+# Renames beside a merge, resets, drops and commits of the branch, needs part 1, dev2 renamed to dev, snapshot 5 expired
+
+# so does a merge of the two files main wrote behind the last fork, no rule of a merge reads the record of a rename
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok con2
+BEGIN
+
+query III con2
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 't')
+----
+t	2	1
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'dev', 'dev2')
+
+statement ok con2
+COMMIT
+
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 25 ORDER BY snapshot_id
+----
+25	{branches_created=[dev]}
+26	{branches_renamed=[dev -> dev2]}
+27	{tables_inserted_into=[1]}
+28	{branches_renamed=[dev2 -> dev]}
+29	{snapshots_expired=[5]}
+30	{tables_inserted_into=[1]}
+31	{branches_renamed=[dev -> dev2]}
+32	{merge_adjacent=[1]}
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4]
+
+# a branch that commits twice, its row takes the id 7 and continues from snapshot 32
+statement ok
+CALL ducklake_create_branch('dl', 'written')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_written (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'written')
+
+statement ok
+INSERT INTO at_written.t VALUES (10)
+
+statement ok
+INSERT INTO at_written.t VALUES (11)
+
+statement ok
+DETACH at_written
+
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot WHERE branch_id <> 0 ORDER BY snapshot_id
+----
+7	33
+7	34
+
+# a reset to a snapshot of its own between the call and the commit of a rename, the row of the id stays without a name
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'written', 'mine')
+
+statement ok con2
+CALL ducklake_reset_branch('dl', 'written', version => 33)
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to rename branch with name written - but another transaction has reset it already
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id >= 7
+ORDER BY branch_id
+----
+7	NULL	0	32
+8	written	7	33
+
+# a reset to the snapshot of main its lineage continues from between them, the row of the id is gone
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'written', 'mine')
+
+statement ok con2
+CALL ducklake_reset_branch('dl', 'written', version => 32)
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to rename branch with name written - but another transaction has dropped it already
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id >= 7
+ORDER BY branch_id
+----
+9	written	0	32
+
+# the failed commits wrote nothing, the two resets are the last snapshots of main
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 33 ORDER BY snapshot_id
+----
+33	{branches_created=[written]}
+34	{branches_created=[written], branches_dropped=[written]}
+35	{branches_created=[written], branches_dropped=[written]}
+
+# a rename and a merge whose transaction was open across a commit of main land above it
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (5)
+
+statement ok
+INSERT INTO dl.t VALUES (6)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'written', 'mine')
+
+query III con1
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 't')
+----
+t	2	1
+
+statement ok con2
+INSERT INTO dl.u VALUES (1)
+
+statement ok con1
+COMMIT
+
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 39 ORDER BY snapshot_id
+----
+39	{tables_inserted_into=[2]}
+40	{merge_adjacent=[1], branches_renamed=[written -> mine]}
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4, 5, 6]
+
+query I
+SELECT branch_name FROM meta.ducklake_branch WHERE branch_id = 9
+----
+mine
+
+# a commit of the branch between the call and the commit of its rename, the two take no key in common and both land
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'mine', 'written')
+
+# until its commit the rename shows in the listing of its own transaction alone
+query I con1
+SELECT branch_name FROM ducklake_branches('dl') WHERE branch_id = 9
+----
+written
+
+query I
+SELECT branch_name FROM ducklake_branches('dl') WHERE branch_id = 9
+----
+mine
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_mine (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'mine')
+
+statement ok
+INSERT INTO at_mine.t VALUES (20)
+
+statement ok
+DETACH at_mine
+
+statement ok con1
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id >= 7
+----
+9	written	0	32
+
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot WHERE branch_id <> 0 OR snapshot_id >= 41 ORDER BY ALL
+----
+0	41
+9	33
+
+# a drop is pending while a rename changes the case of the name alone, the row no longer holds the stored name
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'dev2')
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'dev2', 'Dev2')
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to drop branch with name dev2 - but another transaction has renamed it
+
+# a drop is pending while the branch is renamed away and back, the row holds the stored name again and the drop lands
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'DEV2')
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'Dev2', 'away')
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'away', 'Dev2')
+
+statement ok con2
+COMMIT
+
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 42 ORDER BY snapshot_id
+----
+42	{branches_renamed=[dev2 -> Dev2]}
+43	{branches_renamed=[Dev2 -> away]}
+44	{branches_renamed=[away -> Dev2]}
+45	{branches_dropped=[Dev2]}
+
+# a drop with a creation of the name the rename gives the branch ends as well, the branch keeps its row and its id
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'Taken')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'kept')
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'Taken', 'kept')
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to drop branch with name Taken - but another transaction has renamed it
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0
+----
+1	feature2	0	2
+4	kept	0	11
+5	FEATURE	0	17
+9	written	0	32
+
+# a reset is pending while a rename commits, its new row would take the name the branch no longer holds
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_reset_branch('dl', 'written', version => 32)
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'written', 'mine')
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to reset branch with name written - but another transaction has renamed it
+
+# a reset that is pending while a rename changes the case of the name alone ends the same way
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_reset_branch('dl', 'mine', version => 32)
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'mine', 'Mine')
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to reset branch with name mine - but another transaction has renamed it
+
+# the failed commits wrote nothing, the branch keeps its row with the spelling of the last rename and its snapshot
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 46 ORDER BY snapshot_id
+----
+46	{branches_renamed=[Taken -> kept]}
+47	{branches_renamed=[written -> mine]}
+48	{branches_renamed=[mine -> Mine]}
+
+query IIIII
+SELECT b.branch_id, b.branch_name, b.parent_id, b.parent_branch_snapshot, s.snapshot_id
+FROM meta.ducklake_branch b JOIN meta.ducklake_snapshot s USING (branch_id) WHERE b.branch_id >= 9
+----
+9	Mine	0	32	33
+
+# a drop is pending while its branch is renamed and a branch by hand continues from it, the drop is told of that branch
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'Mine')
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'Mine', 'theirs')
+
+# no function creates a branch on a branch yet, kid continues from snapshot 33 of the renamed row
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (20, 'kid', 9, 33)
+
+statement error con2
+COMMIT
+----
+attempting to drop branch with name Mine - but another transaction has created a branch that continues from it
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id >= 9
+ORDER BY branch_id
+----
+9	theirs	0	32
+20	kid	9	33
+
+statement ok
+SET immediate_transaction_mode=false

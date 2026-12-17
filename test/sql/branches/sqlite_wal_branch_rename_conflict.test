@@ -1,0 +1,34 @@
+# name: test/sql/branches/sqlite_wal_branch_rename_conflict.test
+# description: on a SQLite catalog in WAL mode a rename of a branch beside commits of other transactions, in both orders
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, which none of these statements may raise
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the catalog file keeps the journal mode of the attach that creates it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_rename_conflict_1.test_template
+
+# an open expiry holds the write lock of a SQLite catalog, the rename commits ahead of the expiry
+statement ok con1
+CALL ducklake_rename_branch('dl', 'dev2', 'dev')
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [5])
+----
+5
+
+include test/template/branch_rename_conflict_2.test_template
