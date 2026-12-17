@@ -509,6 +509,18 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transacti
 ----
 409	attempting to delete from table with index "2" - but another transaction has inserted into it
 
+# a server of main keeps taking a delete file without dates over the delete file of its data file
+statement ok
+SET VARIABLE body = (SELECT '{"requests": [{"delete_data": {"table_id": 2, "delete_attempted": true,
+    "delete_files": [' || json_merge_patch(written('{TEST_DIR}/{BASE_TEST_NAME}_delete_0.parquet'),
+        json_object('data_file_id', 1, 'data_file_path', '{r_file}', 'delete_count', 2)) || ']}}]}')
+
+query I
+SELECT status
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake/transactions/commit', getvariable('body'))
+----
+200
+
 statement ok
 DETACH dev
 
