@@ -65,7 +65,7 @@ SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
 ----
 1
 
-# a call that lists the delete file its transaction read first ends at the open of that file, one that lists now lands
+# a call that lists the state its transaction read first ends at the open of the removed file, one that lists now lands
 statement maybe con1
 CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 4)
 ----

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_range_removed_file.test
-# description: a range whose transaction listed a delete file a cleanup then removed ends at its open or lands whole
+# description: a range whose transaction read before a cleanup removed a delete file ends at its open or lands whole
 # group: [branches]
 
 require ducklake
