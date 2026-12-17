@@ -86,6 +86,12 @@ SELECT list(id ORDER BY id) FROM lake.t1 WHERE id IN (1, 2)
 ----
 [1, 2]
 
+# the other table of main holds its four rows, two of which dev deleted above the range
+query I
+SELECT list(id ORDER BY id) FROM lake.t2
+----
+[1, 2, 3, 4]
+
 # a DuckDB file, SQLite and Postgres list in the state their transaction read first, Quack lists the files of now
 query I
 SELECT count(*) = 2 * (SELECT count(*) FROM duckdb_databases()
@@ -142,6 +148,12 @@ query I
 SELECT list(id ORDER BY id) FROM tgt.t2 WHERE id IN (1, 2)
 ----
 [1, 2]
+
+# the other table of tgt holds its four rows, three of which dev deleted below and above the range
+query I
+SELECT list(id ORDER BY id) FROM tgt.t1
+----
+[1, 2, 3, 4]
 
 # the catalogs split as they do with main as the target
 query I

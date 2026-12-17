@@ -80,7 +80,7 @@
       ]
     },
     {
-      "reason": "Opens a delete file that a cleanup removed, which the remote file cache of DuckLake can still serve on an object store, so a call that ends at that open on a local data path can land here.",
+      "reason": "Pins the text of the local file system for the open of a delete file that a cleanup removed (IO Error: Cannot open file), which an object store does not give.",
       "paths": [
         "test/sql/branches/branch_cherry_pick_range_removed_file.test",
         "test/sql/branches/branch_cherry_pick_range_removed_file_sqlite.test"
