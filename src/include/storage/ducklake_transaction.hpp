@@ -420,19 +420,19 @@ public:
 	void ReadPickedCommit(DuckLakePickedCommit &commit);
 	//! Fails with a conflict when the branch of the bound commit or a snapshot row that its read found is gone since
 	void CheckPickedSource(const DuckLakePickedCommit &commit);
-	//! Sets the query whose statement holds a cherry pick, MAXIMUM_QUERY_ID while the steps of that pick are planned
+	//! Sets the query whose statement holds a pick or a revert, MAXIMUM_QUERY_ID while that call plans its own steps
 	void SetPickQuery(idx_t query);
-	//! Fails for a delete, an update or a merge of a statement that holds a cherry pick
+	//! Fails for a delete, an update or a merge of a statement that holds a cherry pick or a revert
 	void VerifyNoBoundPick(ClientContext &context);
-	//! Notes that the running query bound a function, fails in the statement of a cherry pick
+	//! Notes that the running query bound a function, fails in the statement of a cherry pick or a revert
 	void BindWithoutPick(ClientContext &context, const string &function_name);
 	//! Notes that the steps of a call of the function begin to run, the transaction commits only once it is recorded
 	void BeginPick(const string &function_name);
 	//! Records a pick or a revert, a commit takes the author, message and extra info of a picked commit if it has none
 	void AddPickedCommit(const DuckLakePickedCommit &commit);
-	//! Whether this transaction picked a commit, whose snapshots every attempt of its commit reads
+	//! Whether this transaction picked or reverted a commit, whose snapshots every attempt of its commit reads
 	bool HasPickedCommits() const;
-	//! Fails with the reason a commit is not picked
+	//! Fails with the reason a commit is not picked or reverted
 	[[noreturn]] static void ThrowCannotCherryPick(const DuckLakePickedCommit &commit, const string &reason);
 	//! The branches this transaction creates in the order of their creation
 	const vector<DuckLakeBranchInfo> &GetNewBranches() const;

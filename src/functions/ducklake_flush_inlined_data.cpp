@@ -406,7 +406,7 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 		ducklake_catalog.ThrowUnsupportedOnBranch("flushing inlined data");
 	}
 	auto &transaction = DuckLakeTransaction::Get(context, ducklake_catalog);
-	// a flush and a cherry pick share no statement, also where the flush finds no inlined table
+	// a flush shares no statement with a cherry pick or a revert, also where the flush finds no inlined table
 	transaction.BindWithoutPick(context, "ducklake_flush_inlined_data");
 	return_names.push_back("schema_name");
 	return_names.push_back("table_name");

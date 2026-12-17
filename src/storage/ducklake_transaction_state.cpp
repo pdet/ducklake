@@ -4885,7 +4885,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			merge_refused = false;
 			context.verify_branch_writes();
 			if (i > 0 || files_owned_by_client || attempt_changes.HasRefChanges() || !picked_commits.empty()) {
-				// a retry, a commit of catalog-wide names, a pick or one from a client's older snapshot checks first
+				// a retry, catalog-wide names, a pick, a revert or a commit from a client's older snapshot checks first
 				commit_stats_snapshot = CheckForConflicts(attempt_changes, context);
 				stats = &commit_stats_snapshot.stats;
 			} else {

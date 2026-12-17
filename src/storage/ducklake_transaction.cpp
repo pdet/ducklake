@@ -2580,7 +2580,7 @@ static bool IsRunningQuery(ClientContext &context, idx_t query) {
 
 //! Fails for a statement that holds a cherry pick or a revert and a call of the function
 [[noreturn]] static void ThrowPickBeside(const string &pick_function, const string &function_name) {
-	// the function moves rows or files of a table while the pick checks and removes its rows, in no order
+	// the function moves rows or files of a table while the call checks and removes its rows, in no order
 	throw BinderException("%s: not beside %s, call it in a statement of its own", pick_function, function_name);
 }
 
@@ -2592,7 +2592,7 @@ shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::BindPickedCommit(ClientCon
 	auto &commit = *result;
 	commit.revert = revert;
 	if (!state->bound_pick.expired()) {
-		// the picks of one statement would run in no order
+		// the calls of one statement would run in no order
 		throw BinderException("%s: one call per statement, call it again for the next commit", commit.FunctionName());
 	}
 	for (auto &entry : state->queries_without_pick) {
@@ -2694,7 +2694,7 @@ void DuckLakeTransaction::SetPickQuery(idx_t query) {
 void DuckLakeTransaction::VerifyNoBoundPick(ClientContext &context) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	if (IsRunningQuery(context, state->pick_query)) {
-		// the pick bound its scans ahead of the other write, and the later delete files of a table replace the earlier
+		// the call bound its scans ahead of the other write, and the later delete files of a table replace the earlier
 		throw BinderException("%s: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own",
 		                      state->pick_function);
 	}

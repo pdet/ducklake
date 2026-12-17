@@ -534,17 +534,17 @@ public:
 	optional_idx merged_schema_version;
 	//! Whether the commit attempt ended with a refusal of a merge, a text that no rule for a retry reads
 	bool merge_refused = false;
-	//! The commits of branches this transaction picked
+	//! The commits this transaction picked from branches or reverted
 	vector<DuckLakePickedCommit> picked_commits;
 	//! The cherry picks and reverts whose steps began to run and that this transaction has not recorded, by function
 	map<string, idx_t> picks_in_flight;
-	//! The commit of the pick a statement holds in its plan, expires with the plan
+	//! The commit of the pick or the revert a statement holds in its plan, expires with the plan
 	weak_ptr<DuckLakePickedCommit> bound_pick;
-	//! The query that bound a cherry pick, none while that pick plans its own steps
+	//! The query that bound a cherry pick or a revert, none while that call plans its own steps
 	idx_t pick_query = MAXIMUM_QUERY_ID;
 	//! The function that query bound, as the refusals of its statement name it
 	string pick_function;
-	//! The query that bound each function a cherry pick shares no statement with, by the name of the function
+	//! The query that bound each function a pick or a revert shares no statement with, by the name of the function
 	map<string, idx_t> queries_without_pick;
 	//! The id that the commit attempt gives the first branch it creates
 	idx_t next_branch_id = DConstants::INVALID_INDEX;
