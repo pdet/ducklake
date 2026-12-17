@@ -834,7 +834,7 @@ protected:
 	void DropBranch(RESTDropBranchRequest &parameters) override;
 
 private:
-	//! Checks the version, the writable attach and the name as the branch binds do, returns the name
+	//! Checks the version, the writable attach at main and the name as the branch binds do, returns the name
 	string VerifyBranchChange(const string &branch_name);
 	void RemapNameMap(DuckLakeDataFile &file);
 	//! Deletes inlined rows, which are in the inlined data of any schema version of the table
@@ -1391,6 +1391,11 @@ string DuckLakeRESTCommit::VerifyBranchChange(const string &branch_name) {
 		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
 	}
 	catalog.VerifyWritable();
+	if (catalog.OnBranch()) {
+		// a catalog at a branch creates and drops no branch, as an attach at a branch does not
+		catalog.ThrowUnsupportedOnBranch("creating or dropping branches",
+		                                 "create and drop branches on an attach of main");
+	}
 	return DuckLakeTableFunctionUtil::NameFromInput(Value(branch_name), "Branch");
 }
 

@@ -109,15 +109,16 @@ A catalog at a branch differs from a catalog at `main` in this. It takes the com
 that add data files, add delete files and end data files, and a client at a branch is writable as such an attachment is.
 A commit names the branch (`branch_id`) and fails with a `400` unless the catalog is attached at that branch. It starts
 from the fork of the branch or from a snapshot of the branch and fails with a `400` when it names an older snapshot, and
-its conflicts are those with the later commits of the branch. A schema change, an option and a file with a name map fail
-with a `501`, every other change fails the commit with a `409`, and `compact` fails with a `501`. The files of a served
-branch are merged and rewritten by running the maintenance functions on an attachment at the branch of the DuckLake that
-the server serves. A catalog at a branch that is attached read only fails every commit with a `400`: one at a snapshot,
-one with `READ_ONLY`, which on a DuckDB file attaches only in a database that holds no writable attachment of the
-DuckLake, or one whose metadata catalog reads at READ COMMITTED. `snapshots/latest` and `snapshots/at` return no
-statistics and `scan` answers no aggregate, as the statistics of the tables are those of `main`. The tables `files`,
-`insertions` and `deletions` end with the columns of the members that only a catalog at a branch sets (see
-[Arrow](#arrow)). The inlined rows of a `scan` and of `insertions` have no end snapshot.
+its conflicts are those with the later commits of the branch. A schema change, an option, a file with a name map and the
+creation or the drop of a branch fail with a `501`, every other change fails the commit with a `409`, and `compact`
+fails with a `501`. The files of a served branch are merged and rewritten by running the maintenance functions on an
+attachment at the branch of the DuckLake that the server serves. A catalog at a branch that is attached read only fails
+every commit with a `400`: one at a snapshot, one with `READ_ONLY`, which on a DuckDB file attaches only in a database
+that holds no writable attachment of the DuckLake, or one whose metadata catalog reads at READ COMMITTED.
+`snapshots/latest` and `snapshots/at` return no statistics and `scan` answers no aggregate, as the statistics of the
+tables are those of `main`. The tables `files`, `insertions` and `deletions` end with the columns of the members that
+only a catalog at a branch sets (see [Arrow](#arrow)). The inlined rows of a `scan` and of `insertions` have no end
+snapshot.
 
 The commits of `main` and of a branch wait in two queues and meet at the id counters, where the commit that comes later
 is retried with the retry settings of its client (see [Commit scheduling](#commit-scheduling)). With the default retry
