@@ -307,3 +307,80 @@ query I
 SELECT unnamed_files()
 ----
 0
+
+# 14 and 15 of dev delete a row of p each
+statement ok
+DELETE FROM dev.p WHERE id = 2
+
+statement ok
+DELETE FROM dev.p WHERE id = 3
+
+# 16 of main deletes another row of p and 17 rewrites its file, the last commit of main ahead of the call
+statement ok
+DELETE FROM lake.p WHERE id = 4
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('lake', 'p', delete_threshold => 0)
+----
+p	1	1
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 14, end_snapshot => 15)
+----
+main	p	0	0	2
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM meta.ducklake_data_file)
+
+# 18 deletes every row, which drops the file of the rewrite, and the expiry of 17 takes that file out of the catalog
+statement ok
+DELETE FROM lake.p
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('lake', versions => [17])
+----
+1
+
+# the catalog holds one data file less, the file the range deletes from
+query I
+SELECT count(*) - getvariable('files') FROM meta.ducklake_data_file
+----
+-1
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "40" - but another transaction has deleted from it\n
+
+# the expiry is snapshot 19 of main, the range left no snapshot behind it and p holds no row
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 15 ORDER BY snapshot_id
+----
+16	{tables_deleted_from=[5]}
+18	{tables_deleted_from=[5]}
+19	{snapshots_expired=[17]}
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.p)
+----
+19	0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+0
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
