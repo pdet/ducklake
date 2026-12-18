@@ -55,9 +55,12 @@ CREATE MACRO lake_state() AS TABLE SELECT
     (SELECT string_agg(v, '' ORDER BY rowid) FROM lake.t) AS t_values,
     (SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)) AS unnamed
 
-# with one thread a statement runs the two functions in one order
+# with one thread and the insertion order of its result kept a statement runs the two functions in one order
 statement ok
 SET threads = 1
+
+statement ok
+SET preserve_insertion_order = true
 
 # a list of the two runs the expiry ahead of the end of the call, which is refused for the snapshot before its own
 statement error
@@ -151,6 +154,9 @@ t	7
 
 statement ok
 RESET threads
+
+statement ok
+RESET preserve_insertion_order
 
 # the three reverts landed alone, no snapshot is gone
 query IT
