@@ -312,6 +312,26 @@ Corrupt DuckLake - branch 10 has a parent but no parent snapshot
 statement ok
 DELETE FROM meta.ducklake_branch WHERE branch_id >= 7
 
+# inside a transaction that resets dev the plan answers for the row the commit of the reset leaves without a name
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+----
+Cannot merge branch "kid" yet, it continues from the commits a reset kept and not from main
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+----
+3
+
 # a reset of dev leaves its row without a name, a branch that continues from that row is not planned
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 2)
