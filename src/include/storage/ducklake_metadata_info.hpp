@@ -464,6 +464,8 @@ struct DuckLakeMergedDataFile {
 //! A branch that a commit merges into the branch it continues from
 struct DuckLakeBranchMerge {
 	DuckLakeBranchInfo branch;
+	//! The name of the branch it continues from, empty for main
+	string target_name;
 	//! The newest snapshot the branch holds itself, the snapshot it continues from when it holds none
 	idx_t head = 0;
 	//! The highest schema version the snapshots of the branch recorded, zero when it holds none
@@ -477,6 +479,15 @@ struct DuckLakeBranchMerge {
 	vector<DuckLakeMergedDeleteFile> delete_files;
 	//! The data files of the branch that hold snapshot ids
 	vector<DuckLakeMergedDataFile> data_files;
+
+	//! Whether the rows land on the branch that commits, a merge commits on main
+	bool LandsOnCommit() const {
+		return branch.parent_id.GetIndex() == 0;
+	}
+	//! The branch the commits are checked against, as a text names it
+	string Target() const {
+		return branch.parent_id.GetIndex() == 0 ? "main" : "branch \"" + target_name + "\"";
+	}
 };
 
 struct DuckLakeSnapshotTagInfo {
