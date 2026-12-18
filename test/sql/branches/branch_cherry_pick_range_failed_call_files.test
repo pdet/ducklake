@@ -134,7 +134,7 @@ SET enable_external_access = false
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 8)
 ----
-<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+<REGEX>:Permission Error: .*_files.far.s.ducklake-[^"]*" - file system operations are disabled by configuration\n
 
 query III
 FROM catalog_state()
@@ -153,7 +153,7 @@ BEGIN
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 8)
 ----
-<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+<REGEX>:Permission Error: .*_files.far.s.ducklake-[^"]*" - file system operations are disabled by configuration\n
 
 statement error
 SELECT count(*) FROM lake.t
@@ -183,7 +183,7 @@ BEGIN
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 8)
 ----
-<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+<REGEX>:Permission Error: .*_files.far.s.ducklake-[^"]*" - file system operations are disabled by configuration\n
 
 # the transaction holds what the steps of t wrote, the two inserted rows in one data file
 query ITI
@@ -214,7 +214,7 @@ BEGIN
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 9, end_snapshot => 10)
 ----
-<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+<REGEX>:Permission Error: .*_files.far.s.ducklake-[^"]*" - file system operations are disabled by configuration\n
 
 query II
 SELECT count(*), new_files() FROM lake.t
@@ -243,7 +243,7 @@ BEGIN
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 8)
 ----
-<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+<REGEX>:Permission Error: .*_files.far.s.ducklake-[^"]*" - file system operations are disabled by configuration\n
 
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 11, end_snapshot => 12)
