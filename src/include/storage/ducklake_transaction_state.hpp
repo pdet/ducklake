@@ -335,6 +335,8 @@ public:
 	                            const std::function<unique_ptr<QueryResult>(string)> &executor);
 	//! Fails on the first snapshot of a merge that meets a conflict on main
 	static void ThrowMergeConflict(const DuckLakeBranchMerge &merge);
+	//! Fails for a merged branch that continues from a snapshot its target does not hold
+	[[noreturn]] static void ThrowMergeForkMissing(const DuckLakeBranchMerge &merge);
 	//! The snapshots this commit takes over from the branches it merges
 	idx_t MergedSnapshotCount() const;
 	//! The delete files a merged branch added, each with what main holds on its data file

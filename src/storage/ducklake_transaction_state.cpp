@@ -1266,9 +1266,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	auto fork = merge.branch.parent_branch_snapshot.GetIndex();
 	auto &name = merge.branch.name;
 	if (target_head.snapshot_id < fork) {
-		throw InvalidInputException("Corrupt DuckLake - branch \"%s\" continues from snapshot %d, which %s does not "
-		                            "hold",
-		                            name, fork, merge.Target());
+		ThrowMergeForkMissing(merge);
 	}
 	auto read = [&](const string &query, const string &content) {
 		auto result = executor(query);
@@ -1617,6 +1615,11 @@ void DuckLakeTransactionState::ThrowMergeConflict(const DuckLakeBranchMerge &mer
 		                           "meets %s",
 		                           merge.branch.name, snapshot.source_snapshot, snapshot.conflict);
 	}
+}
+
+void DuckLakeTransactionState::ThrowMergeForkMissing(const DuckLakeBranchMerge &merge) {
+	throw InvalidInputException("Corrupt DuckLake - branch \"%s\" continues from snapshot %d, which %s does not hold",
+	                            merge.branch.name, merge.branch.parent_branch_snapshot.GetIndex(), merge.Target());
 }
 
 void DuckLakeTransactionState::CheckBranchForksExist(const DuckLakeCommitContext &context) const {
