@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_revert_expiry.test
-# description: a revert is refused behind a committed expiry of its snapshot or of the one before it, a tag keeps one
+# description: a revert is refused behind an expiry of one of its two snapshots, a tag or the revert itself keeps one
 # group: [branches]
 
 require ducklake
@@ -171,6 +171,71 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snaps
 ----
 14	inserted_into_table:1
 15	deleted_from_table:1
+
+# snapshot 16 tags snapshot 14, which an expiry then names and does not select
+statement ok
+CALL ducklake_create_tag('lake', 'held', version => 14)
+
+# a drop of the tag behind that expiry releases the snapshot to it, so the revert of snapshot 15 behind it is refused
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [14])
+----
+
+statement ok
+CALL ducklake_drop_tag('lake', 'held')
+
+statement error
+CALL ducklake_revert('lake', 15)
+----
+Cannot revert snapshot 15 of branch "main": snapshot 14, the snapshot before it, is expired by this transaction
+
+statement ok
+COMMIT
+
+# a drop of the tag behind the call releases nothing, the revert keeps the snapshot that the tag kept until then
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [14])
+----
+
+query TTIII
+CALL ducklake_revert('lake', 15)
+----
+main	e	1	0	0
+
+statement ok
+CALL ducklake_drop_tag('lake', 'held')
+
+statement ok
+COMMIT
+
+# snapshot 17 holds the revert and the drop and no expiry, its feed is the inverse of the feed of snapshot 15
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 15 ORDER BY snapshot_id
+----
+16	created_tag:"held"
+17	inserted_into_table:1,dropped_tag:"held"
+
+query I
+SELECT snapshot_id FROM ducklake_snapshots('lake') ORDER BY snapshot_id
+----
+6
+12
+13
+14
+15
+16
+17
+
+query TII
+SELECT change_type, id, a FROM lake.table_changes('e', 17, 17)
+----
+insert	22	220
 
 statement ok
 DETACH lake
