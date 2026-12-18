@@ -1799,10 +1799,10 @@ vector<DuckLakeMergedDeleteFile> DuckLakeMetadataManager::ReadMergedDeleteFiles(
 }
 
 string DuckLakeMetadataManager::MergedInlinedDeletionsQuery(TableIndex table_id, const set<DataFileIndex> &data_files,
-                                                            idx_t fork) {
-	return StringUtil::Format("SELECT file_id, MIN(begin_snapshot) FROM {METADATA_CATALOG}.%s WHERE branch_id = 0 AND "
-	                          "begin_snapshot <= %llu AND file_id IN (%s) GROUP BY file_id;",
-	                          InlinedFileDeletionTableName(table_id), fork, GenerateIDList(data_files));
+                                                            idx_t fork, idx_t target) {
+	return StringUtil::Format("SELECT file_id, MIN(begin_snapshot) FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu "
+	                          "AND begin_snapshot <= %llu AND file_id IN (%s) GROUP BY file_id;",
+	                          InlinedFileDeletionTableName(table_id), target, fork, GenerateIDList(data_files));
 }
 
 string DuckLakeMetadataManager::ReplaceMergedDeleteFilesSql(const vector<DuckLakeMergedDeleteFile> &files,
