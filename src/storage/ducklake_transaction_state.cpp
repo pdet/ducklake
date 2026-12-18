@@ -822,7 +822,16 @@ void DuckLakeTransactionState::RecheckBranchConflicts(const DuckLakeCommitContex
 
 vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const DuckLakeCommitContext &context,
                                                                        const vector<DuckLakeBranchInfo> &branches,
-                                                                       const DuckLakeSnapshot &target_head) const {
+                                                                       const DuckLakeSnapshot &target_head) {
+	// what the read of a delete file finds is final, its text holds a path
+	auto first_deletion_after = [&](idx_t delete_file_id, idx_t snapshot_id) {
+		try {
+			return context.first_deletion_after(delete_file_id, snapshot_id);
+		} catch (...) {
+			merge_refused = true;
+			throw;
+		}
+	};
 	vector<DuckLakeBranchMerge> merges;
 	for (auto &merged : merged_branches) {
 		auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchHeadQuery(merged.branch_id));
@@ -843,7 +852,7 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
 			merge.commit_attempt = true;
 		}
 		PlanBranchMerge(merge, target_head, context.list_inlined_tables, context.conflict_query_executor,
-		                context.first_deletion_after);
+		                first_deletion_after);
 		ThrowMergeConflict(merge);
 		merges.push_back(std::move(merge));
 	}

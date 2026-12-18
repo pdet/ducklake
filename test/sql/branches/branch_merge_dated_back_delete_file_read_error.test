@@ -1,0 +1,115 @@
+# name: test/sql/branches/branch_merge_dated_back_delete_file_read_error.test
+# description: a delete file that a merge cannot read ends its commit where the path holds the name of a key
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the files of the lake stand under a path that reads like a primary key of the metadata
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files/ducklake_snapshot_pkey',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+# a data file of 20 rows at snapshot 3, three inlined rows at 4, main ends one of them at 5, before the branch
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.t VALUES (100), (101), (102)
+
+statement ok
+DELETE FROM dl.t WHERE i = 100
+
+# the creation is snapshot 6, main deletes from the first file at 7 and flushes at 8
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files/ducklake_snapshot_pkey',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 102
+
+statement ok
+DETACH dev
+
+# the call reads the delete file of the flushed file
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev')
+
+# main commits behind the call, the first attempt of the merge loses to that snapshot
+statement ok con2
+INSERT INTO dl.u VALUES (1)
+
+# by hand the row of the delete file names a file that is no delete file, which the second attempt meets
+statement ok
+SET VARIABLE read_path = (SELECT path FROM meta.ducklake_delete_file WHERE partial_max IS NULL)
+
+statement ok
+SET VARIABLE read_format = (SELECT format FROM meta.ducklake_delete_file WHERE partial_max IS NULL)
+
+statement ok
+COPY (SELECT 1 AS wrong_column) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/ducklake_snapshot_pkey/wrong-delete.parquet' (FORMAT PARQUET)
+
+statement ok
+UPDATE meta.ducklake_delete_file SET path = '{DATA_PATH}/{BASE_TEST_NAME}_files/ducklake_snapshot_pkey/wrong-delete.parquet',
+    path_is_relative = false, format = 'parquet' WHERE partial_max IS NULL
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the error of the read stands behind the first line, no advice of a retry limit in between
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nInvalid schema contained in the delete file [^\n]*ducklake_snapshot_pkey.wrong-delete\.parquet.*
+
+statement ok
+CALL disable_logging()
+
+# that attempt was the last: two listed the branches, the failed one once more, and the first sent its batch
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \('))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+3	1
+
+# with the path back the merge lands
+statement ok
+UPDATE meta.ducklake_delete_file SET path = getvariable('read_path'), path_is_relative = true,
+    format = getvariable('read_format') WHERE partial_max IS NULL
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+6	10
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t WHERE i IN (1, 100, 102))
+----
+20	0

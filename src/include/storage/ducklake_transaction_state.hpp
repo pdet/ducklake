@@ -336,7 +336,7 @@ public:
 	//! The branches this commit merges with what the merge of each does on main at its head
 	vector<DuckLakeBranchMerge> ReadBranchMerges(const DuckLakeCommitContext &context,
 	                                             const vector<DuckLakeBranchInfo> &branches,
-	                                             const DuckLakeSnapshot &target_head) const;
+	                                             const DuckLakeSnapshot &target_head);
 	//! Reads the snapshots a merge replays, how far they move on main and the conflict each meets there
 	static void PlanBranchMerge(DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head,
 	                            const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
