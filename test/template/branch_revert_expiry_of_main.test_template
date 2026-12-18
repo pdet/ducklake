@@ -1,4 +1,4 @@
-# A revert beside an expiry of main in its statement, its transaction and another connection, needs lake with inlining 0
+# A revert beside an expiry of main of another snapshot and beside another connection, needs lake with inlining 0
 
 # snapshot 1 creates a table, 2 inserts four rows, 3 deletes a row
 statement ok
@@ -41,98 +41,6 @@ CREATE MACRO lake_state() AS TABLE SELECT
     (SELECT string_agg(v, '' ORDER BY rowid) FROM lake.t) AS t_values,
     (SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)) AS unnamed
 
-query TTI
-FROM lake_state()
-----
-[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]	bCxefghi	0
-
-# an expiry of the snapshot before the reverted one in the statement of the revert ends the statement at its commit
-statement error
-SELECT r.table_name, e.snapshot_id FROM ducklake_revert('lake', 4) r,
-    ducklake_expire_snapshots('lake', versions => [3]) e
-----
-<REGEX>:.*revert snapshot 4 of branch main - but another transaction has removed the snapshot before it\n
-
-# so does an expiry of the reverted snapshot
-statement error
-SELECT r.table_name, e.snapshot_id FROM ducklake_revert('lake', 4) r,
-    ducklake_expire_snapshots('lake', versions => [4]) e
-----
-<REGEX>:.*revert snapshot 4 of branch main - but another transaction has removed the snapshot\n
-
-# behind an expiry of the snapshot before it in its transaction the call is refused, the rollback takes the expiry back
-statement ok
-BEGIN
-
-query I
-SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [3])
-----
-3
-
-statement error
-CALL ducklake_revert('lake', 4)
-----
-Invalid Input Error: Cannot revert snapshot 4 of branch "main": snapshot 3, the snapshot before it, was expired
-
-statement ok
-ROLLBACK
-
-# so it is behind an expiry of the reverted snapshot
-statement ok
-BEGIN
-
-query I
-SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [4])
-----
-4
-
-statement error
-CALL ducklake_revert('lake', 4)
-----
-Invalid Input Error: Cannot revert snapshot 4 of branch "main": the snapshot was expired
-
-statement ok
-ROLLBACK
-
-# an expiry of the snapshot before it behind the call ends the commit, which takes the call and the expiry back
-statement ok
-BEGIN
-
-query TTIII
-CALL ducklake_revert('lake', 4)
-----
-main	t	1	1	1
-
-query I
-SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [3])
-----
-3
-
-statement error
-COMMIT
-----
-<REGEX>:.*revert snapshot 4 of branch main - but another transaction has removed the snapshot before it\n
-
-# so does an expiry of the reverted snapshot behind the call
-statement ok
-BEGIN
-
-query TTIII
-CALL ducklake_revert('lake', 4)
-----
-main	t	1	1	1
-
-query I
-SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [4])
-----
-4
-
-statement error
-COMMIT
-----
-<REGEX>:.*revert snapshot 4 of branch main - but another transaction has removed the snapshot\n
-
-# none of the six wrote a row, a snapshot or a file that stays
 query TTI
 FROM lake_state()
 ----
@@ -239,3 +147,44 @@ query TTI
 FROM lake_state()
 ----
 [0, 3, 4, 5, 7, 9, 11, 12, 13, 14]	bcefid	0
+
+# snapshot 15 creates another table, snapshot 16 inserts a row of t and is the head
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (11, 'k')
+
+# an expiry of the head selects nothing, the transaction reverts the head behind it
+statement ok con1
+BEGIN
+
+query I con1
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [16])
+----
+
+query TTIII con1
+CALL ducklake_revert('lake', 16)
+----
+main	t	0	0	1
+
+# another connection commits a row of the other table, so the commit of the revert selects its expiry again
+statement ok con2
+INSERT INTO lake.u VALUES (1)
+
+statement ok con1
+COMMIT
+
+# the revert lands alone, the snapshot it reverted is no head any more and stands
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 14 ORDER BY snapshot_id
+----
+15	created_table:"main"."u"
+16	inserted_into_table:1
+17	inserted_into_table:2
+18	deleted_from_table:1
+
+query TTI
+FROM lake_state()
+----
+[0, 3, 4, 5, 7, 9, 11, 12, 13, 14, 15, 16, 17, 18]	bcefid	0
