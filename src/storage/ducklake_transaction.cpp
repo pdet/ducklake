@@ -1843,10 +1843,10 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		}
 		return result;
 	};
-	// what the chain check finds is final, the rules for errors of the metadata catalog do not apply to its text
-	bool chain_check_failed = false;
+	// what a check of the attached branch finds is final, no rule for metadata catalog errors applies to its text
+	bool branch_check_failed = false;
 	context.is_retryable_metadata_error = [&](const string &message) {
-		return !chain_check_failed && (option_lock_failed || metadata_manager->IsRetryableCommitError(message));
+		return !branch_check_failed && (option_lock_failed || metadata_manager->IsRetryableCommitError(message));
 	};
 	context.is_catalog_rejection = [&](const string &message) {
 		return metadata_manager->IsCatalogRejection(message);
@@ -1864,7 +1864,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 			              "statements of this transaction wrote to the metadata, such as expired snapshots. Run the "
 			              "transaction again.\n");
 		}
-		return chain_check_failed ? string() : metadata_manager->CommitErrorHint(message);
+		return branch_check_failed ? string() : metadata_manager->CommitErrorHint(message);
 	};
 	context.flush_cache_if_pending = [&]() {
 		if (metadata_manager->TakePendingCacheClear()) {
@@ -2049,6 +2049,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		context.verify_branch_writes = [&]() {
 			// the metadata catalog can be detached or attached again under the attach of the branch
 			if (!SupportsBranchWrites()) {
+				branch_check_failed = true;
 				ThrowUnsupportedBranchWrites();
 			}
 		};
@@ -2057,7 +2058,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 			try {
 				ducklake_catalog.VerifyAttachedChain(branches);
 			} catch (...) {
-				chain_check_failed = true;
+				branch_check_failed = true;
 				throw;
 			}
 		};
