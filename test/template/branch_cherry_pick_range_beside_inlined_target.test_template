@@ -1,4 +1,4 @@
-# Ranges onto a main that inlines beside a flush and inlined changes of it, needs {DUCKLAKE_CONNECTION}, {branch_meta}
+# Ranges onto an inlining main beside its flush and changes on lake and meta, needs {DUCKLAKE_CONNECTION}, {branch_meta}
 
 # the setting is global, a commit of any connection is sent again without a wait
 statement ok
