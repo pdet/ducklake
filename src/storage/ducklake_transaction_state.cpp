@@ -1415,7 +1415,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	}
 	auto committed = target_head.snapshot_id - fork;
 	if (others.size() != committed) {
-		// a snapshot of main without its changes row cannot be compared with the branch
+		// a snapshot of the target without its changes row cannot be compared with the branch
 		throw InvalidInputException("Cannot merge branch \"%s\", %s holds no changes row for %d of its %d snapshots "
 		                            "since snapshot %d, which the branch continues from, so what they changed cannot "
 		                            "be compared with the branch",
