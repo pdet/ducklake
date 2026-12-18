@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_branch_rename.test
-# description: A REST client cannot rename a branch, a rename on the server shows in its listing, reads and snapshots
+# description: A REST client cannot rename a branch, a rename on the server shows in its reads, drops and served prefix
 # group: [rest]
 
 require json
