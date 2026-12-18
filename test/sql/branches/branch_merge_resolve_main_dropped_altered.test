@@ -142,7 +142,8 @@ SELECT count(*) FROM (SELECT * FROM meta.ducklake_table_column_stats EXCEPT SELE
 # the two data files and the three delete files of the branch are scheduled
 query T
 SELECT regexp_extract(replace(path, '\', '/'), '(^|/)main/(\w+)/[^/]+$', 2) AS table_name
-FROM meta.ducklake_files_scheduled_for_deletion WHERE data_file_id NOT IN (SELECT * FROM scheduled_before)
+FROM meta.ducklake_files_scheduled_for_deletion s
+WHERE NOT EXISTS (SELECT 1 FROM scheduled_before b WHERE b.data_file_id = s.data_file_id)
 ORDER BY table_name
 ----
 a
