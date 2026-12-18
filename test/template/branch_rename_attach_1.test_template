@@ -188,7 +188,7 @@ dev
 
 # a statement that reads every attached catalog fails while the attach made under the old name stands
 statement error
-SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl'
+SELECT count(*) FROM duckdb_tables()
 ----
 The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
 
