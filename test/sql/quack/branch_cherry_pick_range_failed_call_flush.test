@@ -325,11 +325,15 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 18	{flushed_inlined=[3]}
 19	{flushed_inlined=[4]}
 
-# the server holds no inlined row of a and every file under the data path is one that a row of the catalog names
+# the server holds no inlined row of b, c or d and every file under the data path is one that a row of the catalog names
+foreach inlined 2_6 3_7 4_8
+
 query I
-SELECT rows FROM on_server('SELECT count(*) AS rows FROM main.ducklake_inlined_data_1_1')
+SELECT rows FROM on_server('SELECT count(*) AS rows FROM main.ducklake_inlined_data_{inlined}')
 ----
 0
+
+endloop
 
 statement ok
 SET VARIABLE file_rows = (SELECT count(*) FROM meta.ducklake_data_file)
