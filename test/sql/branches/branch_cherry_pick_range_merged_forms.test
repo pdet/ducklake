@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_range_merged_forms.test
-# description: a range beside an expiry, under the lenient policy and prepared, the forms the merged head pins a pick in
+# description: a range beside an expiry of main or of its target branch, under the lenient policy and prepared
 # group: [branches]
 
 require ducklake
