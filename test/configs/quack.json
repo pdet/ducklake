@@ -365,6 +365,12 @@
       ]
     },
     {
+      "reason": "The commit batch of a quack catalog is sent through quack_query_by_name, so the client log holds one literal between BEGIN TRANSACTION and COMMIT, each statement one position later with its strings quoted twice, and every read is logged as the literal of such a call",
+      "paths": [
+        "test/sql/branches/branch_merge_into_main_pinned.test"
+      ]
+    },
+    {
       "reason": "Quack selects an expiry at its commit, where a new branch keeps the tags it reads at its fork",
       "paths": [
         "test/sql/branches/branch_stale_tag_same_transaction.test"

@@ -149,6 +149,12 @@
       ]
     },
     {
+      "reason": "The commit batch of a Postgres catalog is logged as the literal of one postgres_execute call behind a SET LOCAL statement, so each statement stands one position later with its strings quoted twice, and its head read, its conflict read and its listing of the deletion tables are logged as literals of postgres_query",
+      "paths": [
+        "test/sql/branches/branch_merge_into_main_pinned.test"
+      ]
+    },
+    {
       "reason": "duckdb_columns lists every schema of the PostgreSQL database, also the catalogs of other tests",
       "paths": [
         "test/sql/branches/branch_keyed_tables.test",
