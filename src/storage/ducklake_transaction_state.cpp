@@ -952,8 +952,8 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 		if (written_file.file_name.empty()) {
 			continue;
 		}
-		// the successor is a file of main from where its predecessor lands, or from the oldest date it holds
-		auto begin_snapshot = file.begin_snapshot + merge.snapshot_offset;
+		// the successor is a file of the target from where its predecessor lands, or from the oldest date it holds
+		auto begin_snapshot = file.begin_snapshot + (merge.LandsOnCommit() ? merge.snapshot_offset : 0);
 		if (file.replaced_begin_snapshot.IsValid()) {
 			begin_snapshot = MinValue(begin_snapshot, file.replaced_begin_snapshot.GetIndex());
 		}
@@ -975,8 +975,10 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 		successors.push_back(std::move(successor));
 	}
 	auto result = DuckLakeMetadataManager::DeleteOverwrittenDeleteFiles(rewritten_files, rewritten_paths, true);
+	// an event of the branch moves with its rows, an event of the commit chain stands where it lands
+	const auto &chain = merge.LandsOnCommit() ? context.commit_chain : merged_chains.at(merge.branch.branch_id);
 	result += DuckLakeMetadataManager::WriteNewDeleteFiles(successors, successor_paths, context.SupportsV1_1Metadata(),
-	                                                       true, context.commit_chain);
+	                                                       true, chain);
 	return result + DuckLakeMetadataManager::ReplaceMergedDeleteFilesSql(files, merge.branch.branch_id, target, fork,
 	                                                                     data_path, separator);
 }
