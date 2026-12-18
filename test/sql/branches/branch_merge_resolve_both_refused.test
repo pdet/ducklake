@@ -154,7 +154,7 @@ data file	4	3	NULL	[main]
 table	5	NULL	inserted_into_table	[main, both]
 table	6	NULL	inlined_insert	[main]
 data file	6	5	NULL	[main]
-table	7	NULL	inlined_insert	[main]
+table	7	NULL	inlined_insert	[main, both]
 table	8	NULL	deleted_from_table	[main, both]
 table	9	NULL	deleted_from_table	[main, both]
 
@@ -188,11 +188,13 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables
 ----
 Cannot merge branch "dev" yet, table 6 cannot take both: main holds an inlined deletion made since snapshot 20 on data file 5, which snapshot 26 of the branch deleted from
 
-# the flush wrote its delete file behind the fork, the rows do not tell that its one deletion is older
-statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {7: 'both'})
+# the flush wrote its delete file behind the fork, the file is read and its one deletion is older
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {7: 'both'})
+WHERE source_snapshot = 27
 ----
-Cannot merge branch "dev" yet, table 7 cannot take both: main holds a delete file added since snapshot 20 on data file 10, which snapshot 27 of the branch deleted from
+27	41	NULL	{both=[7]}
 
 # a data file without its row, moved to another id by hand: a merge of files of main that a delete of the branch
 # overtook leaves it so

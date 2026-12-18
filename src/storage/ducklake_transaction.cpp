@@ -1834,9 +1834,10 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		return DuckLakeDeleteFileWriter::MoveSnapshots(*GetConnection().context, *this, file, fork, offset,
 		                                               add_merged_file);
 	};
-	context.first_deletion_after = [&](idx_t delete_file_id, idx_t snapshot_id) {
+	context.first_deletion_after = [&](const std::function<unique_ptr<QueryResult>(string)> &query,
+	                                   idx_t delete_file_id, idx_t snapshot_id) {
 		// the client context has no active transaction during the commit
-		return FirstDeletionAfter(*GetConnection().context, transaction_snapshot, delete_file_id, snapshot_id);
+		return FirstDeletionAfter(*GetConnection().context, transaction_snapshot, query, delete_file_id, snapshot_id);
 	};
 	context.rewrite_merged_data_file = [&, add_merged_file](const DuckLakeMergedDataFile &file, idx_t fork,
 	                                                        idx_t offset) {
@@ -2593,7 +2594,10 @@ DuckLakeBranchMerge DuckLakeTransaction::MergeCommittedBranch(const vector<DuckL
 	    merge, target_head, [&]() { return GetMetadataManager().ListInlinedTables(); },
 	    [&](string query) { return GetMetadataManager().Query(std::move(query)); },
 	    [&](idx_t delete_file_id, idx_t snapshot_id) {
-		    return FirstDeletionAfter(*context.lock(), target_head, delete_file_id, snapshot_id);
+		    auto query = [&](string sql) {
+			    return GetMetadataManager().Query(target_head, std::move(sql));
+		    };
+		    return FirstDeletionAfter(*context.lock(), target_head, query, delete_file_id, snapshot_id);
 	    });
 	if (!queue) {
 		return merge;
@@ -2773,10 +2777,8 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshots(const DuckLake
 }
 
 optional_idx DuckLakeTransaction::FirstDeletionAfter(ClientContext &client, DuckLakeSnapshot snapshot,
+                                                     const std::function<unique_ptr<QueryResult>(string)> &query,
                                                      idx_t delete_file_id, idx_t snapshot_id) {
-	auto query = [&](string sql) {
-		return metadata_manager->Query(snapshot, std::move(sql));
-	};
 	auto result = query(DuckLakeMetadataManager::MergedDeleteFileQuery(delete_file_id));
 	result->ThrowIfError("Failed to read a delete file of main for a merge from DuckLake: ");
 	auto files = DuckLakeMetadataManager::ReadMergedDeleteFiles(*result);

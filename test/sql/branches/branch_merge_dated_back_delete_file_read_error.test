@@ -51,18 +51,15 @@ DELETE FROM dev.t WHERE i = 102
 statement ok
 DETACH dev
 
-# the call reads the delete file of the flushed file
-statement ok con1
-BEGIN
+# a file that is no delete file, and the row of the delete file of the flushed file as it stands
+statement ok
+COPY (SELECT 1 AS wrong_column)
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/ducklake_snapshot_pkey/wrong-delete.parquet' (FORMAT PARQUET)
 
-statement ok con1
-CALL ducklake_merge_branch('dl', 'dev')
+statement ok
+SET VARIABLE wrong_size = (SELECT size
+    FROM read_blob('{DATA_PATH}/{BASE_TEST_NAME}_files/ducklake_snapshot_pkey/wrong-delete.parquet'))
 
-# main commits behind the call, the first attempt of the merge loses to that snapshot
-statement ok con2
-INSERT INTO dl.u VALUES (1)
-
-# by hand the row of the delete file names a file that is no delete file, which the second attempt meets
 statement ok
 SET VARIABLE read_path = (SELECT path FROM meta.ducklake_delete_file WHERE partial_max IS NULL)
 
@@ -70,11 +67,59 @@ statement ok
 SET VARIABLE read_format = (SELECT format FROM meta.ducklake_delete_file WHERE partial_max IS NULL)
 
 statement ok
-COPY (SELECT 1 AS wrong_column) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/ducklake_snapshot_pkey/wrong-delete.parquet' (FORMAT PARQUET)
+SET VARIABLE read_size = (SELECT file_size_bytes FROM meta.ducklake_delete_file WHERE partial_max IS NULL)
+
+# the call reads the delete file, its commit has one attempt
+statement ok con1
+SET ducklake_max_retry_count = 0
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev')
+
+# main commits behind the call, the attempt of the merge loses to that snapshot
+statement ok con2
+INSERT INTO dl.u VALUES (1)
+
+# by hand the row names the wrong file, which the look for a conflict behind the last attempt meets
+statement ok
+UPDATE meta.ducklake_delete_file
+SET path = '{DATA_PATH}/{BASE_TEST_NAME}_files/ducklake_snapshot_pkey/wrong-delete.parquet',
+    path_is_relative = false, format = 'parquet', file_size_bytes = getvariable('wrong_size')
+WHERE partial_max IS NULL
+
+# the error of the read stands behind the first line, no advice of a retry limit in between
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nInvalid schema contained in the delete file [^\n]*_pkey.wrong-delete\.parquet.*
 
 statement ok
-UPDATE meta.ducklake_delete_file SET path = '{DATA_PATH}/{BASE_TEST_NAME}_files/ducklake_snapshot_pkey/wrong-delete.parquet',
-    path_is_relative = false, format = 'parquet' WHERE partial_max IS NULL
+UPDATE meta.ducklake_delete_file
+SET path = getvariable('read_path'), path_is_relative = true, format = getvariable('read_format'),
+    file_size_bytes = getvariable('read_size')
+WHERE partial_max IS NULL
+
+# with attempts to spare the second one meets the wrong file
+statement ok con1
+RESET ducklake_max_retry_count
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok con2
+INSERT INTO dl.u VALUES (2)
+
+statement ok
+UPDATE meta.ducklake_delete_file
+SET path = '{DATA_PATH}/{BASE_TEST_NAME}_files/ducklake_snapshot_pkey/wrong-delete.parquet',
+    path_is_relative = false, format = 'parquet', file_size_bytes = getvariable('wrong_size')
+WHERE partial_max IS NULL
 
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
@@ -82,11 +127,10 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement ok
 CALL truncate_duckdb_logs()
 
-# the error of the read stands behind the first line, no advice of a retry limit in between
 statement error con1
 COMMIT
 ----
-<REGEX>:.*transaction\.\nInvalid schema contained in the delete file [^\n]*ducklake_snapshot_pkey.wrong-delete\.parquet.*
+<REGEX>:.*transaction\.\nInvalid schema contained in the delete file [^\n]*_pkey.wrong-delete\.parquet.*
 
 statement ok
 CALL disable_logging()
@@ -99,15 +143,17 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 3	1
 
-# with the path back the merge lands
+# with the row back the merge lands
 statement ok
-UPDATE meta.ducklake_delete_file SET path = getvariable('read_path'), path_is_relative = true,
-    format = getvariable('read_format') WHERE partial_max IS NULL
+UPDATE meta.ducklake_delete_file
+SET path = getvariable('read_path'), path_is_relative = true, format = getvariable('read_format'),
+    file_size_bytes = getvariable('read_size')
+WHERE partial_max IS NULL
 
 query II
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
 ----
-6	10
+6	11
 
 query II
 SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t WHERE i IN (1, 100, 102))

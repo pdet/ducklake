@@ -823,14 +823,21 @@ void DuckLakeTransactionState::RecheckBranchConflicts(const DuckLakeCommitContex
 vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const DuckLakeCommitContext &context,
                                                                        const vector<DuckLakeBranchInfo> &branches,
                                                                        const DuckLakeSnapshot &target_head) {
-	// what the read of a delete file finds is final, its text holds a path
-	auto first_deletion_after = [&](idx_t delete_file_id, idx_t snapshot_id) {
+	// a statement that the catalog fails is judged by the retry rule of the catalog
+	auto query = [&](string sql) {
 		try {
-			return context.first_deletion_after(delete_file_id, snapshot_id);
+			return context.conflict_query_executor(std::move(sql));
 		} catch (...) {
-			merge_refused = true;
+			merge_refused = false;
 			throw;
 		}
+	};
+	auto first_deletion_after = [&](idx_t delete_file_id, idx_t snapshot_id) {
+		// what the read finds in the row or in the file of a delete file is final, its text holds a path
+		merge_refused = true;
+		auto first_deletion = context.first_deletion_after(query, delete_file_id, snapshot_id);
+		merge_refused = false;
+		return first_deletion;
 	};
 	vector<DuckLakeBranchMerge> merges;
 	for (auto &merged : merged_branches) {
@@ -5634,8 +5641,11 @@ bool DuckLakeTransactionState::FindConflictWithOtherCommits(const TransactionCha
 		CheckColumnCounters(context);
 	} catch (std::exception &ex) {
 		ErrorData conflict(ex);
-		if (conflict.Type() == ExceptionType::TRANSACTION &&
-		    StringUtil::StartsWith(conflict.RawMessage(), DuckLakeMetadataManager::TransactionConflictPrefix())) {
+		bool is_conflict =
+		    conflict.Type() == ExceptionType::TRANSACTION &&
+		    StringUtil::StartsWith(conflict.RawMessage(), DuckLakeMetadataManager::TransactionConflictPrefix());
+		// a delete file that a merge cannot read ends the commit as a conflict does
+		if (is_conflict || merge_refused) {
 			error = std::move(conflict);
 			found_conflict = true;
 		}
