@@ -1266,11 +1266,11 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	auto fork = merge.branch.parent_branch_snapshot.GetIndex();
 	auto &name = merge.branch.name;
 	if (target_head.snapshot_id < fork) {
-		throw InvalidInputException("Corrupt DuckLake - branch \"%s\" continues from snapshot %d, which main does not "
+		throw InvalidInputException("Corrupt DuckLake - branch \"%s\" continues from snapshot %d, which %s does not "
 		                            "hold",
-		                            name, fork);
+		                            name, fork, merge.Target());
 	}
-	auto read = [&](const string &query, const char *content) {
+	auto read = [&](const string &query, const string &content) {
 		auto result = executor(query);
 		result->ThrowIfError(StringUtil::Format("Failed to read %s for a merge from DuckLake: ", content));
 		return result;
@@ -1289,9 +1289,9 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	if (merge.snapshot_offset == 0) {
 		return;
 	}
-	string refusal = StringUtil::Format("Cannot merge branch \"%s\" yet, main has committed since snapshot %d, which "
+	string refusal = StringUtil::Format("Cannot merge branch \"%s\" yet, %s has committed since snapshot %d, which "
 	                                    "the branch continues from, and ",
-	                                    name, fork);
+	                                    name, merge.Target(), fork);
 	idx_t fork_next_file_id = 0;
 	bool fork_found = false;
 	auto fork_record = read(DuckLakeMetadataManager::SnapshotRecordQuery(target, fork), "the snapshot of the fork");
@@ -1377,7 +1377,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	// what main committed since the fork, as the commits a transaction that began at the fork meets
 	vector<MergeSideSnapshot> others;
 	auto other_rows = read(DuckLakeMetadataManager::BranchChangesQuery(target, fork, target_head.snapshot_id),
-	                       "the snapshot changes of main");
+	                       "the snapshot changes of " + merge.Target());
 	for (auto &snapshot : DuckLakeMetadataManager::ReadMergedSnapshots(*other_rows, 0)) {
 		MergeSideSnapshot side;
 		side.snapshot_id = snapshot.source_snapshot;
@@ -1388,10 +1388,10 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	auto committed = target_head.snapshot_id - fork;
 	if (others.size() != committed) {
 		// a snapshot of main without its changes row cannot be compared with the branch
-		throw InvalidInputException("Cannot merge branch \"%s\", main holds no changes row for %d of its %d snapshots "
+		throw InvalidInputException("Cannot merge branch \"%s\", %s holds no changes row for %d of its %d snapshots "
 		                            "since snapshot %d, which the branch continues from, so what they changed cannot "
 		                            "be compared with the branch",
-		                            name, committed - others.size(), committed, fork);
+		                            name, merge.Target(), committed - others.size(), committed, fork);
 	}
 	// a row of main counts only where main holds a change list since the fork
 	MergeSideSnapshot unlisted;
@@ -1452,7 +1452,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	}
 	map<idx_t, idx_t> other_files;
 	auto other_file_rows = read(DuckLakeMetadataManager::MergedFileChangesQuery(target, fork, fork_next_file_id),
-	                            "the data files main deleted from");
+	                            "the data files " + merge.Target() + " deleted from");
 	for (auto &row : *other_file_rows) {
 		auto snapshot_id = row.GetValue<idx_t>(1);
 		auto entry = other_files.insert(make_pair(row.GetValue<idx_t>(0), snapshot_id)).first;
@@ -1476,7 +1476,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			continue;
 		}
 		auto other_inlined_rows = read(DuckLakeMetadataManager::MergedInlinedFileChangesQuery(table, target, fork),
-		                               "the inlined deletions of main");
+		                               "the inlined deletions of " + merge.Target());
 		for (auto &row : *other_inlined_rows) {
 			// the rows come newest first, the oldest deletion of main on a file is the one a snapshot meets
 			other_inlined_files[row.GetValue<idx_t>(0)] = row.GetValue<idx_t>(1);
@@ -1502,7 +1502,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		// a compaction removes the files it merged from the metadata
 		compacted_files = own_files;
 		auto existing_files =
-		    read(DuckLakeMetadataManager::GetExistingDataFilesSql(own_files), "the data files of main");
+		    read(DuckLakeMetadataManager::GetExistingDataFilesSql(own_files), "the data files of " + merge.Target());
 		for (auto &row : *existing_files) {
 			compacted_files.erase(DataFileIndex(row.GetValue<idx_t>(0)));
 		}
@@ -1518,7 +1518,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		if (StringUtil::StartsWith(message, prefix)) {
 			message = message.substr(prefix.size());
 		}
-		return StringUtil::Format("snapshot %d of main - %s", other_snapshot, message);
+		return StringUtil::Format("snapshot %d of %s - %s", other_snapshot, merge.Target(), message);
 	};
 	// a commit of main with the key of an older one meets a snapshot as the older one does
 	vector<const_reference<MergeSideSnapshot>> distinct_others;
@@ -1587,9 +1587,9 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				continue;
 			}
 			conflict_snapshot = other_snapshot;
-			conflict = StringUtil::Format("snapshot %d of main - attempting to delete from file with index \"%d\" - "
+			conflict = StringUtil::Format("snapshot %d of %s - attempting to delete from file with index \"%d\" - "
 			                              "but another transaction has %s",
-			                              other_snapshot, file.index, conflict_action);
+			                              other_snapshot, merge.Target(), file.index, conflict_action);
 		}
 		conflicts = conflicts || !conflict.empty();
 	}
