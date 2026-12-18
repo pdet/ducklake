@@ -79,7 +79,7 @@ struct TransactionChangeInformation {
 	bool OnlyWritesFiles() const {
 		return ChangesNoCatalogEntry() && created_branches.empty() && dropped_branches.empty() &&
 		       tables_set_not_null.empty() && tables_inserted_inlined.empty() && tables_deleted_inlined.empty() &&
-		       tables_flushed_inlined.empty() && merged_branches.empty();
+		       tables_flushed_inlined.empty() && merged_branches.empty() && renamed_branches.empty();
 	}
 
 	//! The tables whose data or schema the transaction changes
