@@ -670,10 +670,10 @@ SELECT count(*), sum(sent) FROM merge_reads()
 ----
 20	21
 
-include test/template/branch_write_invariants.test_template
-
 # every file an event of main names has its row and stands on disk behind the merges
 include test/template/branch_merge_named_files.test_template
 
 # every file the refused branch names has its row and stands on disk too
 include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
