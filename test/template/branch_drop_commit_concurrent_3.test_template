@@ -1,0 +1,28 @@
+# The open commit by hand of the third order writes behind the drop of its branch, needs part 2
+
+# the snapshot of the open commit meets no row, its number is the one of the snapshot the drop deleted
+statement ok con2
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT getvariable('head') + 1, NOW(), schema_version, next_catalog_id, next_file_id, getvariable('dev')
+FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('head') AND branch_id = 0
+
+# its changes row fails on the changes row of the other commit, which the drop kept
+statement error con2
+INSERT INTO meta.ducklake_snapshot_changes
+VALUES (getvariable('head') + 1, NULL, 'stale', NULL, NULL, getvariable('dev'))
+----
+<REGEX>:.*(constraint|UNIQUE|duplicate).*
+
+statement ok con2
+ROLLBACK
+
+# no snapshot of the dropped branch is left, its changes rows are those of the commit that landed and of the drop
+query III con2
+SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('dev')),
+    (SELECT list(snapshot_id - getvariable('head') ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = getvariable('dev')),
+    (SELECT list(author ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = getvariable('dev'))
+----
+0	[1, 2]	[ahead, NULL]

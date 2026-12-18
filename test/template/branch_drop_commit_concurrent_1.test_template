@@ -1,0 +1,30 @@
+# A commit of a branch by hand opens and reads, the drop of the branch commits beside it, on dl and meta
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# a variable belongs to its connection
+statement ok con2
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok con2
+SET VARIABLE head = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+# a second connection writes the rows of a commit of the branch by hand in one transaction
+statement ok con2
+BEGIN
+
+query I con2
+SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('dev')
+----
+0
+
+# the drop commits while that transaction is open
+statement ok con1
+CALL ducklake_drop_branch('dl', 'dev')
