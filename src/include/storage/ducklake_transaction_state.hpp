@@ -329,10 +329,11 @@ public:
 	//! The next snapshot key of every branch this commit drops, fails when a reset finds a commit its call did not read
 	map<idx_t, idx_t> DroppedBranchKeys(const DuckLakeCommitContext &context,
 	                                    const vector<DuckLakeBranchInfo> &branches, bool &holds_snapshot) const;
-	//! The branches this commit merges with what the merge of each does on main at its head
+	//! The branches this commit merges with what the merge of each does on its target at the head the attempt read
 	vector<DuckLakeBranchMerge> ReadBranchMerges(const DuckLakeCommitContext &context,
 	                                             const vector<DuckLakeBranchInfo> &branches,
-	                                             const DuckLakeSnapshot &target_head) const;
+	                                             const DuckLakeSnapshot &main_head,
+	                                             const map<idx_t, unique_ptr<DuckLakeSnapshot>> &parent_heads) const;
 	//! Reads the snapshots a merge replays, how far they move on main and the conflict each meets there
 	static void PlanBranchMerge(DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head,
 	                            const std::function<DuckLakeInlinedTables()> &list_inlined_tables,

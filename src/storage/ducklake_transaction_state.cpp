@@ -544,7 +544,7 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	CheckBranchForksExist(context);
 	parent_records = ParentRecords(branches, parent_heads);
 	try {
-		branch_merges = ReadBranchMerges(context, branches, latest_snapshot);
+		branch_merges = ReadBranchMerges(context, branches, latest_snapshot, parent_heads);
 	} catch (InvalidInputException &) {
 		// a refusal of the plan rests on rows read behind the listing, a drop or a reset since then is told first
 		RecheckBranchConflicts(context);
@@ -703,15 +703,26 @@ void DuckLakeTransactionState::RecheckBranchConflicts(const DuckLakeCommitContex
 	CheckBranchConflicts(branches, ContinuingBranches(branches));
 }
 
-vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const DuckLakeCommitContext &context,
-                                                                       const vector<DuckLakeBranchInfo> &branches,
-                                                                       const DuckLakeSnapshot &target_head) const {
+vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(
+    const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches, const DuckLakeSnapshot &main_head,
+    const map<idx_t, unique_ptr<DuckLakeSnapshot>> &parent_heads) const {
 	vector<DuckLakeBranchMerge> merges;
 	for (auto &merged : merged_branches) {
 		auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchHeadQuery(merged.branch_id));
 		result->ThrowIfError("Failed to read the newest snapshot of a merged branch from DuckLake: ");
 		auto merge = DuckLakeMetadataManager::ReadBranchMerge(
 		    *DuckLakeBranchChain::FindBranch(branches, merged.branch_id), *result);
+		auto target_head = main_head;
+		auto parent_id = merge.branch.parent_id.GetIndex();
+		if (parent_id != 0) {
+			// a merge into a branch other than main is planned at the head the attempt read of that branch
+			merge.target_name = DuckLakeBranchChain::FindBranch(branches, parent_id)->name;
+			auto parent_head = parent_heads.find(parent_id);
+			if (parent_head == parent_heads.end() || !parent_head->second) {
+				ThrowMergeForkMissing(merge);
+			}
+			target_head = *parent_head->second;
+		}
 		PlanBranchMerge(merge, target_head, context.list_inlined_tables, context.conflict_query_executor);
 		ThrowMergeConflict(merge);
 		merges.push_back(std::move(merge));
