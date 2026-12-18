@@ -751,7 +751,7 @@ DuckLakeTransactionState::ReadMergedDeleteFiles(const DuckLakeBranchMerge &merge
 	auto result = executor(DuckLakeMetadataManager::MergedDeleteFilesQuery(merge.branch.branch_id, target));
 	result->ThrowIfError("Failed to read the delete files of a merged branch from DuckLake: ");
 	auto files = DuckLakeMetadataManager::ReadMergedDeleteFiles(*result);
-	// the inlined deletions of main up to the fork are in the delete file the branch wrote on the same data file
+	// the inlined deletions of the target up to the fork are in the delete file the branch wrote on the same data file
 	map<TableIndex, set<DataFileIndex>> data_files;
 	for (auto &file : files) {
 		data_files[file.table_id].insert(file.data_file_id);
