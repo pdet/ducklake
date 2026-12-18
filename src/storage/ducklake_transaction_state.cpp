@@ -3216,7 +3216,10 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 	auto result = MergedDataFilesSql(merge, context, commit_state);
 	// the delete files and the stats name the branch, so they come before its other rows move
 	result += MergedDeleteFilesSql(merge, context, commit_state);
-	result += MergedStatsSql(merge, stats, context, inlined_tables, commit_state);
+	if (merge.LandsOnCommit()) {
+		// a branch keeps no table stats, its merge into main counts the files it holds by then
+		result += MergedStatsSql(merge, stats, context, inlined_tables, commit_state);
+	}
 	result += DuckLakeMetadataManager::MoveBranchRowsSql(merge, inlined_tables);
 	return result;
 }
