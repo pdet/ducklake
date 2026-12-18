@@ -366,7 +366,7 @@ public:
 	//! The rows of the data files a merge wrote again name the new files, the old files are scheduled for deletion
 	string MergedDataFilesSql(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context,
 	                          DuckLakeCommitState &commit_state) const;
-	//! A delete file of the branch takes the place of the one of main it stands in for, a rewritten one of its own
+	//! A delete file of the branch takes the place of that of the target it stands in for, a rewritten one of its own
 	string MergedDeleteFilesSql(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context,
 	                            DuckLakeCommitState &commit_state) const;
 	//! The table stats of main take in the data files the merged branch added and ended
