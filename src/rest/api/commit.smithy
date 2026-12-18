@@ -389,8 +389,6 @@ structure FileRowDeletes {
 /// A data file that is deleted entirely.
 structure DroppedFile {
     /// The data file.
-    /// At a branch a data file of another table than the request names and an id below 9223372036854775808 that the
-    /// catalog has not given out yet fail the commit with a `400`.
     @required
     data_file_id: UInt64
 

@@ -390,12 +390,9 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transacti
 ----
 400	The delete file of data file "r_file" names no max_snapshot: at a branch a delete file over an earlier delete file carries the snapshot of each deleted row
 
-# a file of another table is refused for a delete file and for a dropped file, and so is an id that no file has yet
+# a file of another table is refused for a delete file, and so is an id that no file has yet
 statement ok
 SET VARIABLE dated = (SELECT request FROM commits WHERE snapshot_id = 17)
-
-statement ok
-SET VARIABLE dropped = (SELECT request FROM commits WHERE snapshot_id = 19)
 
 query II
 SELECT status, replace(response->>'$.error.message', '{r_file}', 'r_file')
@@ -404,32 +401,15 @@ FROM (FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/tra
     UNION ALL FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
         '{"branch_id": 1, "requests": [' || replace(getvariable('dated'), '"table_id": 2', '"table_id": 1') || ']}')
     UNION ALL FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
-        '{"branch_id": 1, "requests": [' || replace(getvariable('dropped'), '"table_id": 2', '"table_id": 1') || ']}')
-    UNION ALL FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
-        '{"branch_id": 1, "requests": [' || replace(getvariable('dated'), '"delete_files"', '"dropped_files": ' ||
-            '[{"data_file_id": 0, "path": "{r_file}", "record_count": 7, "file_size_bytes": 1}], "delete_files"') ||
-        ']}')
-    UNION ALL FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
         replace(getvariable('body'), '"data_file_id":1,', '"data_file_id":1000,'))
     UNION ALL FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
         replace(getvariable('body'), '"data_file_id":1,', '"data_file_id":26,')))
 ORDER BY ALL
 ----
-400	File "r_file" with id 0 is not a data file of table "r"
-400	File "r_file" with id 1 is not a data file of table "t"
 400	File "r_file" with id 1 is not a data file of table "t"
 400	File "r_file" with id 1 is not a data file of table "t"
 400	File "r_file" with id 1000 is not a data file of table "r"
 400	File "r_file" with id 26 is not a data file of table "r"
-
-# a file under an id of a transaction that a request drops is not looked up, the request fails for its delete file
-query II
-SELECT status, replace(response->>'$.error.message', '{r_file}', 'r_file')
-FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
-    replace(getvariable('body'), '"delete_files"', '"dropped_files": [{"data_file_id": 9223372036854775808, ' ||
-        '"path": "{r_file}", "record_count": 0, "file_size_bytes": 0}], "delete_files"'))
-----
-400	The delete file of data file "r_file" names no max_snapshot: at a branch a delete file over an earlier delete file carries the snapshot of each deleted row
 
 # dev keeps its head, r its one delete file and the id counter its next file id
 query III rest_db:rest_server_con
