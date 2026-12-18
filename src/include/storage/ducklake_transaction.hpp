@@ -428,7 +428,7 @@ public:
 	void BindWithoutPick(ClientContext &context, const string &function_name);
 	//! Notes that the steps of a call of the function begin to run, the transaction commits only once it is recorded
 	void BeginPick(const string &function_name);
-	//! Records a pick or a revert, a commit takes the author, message and extra info of a picked commit if it has none
+	//! Records a pick or a revert, refuses a revert whose snapshots this transaction expired, keeps the info of a pick
 	void AddPickedCommit(const DuckLakePickedCommit &commit);
 	//! Whether this transaction picked or reverted a commit, whose snapshots every attempt of its commit reads
 	bool HasPickedCommits() const;
