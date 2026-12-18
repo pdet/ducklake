@@ -432,7 +432,69 @@ CALL ducklake_revert('lake', 6)
 ----
 revert snapshot 6 of branch "main": it inserted row 7 of table "t", which the attached branch does not hold
 
-# snapshot 19 deletes a row, its revert writes the row to a file
+# snapshot 19 deletes a row, snapshot 20 tags the snapshot before it, which an expiry then names and does not select
+statement ok
+DELETE FROM lake.t WHERE i = 2
+
+statement ok
+CALL ducklake_create_tag('lake', 'keep', version => 18)
+
+# a drop of the tag behind that expiry releases the snapshot to it, so the call behind the drop is refused
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [18])
+----
+
+statement ok
+CALL ducklake_drop_tag('lake', 'keep')
+
+statement error
+CALL ducklake_revert('lake', 19)
+----
+Cannot revert snapshot 19 of branch "main": snapshot 18, the snapshot before it, is expired by this transaction
+
+statement ok
+COMMIT
+
+# a drop of the tag behind the call releases nothing, the revert keeps the snapshot that the tag kept until then
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [18])
+----
+
+query TTIII
+CALL ducklake_revert('lake', 19)
+----
+main	t	1	0	0
+
+statement ok
+CALL ducklake_drop_tag('lake', 'keep')
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 18 ORDER BY snapshot_id
+----
+19	deleted_from_table:1
+20	created_tag:"keep"
+21	inserted_into_table:1,dropped_tag:"keep"
+
+query TTI
+FROM lake_state()
+----
+[5, 6, 17, 18, 19, 20, 21]	cdb	0
+
+query I
+SELECT not_inverse('t', 19, 21)
+----
+0
+
+# snapshot 22 deletes the row again, its revert writes the row to a file
 statement ok
 DELETE FROM lake.t WHERE i = 2
 
@@ -441,14 +503,14 @@ statement ok
 CALL lake.set_option('require_commit_message', true)
 
 statement error
-CALL ducklake_revert('lake', 19)
+CALL ducklake_revert('lake', 22)
 ----
 Commit Information for the snapshot is required but has not been provided
 
 query TTI
 FROM lake_state()
 ----
-[5, 6, 17, 18, 19]	cd	0
+[5, 6, 17, 18, 19, 20, 21, 22]	cd	0
 
 statement ok
 DETACH lake
