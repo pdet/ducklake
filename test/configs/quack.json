@@ -496,12 +496,6 @@
       ]
     },
     {
-      "reason": "On Quack the expiry of a transaction runs at its commit, so a revert beside an expiry of its snapshot in one statement or transaction lands with it, where this test pins that the call or the commit ends",
-      "paths": [
-        "test/sql/branches/branch_revert_expiry_of_main.test"
-      ]
-    },
-    {
       "reason": "Closes the external access of the session, which a Quack client needs to reach its server, test/sql/quack/branch_cherry_pick_failed_call_flush.test covers the catalog",
       "paths": [
         "test/sql/branches/branch_cherry_pick_failed_call_files.test"
