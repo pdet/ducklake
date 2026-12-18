@@ -319,7 +319,7 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('tgt') WHERE snapshot_id > 9
 12	{tables_inserted_into=[1], tables_deleted_from=[1], snapshots_expired=[10]}
 13	{tables_inserted_into=[1, 2], snapshots_expired=[11]}
 
-# a range that is refused behind an expiry of its transaction lands nothing and the expiry goes with the rollback
+# a range that is refused behind an expiry of its transaction lands nothing, the commit behind it takes the expiry back
 statement ok
 BEGIN
 
@@ -334,7 +334,7 @@ CALL ducklake_cherry_pick('tgt', 'src', 10, end_snapshot => 11)
 <REGEX>:.*11 of branch "src": it updates row 2 of table "t", which the attached branch holds with other values\n
 
 statement ok
-ROLLBACK
+COMMIT
 
 query TTT
 SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('tgt') WHERE snapshot_id > 9),
