@@ -1,0 +1,19 @@
+# Needs the branch retried of part 2 and {DUCKLAKE_CONNECTION}, with dl detached as part 3 leaves it
+
+# the snapshot the retried commit kept reads through the tag
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'retried', READ_ONLY)
+
+query III
+SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('br')
+----
+third	4	false
+
+query I
+SELECT list(i ORDER BY i) FROM br.t AT (VERSION => 'third')
+----
+[1, 2, 3]
+
+statement ok
+DETACH br

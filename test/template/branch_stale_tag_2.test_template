@@ -1,4 +1,4 @@
-# One transaction drops a tag, expires its snapshot and creates a branch, then reads at the branches, needs part 1
+# One transaction drops a tag, expires its snapshot and creates a branch, needs part 1
 
 # one transaction drops the tag of snapshot 4, expires the snapshot and creates a branch at the head
 statement ok
@@ -42,42 +42,3 @@ ORDER BY branch_id
 after_expiry	0	5
 beside_expiry	0	9
 retried	0	13
-
-statement ok
-DETACH dl
-
-# the same for the tag that was dropped and its snapshot expired while the creation was open
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'beside_expiry', READ_ONLY)
-
-query III
-SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('br')
-----
-second	3	true
-
-statement error
-SELECT i FROM br.t AT (VERSION => 'second')
-----
-No snapshot found at version second
-
-statement ok
-DETACH br
-
-# the snapshot the retried commit kept reads through the tag
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'retried', READ_ONLY)
-
-query III
-SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('br')
-----
-third	4	false
-
-query I
-SELECT list(i ORDER BY i) FROM br.t AT (VERSION => 'third')
-----
-[1, 2, 3]
-
-statement ok
-DETACH br

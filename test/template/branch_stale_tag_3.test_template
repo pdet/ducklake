@@ -1,0 +1,22 @@
+# Detaches dl and reads the tags at the branch beside_expiry, needs part 1 and {DUCKLAKE_CONNECTION}
+
+statement ok
+DETACH dl
+
+# the same for the tag that was dropped and its snapshot expired while the creation was open
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'beside_expiry', READ_ONLY)
+
+query III
+SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('br')
+----
+second	3	true
+
+statement error
+SELECT i FROM br.t AT (VERSION => 'second')
+----
+No snapshot found at version second
+
+statement ok
+DETACH br

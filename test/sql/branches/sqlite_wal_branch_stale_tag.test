@@ -20,5 +20,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 0)
 
-# the second part is left out, an open expiry holds the write lock of a SQLite catalog
 include test/template/branch_stale_tag_1.test_template
+
+# the second part and the read at its branch are left out, an open expiry holds the write lock of a SQLite catalog
+include test/template/branch_stale_tag_3.test_template

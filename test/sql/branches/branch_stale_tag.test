@@ -17,3 +17,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 include test/template/branch_stale_tag_1.test_template
 
 include test/template/branch_stale_tag_2.test_template
+
+include test/template/branch_stale_tag_3.test_template
+
+include test/template/branch_stale_tag_4.test_template
