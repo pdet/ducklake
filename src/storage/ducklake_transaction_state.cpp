@@ -1670,6 +1670,13 @@ DuckLakeTransactionState::ParentHeads(const DuckLakeCommitContext &context) cons
 			heads.emplace(parent_id, nullptr);
 		}
 	}
+	for (auto &branch : merged_branches) {
+		// a merge into a branch other than main is planned at the head of that branch
+		auto parent_id = branch.parent_id.GetIndex();
+		if (parent_id != 0) {
+			heads.emplace(parent_id, nullptr);
+		}
+	}
 	for (auto &head : heads) {
 		auto result = context.conflict_query_executor(DuckLakeMetadataManager::NewestOwnSnapshotRowQuery(head.first));
 		head.second = DuckLakeMetadataManager::ParseSnapshot(*result);
