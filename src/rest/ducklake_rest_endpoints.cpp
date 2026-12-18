@@ -821,7 +821,6 @@ public:
 	    : request(request), transaction(*request.transaction), catalog(*request.catalog),
 	      context(*request.connection.context) {
 		if (catalog.OnBranch()) {
-			// a catalog at a branch that is attached read only takes no commit
 			catalog.VerifyWritable();
 		}
 		// the client wrote the files of the transaction, and cleans them up itself
@@ -1273,13 +1272,11 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 			auto existing = existing_delete_files.find(file.data_file_id.index);
 			if (existing != existing_delete_files.end()) {
 				if (existing->second.foreign_data_file) {
-					// a branch takes a delete file for a data file of the table of its request alone
 					throw InvalidInputException("File \"%s\" with id %llu is not a data file of table \"%s\"",
 					                            file.data_file_path, file.data_file_id.index,
 					                            table.name.GetIdentifierName());
 				}
 				if (existing->second.ended_data_file) {
-					// at a branch a data file that ended at or before the snapshot of the commit takes no delete file
 					auto snapshot_id = transaction.GetSnapshot().snapshot_id;
 					throw InvalidInputException("File \"%s\" with id %llu was removed from table \"%s\" at or before "
 					                            "snapshot %llu, which this commit starts from",
@@ -1292,7 +1289,6 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 					file.overwritten_delete_file = existing->second;
 				}
 				if (catalog.OnBranch() && !file.max_snapshot.IsValid()) {
-					// at a branch a delete file over earlier deletes carries the snapshot of each deleted row
 					auto deletes = existing->second.delete_file_id.IsValid() ? "an earlier delete file"
 					                                                         : "rows that main deleted inline";
 					throw InvalidInputException("The delete file of data file \"%s\" names no max_snapshot: at a "

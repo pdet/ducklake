@@ -1175,7 +1175,6 @@ void RESTMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tran
 		request.snapshot = transaction_snapshot;
 	}
 	if (flush_transaction.GetCatalog().OnBranch()) {
-		// the commit of a client at a branch names the branch
 		request.branch_id = flush_transaction.GetCatalog().AttachedBranchId();
 	}
 	request.commit_info = make_uniq<DuckLakeSnapshotCommit>(flush_transaction.GetCommitInfo());
