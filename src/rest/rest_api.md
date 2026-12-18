@@ -122,9 +122,9 @@ and `deletions` have the columns of the bounds of a branch (see [Arrow](#arrow))
 
 A prefix keeps its branch. When the served catalog is attached again at another branch while the server runs, every
 request under its prefix fails with a `501` until it is attached at the branch it was served at. A branch that was
-renamed to a name that differs in more than case fails every request under its prefix as well, with a `400`, until the
-served catalog is attached again at its new name, after which the prefix answers again, also for clients that attached
-under the old name. A branch that was
+renamed to a name that differs in more than case fails every request under its prefix as well, with a `400` in place of
+an answer, until the served catalog is attached again at its new name, after which the prefix answers again, also for
+clients that attached under the old name. A branch that was
 dropped, merged or reset fails every request under its prefix, with a `400` in place of an answer, and a branch that was
 reset or created again is another branch. Such a prefix is stopped with `ducklake_rest_stop`, and the other branch is
 served under a prefix of its own: clients that are attached to a prefix keep what they loaded for its branch, so a
