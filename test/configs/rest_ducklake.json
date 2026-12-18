@@ -1375,7 +1375,8 @@
         "test/sql/branches/branch_merge_inlined_stats_types.test",
         "test/sql/branches/branch_merge_inlined_types.test",
         "test/sql/branches/branch_merge_inlined_file_delete.test",
-        "test/sql/branches/branch_merge_inlined_file_delete_rules.test"
+        "test/sql/branches/branch_merge_inlined_file_delete_rules.test",
+        "test/sql/branches/branch_merge_inlined_snapshot_tags.test"
       ]
     }
   ]
