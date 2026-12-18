@@ -94,6 +94,71 @@ FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config', '')
 ----
 200	false
 
+# a drop of a client whose branch the server renamed between its call and its commit ends as on a direct attach
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('client', 'feature')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_rename_branch('rest_lake', 'feature', 'later')
+
+statement error
+COMMIT
+----
+Transaction conflict - attempting to drop branch with name feature - but another transaction has renamed it
+
+# its commit names the stored name and the id that the client listed, the server answers such a drop with a 409
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"drop_branch": {"branch_name": "feature", "branch_id": 1}}]}')
+----
+409	Transaction conflict - attempting to drop branch with name feature - but another transaction has renamed it
+
+# a change of case alone ends the drop too
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('client', 'later')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_rename_branch('rest_lake', 'later', 'Later')
+
+statement error
+COMMIT
+----
+Transaction conflict - attempting to drop branch with name later - but another transaction has renamed it
+
+# the branch stands under its new name
+query II rest_db:rest_server_con
+SELECT branch_id, branch_name FROM ducklake_branches('rest_lake') WHERE branch_id <> 0
+----
+1	Later
+
+# a rename away and back leaves the row its stored name, the drop lands
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('client', 'Later')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_rename_branch('rest_lake', 'Later', 'away')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_rename_branch('rest_lake', 'away', 'Later')
+
+statement ok
+COMMIT
+
+query I rest_db:rest_server_con
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('rest_lake')
+----
+[main]
+
 statement ok
 DETACH client
 

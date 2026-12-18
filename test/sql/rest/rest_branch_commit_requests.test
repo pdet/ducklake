@@ -156,20 +156,20 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
 ----
 400	DuckLake REST: missing required field "branch_id"
 
-# a drop whose name names a branch with another id, or no branch, ends with the conflict of a drop that lost
+# a drop whose id lives under another name ends with the conflict of a rename, whether its name names a branch or none
 query II
 SELECT status, response->>'$.error.message'
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
 '{"requests": [{"drop_branch": {"branch_name": "Dev", "branch_id": 3}}]}')
 ----
-409	Transaction conflict - attempting to drop branch with name Dev - but another transaction has dropped it already
+409	Transaction conflict - attempting to drop branch with name Dev - but another transaction has renamed it
 
 query II
 SELECT status, response->>'$.error.message'
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
 '{"requests": [{"drop_branch": {"branch_name": "dev2", "branch_id": 2}}]}')
 ----
-409	Transaction conflict - attempting to drop branch with name dev2 - but another transaction has dropped it already
+409	Transaction conflict - attempting to drop branch with name dev2 - but another transaction has renamed it
 
 # a branch that its commit creates and drops leaves nothing, the commit writes no snapshot
 query II
