@@ -1,4 +1,4 @@
-# An expiry of main is open while a branch is created at the snapshot it takes, needs part 1
+# Needs part 1, where snapshot 4 is below the head of main and no branch continues from it
 
 # an expiry of snapshot 4 is open while another transaction creates a branch there
 statement ok con1
