@@ -847,8 +847,8 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 				}
 				if (file.replaced_begin_snapshot.IsValid() || file.folded_begin_snapshot.IsValid()) {
 					throw InvalidInputException("Cannot merge branch \"%s\", its delete file %s holds no snapshot "
-					                            "ids for the deletions main made on its data file before the fork",
-					                            merge.branch.name, file.path);
+					                            "ids for the deletions %s made on its data file before the fork",
+					                            merge.branch.name, file.path, merge.Target());
 				}
 			}
 		} catch (...) {
