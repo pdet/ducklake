@@ -1094,7 +1094,7 @@ read it.
 
 A delete file written by a client, which replaces the previous delete file of its data file.
 
-At a branch it replaces that file only if the served branch wrote it: a delete file of a branch that the served
+At a branch it replaces that file only if the served branch wrote it. A delete file of a branch that the served
 branch continues from stays. A delete file that has the deletes of an earlier one carries the snapshot of each
 deleted row. At a branch one that names no `max_snapshot` fails the commit with a `400` when its data file has a
 delete file at the snapshot of the transaction or rows that `main` deleted inline up to the fork of the branch.
@@ -1110,8 +1110,8 @@ delete file at the snapshot of the transaction or rows that `main` deleted inlin
 | `footer_size` | `uint64` (default `0`) | The size of the footer of the delete file. |
 | `row_group_count` | `uint64` (optional) | The number of row groups of the delete file. |
 | `encryption_key` | `base64` (default `""`) | The key the file is encrypted with, if any. |
-| `begin_snapshot` | `uint64` (optional) | The snapshot of the deletes, if it is not the snapshot of the commit. A catalog at a branch does not read it for a delete file of a `delete_data` request: that file begins at its commit there, or at the snapshot that added the delete file that it replaces. |
-| `max_snapshot` | `uint64` (optional) | The last snapshot whose deletes the file holds, for partial delete files. The server takes it at the word of the client and opens no delete file to check it: a file that names it has to carry the snapshot of each deleted row. |
+| `begin_snapshot` | `uint64` (optional) | The snapshot of the deletes, if it is not the snapshot of the commit. A catalog at a branch does not read it for a delete file of a `delete_data` request. That file begins at its commit there, or at the snapshot that added the delete file that it replaces. |
+| `max_snapshot` | `uint64` (optional) | The last snapshot whose deletes the file holds, for partial delete files. The server takes it at the word of the client and opens no delete file to check it. A file that names it has to carry the snapshot of each deleted row. |
 
 ### `DeleteScanEntry`
 
