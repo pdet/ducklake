@@ -1739,7 +1739,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeMetadataManager::ReadMergedSnapshots(Quer
 	return snapshots;
 }
 
-string DuckLakeMetadataManager::MergedDeleteFilesQuery(idx_t branch_id) {
+string DuckLakeMetadataManager::MergedDeleteFilesQuery(idx_t branch_id, idx_t target) {
 	return StringUtil::Format(R"(
 SELECT own.delete_file_id, own_file.table_id, own_file.data_file_id, own.snapshot_id,
        theirs.delete_file_id, theirs.path, theirs.path_is_relative, theirs.snapshot_id,
@@ -1753,15 +1753,15 @@ LEFT JOIN (
            their_event.snapshot_id
     FROM {METADATA_CATALOG}.ducklake_delete_file their_file
     JOIN {METADATA_CATALOG}.ducklake_delete_file_visibility their_event
-      ON their_event.delete_file_id = their_file.delete_file_id AND their_event.branch_id = 0
+      ON their_event.delete_file_id = their_file.delete_file_id AND their_event.branch_id = %llu
      AND their_event.is_delete = FALSE
     WHERE NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_delete_file_visibility their_end
-                      WHERE their_end.delete_file_id = their_file.delete_file_id AND their_end.branch_id = 0
+                      WHERE their_end.delete_file_id = their_file.delete_file_id AND their_end.branch_id = %llu
                         AND their_end.is_delete = TRUE)
 ) theirs ON theirs.data_file_id = own_file.data_file_id
 WHERE own.branch_id = %llu AND own.is_delete = FALSE
 ORDER BY own.delete_file_id;)",
-	                          branch_id);
+	                          target, target, branch_id);
 }
 
 vector<DuckLakeMergedDeleteFile> DuckLakeMetadataManager::ReadMergedDeleteFiles(QueryResult &result) {
