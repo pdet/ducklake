@@ -1,4 +1,4 @@
-# Renames of a branch beside commits of other transactions in both orders, needs dl, leaves dev2 and main at snapshot 27
+# Renames of a branch beside commits of other transactions in both orders, needs dl, leaves main at snapshot 27
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
