@@ -434,3 +434,47 @@ query I
 SELECT unnamed_files()
 ----
 0
+
+# main commits once more, so the head stands at the snapshot that the range of the last arm would have taken
+statement ok
+CREATE TABLE inl.z (i INTEGER)
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('inl') WHERE snapshot_id > 26 ORDER BY snapshot_id
+----
+27	{tables_created=[main.z]}
+
+# each table reads at that head as its arm left it, an ended range left no row that a later snapshot shows
+query TIIT
+SELECT tbl, count(*), count(DISTINCT i) FILTER (i < 30 AND row_id = i AND v = 'x' || i),
+    list((i, v) ORDER BY i) FILTER (i >= 30 OR v <> 'x' || i)
+FROM (SELECT 'a1' AS tbl, rowid AS row_id, i, v FROM inl.a1 UNION ALL SELECT 'a2', rowid, i, v FROM inl.a2
+    UNION ALL SELECT 'a3', rowid, i, v FROM inl.a3 UNION ALL SELECT 'a4', rowid, i, v FROM inl.a4
+    UNION ALL SELECT 'a5', rowid, i, v FROM inl.a5 UNION ALL SELECT 'a6', rowid, i, v FROM inl.a6
+    UNION ALL SELECT 'a7', rowid, i, v FROM inl.a7 UNION ALL SELECT 'a8', rowid, i, v FROM inl.a8)
+GROUP BY tbl ORDER BY tbl
+----
+a1	33	30	[(100, small), (200, n), (201, n)]
+a2	31	30	[(100, small)]
+a3	7	6	[(100, small)]
+a4	30	29	[(100, small)]
+a5	30	29	[(100, small)]
+a6	29	29	NULL
+a7	30	29	[(3, q)]
+a8	31	30	[(300, w)]
+
+# the inlined data tables hold the two rows of the range that landed and the row main inlined into a7 and into a8
+query IIIIIIII
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_inlined_data_2_2),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_3_3), (SELECT count(*) FROM meta.ducklake_inlined_data_4_4),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_5_5), (SELECT count(*) FROM meta.ducklake_inlined_data_6_6),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_7_7), (SELECT count(*) FROM meta.ducklake_inlined_data_8_8)
+----
+2	0	0	0	0	0	1	1
+
+# the inlined deletion tables of a4 to a7 hold the deletion main inlined into a6 and the one of its update of a7 alone
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_4), (SELECT count(*) FROM meta.ducklake_inlined_delete_5),
+    (SELECT count(*) FROM meta.ducklake_inlined_delete_6), (SELECT count(*) FROM meta.ducklake_inlined_delete_7)
+----
+0	0	1	1
