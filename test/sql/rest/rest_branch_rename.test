@@ -159,6 +159,57 @@ SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('rest_lake')
 ----
 [main]
 
+# a branch is served under a prefix of its own, a client attaches at it and the server renames the branch
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+include test/template/rest_branch_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev_client (BRANCH 'dev')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_rename_branch('rest_lake', 'dev', 'feature')
+
+# the requests under the prefix end with the text of the rename, also a config that names the new name or none
+foreach asked catalog=rest_lake_dev&branch=dev catalog=rest_lake_dev&branch=feature catalog=rest_lake_dev
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?{asked}', '')
+----
+400	The branch "dev" that DuckLake "rest_lake_dev" is attached at was renamed to "feature": detach and attach it again
+
+endloop
+
+statement error
+SELECT * FROM dev_client.t
+----
+The branch "dev" that DuckLake "rest_lake_dev" is attached at was renamed to "feature": detach and attach it again
+
+# the server attaches its DuckLake anew at the new name, the prefix answers the client of the old name again
+statement ok rest_db:rest_server_con
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_dev (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'feature')
+
+query I
+SELECT list(i ORDER BY i) FROM dev_client.t
+----
+[42, 43]
+
+# a dropped branch answers its own text to a config that names no branch as well
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('rest_lake', 'feature')
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_dev', '')
+----
+400	The branch "feature" that DuckLake "rest_lake_dev" is attached at was dropped
+
+statement ok
+DETACH dev_client
+
 statement ok
 DETACH client
 

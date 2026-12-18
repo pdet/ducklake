@@ -162,6 +162,9 @@ RESTConfigResponse DuckLakeRESTEndpoints::Config(DuckLakeRESTRequest &request, c
 		auto &served = request.catalog->AttachedBranchName();
 		auto asked = StringUtil::CIEquals(parameters.branch_name, "main") ? string() : parameters.branch_name;
 		if (!StringUtil::CIEquals(asked, served)) {
+			// a branch that was renamed, dropped or reset answers its own text ahead of the comparison
+			auto &metadata_manager = request.GetMetadataManager();
+			metadata_manager.VerifyAttachedBranch(metadata_manager.LoadBranches());
 			auto other = asked.empty() ? string("main") : StringUtil::Format("branch \"%s\"", asked);
 			auto advice = asked.empty() ? "attach it with BRANCH " + SQLString::ToString(served)
 			                            : string("a branch is served under a prefix of its own");
