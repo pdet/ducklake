@@ -895,6 +895,7 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
                                                       const DuckLakeCommitContext &context,
                                                       DuckLakeCommitState &commit_state) const {
 	auto fork = merge.branch.parent_branch_snapshot.GetIndex();
+	auto target = merge.branch.parent_id.GetIndex();
 	// a merge above commits of main read the files with its plan, their successors are written by now
 	auto files = merge.snapshot_offset > 0 ? merge.delete_files
 	                                       : ReadMergedDeleteFiles(merge, context.inlined_file_deletion_table_exists,
@@ -948,8 +949,8 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 	auto result = DuckLakeMetadataManager::DeleteOverwrittenDeleteFiles(rewritten_files, rewritten_paths, true);
 	result += DuckLakeMetadataManager::WriteNewDeleteFiles(successors, successor_paths, context.SupportsV1_1Metadata(),
 	                                                       true, context.commit_chain);
-	return result + DuckLakeMetadataManager::ReplaceMergedDeleteFilesSql(files, merge.branch.branch_id, fork, data_path,
-	                                                                     separator);
+	return result + DuckLakeMetadataManager::ReplaceMergedDeleteFilesSql(files, merge.branch.branch_id, target, fork,
+	                                                                     data_path, separator);
 }
 
 namespace {

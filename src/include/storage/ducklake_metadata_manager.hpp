@@ -1081,9 +1081,10 @@ public:
 	//! The statement that reads the earliest inlined deletion of the target per data file up to the fork of a branch
 	static string MergedInlinedDeletionsQuery(TableIndex table_id, const set<DataFileIndex> &data_files, idx_t fork,
 	                                          idx_t target);
-	//! The statements that let the delete files of a merged branch stand in for the delete files of main
+	//! The statements that let the delete files of a merged branch stand in for the delete files of the target
 	static string ReplaceMergedDeleteFilesSql(const vector<DuckLakeMergedDeleteFile> &files, idx_t branch_id,
-	                                          idx_t fork, const string &data_path, const string &separator);
+	                                          idx_t target, idx_t fork, const string &data_path,
+	                                          const string &separator);
 	//! The statement that reads the data file events of a branch
 	static string MergedDataFilesQuery(idx_t branch_id);
 	//! The statement that reads the column stats of the given data files in the columns of the stats of a table

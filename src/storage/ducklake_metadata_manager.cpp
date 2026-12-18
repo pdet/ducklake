@@ -1806,8 +1806,8 @@ string DuckLakeMetadataManager::MergedInlinedDeletionsQuery(TableIndex table_id,
 }
 
 string DuckLakeMetadataManager::ReplaceMergedDeleteFilesSql(const vector<DuckLakeMergedDeleteFile> &files,
-                                                            idx_t branch_id, idx_t fork, const string &data_path,
-                                                            const string &separator) {
+                                                            idx_t branch_id, idx_t target, idx_t fork,
+                                                            const string &data_path, const string &separator) {
 	vector<DuckLakeOverwrittenDeleteFile> replaced_files;
 	vector<DuckLakePath> replaced_paths;
 	map<TableIndex, set<DataFileIndex>> folded_deletions;
@@ -1834,10 +1834,11 @@ string DuckLakeMetadataManager::ReplaceMergedDeleteFilesSql(const vector<DuckLak
 	// a replaced delete file goes as a commit lets the delete file go that it replaces
 	result += DeleteOverwrittenDeleteFiles(replaced_files, replaced_paths, true);
 	for (auto &entry : folded_deletions) {
-		// main counts a deleted row once, the file of the branch carries these deletions with their dates
-		result += StringUtil::Format("\nDELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = 0 AND begin_snapshot <= "
-		                             "%llu AND file_id IN (%s);\n",
-		                             InlinedFileDeletionTableName(entry.first), fork, GenerateIDList(entry.second));
+		// the target counts a deleted row once, the file of the branch carries these deletions with their dates
+		result +=
+		    StringUtil::Format("\nDELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND begin_snapshot "
+		                       "<= %llu AND file_id IN (%s);\n",
+		                       InlinedFileDeletionTableName(entry.first), target, fork, GenerateIDList(entry.second));
 	}
 	return result;
 }
