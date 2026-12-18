@@ -150,8 +150,31 @@ SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')
 ----
 26
 
+# a second transaction deletes no row, behind the drop its COMMIT is answered and the server issues no statement
+statement ok con1
+BEGIN
+
+query I con1
+DELETE FROM gone.t WHERE i < 0
+----
+0
+
 statement ok rest_db:rest_server_con
 CALL ducklake_drop_branch('rest_lake', 'gone')
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0
 
 statement error
 COMMIT
