@@ -248,7 +248,7 @@ CALL disable_logging()
 statement ok
 RESET default_transaction_invalidation_policy
 
-# the listing that waited stands around the commit of the flush, the two listings of a before it
+# the listing that waited spans the flush, the two of a stand before it, the nine of the read in the transaction behind
 query T
 SELECT listings_beside_flush()
 ----
