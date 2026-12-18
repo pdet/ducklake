@@ -66,6 +66,8 @@ public:
 	static void RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog);
 	//! The catalog of a branch function, no REST client and no catalog before 2.0
 	static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input);
+	//! Branches are created and dropped on an attach of main
+	static void RefuseBranchAttach(const DuckLakeCatalog &catalog);
 	//! The side of the attached branch against the branch the value names
 	static DuckLakeBranchSide BranchSideFromInput(ClientContext &context, DuckLakeCatalog &catalog,
 	                                              const Value &base_branch);

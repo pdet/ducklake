@@ -1414,11 +1414,7 @@ string DuckLakeRESTCommit::VerifyBranchChange(const string &branch_name) {
 		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
 	}
 	catalog.VerifyWritable();
-	if (catalog.OnBranch()) {
-		// a catalog at a branch creates and drops no branch, as an attach at a branch does not
-		catalog.ThrowUnsupportedOnBranch("creating or dropping branches",
-		                                 "create and drop branches on an attach of main");
-	}
+	DuckLakeTableFunctionUtil::RefuseBranchAttach(catalog);
 	return DuckLakeTableFunctionUtil::NameFromInput(Value(branch_name), "Branch");
 }
 
