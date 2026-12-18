@@ -2744,6 +2744,12 @@ void DuckLakeTransaction::BeginPick(const string &function_name) {
 
 void DuckLakeTransaction::AddPickedCommit(const DuckLakePickedCommit &commit) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
+	if (commit.revert) {
+		// an expiry in the statement of the call can have run since the call read its commit
+		for (auto &snapshot : DuckLakeTransactionState::PickedSnapshots(commit)) {
+			CheckRevertedSnapshotNotExpired(commit, snapshot);
+		}
+	}
 	state->picked_commits.push_back(commit);
 	state->picks_in_flight[commit.FunctionName()]--;
 	if (commit.revert) {
