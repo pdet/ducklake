@@ -162,7 +162,7 @@ RESTConfigResponse DuckLakeRESTEndpoints::Config(DuckLakeRESTRequest &request, c
 		auto &served = request.catalog->AttachedBranchName();
 		auto asked = StringUtil::CIEquals(parameters.branch_name, "main") ? string() : parameters.branch_name;
 		if (!StringUtil::CIEquals(asked, served)) {
-			// a branch that was renamed, dropped or reset answers its own text ahead of the comparison
+			// a renamed, dropped or reset branch is reported ahead of a mismatch of the names
 			auto &metadata_manager = request.GetMetadataManager();
 			metadata_manager.VerifyAttachedBranch(metadata_manager.LoadBranches());
 			auto other = asked.empty() ? string("main") : StringUtil::Format("branch \"%s\"", asked);

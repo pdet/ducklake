@@ -2386,7 +2386,7 @@ const DuckLakeBranchInfo &DuckLakeTransaction::LoadCommittedBranch(const string 
 	if (expected_branch_id.IsValid()) {
 		auto listed = DuckLakeBranchChain::FindBranch(branches, expected_branch_id.GetIndex());
 		if (listed) {
-			// a rename of the listed row is told first
+			// a rename conflict is reported ahead of a drop conflict
 			DuckLakeTransactionState::CheckBranchNotRenamed(*listed, name, "drop branch");
 		}
 	}
