@@ -1,0 +1,146 @@
+# name: test/sql/branches/branch_rename_tags.test
+# description: the snapshot tags of a branch stay under its id across a rename, an attach at the new name writes them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# base names snapshot 2 of main, dev continues from snapshot 3
+statement ok
+CALL ducklake_create_tag('dl', 'base')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev holds the snapshots 4 to 7, it creates own at 4 and moves it to 6
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_tag('at_dev', 'own')
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+CALL ducklake_replace_tag('at_dev', 'own')
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+# the four tag calls and a read at a tag through the attach made under the old name end at its head read
+statement error
+CALL ducklake_create_tag('at_dev', 'late')
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+statement error
+CALL ducklake_replace_tag('at_dev', 'own')
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+statement error
+CALL ducklake_drop_tag('at_dev', 'own')
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+statement error
+CALL ducklake_set_tag_expiry('at_dev', 'own', NULL)
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'own')
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+# the rename and the refused calls wrote no tag row and no end, the rows of the branch stand under its id
+query IIIII
+SELECT branch_id, tag_name, snapshot_id, snapshot_branch_id, begin_snapshot FROM meta.ducklake_snapshot_tag
+ORDER BY ALL
+----
+0	base	2	0	3
+1	own	4	1	5
+1	own	6	1	7
+
+query IIIII
+SELECT branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_snapshot_tag_visibility
+----
+1	own	1	5	7
+
+# an attach at the new name lists the tag the branch inherited and the tag it wrote and reads at them
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_feature (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'feature')
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('at_feature') ORDER BY tag_name
+----
+base	2	3
+own	6	7
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_feature.t AT (VERSION => 'base')),
+    (SELECT list(i ORDER BY i) FROM at_feature.t AT (VERSION => 'own'))
+----
+[1]	[1, 10, 11]
+
+# it moves the tag of the branch and drops the inherited one
+statement ok
+CALL ducklake_replace_tag('at_feature', 'own', version => 4)
+
+statement ok
+CALL ducklake_drop_tag('at_feature', 'base')
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('at_feature')
+----
+own	4	8
+
+# a tag of the name of the branch in the view of its attach answers ahead of the branch
+statement ok
+CALL ducklake_create_tag('at_feature', 'feature', version => 4)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_feature.t AT (VERSION => 'feature')),
+    (SELECT list(i ORDER BY i) FROM at_feature.t)
+----
+[1, 10]	[1, 10, 11]
+
+# one commit of main creates a tag and renames, its changes row holds both and the tag is a row of main
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_tag('dl', 'both', version => 2)
+
+statement ok
+CALL ducklake_rename_branch('dl', 'feature', 'later')
+
+statement ok
+COMMIT
+
+query II
+SELECT (SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 6),
+    (SELECT list(branch_id) FROM meta.ducklake_snapshot_tag WHERE tag_name = 'both')
+----
+created_tag:"both",renamed_branch:"feature"."later"	[0]
