@@ -79,6 +79,13 @@ SELECT rowid - getvariable('landed') * (id = 11)::INTEGER, id, a FROM lake.t WHE
 14	70	70
 18	11	11
 
+# the row of the pick of the expired snapshot stands once under its row id where that pick landed
+query II
+SELECT count(*) = getvariable('landed'), count(*) FILTER (rowid = 17) = getvariable('landed')
+FROM lake.t WHERE id = 71
+----
+true	true
+
 # its feed is the feed dev read ahead of the flush, the inserted row under a new row id
 statement ok
 CREATE TABLE feed_main AS SELECT change_type, rowid AS row_id, id, a
