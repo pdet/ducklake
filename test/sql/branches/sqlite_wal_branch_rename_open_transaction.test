@@ -1,5 +1,5 @@
 # name: test/sql/branches/sqlite_wal_branch_rename_open_transaction.test
-# description: on a SQLite catalog in WAL mode a transaction that began before a rename lists the old name of the branch
+# description: on a SQLite catalog in WAL mode a transaction open across a rename lists the old name, its commit ends
 # group: [branches]
 
 require ducklake
@@ -20,5 +20,55 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 0)
 
-# the writer open across a rename is left out, its batch meets the lock and the next attempt lists the renamed row
 include test/template/branch_rename_open_transaction.test_template
+
+# an attach at the branch writes in a transaction that is open while the branch is renamed
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_feature (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'feature', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO at_feature.t VALUES (30)
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'feature', 'later')
+
+# its commit meets the lock at its first write, then lists the renamed row and ends
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "feature" that DuckLake "at_feature" is attached at was renamed to "later": detach and attach it again.*
+
+# the refused commit left the branch no snapshot and the data path no file
+query III
+SELECT b.branch_id, b.branch_name, s.snapshot_id FROM meta.ducklake_branch b LEFT JOIN meta.ducklake_snapshot s
+    USING (branch_id) WHERE b.branch_id <> 0
+----
+1	later	NULL
+
+query I
+SELECT getvariable('files_before') - (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0
+
+statement ok
+DETACH at_feature
+
+# an attach under the new name reads the rows of before
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_later (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'later')
+
+query I
+SELECT list(i ORDER BY i) FROM at_later.t
+----
+[1]
+
+statement ok
+DETACH at_later
