@@ -1,4 +1,4 @@
-# Branches created beside a merge and a flush of main in flight, needs parts 1 and 2 and {DUCKLAKE_CONNECTION}
+# Branches created beside a merge and a flush of main in flight, needs part 1, the branch held and {DUCKLAKE_CONNECTION}
 
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')

@@ -1,5 +1,5 @@
 # name: test/sql/branches/sqlite_wal_branch_stale_tag.test
-# description: on a SQLite catalog in WAL mode a creation commits behind a drop of a tag and an expiry of its snapshot
+# description: on a SQLite catalog in WAL mode a creation commits behind an expiry and its branch lists the stale tag
 # group: [branches]
 
 require ducklake
