@@ -52,10 +52,10 @@ concurrentloop i 0 2
 statement ok
 SET VARIABLE body = (SELECT body FROM commits WHERE i = {i})
 
-# the second is sent a second later, behind a serve of the prefix at dev and with the alias attached at main again
+# the second is sent three seconds later, behind a serve of the prefix at dev and with the alias attached at main again
 onlyif i=1
 statement ok
-SELECT sleep_ms(1000)
+SELECT sleep_ms(3000)
 
 onlyif i=1
 statement ok
