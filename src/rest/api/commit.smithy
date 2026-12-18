@@ -318,7 +318,7 @@ structure DropBranchRequest {
     branch_name: String
 
     /// The id of the branch, as `branches` returns it.
-    /// The commit fails with a `409` if the name no longer names this branch.
+    /// The commit fails with a `409` if the branch of this id no longer has that name, letter for letter.
     /// The drop of a branch that an earlier request of the same commit creates cancels the creation, whatever the id.
     @required
     branch_id: UInt64
