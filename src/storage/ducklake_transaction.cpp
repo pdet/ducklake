@@ -996,6 +996,7 @@ void DuckLakeTransaction::Rollback() {
 	state->new_snapshot_tags.clear();
 	state->dropped_snapshot_tags.clear();
 	state->expired_snapshot_tags.clear();
+	state->renamed_branches.clear();
 	state->new_branches.clear();
 	state->dropped_branches.clear();
 	state->reset_branch_heads.clear();
