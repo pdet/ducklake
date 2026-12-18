@@ -1801,7 +1801,7 @@ vector<DuckLakeMergedDeleteFile> DuckLakeMetadataManager::ReadMergedDeleteFiles(
 }
 
 string DuckLakeMetadataManager::MergedInlinedDeletionsQuery(TableIndex table_id, const set<DataFileIndex> &data_files,
-                                                            idx_t fork, idx_t target) {
+                                                            idx_t target, idx_t fork) {
 	return StringUtil::Format("SELECT file_id, MIN(begin_snapshot) FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu "
 	                          "AND begin_snapshot <= %llu AND file_id IN (%s) GROUP BY file_id;",
 	                          InlinedFileDeletionTableName(table_id), target, fork, GenerateIDList(data_files));
