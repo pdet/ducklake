@@ -58,5 +58,25 @@ SELECT list(i ORDER BY i) FROM at_later.t
 ----
 [1, 30]
 
+# a transaction of the attach that only creates a snapshot tag is open while the branch is renamed again
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_tag('at_later', 'held')
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'later', 'last')
+
+# the first attempt of its commit lands by the id of the branch as well
+statement ok con1
+COMMIT
+
+query IIIII
+SELECT b.branch_id, b.branch_name, t.tag_name, t.snapshot_id, t.begin_snapshot FROM meta.ducklake_branch b
+    JOIN meta.ducklake_snapshot_tag t USING (branch_id)
+----
+1	last	held	3	4
+
 statement ok
 DETACH at_later

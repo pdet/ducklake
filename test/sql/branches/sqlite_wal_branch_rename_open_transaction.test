@@ -70,5 +70,32 @@ SELECT list(i ORDER BY i) FROM at_later.t
 ----
 [1]
 
+# a tag written on a branch names a snapshot of that branch, the insert gives it one
+statement ok
+INSERT INTO at_later.t VALUES (30)
+
+# a transaction of the attach that only creates a snapshot tag is open while the branch is renamed again
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_tag('at_later', 'held')
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'later', 'last')
+
+# its commit meets the lock, lists the renamed row and ends as the commit of the writer does
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "later" that DuckLake "at_later" is attached at was renamed to "last": detach and attach it again.*
+
+# the refused commit wrote no tag row and left the branch its one snapshot
+query IIII
+SELECT b.branch_id, b.branch_name, s.snapshot_id, (SELECT count(*) FROM meta.ducklake_snapshot_tag)
+    FROM meta.ducklake_branch b JOIN meta.ducklake_snapshot s USING (branch_id) WHERE b.branch_id <> 0
+----
+1	last	3	0
+
 statement ok
 DETACH at_later
