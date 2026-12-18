@@ -255,6 +255,39 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'low
 ----
 3	8	NULL
 
+# tagged continues from snapshot 11 of dev and tags its snapshot 12 at its 13, the tag commit is a row of the plan
+statement ok
+CALL ducklake_create_branch('dl', 'tagged', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_tagged (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'tagged')
+
+statement ok
+INSERT INTO at_tagged.t VALUES (50)
+
+statement ok
+CALL ducklake_create_tag('at_tagged', 'mark')
+
+statement ok
+DETACH at_tagged
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'tagged', dry_run => true)
+----
+12	13	{tables_inserted_into=[1]}	NULL
+13	14	{tags_created=[mark]}	NULL
+
+# dev takes the name at its 13 behind the fork, the tag commit of tagged meets that commit
+statement ok
+CALL ducklake_create_tag('at_dev', 'mark')
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'tagged', dry_run => true)
+----
+12	14	NULL
+13	15	snapshot 13 of branch "dev" - attempting to create tag with name mark - but another transaction has created a tag with this name already
+
 # by hand orphan continues from a branch that holds no snapshot and far from a snapshot above the head of dev
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (7, 'bare', 0, 2), (8, 'orphan', 7, 2), (9, 'far', 1, 99),
