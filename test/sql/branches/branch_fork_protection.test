@@ -17,3 +17,5 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 include test/template/branch_fork_protection_1.test_template
 
 include test/template/branch_fork_protection_2.test_template
+
+include test/template/branch_fork_protection_3.test_template
