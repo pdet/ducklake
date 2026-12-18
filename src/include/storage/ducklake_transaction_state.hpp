@@ -344,7 +344,7 @@ public:
 	[[noreturn]] static void ThrowMergeForkMissing(const DuckLakeBranchMerge &merge);
 	//! The snapshots this commit takes over from the branches it merges
 	idx_t MergedSnapshotCount() const;
-	//! The delete files a merged branch added, each with what main holds on its data file
+	//! The delete files a merged branch added, each with what the target holds on its data file
 	static vector<DuckLakeMergedDeleteFile>
 	ReadMergedDeleteFiles(const DuckLakeBranchMerge &merge,
 	                      const std::function<bool(TableIndex)> &deletion_table_exists,
