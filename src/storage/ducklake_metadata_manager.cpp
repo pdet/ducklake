@@ -2014,9 +2014,9 @@ string DuckLakeMetadataManager::MoveBranchSnapshotsSql(const DuckLakeBranchMerge
 	return StringUtil::Format(
 	    "UPDATE {METADATA_CATALOG}.ducklake_snapshot SET branch_id = %llu%s, next_catalog_id = {NEXT_CATALOG_ID}, "
 	    "next_file_id = {NEXT_FILE_ID}, snapshot_time = (SELECT snapshot_time FROM "
-	    "{METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu AND snapshot_id = {SNAPSHOT_ID}) WHERE branch_id "
-	    "= %llu;\n",
-	    target, moved, target, source);
+	    "{METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = {BRANCH_ID} AND snapshot_id = {SNAPSHOT_ID}) WHERE "
+	    "branch_id = %llu;\n",
+	    target, moved, source);
 }
 
 static string SQLStringOrNull(const string &str) {
