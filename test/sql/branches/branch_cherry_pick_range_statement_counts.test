@@ -130,7 +130,7 @@ UPDATE lake.{tbl} SET v = 'A' WHERE i = 1
 
 endloop
 
-# each call is logged behind a read of its table through its attach and rolled back, the read loads the statistics
+# each logged call is rolled back, the read ahead of it loads the statistics and on main the tables of the server
 
 # a folded range reads the earlier delete files in each deletion listing where a delete file begins behind its start
 statement ok
