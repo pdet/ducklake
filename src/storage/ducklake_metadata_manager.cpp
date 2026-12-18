@@ -1758,6 +1758,19 @@ ORDER BY own.delete_file_id;)",
 	                          branch_id);
 }
 
+string DuckLakeMetadataManager::MergedDeleteFileQuery(idx_t delete_file_id) {
+	return StringUtil::Format(R"(
+SELECT file.delete_file_id, file.table_id, file.data_file_id, event.snapshot_id, NULL, NULL, NULL, NULL,
+       file.path, file.partial_max, file.path_is_relative, file.format, file.file_size_bytes, file.footer_size,
+       file.encryption_key, data.path, data.path_is_relative
+FROM {METADATA_CATALOG}.ducklake_delete_file file
+JOIN {METADATA_CATALOG}.ducklake_delete_file_visibility event
+  ON event.delete_file_id = file.delete_file_id AND event.is_delete = FALSE
+JOIN {METADATA_CATALOG}.ducklake_data_file data ON data.data_file_id = file.data_file_id
+WHERE file.delete_file_id = %llu;)",
+	                          delete_file_id);
+}
+
 vector<DuckLakeMergedDeleteFile> DuckLakeMetadataManager::ReadMergedDeleteFiles(QueryResult &result) {
 	vector<DuckLakeMergedDeleteFile> files;
 	for (auto &row : result) {

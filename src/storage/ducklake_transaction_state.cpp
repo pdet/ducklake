@@ -842,7 +842,8 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
 			merge.answers = call->second.answers;
 			merge.commit_attempt = true;
 		}
-		PlanBranchMerge(merge, target_head, context.list_inlined_tables, context.conflict_query_executor);
+		PlanBranchMerge(merge, target_head, context.list_inlined_tables, context.conflict_query_executor,
+		                context.first_deletion_after);
 		ThrowMergeConflict(merge);
 		merges.push_back(std::move(merge));
 	}
@@ -1719,7 +1720,8 @@ static void GetOtherFileChanges(const set<TableIndex> &tables, const SnapshotCha
 
 void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head,
                                                const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
-                                               const std::function<unique_ptr<QueryResult>(string)> &executor) {
+                                               const std::function<unique_ptr<QueryResult>(string)> &executor,
+                                               const std::function<optional_idx(idx_t, idx_t)> &first_deletion_after) {
 	auto source = merge.branch.branch_id;
 	auto target = merge.branch.parent_id.GetIndex();
 	auto fork = merge.branch.parent_branch_snapshot.GetIndex();
@@ -1989,14 +1991,21 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		}
 		return optional_idx();
 	};
-	// a delete file of main that was dated back and names its newest deletion holds none behind the fork
-	auto holds_no_later_deletion = [&](idx_t file_index) {
-		auto other_file = other_files.find(file_index);
-		if (other_file == other_files.end() || other_file->second > fork) {
-			return false;
+	// the oldest deletion behind the fork of each delete file of main that was read
+	map<idx_t, optional_idx> read_deletions;
+	// the oldest deletion behind the fork that a dated back delete file of main holds, none if it holds none
+	auto later_deletion = [&](idx_t file_index) {
+		const auto &delete_file = other_delete_files[file_index];
+		if (delete_file.second.IsValid()) {
+			// its row names its newest deletion, which lies at or below the fork
+			return optional_idx();
 		}
-		auto delete_file = other_delete_files.find(file_index);
-		return delete_file != other_delete_files.end() && delete_file->second.second.IsValid();
+		auto read_deletion = read_deletions.find(delete_file.first);
+		if (read_deletion == read_deletions.end()) {
+			auto first_deletion = first_deletion_after(delete_file.first, fork);
+			read_deletion = read_deletions.emplace(delete_file.first, first_deletion).first;
+		}
+		return read_deletion->second;
 	};
 	map<idx_t, idx_t> other_inlined_files;
 	// the inlined deletions each side made since the fork on the data files of a table, read once
@@ -2200,9 +2209,10 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				other_change = other_file->second;
 				if (other_file->second <= fork) {
 					other_change = optional_idx();
-					if (!holds_no_later_deletion(file.index)) {
-						// a delete file dated back without that date holds one only where main listed a deletion
-						other_change = first_listed_deletion(table_id, other_delete_files[file.index].first);
+					const auto &delete_file = other_delete_files[file.index];
+					// a dated back delete file without its date is read only where main listed a deletion
+					if (!delete_file.second.IsValid() && first_listed_deletion(table_id, delete_file.first).IsValid()) {
+						other_change = later_deletion(file.index);
 					}
 				}
 			}
@@ -2298,8 +2308,13 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		    compacted_files_read && std::includes(own_files.begin(), own_files.end(), file_ids.begin(), file_ids.end());
 		auto missing_files = rows_read ? compacted_files : files_without_row(file_ids);
 		for (const auto &file : files) {
-			bool other_file = other_files.find(file.first.index) != other_files.end();
-			if (other_file && !holds_no_later_deletion(file.first.index)) {
+			auto other_file = other_files.find(file.first.index);
+			bool changed = other_file != other_files.end();
+			if (changed && other_file->second <= fork) {
+				// a delete file that was dated back counts by the deletions it holds behind the fork
+				changed = later_deletion(file.first.index).IsValid();
+			}
+			if (changed) {
 				obstacle.kind = MergeBothObstacle::Kind::FILE_CHANGE;
 			} else if (other_inlined_files.find(file.first.index) != other_inlined_files.end()) {
 				obstacle.kind = MergeBothObstacle::Kind::INLINED_DELETION;

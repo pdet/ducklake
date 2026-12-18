@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_dated_back_delete_file.test
-# description: a delete file a flush of main dated back meets a branch by the deletions main listed before the flush
+# description: a delete file a flush of main dated back meets a delete of a branch by the deletions it holds
 # group: [branches]
 
 require ducklake
@@ -132,17 +132,21 @@ DELETE FROM early.t WHERE i = 302
 statement ok
 DETACH early
 
-# a deletion main listed before the flush counts for the file of the flush, the lists do not tell its file
+# main listed a deletion before the flush, so the delete file of the flush is read: it holds none behind the fork
 query IIT
-SELECT source_snapshot, snapshot, regexp_replace(conflict, 'index "\d+"', 'index "N"')
-FROM ducklake_merge_branch('dl', 'early', dry_run => true)
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'early', dry_run => true)
 ----
-18	21	snapshot 19 of main - attempting to delete from file with index "N" - but another transaction has deleted from it
+18	21	NULL
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'early')
+----
+18	21
 
 query II
 SELECT (SELECT count(*) FROM dl.t), (SELECT id FROM dl.current_snapshot())
 ----
-22	20
+21	22
 
 statement ok
 DETACH dl

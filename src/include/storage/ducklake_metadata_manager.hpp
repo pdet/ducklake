@@ -1094,6 +1094,8 @@ public:
 	                                            idx_t after_snapshot);
 	//! The statement that reads the delete files a branch added, each with the live one of main on its data file
 	static string MergedDeleteFilesQuery(idx_t branch_id);
+	//! The statement that reads one delete file of main in the columns of a delete file a branch added
+	static string MergedDeleteFileQuery(idx_t delete_file_id);
 	static vector<DuckLakeMergedDeleteFile> ReadMergedDeleteFiles(QueryResult &result);
 	//! The statement that reads the earliest inlined deletion of main per data file up to the fork of a branch
 	static string MergedInlinedDeletionsQuery(TableIndex table_id, const set<DataFileIndex> &data_files, idx_t fork);

@@ -569,6 +569,9 @@ private:
 	vector<DuckLakeSnapshotTagInfo> ExpiredSnapshotTagsInternal();
 	//! What the commit attempt expires, what the statements expired for the first attempt
 	DuckLakeExpiry ExpiredSnapshotsForCommit(idx_t attempt, idx_t latest_snapshot_id);
+	//! The oldest deletion a delete file of main holds above a snapshot, read from the file for the plan of a merge
+	optional_idx FirstDeletionAfter(ClientContext &client, DuckLakeSnapshot snapshot, idx_t delete_file_id,
+	                                idx_t snapshot_id);
 	bool ChangesMadeBesidesExpiry() const;
 	//! Whether the commit holds a change besides the branches it merges and the snapshots it expires
 	bool CommitChangesMade() const;
