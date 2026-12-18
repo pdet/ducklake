@@ -1,4 +1,4 @@
-# The commit that was open across the rename meets the key of another writer and ends, needs part 3
+# The commit that was open across the rename ends behind another writer of the branch, needs part 3
 
 statement error con1
 COMMIT

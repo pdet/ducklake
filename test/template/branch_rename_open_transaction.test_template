@@ -1,4 +1,4 @@
-# A rename beside a transaction that keeps the state it read, on dl and meta, leaves dev under the name feature
+# A rename beside a transaction that keeps the state it read, needs dl, leaves dev under the name feature
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
