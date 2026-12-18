@@ -2238,7 +2238,7 @@ void DuckLakeTransaction::CreateSnapshotTag(const string &name, idx_t snapshot_i
 	state->new_snapshot_tags[name] = std::move(tag);
 }
 
-void DuckLakeTransaction::CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action) {
+bool DuckLakeTransaction::ExpiredInTransaction(idx_t snapshot_id) {
 	auto expired = expired_in_transaction;
 	for (auto &filter : expiry_filters) {
 		auto selected = ExpirableSnapshotsInternal(filter);
@@ -2246,9 +2246,15 @@ void DuckLakeTransaction::CheckNotExpiredInTransaction(idx_t snapshot_id, const 
 	}
 	for (auto &snapshot : expired) {
 		if (snapshot.id == snapshot_id) {
-			throw InvalidInputException("Cannot %s snapshot %d, it is expired by this transaction", action,
-			                            snapshot_id);
+			return true;
 		}
+	}
+	return false;
+}
+
+void DuckLakeTransaction::CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action) {
+	if (ExpiredInTransaction(snapshot_id)) {
+		throw InvalidInputException("Cannot %s snapshot %d, it is expired by this transaction", action, snapshot_id);
 	}
 }
 
@@ -2639,12 +2645,31 @@ static set<pair<idx_t, idx_t>> ReadPickedSnapshots(DuckLakeMetadataManager &meta
 	    snapshots);
 }
 
+void DuckLakeTransaction::CheckRevertedSnapshotNotExpired(const DuckLakePickedCommit &commit,
+                                                          const pair<idx_t, idx_t> &snapshot) {
+	// an expiry of this transaction removes snapshots of the attached branch alone
+	if (snapshot.first != ducklake_catalog.AttachedBranchId() || !ExpiredInTransaction(snapshot.second)) {
+		return;
+	}
+	if (snapshot.second == commit.snapshot.snapshot_id) {
+		ThrowCannotCherryPick(commit, "the snapshot is expired by this transaction");
+	}
+	ThrowCannotCherryPick(
+	    commit,
+	    StringUtil::Format("snapshot %d, the snapshot before it, is expired by this transaction", snapshot.second));
+}
+
 void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit) {
 	auto &metadata_manager = GetMetadataManager();
 	auto snapshot_id = commit.snapshot.snapshot_id;
 	if (commit.revert && snapshot_id > GetSnapshot().snapshot_id) {
 		// the attach reads no commit above the snapshot of its transaction
 		ThrowNoSnapshotOfBranch(snapshot_id, commit.branch_name);
+	}
+	if (commit.revert) {
+		// an expiry of this transaction is told ahead of the read that misses the row it removed
+		lock_guard<mutex> guard(snapshot_tag_lock);
+		CheckRevertedSnapshotNotExpired(commit, DuckLakeTransactionState::PickedSnapshots(commit).front());
 	}
 	if (!metadata_manager.ReadPickedCommit(commit)) {
 		ThrowNoSnapshotOfBranch(snapshot_id, commit.branch_name);
@@ -2663,6 +2688,10 @@ void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit) {
 	// an expiry of the snapshot before a commit can remove files the commit emptied, so its feed is whole no longer
 	commit.previous_branch_id = commit.chain.OwnerOf(snapshot_id - 1);
 	auto snapshots = DuckLakeTransactionState::PickedSnapshots(commit);
+	if (commit.revert) {
+		lock_guard<mutex> guard(snapshot_tag_lock);
+		CheckRevertedSnapshotNotExpired(commit, snapshots.back());
+	}
 	auto existing = ReadPickedSnapshots(metadata_manager, commit, snapshots);
 	if (existing.find(snapshots.back()) == existing.end()) {
 		ThrowCannotCherryPick(commit,
@@ -2826,6 +2855,14 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpirableSnapshotsInternal(con
 	auto branch_protected = GetMetadataManager().GetBranchProtectedSnapshots(ducklake_catalog.AttachedBranchId(),
 	                                                                         start_time, pending_forks);
 	protected_snapshots.insert(branch_protected.begin(), branch_protected.end());
+	// a commit this transaction picked or reverted keeps its snapshot and the snapshot before it
+	for (auto &commit : state->picked_commits) {
+		for (auto &snapshot : DuckLakeTransactionState::PickedSnapshots(commit)) {
+			if (snapshot.first == ducklake_catalog.AttachedBranchId()) {
+				protected_snapshots.insert(snapshot.second);
+			}
+		}
+	}
 	auto lineage_filter = filter;
 	if (ducklake_catalog.SupportsBranching()) {
 		// an expiry removes snapshots of the attached branch alone, other branches number theirs alike

@@ -539,8 +539,12 @@ private:
 	Value GetLookupVersion(const Value &version) const;
 	//! Forgets the snapshots of the versions that the catalog looks up as the name
 	void ForgetSnapshotName(const string &name);
+	//! Whether the expiry of this transaction removes the snapshot
+	bool ExpiredInTransaction(idx_t snapshot_id);
 	//! Fails when the expiry of this transaction removes the snapshot, the action names what was to be done with it
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
+	//! Fails when the expiry of this transaction removes the snapshot of a reverted commit or the snapshot before it
+	void CheckRevertedSnapshotNotExpired(const DuckLakePickedCommit &commit, const pair<idx_t, idx_t> &snapshot);
 	//! Queues a branch that continues from the snapshot of its parent
 	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot);
 	//! Loads the branches and returns the committed one of the name, fails for a name none has
