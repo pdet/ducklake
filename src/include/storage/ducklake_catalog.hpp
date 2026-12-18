@@ -241,6 +241,8 @@ public:
 	bool OwnsMetadataDatabase() const {
 		return metadata_type != "rest";
 	}
+	//! Whether a DuckLake that is attached under its name has the metadata catalog of this one
+	bool SharesMetadataCatalog();
 	//! Whether the other DuckLake attaches the metadata database this one attaches
 	bool SharesMetadataDatabaseWith(const DuckLakeCatalog &other) const {
 		return other.MetadataType() == MetadataType() && other.MetadataPath() == MetadataPath();
@@ -264,7 +266,7 @@ public:
 	//! Throws when a step of a CHECKPOINT reaches another attach than its own and either of them writes a branch
 	void VerifyCheckpointStep(ClientContext &context) const;
 	//! Refuses what an attach at a branch cannot do yet, the hint names the way out
-	[[noreturn]] void ThrowUnsupportedOnBranch(const string &what, const string &hint = string()) const;
+	[[noreturn]] static void ThrowUnsupportedOnBranch(const string &what, const string &hint = string());
 	idx_t GetTargetFileSize(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	string &Separator() {
 		return separator;
