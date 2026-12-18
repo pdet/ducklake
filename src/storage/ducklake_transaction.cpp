@@ -2554,7 +2554,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 		                              "and not from main",
 		                              committed.name);
 	}
-	if (ducklake_catalog.AttachedChain().OnBranch() || committed.parent_id.GetIndex() != 0) {
+	if (ducklake_catalog.AttachedChain().OnBranch() || (committed.parent_id.GetIndex() != 0 && !dry_run)) {
 		throw NotImplementedException("Cannot merge branch \"%s\" yet, a branch is merged into main, on a DuckLake "
 		                              "attached at main, and it has to continue from main",
 		                              committed.name);
@@ -2570,11 +2570,28 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 		                            committed.name, target_head.snapshot_id, newest_snapshot_id);
 	}
 	auto fork = committed.parent_branch_snapshot.GetIndex();
-	if (target_head.snapshot_id < fork) {
-		// a catalog that shows later commits can show a branch newer than what the transaction read of main
-		throw TransactionException("Transaction conflict - attempting to merge branch \"%s\" - but it continues from "
-		                           "snapshot %d of main and this transaction reads main at snapshot %d",
-		                           committed.name, fork, target_head.snapshot_id);
+	auto parent_id = committed.parent_id.GetIndex();
+	if (parent_id == 0) {
+		if (target_head.snapshot_id < fork) {
+			// a catalog that shows later commits can show a branch newer than what the transaction read of main
+			throw TransactionException("Transaction conflict - attempting to merge branch \"%s\" - but it continues "
+			                           "from snapshot %d of main and this transaction reads main at snapshot %d",
+			                           committed.name, fork, target_head.snapshot_id);
+		}
+	} else {
+		// a parent row that is gone answers as a chain that does not resolve
+		DuckLakeBranchChain::Resolve(branches, committed.branch_id);
+		merge.target_name = parent->name;
+		// the snapshot of the transaction is one of main, the head of the parent is read past it
+		auto result = GetMetadataManager().Query(DuckLakeMetadataManager::NewestOwnSnapshotRowQuery(parent_id));
+		result->ThrowIfError("Failed to get the newest snapshot of a branch from DuckLake: ");
+		auto parent_head = DuckLakeMetadataManager::ParseSnapshot(*result);
+		if (!parent_head) {
+			// the head is read behind the listing, a branch row that changed since then is told first
+			DuckLakeTransactionState::CheckMergedBranchRow(GetMetadataManager().LoadBranches(), committed);
+			DuckLakeTransactionState::ThrowMergeForkMissing(merge);
+		}
+		target_head = *parent_head;
 	}
 	DuckLakeTransactionState::PlanBranchMerge(
 	    merge, target_head, [&]() { return GetMetadataManager().ListInlinedTables(); },
