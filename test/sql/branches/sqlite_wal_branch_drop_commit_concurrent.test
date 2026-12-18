@@ -23,35 +23,11 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 include test/template/branch_drop_commit_concurrent_1.test_template
 
 # a SQLite transaction that read before a commit of another writer cannot write, the commit by hand begins again
-statement error con2
-INSERT INTO meta.ducklake_snapshot
-    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
-SELECT getvariable('head') + 1, NOW(), schema_version, next_catalog_id, next_file_id, getvariable('dev')
-FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('head') AND branch_id = 0
-----
-database is locked
-
-statement ok con2
-ROLLBACK
-
-statement ok con2
-BEGIN
+include test/template/branch_drop_commit_concurrent_begin_again.test_template
 
 include test/template/branch_drop_commit_concurrent_2.test_template
 
 # the open commit of the third order read before the drop as well and begins again
-statement error con2
-INSERT INTO meta.ducklake_snapshot
-    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
-SELECT getvariable('head') + 1, NOW(), schema_version, next_catalog_id, next_file_id, getvariable('dev')
-FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('head') AND branch_id = 0
-----
-database is locked
-
-statement ok con2
-ROLLBACK
-
-statement ok con2
-BEGIN
+include test/template/branch_drop_commit_concurrent_begin_again.test_template
 
 include test/template/branch_drop_commit_concurrent_3.test_template

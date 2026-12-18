@@ -1,0 +1,15 @@
+# The open commit by hand cannot write on a SQLite catalog and begins again, needs con2 as part 1 or part 2 leaves it
+
+statement error con2
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT getvariable('head') + 1, NOW(), schema_version, next_catalog_id, next_file_id, getvariable('dev')
+FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('head') AND branch_id = 0
+----
+database is locked
+
+statement ok con2
+ROLLBACK
+
+statement ok con2
+BEGIN
