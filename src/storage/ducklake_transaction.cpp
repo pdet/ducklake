@@ -2554,10 +2554,15 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 		                              "and not from main",
 		                              committed.name);
 	}
-	if (ducklake_catalog.AttachedChain().OnBranch() || (committed.parent_id.GetIndex() != 0 && !dry_run)) {
+	auto parent_id = committed.parent_id.GetIndex();
+	if (ducklake_catalog.AttachedChain().OnBranch() || (parent_id != 0 && !dry_run)) {
 		throw NotImplementedException("Cannot merge branch \"%s\" yet, a branch is merged into main, on a DuckLake "
 		                              "attached at main, and it has to continue from main",
 		                              committed.name);
+	}
+	if (parent_id != 0) {
+		// a parent row that is gone and a row without its fork answer as a chain that does not resolve
+		DuckLakeBranchChain::Resolve(branches, committed.branch_id);
 	}
 	auto merge = GetMetadataManager().LoadBranchMerge(committed);
 	if (GetMetadataManager().BranchHoldsInlinedRows(committed.branch_id)) {
@@ -2570,7 +2575,6 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 		                            committed.name, target_head.snapshot_id, newest_snapshot_id);
 	}
 	auto fork = committed.parent_branch_snapshot.GetIndex();
-	auto parent_id = committed.parent_id.GetIndex();
 	if (parent_id == 0) {
 		if (target_head.snapshot_id < fork) {
 			// a catalog that shows later commits can show a branch newer than what the transaction read of main
@@ -2579,8 +2583,6 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 			                           committed.name, fork, target_head.snapshot_id);
 		}
 	} else {
-		// a parent row that is gone answers as a chain that does not resolve
-		DuckLakeBranchChain::Resolve(branches, committed.branch_id);
 		merge.target_name = parent->name;
 		// the snapshot of the transaction is one of main, the head of the parent is read past it
 		auto result = GetMetadataManager().Query(DuckLakeMetadataManager::NewestOwnSnapshotRowQuery(parent_id));

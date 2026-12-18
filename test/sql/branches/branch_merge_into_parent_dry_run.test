@@ -257,7 +257,8 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'low
 
 # by hand orphan continues from a branch that holds no snapshot and far from a snapshot above the head of dev
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (7, 'bare', 0, 2), (8, 'orphan', 7, 2), (9, 'far', 1, 99)
+INSERT INTO meta.ducklake_branch VALUES (7, 'bare', 0, 2), (8, 'orphan', 7, 2), (9, 'far', 1, 99),
+    (10, 'adrift', 1, NULL)
 
 statement error
 SELECT source_snapshot FROM ducklake_merge_branch('dl', 'orphan', dry_run => true)
@@ -268,6 +269,12 @@ statement error
 SELECT source_snapshot FROM ducklake_merge_branch('dl', 'far', dry_run => true)
 ----
 Corrupt DuckLake - branch "far" continues from snapshot 99, which branch "dev" does not hold
+
+# adrift names dev and no snapshot it continues from, its chain does not resolve
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'adrift', dry_run => true)
+----
+Corrupt DuckLake - branch 10 has a parent but no parent snapshot
 
 statement ok
 DELETE FROM meta.ducklake_branch WHERE branch_id >= 7
