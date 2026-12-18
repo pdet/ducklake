@@ -1279,7 +1279,7 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 					                            table.name.GetIdentifierName());
 				}
 				if (existing->second.ended_data_file) {
-					// a data file that left the table at or before the snapshot of the commit takes no delete file
+					// at a branch a data file that ended at or before the snapshot of the commit takes no delete file
 					auto snapshot_id = transaction.GetSnapshot().snapshot_id;
 					throw InvalidInputException("File \"%s\" with id %llu was removed from table \"%s\" at or before "
 					                            "snapshot %llu, which this commit starts from",
