@@ -300,6 +300,8 @@ public:
 	//! The first named branch that continues from the branch behind this commit, if any
 	optional_ptr<const DuckLakeBranchInfo> FindContinuingBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                                            idx_t branch_id) const;
+	//! Fails when the row of a branch holds another name than the listed one, a change of case alone included
+	static void CheckBranchNotRenamed(const DuckLakeBranchInfo &committed, const string &name, const char *action);
 	//! Fails when the row of a branch that a reset or a rename names is gone or holds another name
 	static void CheckBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch,
 	                           const char *action);

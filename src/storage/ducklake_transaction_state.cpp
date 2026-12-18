@@ -618,11 +618,11 @@ DuckLakeTransactionState::FindContinuingBranch(const vector<DuckLakeBranchInfo> 
 	return entry->second;
 }
 
-static void CheckBranchNotRenamed(const DuckLakeBranchInfo &committed, const DuckLakeBranchInfo &branch,
-                                  const char *action) {
-	if (!committed.name.empty() && committed.name != branch.name) {
+void DuckLakeTransactionState::CheckBranchNotRenamed(const DuckLakeBranchInfo &committed, const string &name,
+                                                     const char *action) {
+	if (!committed.name.empty() && committed.name != name) {
 		// a rename leaves the row another name, a change of case alone included
-		DuckLakeTransactionState::ThrowNameConflict(branch.name, action, "renamed it");
+		ThrowNameConflict(name, action, "renamed it");
 	}
 }
 
@@ -632,7 +632,7 @@ void DuckLakeTransactionState::CheckBranchRow(const vector<DuckLakeBranchInfo> &
 	if (!committed) {
 		ThrowNameConflict(branch.name, action, "dropped it already");
 	}
-	CheckBranchNotRenamed(*committed, branch, action);
+	CheckBranchNotRenamed(*committed, branch.name, action);
 	if (!StringUtil::CIEquals(committed->name, branch.name)) {
 		ThrowNameConflict(branch.name, action, "reset it already");
 	}
@@ -663,7 +663,7 @@ void DuckLakeTransactionState::CheckBranchConflicts(
 		if (continuing.find(branch.branch_id) != continuing.end()) {
 			ThrowNameConflict(branch.name, "drop branch", "created a branch that continues from it");
 		}
-		CheckBranchNotRenamed(*committed, branch, "drop branch");
+		CheckBranchNotRenamed(*committed, branch.name, "drop branch");
 		if (!StringUtil::CIEquals(committed->name, branch.name)) {
 			// a row without its name that no named branch continues from is what a drop of the name left
 			ThrowNameConflict(branch.name, "drop branch", "dropped it already");
@@ -674,7 +674,7 @@ void DuckLakeTransactionState::CheckBranchConflicts(
 		if (!committed) {
 			ThrowNameConflict(branch.name, "merge branch", "dropped or merged it already");
 		}
-		CheckBranchNotRenamed(*committed, branch, "merge branch");
+		CheckBranchNotRenamed(*committed, branch.name, "merge branch");
 		if (!StringUtil::CIEquals(committed->name, branch.name)) {
 			// a reset took the name from the row, which stays for a branch that continues from it
 			ThrowNameConflict(branch.name, "merge branch", "reset it already");
