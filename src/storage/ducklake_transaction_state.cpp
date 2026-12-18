@@ -733,6 +733,10 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(
 idx_t DuckLakeTransactionState::MergedSnapshotCount() const {
 	idx_t count = 0;
 	for (auto &merge : branch_merges) {
+		if (!merge.LandsOnCommit()) {
+			// the snapshots land on another branch, the snapshot of the commit follows none of them
+			continue;
+		}
 		count += merge.head - merge.branch.parent_branch_snapshot.GetIndex();
 	}
 	return count;
