@@ -41,8 +41,8 @@ statement ok
 DETACH dev
 
 statement ok
-CREATE TEMP TABLE dev_files AS SELECT data_file_id, path FROM meta.ducklake_data_file
-WHERE data_file_id NOT IN (SELECT data_file_id FROM files_before_dev)
+CREATE TEMP TABLE dev_files AS SELECT data_file_id, path FROM meta.ducklake_data_file f
+WHERE NOT EXISTS (SELECT 1 FROM files_before_dev b WHERE b.data_file_id = f.data_file_id)
 
 statement ok
 DELETE FROM dl.t WHERE i = 1
@@ -94,8 +94,8 @@ statement ok
 DETACH far
 
 statement ok
-CREATE TEMP TABLE far_file AS SELECT path FROM meta.ducklake_data_file
-WHERE data_file_id NOT IN (SELECT data_file_id FROM files_before_far)
+CREATE TEMP TABLE far_file AS SELECT path FROM meta.ducklake_data_file f
+WHERE NOT EXISTS (SELECT 1 FROM files_before_far b WHERE b.data_file_id = f.data_file_id)
 
 # the second delete of main writes its delete file again, which schedules the first one
 statement ok
