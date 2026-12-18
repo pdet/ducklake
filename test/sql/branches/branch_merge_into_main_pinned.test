@@ -142,13 +142,19 @@ SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME
 ----
 0	0
 
+# main reads the table behind its new column, so the merge finds the catalog of main loaded
+query II
+SELECT * FROM dl.o
+----
+10	NULL
+
 statement ok
 CALL truncate_duckdb_logs()
 
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# the merge of the written branch, which reads the catalog of main anew behind the new column
+# the merge of the written branch moves its four snapshots and writes the two delete files again
 query III
 SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
 ----
@@ -198,14 +204,12 @@ SELECT count(*) FROM merge_batch()
 
 statement ok
 CREATE TEMP TABLE reads_moved AS SELECT * FROM (VALUES
-    ('149832146c87dd6c', 2), ('22795f398509c551', 1), ('2a83e7af0a000821', 2), ('2adf2de237cb497b', 2),
-    ('2b347710fe78c482', 2), ('2d4b9ef3dccfdb83', 2), ('36f1104b7b51e7c8', 1), ('3acb080399864df8', 2),
-    ('417d362f1fa8829a', 1), ('4324b8b3ee09bdcd', 1), ('4fda28f77ca9f591', 2), ('517094234f408601', 2),
-    ('5a6a3db89814905a', 1), ('5fa0acea32655c4f', 2), ('6995406b309a8876', 2), ('76b65d82289e52eb', 2),
-    ('802583430acf0549', 2), ('8362432f6219b7c1', 2), ('861a85a2251c6fd3', 1), ('8771308372aae7a3', 1),
-    ('94bf556d69058e41', 2), ('9be54c32b7fcbb8f', 1), ('9cc8142ba18a483f', 1), ('b6328187b301cce3', 1),
-    ('bb13e1e0b6e5e36b', 4), ('c8814dafdd90afdc', 1), ('d7aeaac60ac6af8a', 1),
-    ('de86388491fae716', 1)) pinned(hash, sent)
+    ('149832146c87dd6c', 2), ('2a83e7af0a000821', 2), ('2adf2de237cb497b', 2), ('2b347710fe78c482', 2),
+    ('2d4b9ef3dccfdb83', 2), ('3acb080399864df8', 2), ('417d362f1fa8829a', 1), ('4324b8b3ee09bdcd', 1),
+    ('4fda28f77ca9f591', 2), ('517094234f408601', 2), ('5a6a3db89814905a', 1), ('5fa0acea32655c4f', 2),
+    ('6995406b309a8876', 2), ('76b65d82289e52eb', 2), ('802583430acf0549', 2), ('8362432f6219b7c1', 2),
+    ('861a85a2251c6fd3', 1), ('8771308372aae7a3', 1), ('94bf556d69058e41', 2), ('bb13e1e0b6e5e36b', 4),
+    ('c8814dafdd90afdc', 1), ('de86388491fae716', 1)) pinned(hash, sent)
 
 query TIT
 SELECT hash, r.sent, statement FROM merge_reads() r FULL JOIN reads_moved p USING (hash)
@@ -215,7 +219,7 @@ WHERE p.sent IS DISTINCT FROM r.sent ORDER BY hash
 query II
 SELECT count(*), sum(sent) FROM merge_reads()
 ----
-28	45
+22	39
 
 # the two new files are the delete files the merge wrote again, none is gone
 query II
