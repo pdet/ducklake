@@ -39,11 +39,6 @@ CALL dev.set_option('parquet_compression', 'zstd')
 A DuckLake attached at a branch does not support changing options yet: options are shared by every branch, change them on an attach of main
 
 statement error
-CALL ducklake_create_tag('dev', 'v1')
-----
-A DuckLake attached at a branch does not support snapshot tags yet
-
-statement error
 CALL ducklake_add_data_files('dev', 't', 'added.parquet')
 ----
 A DuckLake attached at a branch does not support adding data files yet
@@ -73,7 +68,12 @@ CHECKPOINT dev
 ----
 Failed to perform CHECKPOINT; in DuckLake:  Maintaining a branch through a DuckLake REST server is not supported yet
 
-# a cleanup, an expiry, a merge and a reset of a branch answer the text of every REST client
+# a snapshot tag, a cleanup, an expiry, a merge and a reset of a branch answer the text of every REST client
+statement error
+CALL ducklake_create_tag('dev', 'v1')
+----
+DuckLake REST catalogs do not support snapshot tags
+
 statement error
 CALL ducklake_cleanup_old_files('dev', cleanup_all => true)
 ----
