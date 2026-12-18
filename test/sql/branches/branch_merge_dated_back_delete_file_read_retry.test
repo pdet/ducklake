@@ -69,14 +69,14 @@ CALL ducklake_merge_branch('dl', 'dev')
 statement ok con2
 INSERT INTO dl.u VALUES (1)
 
-# by hand the statement that reads the row of one delete file fails from here on
+# by hand the statement that reads the row of one delete file fails from here on, with an error of a conversion
 statement ok
 ALTER TABLE meta.ducklake_delete_file RENAME TO delete_file_rows
 
 statement ok
 CREATE VIEW meta.ducklake_delete_file AS
 SELECT * REPLACE (CASE WHEN contains(current_query(), 'WHERE file.delete_file_id =')
-    THEN error('row read probe') ELSE path END AS path)
+    THEN CAST('row read probe' AS INTEGER)::VARCHAR ELSE path END AS path)
 FROM meta.delete_file_rows
 
 statement ok
