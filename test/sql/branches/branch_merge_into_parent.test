@@ -55,10 +55,15 @@ DELETE FROM at_kid.t WHERE i = 10
 statement ok
 CALL ducklake_create_tag('at_kid', 'k1')
 
-query II
-SELECT (SELECT list(i ORDER BY i) FROM at_kid.t), (SELECT record_count FROM meta.ducklake_table_stats)
+query I
+SELECT list(i ORDER BY i) FROM at_kid.t
 ----
-[1, 3, 11, 20, 21]	3
+[1, 3, 11, 20, 21]
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats
+----
+3
 
 statement ok
 CREATE TEMP TABLE counter_before AS SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
@@ -138,10 +143,13 @@ FROM ducklake_snapshots('at_dev') WHERE snapshot_id BETWEEN 6 AND 9
 4	1	true
 
 # they hold the id counters of that snapshot, the counter row stands one file id above where it stood
+statement ok
+CREATE TEMP TABLE counter_after AS SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+
 query IIII
 SELECT count(*), count(DISTINCT (next_catalog_id, next_file_id)),
-    bool_and((next_catalog_id, next_file_id) = (SELECT (next_catalog_id, next_file_id) FROM meta.ducklake_id_counter)),
-    (SELECT c.next_file_id - b.next_file_id FROM meta.ducklake_id_counter c, counter_before b)
+    bool_and((next_catalog_id, next_file_id) = (SELECT (next_catalog_id, next_file_id) FROM counter_after)),
+    (SELECT c.next_file_id - b.next_file_id FROM counter_after c, counter_before b)
 FROM meta.ducklake_snapshot WHERE (branch_id = 0 AND snapshot_id = 5) OR (branch_id = 1 AND snapshot_id > 5)
 ----
 5	1	true	1
@@ -152,12 +160,21 @@ SELECT tag_name, snapshot_id, snapshot_branch_id, begin_snapshot, branch_id FROM
 ----
 k1	8	1	9	1
 
-query IIII
+query II
 SELECT (SELECT list((tag_name, snapshot_id, created_snapshot_id)) FROM ducklake_tags('at_dev')),
-    (SELECT count(*) FROM ducklake_tags('dl')), (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility),
     (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'k1'))
 ----
-[(k1, 8, 9)]	0	0	[1, 3, 11, 20, 21]
+[(k1, 8, 9)]	[1, 3, 11, 20, 21]
+
+query I
+SELECT count(*) FROM ducklake_tags('dl')
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility
+----
+0
 
 # the name of kid names nothing, its attach ends and no new attach finds the branch
 statement error
@@ -236,12 +253,16 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 5
 13	{branches_merged=[dev]}
 
 # main reads the rows of both branches and counts their files, the tag names its snapshot 11
-query IIII
+query III
 SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 9)),
-    (SELECT record_count FROM meta.ducklake_table_stats),
     (SELECT list((tag_name, snapshot_id, created_snapshot_id)) FROM ducklake_tags('dl'))
 ----
-[1, 3, 11, 20, 21]	[1, 2, 3, 10, 11, 20, 21]	6	[(k1, 11, 12)]
+[1, 3, 11, 20, 21]	[1, 2, 3, 10, 11, 20, 21]	[(k1, 11, 12)]
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats
+----
+6
 
 # the record of the merge of kid went with dev, the record of main holds the seven snapshots of dev
 query IIIIII

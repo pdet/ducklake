@@ -95,14 +95,18 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 2	kid	1	3
 3	dev	0	2
 
-query IITI
-SELECT branch_id, snapshot_id, changes_made, (SELECT count(*) FROM meta.ducklake_snapshot_remap)
-FROM meta.ducklake_snapshot_changes WHERE branch_id IN (1, 2) ORDER BY ALL
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id IN (1, 2) ORDER BY ALL
 ----
-1	3	inserted_into_table:1	0
-1	4	created_branch:"kid"	0
-1	5	NULL	0
-2	4	inserted_into_table:1	0
+1	3	inserted_into_table:1
+1	4	created_branch:"kid"
+1	5	NULL
+2	4	inserted_into_table:1
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_remap
+----
+0
 
 foreach catalog <variable:catalog_type>
 

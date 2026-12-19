@@ -217,13 +217,17 @@ SELECT reads, written FROM stats_statements()
 0	false
 
 # the one new file under the data path is the successor, its event stands under dev at snapshot 7 and none is missing
+statement ok
+CREATE TEMP TABLE delete_file_events AS
+SELECT delete_file_id, branch_id, snapshot_id FROM meta.ducklake_delete_file_visibility
+
 query IIIII
 SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
         EXCEPT SELECT file FROM files_before)),
     (SELECT count(*) FROM (SELECT file FROM files_before
         EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))),
     branch_id, snapshot_id, partial_max
-FROM meta.ducklake_delete_file_visibility JOIN meta.ducklake_delete_file USING (delete_file_id)
+FROM delete_file_events JOIN meta.ducklake_delete_file USING (delete_file_id)
 ----
 1	0	1	7	8
 

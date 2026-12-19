@@ -65,11 +65,15 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 0	main	NULL	NULL
 1	dev	0	2
 
-query IITI
-SELECT branch_id, snapshot_id, changes_made, (SELECT count(*) FROM meta.ducklake_snapshot_remap)
-FROM meta.ducklake_snapshot_changes WHERE branch_id = 2
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2
 ----
-2	4	NULL	0
+2	4	NULL
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_remap
+----
+0
 
 # kid is created again with the id 3, continues from snapshot 4 of dev, commits its 5 and 6 and expires its 5 at its 7
 statement ok
@@ -100,11 +104,15 @@ SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'kid'
 7	8	{snapshots_expired=[5]}
 
 # dev holds a copy of each changes row and the two snapshot rows kid still held, the copy of the expiry names 6 of dev
+statement ok
+CREATE TEMP TABLE changes_rows AS
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+
 query IITT
 SELECT c.snapshot_id, s.snapshot_id, c.changes_made, c.changes_made IS NOT DISTINCT FROM k.changes_made
-FROM meta.ducklake_snapshot_changes c
+FROM changes_rows c
 LEFT JOIN meta.ducklake_snapshot s ON s.branch_id = c.branch_id AND s.snapshot_id = c.snapshot_id
-LEFT JOIN meta.ducklake_snapshot_changes k ON k.branch_id = 3 AND k.snapshot_id = c.snapshot_id - 1
+LEFT JOIN changes_rows k ON k.branch_id = 3 AND k.snapshot_id = c.snapshot_id - 1
 WHERE c.branch_id = 1 AND c.snapshot_id > 5 ORDER BY c.snapshot_id
 ----
 6	NULL	inserted_into_table:1	true
