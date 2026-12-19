@@ -344,7 +344,7 @@ SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
 ----
 12	13
 
-# a tag takes no id, the commit of kid moves no row the batch of the merge guards but the key above the head of kid
+# a tag takes no id, of the keys the batch of the merge asks for the commit of kid takes the one above its head alone
 onlyif threadid=1
 statement ok
 {began}
@@ -365,13 +365,15 @@ CALL disable_logging()
 statement ok
 DETACH at_kid
 
-# the first batch copied the changes of kid up to its snapshot 12 and failed on its key 13, the second copied both
-query I
-SELECT list(regexp_extract(query, 'branch_id = 5 AND snapshot_id <= (\d+)', 1)::BIGINT ORDER BY timestamp)
+# the first batch copied the changes of kid up to its snapshot 12 and asked for its key 13, which the tag had taken
+query II
+SELECT list(regexp_extract(query, 'branch_id = 5 AND snapshot_id <= (\d+)', 1)::BIGINT ORDER BY timestamp),
+    list(regexp_extract(query, 'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \((\d+), 5\)', 1)::BIGINT
+        ORDER BY timestamp)
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE catalog = 'dl' AND regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
 ----
-[12, 13]
+[12, 13]	[13, 14]
 
 # one snapshot of main lists the merge, dev holds the insert and the tag of kid above the snapshot the creation left
 query IIT
@@ -435,11 +437,21 @@ endloop
 statement ok
 CALL disable_logging()
 
+# the one batch of the merge asked for snapshot 12 of main, which the reset had taken
 query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+SELECT list(regexp_extract(query, 'ducklake_snapshot \([^;]*\) VALUES \((\d+), [^;]*, 0\);', 1)::BIGINT
+    ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE catalog = 'dl' AND regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
 ----
-1
+[12]
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
+ORDER BY ALL
+----
+11	created_branch:"kid"
+12	created_branch:"dev",dropped_branch:"dev"
 
 # kid stands under the row that lost its name, the name stands under the id 7 and nothing of the merge landed
 query IIII
