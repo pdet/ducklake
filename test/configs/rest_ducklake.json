@@ -1181,6 +1181,7 @@
         "test/sql/branches/branch_merge_conflicts_failed_listing.test",
         "test/sql/branches/branch_merge_conflicts_list.test",
         "test/sql/branches/branch_merge_dated_back_delete_file.test",
+        "test/sql/branches/branch_merge_dated_back_delete_file_ended.test",
         "test/sql/branches/branch_merge_dated_back_delete_file_read.test",
         "test/sql/branches/branch_merge_dated_back_delete_file_read_encrypted.test",
         "test/sql/branches/branch_merge_dated_back_delete_file_read_error.test",
