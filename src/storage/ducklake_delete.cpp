@@ -265,17 +265,38 @@ void DuckLakeDeleteFileWriter::SetCommitSnapshot(ClientContext &context, DuckLak
 	delete_file = std::move(written_file);
 }
 
-DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
-                                                           const DuckLakeMergedDeleteFile &delete_file, idx_t fork,
-                                                           idx_t offset,
-                                                           const std::function<void(const string &)> &on_create) {
+//! What a scan needs of a committed delete file that a merge reads
+static DuckLakeFileData MergedFileData(const DuckLakeMergedDeleteFile &delete_file) {
 	DuckLakeFileData committed_file;
 	committed_file.path = delete_file.path;
 	committed_file.encryption_key = delete_file.encryption_key;
 	committed_file.file_size_bytes = delete_file.file_size_bytes;
 	committed_file.footer_size = delete_file.footer_size;
 	committed_file.format = delete_file.format;
-	auto deletes = DuckLakeDeleteFilter::ScanDeleteFile(context, committed_file, optional_idx(), optional_idx());
+	return committed_file;
+}
+
+optional_idx DuckLakeDeleteFileWriter::FirstSnapshotAfter(ClientContext &context,
+                                                          const DuckLakeMergedDeleteFile &delete_file,
+                                                          idx_t snapshot_id) {
+	// a file without snapshot ids is dated by its event alone
+	auto deletes =
+	    DuckLakeDeleteFilter::ScanDeleteFile(context, MergedFileData(delete_file), snapshot_id + 1, optional_idx());
+	optional_idx first;
+	for (auto &deletion : deletes.snapshot_ids) {
+		if (deletion > snapshot_id && (!first.IsValid() || deletion < first.GetIndex())) {
+			first = deletion;
+		}
+	}
+	return first;
+}
+
+DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
+                                                           const DuckLakeMergedDeleteFile &delete_file, idx_t fork,
+                                                           idx_t offset,
+                                                           const std::function<void(const string &)> &on_create) {
+	auto deletes =
+	    DuckLakeDeleteFilter::ScanDeleteFile(context, MergedFileData(delete_file), optional_idx(), optional_idx());
 	auto &fs = FileSystem::GetFileSystem(context);
 	if (deletes.snapshot_ids.empty()) {
 		// the deletes of such a file are dated by its event alone

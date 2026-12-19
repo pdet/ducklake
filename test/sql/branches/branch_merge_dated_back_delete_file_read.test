@@ -1,0 +1,209 @@
+# name: test/sql/branches/branch_merge_dated_back_delete_file_read.test
+# description: a merge reads a delete file that a flush of main dated back where its row names no newest deletion
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a data file of 20 rows at snapshot 2, three inlined rows at 3, main ends one of them at 4, before the branch
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.t VALUES (100), (101), (102)
+
+statement ok
+DELETE FROM dl.t WHERE i = 100
+
+# the creation is snapshot 5, the flush at 6 writes the rows to a data file and the end to a delete file
+statement ok
+CALL ducklake_create_branch('dl', 'quiet')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS quiet (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'quiet', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM quiet.t WHERE i = 102
+
+statement ok
+DETACH quiet
+
+# the delete file of the flush names no newest deletion in its row
+query I
+SELECT count(*) FROM meta.ducklake_delete_file WHERE partial_max IS NULL AND delete_file_id >= 2
+----
+1
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'quiet', dry_run => true)
+----
+5	7	NULL
+
+statement ok
+CALL disable_logging()
+
+# main listed no deletion between the fork and the flush, so no delete file is read
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'ducklake_delete_file file\s.*WHERE file\.delete_file_id = \d+;', 's')
+----
+0
+
+statement ok
+CALL ducklake_merge_branch('dl', 'quiet')
+
+# three inlined rows at 9, main ends one at 10, the creation of busy is 11, main deletes from the first file at 12
+statement ok
+INSERT INTO dl.t VALUES (200), (201), (202)
+
+statement ok
+DELETE FROM dl.t WHERE i = 200
+
+statement ok
+CALL ducklake_create_branch('dl', 'busy')
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+# the flush at 13 lists that deletion beside its rows, busy deletes a row of the flushed file
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS busy (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'busy', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM busy.t WHERE i = 202
+
+statement ok
+DETACH busy
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the delete file of the flushed file holds the end of 10 alone, the deletion of 12 is of another file
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'busy', dry_run => true)
+----
+11	14	NULL
+
+statement ok
+CALL disable_logging()
+
+# the row of that one delete file is read once
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'ducklake_delete_file file\s.*WHERE file\.delete_file_id = \d+;', 's')
+----
+1
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'busy')
+----
+0
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'busy')
+----
+11	14
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t WHERE i IN (1, 100, 102, 200, 202))
+----
+21	0
+
+# three inlined rows at 16, main ends one at 17, kept continues from 17, the flush is 19, a deletion follows at 20
+statement ok
+INSERT INTO dl.t VALUES (300), (301), (302)
+
+statement ok
+DELETE FROM dl.t WHERE i = 300
+
+statement ok
+CALL ducklake_create_branch('dl', 'kept')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+# without the snapshot of the flush the lists of main bound its delete file by the deletion behind it
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [19])
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kept (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kept', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM kept.t WHERE i = 302
+
+statement ok
+DETACH kept
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'kept', dry_run => true)
+----
+18	NULL
+
+statement ok
+CALL disable_logging()
+
+# the deletion at 20 lies in the bound, so the delete file is read
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'ducklake_delete_file file\s.*WHERE file\.delete_file_id = \d+;', 's')
+----
+1
+
+# main adds a data file, which a rule sets against the delete of the branch: the table takes both
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1000, 1020)
+
+query TITT
+SELECT unit, table_id, main_change, answers FROM ducklake_merge_conflicts('dl', 'kept')
+----
+table	1	inserted_into_table	[main, both]
+
+query ITT
+SELECT source_snapshot, conflict, resolved FROM ducklake_merge_branch('dl', 'kept', resolve_tables => MAP {1: 'both'})
+----
+18	NULL	{both=[1]}
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t WHERE i IN (2, 300, 302))
+----
+41	0

@@ -1099,6 +1099,8 @@ public:
 	static vector<DuckLakeMergedSnapshot> ReadMergedSnapshots(QueryResult &result, idx_t offset);
 	//! The statement that reads the schema version and the next file id a snapshot recorded
 	static string SnapshotRecordQuery(idx_t branch_id, idx_t snapshot_id);
+	//! The statement that reads the next file id of each snapshot of a branch above a snapshot, oldest first
+	static string SnapshotFileIdsQuery(idx_t branch_id, idx_t after_snapshot);
 	//! The statement that reads the data files a branch added that hold the snapshot of each of their rows
 	static string MergedDatedDataFilesQuery(idx_t branch_id);
 	static vector<DuckLakeMergedDataFile> ReadMergedDatedDataFiles(QueryResult &result);
@@ -1120,9 +1122,9 @@ public:
 	static string MergedInlinedRowEndsQuery(idx_t branch_id);
 	//! The statement that reads every schema with its name and the schema it lies in
 	static string SchemaPathsQuery();
-	//! The statement that reads the data files a branch deleted from or ended, each with its table and dating snapshots
+	//! The data files a branch deleted from or ended, with table, dates, delete file and its newest deletion
 	static string MergedFileChangesQuery(idx_t branch_id, idx_t after_snapshot, idx_t next_file_id);
-	//! The statement that reads the data files a branch ended above a snapshot, each with its table
+	//! The statement that reads the data files a branch ended above a snapshot, each with its table and no delete file
 	static string EndedDataFilesQuery(idx_t branch_id, idx_t after_snapshot);
 	//! The data files of others a branch ended after a snapshot that hold a row born after it, with the end
 	static string EndedLaterRowFilesQuery(idx_t branch_id, idx_t after_snapshot);
@@ -1131,6 +1133,8 @@ public:
 	                                            idx_t after_snapshot);
 	//! The statement that reads the delete files a branch added, each with the live one of main on its data file
 	static string MergedDeleteFilesQuery(idx_t branch_id);
+	//! The statement that reads one delete file of main in the columns of a delete file a branch added
+	static string MergedDeleteFileQuery(idx_t delete_file_id);
 	static vector<DuckLakeMergedDeleteFile> ReadMergedDeleteFiles(QueryResult &result);
 	//! The statement that reads the earliest inlined deletion of main per data file up to the fork of a branch
 	static string MergedInlinedDeletionsQuery(TableIndex table_id, const set<DataFileIndex> &data_files, idx_t fork);

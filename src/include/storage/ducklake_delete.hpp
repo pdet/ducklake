@@ -105,6 +105,9 @@ struct DuckLakeDeleteFileWriter {
 	static DuckLakeDeleteFile MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
 	                                        const DuckLakeMergedDeleteFile &delete_file, idx_t fork, idx_t offset,
 	                                        const std::function<void(const string &)> &on_create);
+	//! The oldest deletion a committed delete file holds above a snapshot, none for a file without one
+	static optional_idx FirstSnapshotAfter(ClientContext &context, const DuckLakeMergedDeleteFile &delete_file,
+	                                       idx_t snapshot_id);
 };
 
 //! What a scan of a branch read about the deletes of a data file
