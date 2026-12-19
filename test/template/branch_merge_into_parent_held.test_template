@@ -1,4 +1,4 @@
-# A merge into dev whose branch or dev leaves behind the listing of its commit, needs the listing gate and {batches}
+# A merge of kid into dev whose commit lists kid before kid leaves or dev is reset, needs the listing gate and {batches}
 
 # t has the id 1
 statement ok
