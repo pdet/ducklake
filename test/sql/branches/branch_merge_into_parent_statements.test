@@ -85,8 +85,8 @@ COMMIT
 statement ok
 CALL disable_logging()
 
-# the attempt reads the head of main, the newest snapshot row of dev ahead of the branches, the head and the changes of
-# kid, the fork row of dev, the delete files of kid, the changes of dev, the files both deleted from and the id counter
+# the attempt reads the head of main, the newest row of dev ahead of the branches, the head and the changes of kid, the
+# fork row of dev, the delete files, the changes of dev, the table and view rows, the files of both and the id counter
 query I
 SELECT step FROM (SELECT timestamp AS logged, CASE
         WHEN query LIKE '%c.snapshot_id > 4 AND c.branch_id = 0%' THEN 'changes of main'
@@ -102,6 +102,10 @@ SELECT step FROM (SELECT timestamp AS logged, CASE
         WHEN query LIKE '%their_event.branch_id = 1%their_end.branch_id = 1%own.branch_id = 2%' THEN 'delete files'
         WHEN query LIKE '%ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 4 AND snapshot_id <= 5 %'
             THEN 'changes of dev'
+        WHEN query LIKE '%ducklake_table WHERE branch_id = 2 OR (branch_id = 1 AND begin_snapshot > 4);%'
+            THEN 'table rows'
+        WHEN query LIKE '%ducklake_view WHERE branch_id = 2 OR (branch_id = 1 AND begin_snapshot > 4);%'
+            THEN 'view rows'
         WHEN query LIKE '%WHERE event.branch_id = 2 AND event.is_delete = FALSE%AND (event.snapshot_id > 4 OR %'
             THEN 'files of kid'
         WHEN query LIKE '%WHERE event.branch_id = 1 AND event.is_delete = FALSE%AND (event.snapshot_id > 4 OR %'
@@ -119,6 +123,8 @@ changes of kid
 fork row of dev
 delete files
 changes of dev
+table rows
+view rows
 files of kid
 files of dev
 id counter
