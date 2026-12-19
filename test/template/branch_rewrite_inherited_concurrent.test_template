@@ -1,4 +1,5 @@
-# A rewrite on a branch of a file of main beside a delete of the branch on that file, in both orders, and beside main
+# A rewrite on a branch of a file of main beside a delete of the branch on that file, beside main and beside the
+# rewrite of another branch on that file, each in both orders where the order matters
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
@@ -7,19 +8,27 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
-# two files of main
-statement ok
-INSERT INTO dl.t SELECT range FROM range(10)
+# four files of main, file k holds the rows 100k to 100k + 9
+loop k 0 4
 
 statement ok
-INSERT INTO dl.t SELECT range FROM range(100, 110)
+INSERT INTO dl.t SELECT range FROM range({k} * 100, {k} * 100 + 10)
+
+endloop
 
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
+CALL ducklake_create_branch('dl', 'other')
+
+statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'other', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 DELETE FROM dev.t WHERE i = 1
@@ -100,11 +109,97 @@ statement ok con_rewrite
 COMMIT
 
 query I
-SELECT list(i ORDER BY i) FROM dev.t WHERE i >= 100
+SELECT list(i ORDER BY i) FROM dev.t WHERE i BETWEEN 100 AND 199
 ----
 [100, 102, 103, 104, 105, 106, 107, 108, 109]
 
 query I
-SELECT list(i ORDER BY i) FROM dl.t
+SELECT list(i ORDER BY i) FROM dl.t WHERE i < 200
 ----
 [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 100, 101, 103, 104, 105, 106, 107, 108, 109]
+
+# dev and other each delete a row of the third file of main and rewrite it before either commits, other commits first
+statement ok
+DELETE FROM dev.t WHERE i = 201
+
+statement ok
+DELETE FROM other.t WHERE i = 202
+
+statement ok con_dev
+BEGIN
+
+statement ok con_other
+BEGIN
+
+query TTII con_dev
+SELECT * FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
+----
+main	t	1	1
+
+query TTII con_other
+SELECT * FROM ducklake_rewrite_data_files('other', delete_threshold => 0)
+----
+main	t	1	1
+
+statement ok con_other
+COMMIT
+
+statement ok con_dev
+COMMIT
+
+# the same on the fourth file, dev commits first
+statement ok
+DELETE FROM dev.t WHERE i = 301
+
+statement ok
+DELETE FROM other.t WHERE i = 302
+
+statement ok con_dev
+BEGIN
+
+statement ok con_other
+BEGIN
+
+query TTII con_dev
+SELECT * FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
+----
+main	t	1	1
+
+query TTII con_other
+SELECT * FROM ducklake_rewrite_data_files('other', delete_threshold => 0)
+----
+main	t	1	1
+
+statement ok con_dev
+COMMIT
+
+statement ok con_other
+COMMIT
+
+# the two files of main carry their begin and one end of each branch, each branch reads its own rows
+query III
+SELECT data_file_id, branch_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility
+WHERE data_file_id IN (SELECT data_file_id FROM meta.ducklake_data_file ORDER BY data_file_id LIMIT 2 OFFSET 2)
+ORDER BY ALL
+----
+2	0	false
+2	1	true
+2	2	true
+3	0	false
+3	1	true
+3	2	true
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t WHERE i >= 200
+----
+[200, 202, 203, 204, 205, 206, 207, 208, 209, 300, 302, 303, 304, 305, 306, 307, 308, 309]
+
+query I
+SELECT list(i ORDER BY i) FROM other.t WHERE i >= 200
+----
+[200, 201, 203, 204, 205, 206, 207, 208, 209, 300, 301, 303, 304, 305, 306, 307, 308, 309]
+
+query I
+SELECT COUNT(*) FROM dl.t WHERE i >= 200
+----
+20
