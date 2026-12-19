@@ -102,6 +102,7 @@
         "test/sql/rewrite_data_files/test_rewrite_many_non_candidate_files.test",
         "test/sql/branches/branch_merge_unknown_publication_files.test",
         "test/sql/branches/branch_merge_dated_back_delete_file_read_retry.test",
+        "test/sql/branches/branch_merge_look_own_mark.test",
         "test/sql/transaction/commit_unknown_publication_fatal_error.test",
         "test/sql/transaction/commit_unknown_publication_files.test",
         "test/sql/transaction/commit_unknown_publication_conflict_words.test",
