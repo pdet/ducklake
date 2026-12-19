@@ -108,54 +108,42 @@ SELECT count(*) FROM meta.ducklake_snapshot_remap
 ----
 0
 
-foreach catalog <variable:catalog_type>
-
 # x has the id 4, continues from snapshot 5 of main and commits its snapshot 6
-skipif catalog=quack
 statement ok
 CALL ducklake_create_branch('dl', 'x')
 
-skipif catalog=quack
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_x (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'x')
 
-skipif catalog=quack
 statement ok
 INSERT INTO at_x.t VALUES (30)
 
-skipif catalog=quack
 statement ok
 DETACH at_x
 
-# where a transaction keeps one snapshot the call plans x into main, by hand its row then names dev and main moves on
-skipif catalog=quack
+# the call plans x into main, by hand its row then names dev and main moves on
 statement ok con1
 BEGIN
 
-skipif catalog=quack
 query II con1
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'x')
 ----
 6	7
 
-skipif catalog=quack
 statement ok
 UPDATE meta.ducklake_branch SET parent_id = 3 WHERE branch_id = 4
 
-skipif catalog=quack
 statement ok
 CALL ducklake_create_branch('dl', 'other')
 
-# the second attempt lists the row under a branch whose head it did not read, the merge ends
-skipif catalog=quack
+# the attempt that lists the row under a branch whose head it did not read ends the merge
 statement error con1
 COMMIT
 ----
 Corrupt DuckLake - branch "x" continues from snapshot 5, which branch "dev" does not hold
 
 # x stands with its snapshot, main lists the two creations and no merge
-skipif catalog=quack
 query IIT
 SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
 WHERE (branch_id = 0 AND snapshot_id > 5) OR branch_id = 4 ORDER BY ALL
@@ -164,8 +152,5 @@ WHERE (branch_id = 0 AND snapshot_id > 5) OR branch_id = 4 ORDER BY ALL
 0	7	created_branch:"other"
 4	6	inserted_into_table:1
 
-skipif catalog=quack
 statement ok
 UPDATE meta.ducklake_branch SET parent_id = 0 WHERE branch_id = 4
-
-endloop
