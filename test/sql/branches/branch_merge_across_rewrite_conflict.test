@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_across_rewrite_conflict.test
-# description: a deletion of main around its rewrite of a data file keeps the conflict with a branch that deleted from it
+# description: a deletion of main from a data file it rewrote, or from the file it wrote, keeps the conflict
 # group: [branches]
 
 require ducklake
@@ -28,15 +28,20 @@ DELETE FROM dl.{name} WHERE i < 200
 
 endloop
 
+# a second data file of the third table, too large for the rewrite to take it for one deletion
 statement ok
-INSERT INTO dl.beside VALUES (2000), (2001)
+INSERT INTO dl.beside SELECT range FROM range(2000, 3000)
 
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
-# main deletes from the first table before it rewrites, from the second behind its rewrite
+# main deletes from the file of the first table before it rewrites, from the file the rewrite wrote for the second
+# table behind it, and from the other file of the third table before and behind it
 statement ok
 DELETE FROM dl.before WHERE i = 700
+
+statement ok
+DELETE FROM dl.beside WHERE i = 2500
 
 statement ok
 CALL ducklake_rewrite_data_files('dl', delete_threshold => 0.1)
@@ -44,9 +49,15 @@ CALL ducklake_rewrite_data_files('dl', delete_threshold => 0.1)
 statement ok
 DELETE FROM dl.behind WHERE i = 700
 
-# and from the third table in a file the rewrite left alone
 statement ok
-DELETE FROM dl.beside WHERE i = 2000
+DELETE FROM dl.beside WHERE i = 2600
+
+# the rewrite took the first file of each table and left the second file of the third alone
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND CAST(is_delete AS BOOLEAN) AND snapshot_id > 11
+----
+3
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -62,7 +73,7 @@ endloop
 statement ok
 DETACH dev
 
-# the first two files meet a deletion of main, the third only the rewrite
+# the first two files meet a deletion of main, the third only the rewrite: main deleted from another file of its table
 query ITT
 SELECT table_id, regexp_replace(rule, 'index "\d+"', 'index "N"'), answers
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
@@ -77,4 +88,4 @@ CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'ma
 query III
 SELECT (SELECT count(*) FROM dl.before), (SELECT count(*) FROM dl.behind), (SELECT count(*) FROM dl.beside)
 ----
-799	799	800
+799	799	1797

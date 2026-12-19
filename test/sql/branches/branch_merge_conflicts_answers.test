@@ -115,7 +115,7 @@ statement ok
 INSERT INTO dl.att VALUES (5)
 
 statement ok
-CALL ducklake_rewrite_data_files('dl', 'rew', delete_threshold => 0)
+DELETE FROM dl.rew WHERE i = 4
 
 # main inlines what it writes
 foreach name ins del att inl
@@ -155,7 +155,7 @@ ORDER BY snapshot_id
 22	inserted_into_table:2
 23	deleted_from_table:2
 24	inserted_into_table:3
-25	rewrite_delete:5
+25	deleted_from_table:5
 26	inlined_delete:1
 27	inlined_insert:2
 28	inlined_insert:3
@@ -167,8 +167,7 @@ ORDER BY snapshot_id
 
 # every rule a branch attach can meet takes main, and each table stands alone in its snapshots; both is an answer
 # of a rule that sets rows against rows where main holds nothing since the fork on a data file the branch deleted
-# from: the branch deleted from no file of ins and att, and main deleted from data file 1 of del; the data file of
-# rew, which main only rewrote, is no conflict
+# from: the branch deleted from no file of ins and att, and main deleted from data file 1 of del
 query TIITTTIITTIII
 SELECT unit, table_id, data_file_id, branch_change, main_change, regexp_extract(rule, 'has (.*)', 1), main_snapshot,
     snapshots, answers, tables_in_same_snapshots, left_out_snapshots, left_out_data_files, left_out_delete_files
@@ -186,6 +185,7 @@ table	2	NULL	deleted_from_table	dropped_table	dropped it	33	1	[main]	[]	1	0	1
 table	3	NULL	delete_attempted_on_table	inserted_into_table	inserted into it	24	1	[main, both]	[]	1	1	0
 table	3	NULL	delete_attempted_on_table	inlined_insert	inserted into it	28	1	[main, both]	[]	1	1	0
 data file	4	3	NULL	NULL	deleted from it	29	1	[main]	[]	1	0	1
+data file	5	4	NULL	NULL	deleted from it	25	2	[main]	[]	2	0	1
 
 # both for a table main altered and then dropped is refused by the drop, which is final
 statement error
@@ -216,7 +216,7 @@ WHERE query LIKE '%SELECT event.table_id, event.data_file_id, event.is_delete%'
 query I
 SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-12
+13
 
 statement ok
 CALL disable_logging()

@@ -85,9 +85,6 @@ struct DuckLakeDeleteFileWriter {
 	static DuckLakeDeleteFile MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
 	                                        const DuckLakeMergedDeleteFile &delete_file, idx_t fork, idx_t offset,
 	                                        const std::function<void(const string &)> &on_create);
-	//! The positions that rows of a data file have in the file a rewrite wrote for it, an error for a row it lacks
-	static vector<idx_t> RewrittenPositions(ClientContext &context, const DuckLakeRewriteOutput &output,
-	                                        const vector<idx_t> &positions);
 	//! The oldest deletion a committed delete file holds above a snapshot, none for a file without one
 	static optional_idx FirstSnapshotAfter(ClientContext &context, const DuckLakeMergedDeleteFile &delete_file,
 	                                       idx_t snapshot_id);

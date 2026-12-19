@@ -64,8 +64,11 @@ SET VARIABLE written_path = (SELECT path FROM meta.ducklake_data_file WHERE data
 statement ok
 SET VARIABLE written_size = (SELECT file_size_bytes FROM meta.ducklake_data_file WHERE data_file_id = 2)
 
-# three files stand in for the written file, by hand: one without row ids, one with a row without one, one with a
-# row id twice
+# four files stand in for the written file, by hand: one without field ids, one without row ids, one with a row
+# without a row id, one with a row id twice
+statement ok
+COPY (SELECT 500 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/plain.parquet'
+
 statement ok
 COPY (SELECT 500 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/none.parquet' (FIELD_IDS {i: 1})
 
@@ -78,6 +81,18 @@ statement ok
 COPY (SELECT 500 AS i, 500::BIGINT AS _ducklake_internal_row_id FROM range(2))
 TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/twice.parquet'
 (FIELD_IDS {i: 1, _ducklake_internal_row_id: 2147483540})
+
+statement ok
+SET VARIABLE crafted_size = (SELECT size FROM read_blob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/plain.parquet'))
+
+statement ok
+UPDATE meta.ducklake_data_file SET path = 'plain.parquet', file_size_bytes = getvariable('crafted_size')
+WHERE data_file_id = 2
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*Cannot read the row ids of the data file .*plain.parquet, it stores none.*
 
 statement ok
 SET VARIABLE crafted_size = (SELECT size FROM read_blob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/none.parquet'))

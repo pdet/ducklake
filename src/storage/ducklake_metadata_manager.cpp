@@ -1994,27 +1994,14 @@ WHERE branch_id = %llu AND is_delete = TRUE AND snapshot_id > %llu;)",
 	                          branch_id, after_snapshot);
 }
 
-string DuckLakeMetadataManager::MergedInlinedPositionsQuery(TableIndex table_id, idx_t branch_id,
-                                                            DataFileIndex data_file) {
-	return StringUtil::Format("SELECT DISTINCT row_id FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND file_id = "
-	                          "%llu ORDER BY row_id;",
-	                          InlinedFileDeletionTableName(table_id), branch_id, data_file.index);
-}
-
-string DuckLakeMetadataManager::MoveInlinedDeletionsSql(const DuckLakeMergedInlinedDeletions &deletions,
-                                                        idx_t branch_id) {
-	if (deletions.positions.size() != deletions.moved_positions.size()) {
-		throw InternalException("MoveInlinedDeletionsSql: the positions of the written file are not read");
+string DuckLakeMetadataManager::MoveFileEndsSql(const map<DataFileIndex, DataFileIndex> &ends, idx_t branch_id) {
+	string result;
+	for (auto &entry : ends) {
+		result += StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_file_visibility SET data_file_id = %llu WHERE "
+		                             "branch_id = %llu AND data_file_id = %llu AND is_delete = TRUE;\n",
+		                             entry.second.index, branch_id, entry.first.index);
 	}
-	string moved;
-	for (idx_t i = 0; i < deletions.positions.size(); i++) {
-		moved += StringUtil::Format(" WHEN %llu THEN %llu", deletions.positions[i], deletions.moved_positions[i]);
-	}
-	return StringUtil::Format("UPDATE {METADATA_CATALOG}.%s SET file_id = %llu, row_id = CASE row_id%s END WHERE "
-	                          "branch_id = %llu AND file_id = %llu;\n",
-	                          InlinedFileDeletionTableName(deletions.table_id),
-	                          deletions.rewrite_output.data_file_id.index, moved, branch_id,
-	                          deletions.data_file_id.index);
+	return result;
 }
 
 string DuckLakeMetadataManager::SnapshotDataFilesQuery(idx_t branch_id, TableIndex table_id, idx_t snapshot_id) {

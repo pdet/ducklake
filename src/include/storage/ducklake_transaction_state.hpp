@@ -51,8 +51,6 @@ struct DuckLakeCommitContext {
 	bool only_expires_snapshots = false;
 	//! Writes a delete file of a merged branch again with its snapshots above the fork moved by the offset
 	std::function<DuckLakeDeleteFile(const DuckLakeMergedDeleteFile &, idx_t, idx_t)> rewrite_merged_delete_file;
-	//! The positions that rows of a data file have in the file a rewrite of main wrote for it
-	std::function<vector<idx_t>(const DuckLakeRewriteOutput &, const vector<idx_t> &)> rewritten_positions;
 	//! The oldest deletion a delete file of main holds above a snapshot, read from the file through the executor
 	std::function<optional_idx(const std::function<unique_ptr<QueryResult>(string)> &, idx_t, idx_t)>
 	    first_deletion_after;

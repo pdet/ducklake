@@ -291,8 +291,9 @@ optional_idx DuckLakeDeleteFileWriter::FirstSnapshotAfter(ClientContext &context
 	return first;
 }
 
-vector<idx_t> DuckLakeDeleteFileWriter::RewrittenPositions(ClientContext &context, const DuckLakeRewriteOutput &output,
-                                                           const vector<idx_t> &positions) {
+//! The positions that rows of a data file have in the file a rewrite wrote for it, an error for a row it lacks
+static vector<idx_t> RewrittenPositions(ClientContext &context, const DuckLakeRewriteOutput &output,
+                                        const vector<idx_t> &positions) {
 	// the position in the written file of each of the rows, by the row id of the row
 	unordered_map<idx_t, optional_idx> moved_positions;
 	for (auto &position : positions) {
@@ -348,7 +349,7 @@ static void MoveToRewriteOutput(ClientContext &context, const DuckLakeMergedDele
 		throw InvalidInputException("Cannot merge the delete file %s, it holds no deletion behind snapshot %d",
 		                            delete_file.path, fork);
 	}
-	deletes.deleted_rows = DuckLakeDeleteFileWriter::RewrittenPositions(context, delete_file.rewrite_output, own_rows);
+	deletes.deleted_rows = RewrittenPositions(context, delete_file.rewrite_output, own_rows);
 	deletes.snapshot_ids = std::move(own_snapshots);
 }
 
