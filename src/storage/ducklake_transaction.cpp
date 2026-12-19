@@ -1834,6 +1834,12 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		return DuckLakeDeleteFileWriter::MoveSnapshots(*GetConnection().context, *this, file, fork, offset,
 		                                               add_merged_file);
 	};
+	context.follow_rewrite = [&, add_merged_file](DuckLakeMergedRewrite &rewrite,
+	                                              const vector<DuckLakeMergedDeleteFile> &files, idx_t fork,
+	                                              idx_t offset) {
+		DuckLakeDeleteFileWriter::FollowRewrite(*GetConnection().context, *this, rewrite, files, fork, offset,
+		                                        add_merged_file);
+	};
 	context.first_deletion_after = [&](const std::function<unique_ptr<QueryResult>(string)> &query,
 	                                   idx_t delete_file_id, idx_t snapshot_id) {
 		// the client context has no active transaction during the commit

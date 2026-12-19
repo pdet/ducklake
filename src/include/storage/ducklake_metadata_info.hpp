@@ -410,7 +410,7 @@ struct DuckLakeMergedSnapshot {
 	set<TableIndex> resolved_both;
 };
 
-//! The data file a rewrite of the target wrote for a data file it ended
+//! A data file a rewrite of the target wrote, it stores the row id of each of its rows
 struct DuckLakeRewriteOutput {
 	DataFileIndex data_file_id;
 	string path;
@@ -418,8 +418,27 @@ struct DuckLakeRewriteOutput {
 	idx_t file_size_bytes = 0;
 	idx_t footer_size = 0;
 	string encryption_key;
-	//! The row id of the first row of the ended data file
-	idx_t source_row_id_start = 0;
+};
+
+//! A data file a rewrite of the target ended that a merged branch deleted from or ended
+struct DuckLakeRewriteSource {
+	//! The row id of its first row and the count of its rows
+	idx_t row_id_start = 0;
+	idx_t record_count = 0;
+	//! The snapshot of the branch that ended the file, set where the branch deleted every row it read
+	optional_idx end_snapshot;
+};
+
+//! What a merged branch did to the data files that one rewrite of the target ended
+struct DuckLakeMergedRewrite {
+	TableIndex table_id;
+	//! The files the rewrite wrote, which hold the rows of the files it ended
+	vector<DuckLakeRewriteOutput> outputs;
+	map<DataFileIndex, DuckLakeRewriteSource> sources;
+	//! The delete file the merge wrote for each written file that holds a row the branch deleted
+	vector<DuckLakeDeleteFile> delete_files;
+	//! The written files the branch deleted every row of, each with the snapshot that ends it on the target
+	map<DataFileIndex, idx_t> ended_outputs;
 };
 
 //! The delete file of a merged branch on a data file, with what the target holds on that data file
@@ -448,8 +467,8 @@ struct DuckLakeMergedDeleteFile {
 	optional_idx folded_begin_snapshot;
 	//! Whether the merge writes the data file again, its delete file then names the new file
 	bool data_file_moved = false;
-	//! Where a rewrite of the target wrote the rows of the data file, the deletions follow them there
-	DuckLakeRewriteOutput rewrite_output;
+	//! The rewrite of the target that ended the data file, by its place among the rewrites of the merge
+	optional_idx rewrite;
 	//! The file the merge wrote in place of this one, without a name when the merge keeps the file
 	DuckLakeDeleteFile rewritten {};
 
@@ -457,9 +476,9 @@ struct DuckLakeMergedDeleteFile {
 	bool HoldsSnapshots() const {
 		return partial_max.IsValid() || replaced_begin_snapshot.IsValid() || folded_begin_snapshot.IsValid();
 	}
-	//! Whether a rewrite of the target ended the data file, the merge then writes the file for the written one
+	//! Whether a rewrite of the target ended the data file, the deletions then follow their rows
 	bool FollowsRewrite() const {
-		return rewrite_output.data_file_id.IsValid();
+		return rewrite.IsValid();
 	}
 };
 
@@ -544,8 +563,8 @@ struct DuckLakeBranchMerge {
 	vector<DuckLakeMergedDeleteFile> delete_files;
 	//! The data files of the branch that hold snapshot ids
 	vector<DuckLakeMergedDataFile> data_files;
-	//! The data files the branch ended that a rewrite of the target ended too, each with the file the rewrite wrote
-	map<DataFileIndex, DataFileIndex> rewritten_ends;
+	//! The rewrites of the target that ended a data file the branch deleted from or ended
+	vector<DuckLakeMergedRewrite> rewrites;
 	//! The answers of the call by table: the plan leaves out the tables that take main and matches the conflicts
 	map<TableIndex, DuckLakeMergeAnswer> answers;
 	//! Whether a commit attempt plans the merge with the answers its call applied

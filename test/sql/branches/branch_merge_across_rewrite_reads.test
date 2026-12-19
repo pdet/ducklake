@@ -53,7 +53,7 @@ UPDATE meta.ducklake_data_file SET row_id_start = 5000 WHERE data_file_id = 0
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-<REGEX>:.*Cannot merge a deletion at position 500 of a data file that main rewrote, the data file .* holds no row with the row id 5500.*
+<REGEX>:.*Cannot merge a deletion from a data file of table 1 that main rewrote, none of the 1 files of the rewrite holds a row with the row id 5500.*
 
 statement ok
 UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE data_file_id = 0

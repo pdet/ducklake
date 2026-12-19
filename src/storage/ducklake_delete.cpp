@@ -291,68 +291,6 @@ optional_idx DuckLakeDeleteFileWriter::FirstSnapshotAfter(ClientContext &context
 	return first;
 }
 
-//! The positions that rows of a data file have in the file a rewrite wrote for it, an error for a row it lacks
-static vector<idx_t> RewrittenPositions(ClientContext &context, const DuckLakeRewriteOutput &output,
-                                        const vector<idx_t> &positions) {
-	// the position in the written file of each of the rows, by the row id of the row
-	unordered_map<idx_t, optional_idx> moved_positions;
-	for (auto &position : positions) {
-		moved_positions.emplace(output.source_row_id_start + position, optional_idx());
-	}
-	DuckLakeFileData output_file;
-	output_file.path = output.path;
-	output_file.encryption_key = output.encryption_key;
-	output_file.file_size_bytes = output.file_size_bytes;
-	output_file.footer_size = output.footer_size;
-	DuckLakeInsert::ScanStoredRowIds(context, output_file, [&](idx_t position, idx_t row_id) {
-		auto moved = moved_positions.find(row_id);
-		if (moved == moved_positions.end()) {
-			return;
-		}
-		if (moved->second.IsValid()) {
-			throw InvalidInputException("Cannot read the row ids of the data file %s, it stores the row id %d twice",
-			                            output.path, row_id);
-		}
-		moved->second = position;
-	});
-	vector<idx_t> result;
-	for (auto &position : positions) {
-		auto row_id = output.source_row_id_start + position;
-		auto &moved = moved_positions[row_id];
-		if (!moved.IsValid()) {
-			throw InvalidInputException("Cannot merge a deletion at position %d of a data file that main rewrote, "
-			                            "the data file %s holds no row with the row id %d",
-			                            position, output.path, row_id);
-		}
-		result.push_back(moved.GetIndex());
-	}
-	return result;
-}
-
-//! Moves the deletions a branch made to the positions their rows have in the file a rewrite of the target wrote
-static void MoveToRewriteOutput(ClientContext &context, const DuckLakeMergedDeleteFile &delete_file, idx_t fork,
-                                DeleteFileScanResult &deletes) {
-	bool dated = !deletes.snapshot_ids.empty();
-	vector<idx_t> own_rows;
-	vector<idx_t> own_snapshots;
-	for (idx_t i = 0; i < deletes.deleted_rows.size(); i++) {
-		if (dated && deletes.snapshot_ids[i] <= fork) {
-			// the target deleted the row before the fork, so the rewrite wrote it to no file
-			continue;
-		}
-		own_rows.push_back(deletes.deleted_rows[i]);
-		if (dated) {
-			own_snapshots.push_back(deletes.snapshot_ids[i]);
-		}
-	}
-	if (own_rows.empty()) {
-		throw InvalidInputException("Cannot merge the delete file %s, it holds no deletion behind snapshot %d",
-		                            delete_file.path, fork);
-	}
-	deletes.deleted_rows = RewrittenPositions(context, delete_file.rewrite_output, own_rows);
-	deletes.snapshot_ids = std::move(own_snapshots);
-}
-
 DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
                                                            const DuckLakeMergedDeleteFile &delete_file, idx_t fork,
                                                            idx_t offset,
@@ -360,16 +298,9 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &contex
 	auto deletes =
 	    DuckLakeDeleteFilter::ScanDeleteFile(context, MergedFileData(delete_file), optional_idx(), optional_idx());
 	auto &fs = FileSystem::GetFileSystem(context);
-	// the file is written for the data file that holds its rows on the target
-	bool follows_rewrite = delete_file.FollowsRewrite();
-	auto data_file_id = follows_rewrite ? delete_file.rewrite_output.data_file_id : delete_file.data_file_id;
-	auto &data_file_path = follows_rewrite ? delete_file.rewrite_output.path : delete_file.data_file_path;
-	if (follows_rewrite) {
-		MoveToRewriteOutput(context, delete_file, fork, deletes);
-	}
 	if (deletes.snapshot_ids.empty()) {
 		// the deletes of such a file are dated by its event alone
-		if (!delete_file.data_file_moved && !follows_rewrite) {
+		if (!delete_file.data_file_moved) {
 			return DuckLakeDeleteFile();
 		}
 		WriteDeleteFileInput undated_input {context,
@@ -377,13 +308,13 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &contex
 		                                    fs,
 		                                    StringUtil::GetFilePath(delete_file.path),
 		                                    delete_file.encryption_key,
-		                                    data_file_path,
+		                                    delete_file.data_file_path,
 		                                    {},
 		                                    DeleteFileSource::REGULAR,
 		                                    on_create};
 		undated_input.positions.insert(deletes.deleted_rows.begin(), deletes.deleted_rows.end());
 		auto undated_file = Write(undated_input, delete_file.format == DeleteFileFormat::PUFFIN);
-		undated_file.data_file_id = data_file_id;
+		undated_file.data_file_id = delete_file.data_file_id;
 		return undated_file;
 	}
 	for (auto &snapshot_id : deletes.snapshot_ids) {
@@ -396,16 +327,133 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &contex
 	                                         fs,
 	                                         StringUtil::GetFilePath(delete_file.path),
 	                                         delete_file.encryption_key,
-	                                         data_file_path,
+	                                         delete_file.data_file_path,
 	                                         {},
 	                                         DeleteFileSource::REGULAR,
 	                                         on_create};
 	MergeDeletesWithSnapshots(deletes, 0, input.positions);
 	auto max_snapshot = MaxSnapshotId(input.positions);
 	auto written_file = Write(input, delete_file.format == DeleteFileFormat::PUFFIN);
-	written_file.data_file_id = data_file_id;
+	written_file.data_file_id = delete_file.data_file_id;
 	written_file.max_snapshot = max_snapshot;
 	return written_file;
+}
+
+void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTransaction &transaction,
+                                             DuckLakeMergedRewrite &rewrite,
+                                             const vector<DuckLakeMergedDeleteFile> &delete_files, idx_t fork,
+                                             idx_t offset, const std::function<void(const string &)> &on_create) {
+	// the snapshot on the target of each deletion of the branch, by the row id of the deleted row
+	unordered_map<idx_t, idx_t> deleted_rows;
+	for (auto &delete_file : delete_files) {
+		auto &source = rewrite.sources.at(delete_file.data_file_id);
+		auto deletes =
+		    DuckLakeDeleteFilter::ScanDeleteFile(context, MergedFileData(delete_file), optional_idx(), optional_idx());
+		bool dated = !deletes.snapshot_ids.empty();
+		for (idx_t i = 0; i < deletes.deleted_rows.size(); i++) {
+			auto snapshot_id = dated ? deletes.snapshot_ids[i] : delete_file.begin_snapshot;
+			if (snapshot_id <= fork) {
+				// the target deleted the row before the fork, so the rewrite wrote it to no file
+				continue;
+			}
+			deleted_rows.emplace(source.row_id_start + deletes.deleted_rows[i], snapshot_id + offset);
+		}
+	}
+	// the row ids of the files the branch ended, by their first row id, with the snapshot of the end on the target
+	map<idx_t, pair<idx_t, idx_t>> ended_rows;
+	for (auto &entry : rewrite.sources) {
+		auto &source = entry.second;
+		if (source.end_snapshot.IsValid()) {
+			ended_rows.emplace(source.row_id_start, make_pair(source.row_id_start + source.record_count,
+			                                                  source.end_snapshot.GetIndex() + offset));
+		}
+	}
+	auto &fs = FileSystem::GetFileSystem(context);
+	unordered_set<idx_t> found_rows;
+	for (auto &output : rewrite.outputs) {
+		DuckLakeFileData output_file;
+		output_file.path = output.path;
+		output_file.encryption_key = output.encryption_key;
+		output_file.file_size_bytes = output.file_size_bytes;
+		output_file.footer_size = output.footer_size;
+		set<PositionWithSnapshot> positions;
+		idx_t row_count = 0;
+		bool holds_ended_row = false;
+		DuckLakeInsert::ScanStoredRowIds(context, output_file, [&](idx_t position, idx_t row_id) {
+			row_count++;
+			PositionWithSnapshot deletion;
+			deletion.position = NumericCast<int64_t>(position);
+			auto deleted = deleted_rows.find(row_id);
+			if (deleted != deleted_rows.end()) {
+				if (!found_rows.insert(row_id).second) {
+					throw InvalidInputException("Cannot read the row ids of the data file %s, it stores the row id %d "
+					                            "twice",
+					                            output.path, row_id);
+				}
+				deletion.snapshot_id = NumericCast<int64_t>(deleted->second);
+				positions.insert(deletion);
+				return;
+			}
+			auto ended = ended_rows.upper_bound(row_id);
+			if (ended == ended_rows.begin() || row_id >= (--ended)->second.first) {
+				return;
+			}
+			holds_ended_row = true;
+			deletion.snapshot_id = NumericCast<int64_t>(ended->second.second);
+			positions.insert(deletion);
+		});
+		if (positions.empty()) {
+			continue;
+		}
+		auto last_snapshot = NumericCast<int64_t>(MaxSnapshotId(positions));
+		if (holds_ended_row && positions.size() == row_count) {
+			// the branch deleted every row of the file: it ends, its earlier deletions stay a delete file
+			rewrite.ended_outputs.emplace(output.data_file_id, NumericCast<idx_t>(last_snapshot));
+			for (auto position = positions.begin(); position != positions.end();) {
+				position = position->snapshot_id == last_snapshot ? positions.erase(position) : std::next(position);
+			}
+			if (positions.empty()) {
+				continue;
+			}
+		}
+		// the file goes where the delete files of the branch on the table stand, beside the data file without one
+		auto &written_like = delete_files.empty() ? output.path : delete_files[0].path;
+		auto &encryption_key = delete_files.empty() ? output.encryption_key : delete_files[0].encryption_key;
+		bool use_deletion_vectors = !delete_files.empty() && delete_files[0].format == DeleteFileFormat::PUFFIN;
+		auto first_snapshot = positions.begin()->snapshot_id;
+		bool dated = false;
+		for (auto &position : positions) {
+			dated = dated || position.snapshot_id != first_snapshot;
+			first_snapshot = MinValue(first_snapshot, position.snapshot_id);
+		}
+		DuckLakeDeleteFile written_file;
+		if (dated) {
+			WriteDeleteFileWithSnapshotsInput input {
+			    context,        transaction, fs,        StringUtil::GetFilePath(written_like),
+			    encryption_key, output.path, positions, DeleteFileSource::REGULAR,
+			    on_create};
+			written_file = Write(input, use_deletion_vectors);
+			written_file.max_snapshot = MaxSnapshotId(positions);
+		} else {
+			WriteDeleteFileInput input {context,        transaction, fs, StringUtil::GetFilePath(written_like),
+			                            encryption_key, output.path, {}, DeleteFileSource::REGULAR,
+			                            on_create};
+			for (auto &position : positions) {
+				input.positions.insert(NumericCast<idx_t>(position.position));
+			}
+			written_file = Write(input, use_deletion_vectors);
+		}
+		written_file.data_file_id = output.data_file_id;
+		written_file.begin_snapshot = NumericCast<idx_t>(first_snapshot);
+		rewrite.delete_files.push_back(std::move(written_file));
+	}
+	for (auto &deleted : deleted_rows) {
+		if (found_rows.find(deleted.first) == found_rows.end()) {
+			throw InvalidInputException("Cannot merge a deletion from a data file of table %d that main rewrote, none "
+			                            "of the %d files of the rewrite holds a row with the row id %d",
+			                            rewrite.table_id.index, rewrite.outputs.size(), deleted.first);
+		}
+	}
 }
 
 //===--------------------------------------------------------------------===//
