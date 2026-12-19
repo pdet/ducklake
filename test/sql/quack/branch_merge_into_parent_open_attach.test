@@ -105,21 +105,21 @@ SELECT branch_id, snapshot_id, is_delete, count(*) FROM meta.ducklake_delete_fil
 1	4	false	1
 
 # the transaction of dev reads that file up to its snapshot 6 and the one of sib up to snapshot 5, the rows they read
-query I con_dev
-SELECT list(i ORDER BY i) FROM at_dev.t
+query II con_dev
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
 ----
-[1, 2, 3, 11, 12]
+6	[1, 2, 3, 11, 12]
 
-query I con_sib
-SELECT list(i ORDER BY i) FROM at_sib.t
+query II con_sib
+SELECT (SELECT id FROM at_sib.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_sib.t)
 ----
-[1, 2, 3, 11, 12]
+5	[1, 2, 3, 11, 12]
 
-# the transaction of kid reads dev at snapshot 4, which kid continued from, row 11 is back and row 20 is gone
-query I con_kid
-SELECT list(i ORDER BY i) FROM at_kid.t
+# the transaction of kid stands at its snapshot 6 and reads dev at snapshot 4, row 11 is back and row 20 is gone
+query II con_kid
+SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid.t)
 ----
-[1, 2, 3, 11, 12]
+6	[1, 2, 3, 11, 12]
 
 # a delete of the row kid inserted matches nothing and stages nothing
 query I con_kid
