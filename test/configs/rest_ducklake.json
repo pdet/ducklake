@@ -1010,6 +1010,7 @@
         "test/sql/branches/branch_rewrite_inherited_reset.test",
         "test/sql/branches/branch_rewrite_inherited_reset_bounds.test",
         "test/sql/branches/branch_rewrite_inherited_schema.test",
+        "test/sql/branches/branch_rewrite_inherited_transaction.test",
         "test/sql/branches/branch_rewrite_inherited_two_branches.test",
         "test/sql/branches/branch_rewrite_snapshots_view.test",
         "test/sql/branches/branch_root_without_parent.test",
