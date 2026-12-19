@@ -1,4 +1,4 @@
-# Picks, maintenance, merge, needs lake, {DUCKLAKE_CONNECTION}, {branch_meta}, {other}, {limit}, {dev_row}, {old_files}
+# Picks, merge, needs lake, {DUCKLAKE_CONNECTION}, {DATA_PATH}, {branch_meta}, {other}, {limit}, {dev_row}, {old_files}
 
 statement ok
 CREATE TABLE lake.t (id INTEGER, a INTEGER)

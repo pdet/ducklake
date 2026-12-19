@@ -1,4 +1,4 @@
-# Picks of the inlined commits of dev behind those of its files, needs lake, dev and the tables of the first template
+# Picks of dev's inlined commits behind those of its files, needs {DUCKLAKE_CONNECTION}, lake, dev, the first template
 
 # the feed of dev for its four inlined commits, each table read in a statement of its own
 statement ok
