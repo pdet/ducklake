@@ -852,7 +852,33 @@ void DuckLakeTransactionState::RecheckBranchConflicts(const DuckLakeCommitContex
 
 vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const DuckLakeCommitContext &context,
                                                                        const vector<DuckLakeBranchInfo> &branches,
-                                                                       const DuckLakeSnapshot &target_head) const {
+                                                                       const DuckLakeSnapshot &target_head) {
+	// a statement that the catalog fails is judged by the retry rule of the catalog
+	auto query = [&](string sql) {
+		try {
+			return context.conflict_query_executor(std::move(sql));
+		} catch (...) {
+			merge_refused = false;
+			throw;
+		}
+	};
+	auto first_deletion_after = [&](idx_t delete_file_id, idx_t snapshot_id) {
+		// what the read finds in the row or in the file of a delete file is final, its text holds a path
+		merge_refused = true;
+		auto first_deletion = context.first_deletion_after(query, delete_file_id, snapshot_id);
+		merge_refused = false;
+		return first_deletion;
+	};
+	auto read_delete_file = [&](const DuckLakeMergedDeleteFile &file) {
+		auto committed_file = file;
+		committed_file.path = StoredFilePath(file.table_id, DuckLakePath {file.path, file.path_is_relative},
+		                                     context.get_table_path, context.query_metadata, data_path, separator);
+		// what the scan of a delete file finds is final, its text holds a path
+		merge_refused = true;
+		auto positions = context.read_merged_delete_file(committed_file);
+		merge_refused = false;
+		return positions;
+	};
 	vector<DuckLakeBranchMerge> merges;
 	for (auto &merged : merged_branches) {
 		auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchHeadQuery(merged.branch_id));
@@ -872,16 +898,10 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
 			merge.answers = call->second.answers;
 			merge.commit_attempt = true;
 		}
-		// the plan reads the deletion tables alone, and a delete file of main where the answer both needs its rows
+		// the plan reads the deletion tables, and a delete file of main for the file rule or the answer both
 		PlanBranchMerge(
 		    merge, target_head, [&]() { return context.list_inlined_tables({}); }, context.conflict_query_executor,
-		    [&](const DuckLakeMergedDeleteFile &file) {
-			    auto committed_file = file;
-			    committed_file.path =
-			        StoredFilePath(file.table_id, DuckLakePath {file.path, file.path_is_relative},
-			                       context.get_table_path, context.query_metadata, data_path, separator);
-			    return context.read_merged_delete_file(committed_file);
-		    });
+		    read_delete_file, first_deletion_after);
 		ThrowMergeConflict(merge);
 		merges.push_back(std::move(merge));
 	}
@@ -1807,7 +1827,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
     DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head,
     const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
     const std::function<unique_ptr<QueryResult>(string)> &executor,
-    const std::function<map<idx_t, optional_idx>(const DuckLakeMergedDeleteFile &)> &read_delete_file) {
+    const std::function<map<idx_t, optional_idx>(const DuckLakeMergedDeleteFile &)> &read_delete_file,
+    const std::function<optional_idx(idx_t, idx_t)> &first_deletion_after) {
 	auto source = merge.branch.branch_id;
 	auto target = merge.branch.parent_id.GetIndex();
 	auto fork = merge.branch.parent_branch_snapshot.GetIndex();
@@ -2030,6 +2051,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		side_snapshot(source, row.GetValue<idx_t>(1)).files.emplace(file, TableIndex(row.GetValue<idx_t>(2)));
 	}
 	map<idx_t, idx_t> other_files;
+	// the newest delete file of main on each of them, with the newest deletion its row names
+	map<idx_t, pair<idx_t, optional_idx>> other_delete_files;
 	auto other_file_rows = read(DuckLakeMetadataManager::MergedFileChangesQuery(target, fork, fork_next_file_id),
 	                            "the data files main deleted from");
 	for (auto &row : *other_file_rows) {
@@ -2039,7 +2062,64 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		if (snapshot_id > fork && (entry->second <= fork || snapshot_id < entry->second)) {
 			entry->second = snapshot_id;
 		}
+		if (!row.IsNull(3)) {
+			auto &delete_file = other_delete_files[row.GetValue<idx_t>(0)];
+			if (row.GetValue<idx_t>(3) >= delete_file.first) {
+				delete_file.first = row.GetValue<idx_t>(3);
+				delete_file.second = row.IsNull(4) ? optional_idx() : optional_idx(row.GetValue<idx_t>(4));
+			}
+		}
 	}
+	// the next file id each snapshot of main above the fork recorded, read for a delete file that was dated back
+	vector<pair<idx_t, idx_t>> other_file_ids;
+	bool other_file_ids_read = false;
+	// the oldest commit of main that lists a deletion from the table, up to the snapshot that bounds a delete file
+	auto first_listed_deletion = [&](TableIndex table_id, idx_t delete_file_id) {
+		if (!other_file_ids_read) {
+			auto records = read(DuckLakeMetadataManager::SnapshotFileIdsQuery(target, fork), "the snapshots of main");
+			for (auto &row : *records) {
+				other_file_ids.emplace_back(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1));
+			}
+			other_file_ids_read = true;
+		}
+		// the bound is the first snapshot main keeps whose record lies above the id of the delete file
+		idx_t written = target_head.snapshot_id;
+		for (const auto &record : other_file_ids) {
+			if (record.second > delete_file_id) {
+				written = record.first;
+				break;
+			}
+		}
+		for (const auto &other : others) {
+			if (other.snapshot_id > written) {
+				break;
+			}
+			const auto &inlined = other.changes.tables_deleted_inlined;
+			bool deleted = inlined.find(table_id) != inlined.end();
+			bool compacted = false;
+			GetOtherFileChanges(table_id, other.changes, deleted, compacted);
+			if (deleted) {
+				return optional_idx(other.snapshot_id);
+			}
+		}
+		return optional_idx();
+	};
+	// the oldest deletion behind the fork of each delete file of main that was read
+	map<idx_t, optional_idx> read_deletions;
+	// the oldest deletion behind the fork that a dated back delete file of main holds, none if it holds none
+	auto later_deletion = [&](idx_t file_index) {
+		const auto &delete_file = other_delete_files[file_index];
+		if (delete_file.second.IsValid()) {
+			// its row names its newest deletion, which lies at or below the fork
+			return optional_idx();
+		}
+		auto read_deletion = read_deletions.find(delete_file.first);
+		if (read_deletion == read_deletions.end()) {
+			auto first_deletion = first_deletion_after(delete_file.first, fork);
+			read_deletion = read_deletions.emplace(delete_file.first, first_deletion).first;
+		}
+		return read_deletion->second;
+	};
 	map<idx_t, idx_t> other_inlined_files;
 	// the inlined deletions each side made since the fork on the data files of a table, read once
 	set<TableIndex> own_inlined_tables;
@@ -2240,9 +2320,21 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			deleted |= all_others.tables_deleted_inlined.find(table_id) != all_others.tables_deleted_inlined.end();
 			string conflict_action;
 			idx_t other_snapshot = target_head.snapshot_id;
+			optional_idx other_change;
 			if (other_file != other_files.end() && (deleted || compacted)) {
+				other_change = other_file->second;
+				if (other_file->second <= fork) {
+					other_change = optional_idx();
+					const auto &delete_file = other_delete_files[file.index];
+					// a dated back delete file without its date is read only where main listed a deletion
+					if (!delete_file.second.IsValid() && first_listed_deletion(table_id, delete_file.first).IsValid()) {
+						other_change = later_deletion(file.index);
+					}
+				}
+			}
+			if (other_change.IsValid()) {
 				conflict_action = deleted ? "deleted from it" : "compacted it";
-				other_snapshot = other_file->second;
+				other_snapshot = other_change.GetIndex();
 			} else if (compacted_files.find(file) != compacted_files.end()) {
 				conflict_action = "compacted it";
 			} else if (other_inlined_file != other_inlined_files.end()) {
@@ -2251,8 +2343,6 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			} else {
 				continue;
 			}
-			// a delete file that was dated back names no snapshot above the fork
-			other_snapshot = other_snapshot > fork ? other_snapshot : target_head.snapshot_id;
 			if (other_inlined_file != other_inlined_files.end() && other_inlined_file->second < other_snapshot) {
 				// an inlined deletion of main on the file is the older of the two
 				conflict_action = "deleted from it";
@@ -2377,7 +2467,13 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			bool own_rows_alone = own_event_files.find(file.first) == own_event_files.end() &&
 			                      missing_files.find(file.first) == missing_files.end();
 			auto kind = MergeBothObstacle::Kind::NO_ROW;
-			if (other_files.find(file.first.index) != other_files.end()) {
+			auto other_file = other_files.find(file.first.index);
+			bool changed = other_file != other_files.end();
+			if (changed && other_file->second <= fork) {
+				// a delete file that was dated back counts by the deletions it holds behind the fork
+				changed = later_deletion(file.first.index).IsValid();
+			}
+			if (changed) {
 				if (own_rows_alone && !ended_by_other(file.first)) {
 					// they stand beside a delete file of main where no row is in doubt
 					file_pairs.insert(file.first);
@@ -6071,8 +6167,11 @@ bool DuckLakeTransactionState::FindConflictWithOtherCommits(const TransactionCha
 		CheckColumnCounters(context);
 	} catch (std::exception &ex) {
 		ErrorData conflict(ex);
-		if (conflict.Type() == ExceptionType::TRANSACTION &&
-		    StringUtil::StartsWith(conflict.RawMessage(), DuckLakeMetadataManager::TransactionConflictPrefix())) {
+		bool is_conflict =
+		    conflict.Type() == ExceptionType::TRANSACTION &&
+		    StringUtil::StartsWith(conflict.RawMessage(), DuckLakeMetadataManager::TransactionConflictPrefix());
+		// a delete file that a merge cannot read ends the commit as a conflict does
+		if (is_conflict || merge_refused) {
 			error = std::move(conflict);
 			found_conflict = true;
 		}
