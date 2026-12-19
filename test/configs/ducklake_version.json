@@ -528,6 +528,7 @@
         "test/sql/branches/branch_merge_into_main_pinned.test",
         "test/sql/branches/branch_merge_into_parent.test",
         "test/sql/branches/branch_merge_into_parent_dry_run.test",
+        "test/sql/branches/branch_merge_into_parent_empty.test",
         "test/sql/branches/branch_merge_into_parent_statements.test",
         "test/sql/branches/branch_merge_pinned_attach.test",
         "test/sql/branches/branch_merge_read_committed_postgres.test",
