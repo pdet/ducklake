@@ -36,7 +36,7 @@ CALL ducklake_flush_inlined_data('dl')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    BRANCH 'dev')
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query II
 SELECT COUNT(*), MIN(i) FROM dev.t
