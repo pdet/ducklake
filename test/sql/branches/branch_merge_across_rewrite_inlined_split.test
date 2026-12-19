@@ -1,0 +1,99 @@
+# name: test/sql/branches/branch_merge_across_rewrite_inlined_split.test
+# description: the inlined deletions of a branch on a data file main rewrote into several files find each its file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# one data file of 6000 rows, main deletes 1000 of them at 3, the branch is created at 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(6000)
+
+statement ok
+DELETE FROM dl.t WHERE i < 1000
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# with a small target file size the rewrite of main at 5 writes the 5000 rows into several files
+statement ok
+CALL dl.set_option('parquet_row_group_size', '2048')
+
+statement ok
+CALL dl.set_option('target_file_size', '1KB')
+
+query II
+SELECT sum(files_processed), sum(files_created) > 1
+FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.1)
+----
+1	true
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the branch deletes the first and the last row it reads at 4 and two rows between them at 5, all inlined
+statement ok
+DELETE FROM dev.t WHERE i IN (1000, 5999)
+
+statement ok
+DELETE FROM dev.t WHERE i IN (3000, 3001)
+
+statement ok
+DETACH dev
+
+query II
+SELECT begin_snapshot, count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1 AND file_id = 0
+GROUP BY begin_snapshot ORDER BY begin_snapshot
+----
+4	2
+5	2
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+4	6	0	NULL
+5	7	0	NULL
+
+query II
+SELECT count(*), count(*) FILTER (i IN (1000, 3000, 3001, 5999)) FROM dl.t
+----
+4996	0
+
+# the four rows are rows of main on the written files, the first and the last row in two of them; no file is written
+query IIII
+SELECT count(*), count(DISTINCT file_id) > 1, count(*) FILTER (file_id = 0), count(DISTINCT begin_snapshot)
+FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 0
+----
+4	true	0	2
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+1
+
+query III
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 5)), (SELECT count(*) FROM dl.t AT (VERSION => 6)),
+       (SELECT count(*) FROM dl.t AT (VERSION => 7))
+----
+5000	4998	4996
+
+query II
+SELECT rowid, snapshot_id FROM ducklake_table_deletions('dl', 'main', 't', 6, 7) ORDER BY rowid
+----
+1000	6
+3000	7
+3001	7
+5999	6

@@ -2071,6 +2071,40 @@ string DuckLakeMetadataManager::MoveFileEndsSql(const DuckLakeMergedRewrite &rew
 	return result + InsertValuesSql("ducklake_file_visibility", ends);
 }
 
+string DuckLakeMetadataManager::MergedInlinedPositionsQuery(const Identifier &deletion_table, idx_t branch_id,
+                                                            idx_t after_snapshot) {
+	return StringUtil::Format("SELECT file_id, row_id, begin_snapshot FROM {METADATA_CATALOG}.%s WHERE branch_id = "
+	                          "%llu AND begin_snapshot > %llu ORDER BY file_id, row_id;",
+	                          deletion_table, branch_id, after_snapshot);
+}
+
+string DuckLakeMetadataManager::MoveInlinedDeletionsSql(const DuckLakeMergedRewrite &rewrite, idx_t branch_id) {
+	set<DataFileIndex> sources;
+	idx_t deletions = 0;
+	for (auto &entry : rewrite.sources) {
+		if (!entry.second.inlined_deletions.empty()) {
+			sources.insert(entry.first);
+			deletions += entry.second.inlined_deletions.size();
+		}
+	}
+	if (sources.empty()) {
+		return {};
+	}
+	if (deletions != rewrite.moved_inlined_deletions.size()) {
+		throw InternalException("MoveInlinedDeletionsSql: the written files are not read for every inlined deletion");
+	}
+	auto deletion_table = InlinedFileDeletionTableName(rewrite.table_id);
+	vector<string> moved;
+	for (auto &deletion : rewrite.moved_inlined_deletions) {
+		// the row moves to the target with the rows of the branch, which dates it there
+		moved.push_back(StringUtil::Format("(%llu, %llu, %llu, %llu)", deletion.data_file_id.index, deletion.position,
+		                                   deletion.snapshot_id, branch_id));
+	}
+	return StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND file_id IN (%s);\n",
+	                          deletion_table, branch_id, GenerateIDList(sources)) +
+	       InsertValuesSql(SQLIdentifier::ToString(deletion_table), moved);
+}
+
 string DuckLakeMetadataManager::SnapshotDataFilesQuery(idx_t branch_id, TableIndex table_id, idx_t snapshot_id) {
 	return StringUtil::Format(R"(
 SELECT event.is_delete, file.data_file_id, file.row_id_start, file.record_count, file.path, file.path_is_relative,

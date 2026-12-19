@@ -1128,6 +1128,10 @@ public:
 	static string EndedDataFilesQuery(idx_t branch_id, idx_t after_snapshot);
 	//! The statements that take the ends a branch wrote on rewritten data files and end the written files instead
 	static string MoveFileEndsSql(const DuckLakeMergedRewrite &rewrite, idx_t branch_id, idx_t offset);
+	//! The statement that reads the inlined deletions of a branch above a snapshot by data file and position
+	static string MergedInlinedPositionsQuery(const Identifier &deletion_table, idx_t branch_id, idx_t after_snapshot);
+	//! The statements that move the inlined deletions a branch holds on rewritten data files to the written files
+	static string MoveInlinedDeletionsSql(const DuckLakeMergedRewrite &rewrite, idx_t branch_id);
 	//! The statement that reads the data files of a table that a snapshot of a branch ended or added
 	static string SnapshotDataFilesQuery(idx_t branch_id, TableIndex table_id, idx_t snapshot_id);
 	//! The data files a rewrite ended, and the files it wrote that store the row ids of their rows

@@ -1,0 +1,79 @@
+# name: test/sql/branches/branch_merge_across_rewrite_inlined_ended.test
+# description: an inlined deletion on a file the branch ended, a state no statement makes, keeps the conflict
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the data file 0 at snapshot 2, main deletes five of its rows inlined at 3, the creation of the branch is snapshot 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.t WHERE i < 5
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes every row it reads in one statement, which ends the old file at 4
+statement ok
+DELETE FROM dev.t
+
+statement ok
+DETACH dev
+
+query II
+SELECT data_file_id, snapshot_id FROM meta.ducklake_file_visibility
+WHERE branch_id = 1 AND CAST(is_delete AS BOOLEAN)
+----
+0	4
+
+# an inlined deletion of the branch on that file is a row written by hand
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_1 (file_id, row_id, begin_snapshot, branch_id) VALUES (0, 60, 4, 1)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+4	6	snapshot 5 of main - attempting to delete from file with index "0" - but another transaction has compacted it
+
+statement ok
+DELETE FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1
+
+# without that row the end follows the rewrite: the written file ends at the merged snapshot
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+4	6	NULL
+
+query II
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 5)), (SELECT count(*) FROM dl.t)
+----
+95	0
+
+query II
+SELECT data_file_id, snapshot_id FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND snapshot_id > 5 AND CAST(is_delete AS BOOLEAN)
+----
+1	6

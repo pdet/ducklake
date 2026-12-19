@@ -433,6 +433,16 @@ struct DuckLakeRewriteSource {
 	DuckLakeRewriteFile file;
 	//! The snapshot of the branch that ended the file, set where the branch deleted every row it read
 	optional_idx end_snapshot;
+	//! The positions the branch deleted inlined, each with the snapshot of the branch
+	map<idx_t, idx_t> inlined_deletions;
+};
+
+//! An inlined deletion of a merged branch at the place its row has in a file a rewrite of the target wrote
+struct DuckLakeMovedInlinedDeletion {
+	DataFileIndex data_file_id;
+	idx_t position = 0;
+	//! The snapshot of the deletion on the branch
+	idx_t snapshot_id = 0;
 };
 
 //! What a merged branch did to the data files that one rewrite of the target ended
@@ -445,6 +455,8 @@ struct DuckLakeMergedRewrite {
 	vector<DuckLakeDeleteFile> delete_files;
 	//! The written files the branch deleted every row of, each with the snapshot that ends it on the target
 	map<DataFileIndex, idx_t> ended_outputs;
+	//! The inlined deletions of the branch on the sources, each where a written file holds its row
+	vector<DuckLakeMovedInlinedDeletion> moved_inlined_deletions;
 };
 
 //! The delete file of a merged branch on a data file, with what the target holds on that data file

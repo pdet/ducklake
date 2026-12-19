@@ -1,0 +1,93 @@
+# name: test/sql/branches/branch_merge_across_rewrite_inlined_last_rows.test
+# description: a file a rewrite of main wrote stays where a branch deleted its last rows inlined
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a data file of 12 rows at 2, main deletes four of them at 3, the creation of the branch is snapshot 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(12)
+
+statement ok
+DELETE FROM dl.t WHERE i < 4
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main writes the eight rows it holds into a new file at 5
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.1)
+----
+1	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the branch deletes two rows at 4 and the other six at 5, all inlined: an inlined deletion ends no file
+statement ok
+DELETE FROM dev.t WHERE i < 6
+
+statement ok
+DELETE FROM dev.t
+
+statement ok
+DETACH dev
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1
+----
+8
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1
+----
+0
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+4	6	0	NULL
+5	7	0	NULL
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 5)), (SELECT count(*) FROM dl.t AT (VERSION => 6)),
+       (SELECT count(*) FROM dl.t AT (VERSION => 7)), (SELECT count(*) FROM dl.t)
+----
+8	6	0	0
+
+# the written file has no end on main, as the file of the branch had none: rows of main delete its eight rows
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND snapshot_id > 5 AND CAST(is_delete AS BOOLEAN)
+----
+0
+
+query II
+SELECT begin_snapshot, count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 0
+GROUP BY begin_snapshot ORDER BY begin_snapshot
+----
+6	2
+7	6
+
+# main writes to the table as before
+statement ok
+INSERT INTO dl.t VALUES (100)
+
+query II
+SELECT count(*), min(i) FROM dl.t
+----
+1	100

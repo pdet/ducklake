@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_across_rewrite_inlined.test
-# description: main's inlined deletions stay with a file it rewrote, one of a branch on it keeps the conflict
+# description: main's inlined deletions stay with a file it rewrote when a branch merges across the rewrite
 # group: [branches]
 
 require ducklake
@@ -48,18 +48,6 @@ query I
 SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
 ----
 0
-
-# an inlined deletion of the branch on the old file, a row written by hand, is moved by no statement: the conflict stays
-statement ok
-INSERT INTO meta.ducklake_inlined_delete_1 (file_id, row_id, begin_snapshot, branch_id) VALUES (0, 60, 4, 1)
-
-query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
-----
-4	6	snapshot 5 of main - attempting to delete from file with index "0" - but another transaction has compacted it
-
-statement ok
-DELETE FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1
 
 query IIIT
 SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
