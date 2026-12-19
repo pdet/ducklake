@@ -1,0 +1,116 @@
+# name: test/sql/branches/branch_rewrite_inherited_partitioned.test
+# description: a rewrite on a branch of files of main of a partitioned and sorted table, by table name, by default
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (p INTEGER, i INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (p)
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (i)
+
+# one file per partition, ten rows each
+statement ok
+INSERT INTO dl.t SELECT range % 2, 100 - range FROM range(20)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(20)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev deletes a row of each partition, the rewrite of the table writes a file per partition
+statement ok
+DELETE FROM dev.t WHERE i IN (100, 99)
+
+statement ok
+CREATE TEMPORARY TABLE before_rewrite AS SELECT rowid AS rid, p, i FROM dev.t
+
+query TTII
+SELECT * FROM ducklake_rewrite_data_files('dev', 't', delete_threshold => 0)
+----
+main	t	1	1
+main	t	1	1
+
+query IIT
+SELECT p, COUNT(*), list(i ORDER BY i) FROM dev.t GROUP BY p ORDER BY p
+----
+0	9	[82, 84, 86, 88, 90, 92, 94, 96, 98]
+1	9	[81, 83, 85, 87, 89, 91, 93, 95, 97]
+
+# every row keeps its row id
+query I
+SELECT count(*) FROM (SELECT rowid AS rid, p, i FROM dev.t EXCEPT ALL SELECT * FROM before_rewrite)
+----
+0
+
+# the files of dev carry the partition values of their sources and keep the order of the table
+query II
+SELECT v.partition_value, COUNT(*) FROM meta.ducklake_file_visibility f
+JOIN meta.ducklake_file_partition_value v USING (data_file_id)
+WHERE f.branch_id = 1 AND NOT f.is_delete GROUP BY ALL ORDER BY ALL
+----
+0	1
+1	1
+
+query I
+SELECT count(*) FROM (SELECT i < lag(i) OVER (PARTITION BY filename ORDER BY file_row_number) AS out_of_order
+    FROM dev.t) WHERE out_of_order
+----
+0
+
+query II
+SELECT p, COUNT(*) FROM dl.t GROUP BY p ORDER BY p
+----
+0	10
+1	10
+
+# the default skips 90 percent deleted and takes 95 percent
+statement ok
+DELETE FROM dev.u WHERE i < 18
+
+query I
+SELECT COUNT(*) FROM ducklake_rewrite_data_files('dev', 'u')
+----
+0
+
+statement ok
+DELETE FROM dev.u WHERE i = 18
+
+query TTII
+SELECT * FROM ducklake_rewrite_data_files('dev', 'u')
+----
+main	u	1	1
+
+query II
+SELECT rowid, i FROM dev.u
+----
+19	19
+
+query I
+SELECT COUNT(*) FROM dl.u
+----
+20
+
+include test/template/branch_write_invariants.test_template
