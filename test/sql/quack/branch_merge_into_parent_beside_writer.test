@@ -20,12 +20,6 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 SET ducklake_retry_wait_ms = 0
 
-statement ok con_merge
-SET ducklake_retry_wait_ms = 0
-
-statement ok con_dev
-SET ducklake_retry_wait_ms = 0
-
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
