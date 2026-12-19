@@ -127,7 +127,7 @@ DELETE FROM at_kid.t WHERE i = 20
 ----
 0
 
-# its commit sends no batch and ends with the text of a dropped branch
+# the transaction staged nothing, its commit is refused with the text of the chain check alone
 statement error con_kid
 COMMIT
 ----
