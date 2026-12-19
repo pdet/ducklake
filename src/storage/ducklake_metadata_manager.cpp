@@ -5845,17 +5845,16 @@ vector<DuckLakeCompactionFileEntry> DuckLakeMetadataManager::GetFilesForCompacti
 	if (type == CompactionType::REWRITE_DELETES && chain.OnBranch()) {
 		// a rewrite on a branch also takes a file of a parent whose delete file is the branch's
 		auto own_segment = chain.Segments().size() - 1;
-		vector<string> inherited;
+		string inherited = "FALSE";
 		for (idx_t segment = 0; segment < own_segment; segment++) {
 			// the branch reads every row of the file, none is dated past the cap of its segment
 			auto bound = chain.SnapshotBound(segment, snapshot.snapshot_id);
-			inherited.push_back(StringUtil::Format("(data.begin_segment = %llu AND "
-			                                       "COALESCE(data.partial_max, 0) <= %llu)",
-			                                       segment, bound));
+			inherited += StringUtil::Format(" OR (data.begin_segment = %llu AND COALESCE(data.partial_max, 0) <= %llu)",
+			                                segment, bound);
 		}
 		file_filter_clause +=
 		    StringUtil::Format(" AND ((data.begin_segment = %llu%s) OR (del.begin_segment = %llu AND (%s)))",
-		                       own_segment, branch_guard, own_segment, StringUtil::Join(inherited, " OR "));
+		                       own_segment, branch_guard, own_segment, inherited);
 	} else {
 		file_filter_clause += branch_guard + OwnSegmentFilter("data.begin_segment");
 	}

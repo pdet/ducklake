@@ -1,0 +1,98 @@
+# name: test/sql/branches/branch_rewrite_inherited_reset_bounds.test
+# description: a rewrite on a reset branch bounds a merged file by the cap of the segment the file began on
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# main writes at its snapshots 2 and 3 and merges the two files at 4, dev continues from 2
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
+----
+2	1
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev writes at its snapshots 3 and 4, merges the two files at 5 and writes at 6, the name goes back to 5
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+2	1
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT rowid, i FROM dev.t ORDER BY i
+----
+0	1
+1	2
+3	10
+4	11
+
+# dev deletes a row of each merged file
+statement ok
+DELETE FROM dev.t WHERE i IN (1, 10)
+
+# the file of the row dev continues from is read whole up to 5 and taken, the file of main holds a row past 2 and stays
+query TTII
+SELECT * FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
+----
+main	t	1	1
+
+query II
+SELECT rowid, i FROM dev.t ORDER BY i
+----
+1	2
+4	11
+
+query I
+SELECT COUNT(*) FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
+----
+0
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+include test/template/branch_write_invariants.test_template

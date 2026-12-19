@@ -1005,6 +1005,7 @@
         "test/sql/branches/branch_rewrite_inherited_partial.test",
         "test/sql/branches/branch_rewrite_inherited_rehomed.test",
         "test/sql/branches/branch_rewrite_inherited_reset.test",
+        "test/sql/branches/branch_rewrite_inherited_reset_bounds.test",
         "test/sql/branches/branch_rewrite_inherited_schema.test",
         "test/sql/branches/branch_rewrite_inherited_two_branches.test",
         "test/sql/branches/branch_rewrite_snapshots_view.test",
