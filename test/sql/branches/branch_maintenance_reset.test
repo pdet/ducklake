@@ -89,7 +89,7 @@ SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
 ----
 2	1
 
-# the merged file of the row dev continues from is inherited, a rewrite on dev leaves it
+# the merged file of the row dev continues from holds a row dated past snapshot 4, a rewrite on dev leaves it
 query I
 SELECT count(*) FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
 ----

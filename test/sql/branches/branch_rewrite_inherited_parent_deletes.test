@@ -1,0 +1,71 @@
+# name: test/sql/branches/branch_rewrite_inherited_parent_deletes.test
+# description: a rewrite on a branch of a file main went on deleting from behind the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1000)
+
+# main inlines two deletions before the fork
+statement ok
+DELETE FROM dl.t WHERE i IN (500, 501)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# behind the fork main writes a delete file and flushes its inlined deletions into one
+statement ok
+DELETE FROM dl.t WHERE i < 100
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev')
+
+query II
+SELECT COUNT(*), MIN(i) FROM dev.t
+----
+998	0
+
+# the delete file of dev holds the two deletes from before the fork and its own
+statement ok
+DELETE FROM dev.t WHERE i = 600
+
+query I
+SELECT delete_count FROM meta.ducklake_delete_file ORDER BY delete_file_id DESC LIMIT 1
+----
+3
+
+query TTII
+SELECT * FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
+----
+main	t	1	1
+
+# dev keeps the rows main deleted behind the fork
+query III
+SELECT COUNT(*), MIN(i), COUNT(*) FILTER (WHERE i IN (500, 501, 600)) FROM dev.t
+----
+997	0	0
+
+query II
+SELECT COUNT(*), MIN(i) FROM dl.t
+----
+898	100
+
+include test/template/branch_write_invariants.test_template

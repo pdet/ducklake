@@ -149,3 +149,33 @@ SELECT list(i ORDER BY i) FROM dl.t
 [1, 2, 3, 4, 5, 6]
 
 include test/template/branch_write_invariants.test_template
+
+# the file of the rewrite is a file of dev, a delete on it is rewritten and a merge takes it
+statement ok
+DELETE FROM dev.t WHERE i = 6
+
+query TTII
+SELECT * FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
+----
+main	t	1	1
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+2	1
+
+query II
+SELECT rowid, i FROM dev.t ORDER BY i
+----
+0	1
+1	2
+2	3
+3	4
+6	21
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4, 5, 6]
+
+include test/template/branch_write_invariants.test_template

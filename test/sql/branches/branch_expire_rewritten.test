@@ -61,7 +61,8 @@ SELECT snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file_visibility
 6	true
 6	true
 
-# an expiry below the head of dev removes the file of dev and both delete files and schedules the three
+# an expiry below the head of dev removes the file of dev and both delete files and schedules the three,
+# the end of the inherited file stays, the file is main's
 query I
 SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [3, 4, 5, 6]) ORDER BY snapshot_id
 ----
@@ -77,7 +78,7 @@ SELECT snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility WHERE 
 6	true
 7	false
 
-# the end of the inherited file stays, the file is main's
+# both delete files of dev are gone with their events
 query I
 SELECT COUNT(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1
 ----

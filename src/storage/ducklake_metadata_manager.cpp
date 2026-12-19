@@ -5884,9 +5884,18 @@ vector<DuckLakeCompactionFileEntry> DuckLakeMetadataManager::GetFilesForCompacti
 		}
 	} else if (type == CompactionType::REWRITE_DELETES) {
 		// Load inlined row IDs before selecting rewrite candidates.
-		if (!chain.OnBranch()) {
+		map<idx_t, unordered_map<idx_t, idx_t>> inherited_deletions;
+		inlined_deletions =
+		    ReadInlinedFileDeletions(table_id, snapshot, true, chain.OnBranch() ? &inherited_deletions : nullptr);
+		for (auto &inherited : inherited_deletions) {
 			// the delete file of a branch holds the inlined deletions the branch inherits
-			inlined_deletions = ReadInlinedFileDeletions(table_id, snapshot);
+			auto &own_deletions = inlined_deletions[inherited.first];
+			for (auto &deletion : inherited.second) {
+				own_deletions.erase(deletion.first);
+			}
+			if (own_deletions.empty()) {
+				inlined_deletions.erase(inherited.first);
+			}
 		}
 
 		string inlined_candidates;

@@ -1,0 +1,77 @@
+# name: test/sql/branches/branch_rewrite_inherited_schema.test
+# description: a rewrite on a branch of a file main wrote under an earlier schema
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b'), (3, 'c')
+
+# main adds a column, drops one and renames one before the fork, its first file keeps the first schema
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE dl.t DROP COLUMN s
+
+statement ok
+ALTER TABLE dl.t RENAME COLUMN i TO k
+
+statement ok
+INSERT INTO dl.t VALUES (4, 8)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE k = 2
+
+query TTII
+SELECT * FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
+----
+main	t	1	1
+
+query III
+SELECT rowid, k, j FROM dev.t ORDER BY k
+----
+0	1	7
+2	3	7
+3	4	8
+
+statement ok
+INSERT INTO dev.t VALUES (5, 9)
+
+query II
+SELECT k, j FROM dev.t ORDER BY k
+----
+1	7
+3	7
+4	8
+5	9
+
+query II
+SELECT k, j FROM dl.t ORDER BY k
+----
+1	7
+2	7
+3	7
+4	8
+
+include test/template/branch_write_invariants.test_template
