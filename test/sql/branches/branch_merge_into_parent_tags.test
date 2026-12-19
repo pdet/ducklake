@@ -353,7 +353,7 @@ SELECT tags_of('at_kid')
 
 # while kid stands an expiry of main keeps 1 for mk and 2 for base, one of dev keeps 5 for d1, 7 for d2 and the fork 8
 query TT
-SELECT expirable('dl', [1, 2, 3]), expirable('at_dev', [5, 6, 7, 8])
+SELECT expirable('dl', ids := [1, 2, 3]), expirable('at_dev', ids := [5, 6, 7, 8])
 ----
 [3]	[6]
 
@@ -386,7 +386,7 @@ SELECT tags_of('at_dev')
 
 # behind the merge all five are free, also 1 and 7, which the view of kid alone kept, the replayed snapshot 12 stays
 query TT
-SELECT expirable('dl', [1, 2, 3]), expirable('at_dev', [5, 6, 7, 8, 12, 13, 14])
+SELECT expirable('dl', ids := [1, 2, 3]), expirable('at_dev', ids := [5, 6, 7, 8, 12, 13, 14])
 ----
 [1, 2, 3]	[5, 6, 7, 8, 13, 14]
 
@@ -503,7 +503,7 @@ statement ok
 DETACH at_old
 
 query T
-SELECT expirable('dl', [2])
+SELECT expirable('dl', ids := [2])
 ----
 [2]
 
