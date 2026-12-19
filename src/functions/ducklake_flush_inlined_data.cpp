@@ -478,7 +478,7 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 	if (on_branch && (transaction.ChangesMade() || transaction.HoldsBranchFlush())) {
 		transaction.ThrowBranchFlushNotAlone();
 	}
-	// a flush and a cherry pick share no statement, also where the flush finds no inlined table
+	// a flush and a planned cherry pick share no statement, also where the flush finds no inlined table
 	transaction.BindWithoutPick(context, "ducklake_flush_inlined_data");
 	return_names.push_back("schema_name");
 	return_names.push_back("table_name");
@@ -511,7 +511,10 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 			flushes.push_back(GenerateFlushCommand(context, ducklake_catalog, transaction, *input.binder,
 			                                       table_entry.GetTableId(), inlined_table));
 		}
-		FlushInlinedFileDeletions(context, ducklake_catalog, transaction, table_entry);
+		// a listing binds a view over the flush for its columns while a planned cherry pick writes its delete files
+		if (!transaction.QueryPlannedPick(context)) {
+			FlushInlinedFileDeletions(context, ducklake_catalog, transaction, table_entry);
+		}
 	}
 	if (flushes.empty()) {
 		// nothing to write - generate empty result
