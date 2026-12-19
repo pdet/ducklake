@@ -426,9 +426,12 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 			auto inlined = source.inlined_deletions.find(position);
 			if (deletion != deletions.end()) {
 				deleted_rows.emplace(row_id, deletion->second);
-			} else if (inlined != source.inlined_deletions.end()) {
+				return;
+			}
+			if (inlined != source.inlined_deletions.end()) {
 				inlined_rows.emplace(row_id, inlined->second);
-			} else if (source.end_snapshot.IsValid()) {
+			}
+			if (source.end_snapshot.IsValid()) {
 				ended_rows.emplace(row_id, source.end_snapshot.GetIndex() + offset);
 			}
 		});
@@ -438,6 +441,9 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 	for (const auto &output : rewrite.outputs) {
 		set<PositionWithSnapshot> positions;
 		idx_t row_count = 0;
+		// the rows that went inlined before the branch ended their source, and the last of those ends
+		idx_t inlined_ended_rows = 0;
+		int64_t last_snapshot = 0;
 		DuckLakeInsert::ScanStoredRowIds(context, RewriteFileData(output), [&](idx_t position, idx_t row_id) {
 			row_count++;
 			PositionWithSnapshot deletion;
@@ -455,39 +461,49 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 				positions.insert(deletion);
 				return;
 			}
+			// the snapshot at which the branch ended the source of the row
+			optional_idx ended;
+			auto ended_row = ended_rows.find(row_id);
+			auto ended_range = ended_ranges.upper_bound(row_id);
+			if (ended_row != ended_rows.end()) {
+				ended = ended_row->second;
+			} else if (ended_range != ended_ranges.begin() && row_id < (--ended_range)->second.first) {
+				ended = ended_range->second.second;
+			}
 			if (inlined != inlined_rows.end()) {
-				// the deletion stays inlined, on the written file: it ends no file and enters no delete file
+				// the deletion stays inlined, on the written file, and enters no delete file
 				DuckLakeMovedInlinedDeletion moved;
 				moved.data_file_id = output.data_file_id;
 				moved.position = position;
 				moved.snapshot_id = inlined->second;
 				rewrite.moved_inlined_deletions.push_back(moved);
+				if (ended.IsValid()) {
+					inlined_ended_rows++;
+					last_snapshot = MaxValue(last_snapshot, NumericCast<int64_t>(ended.GetIndex()));
+				}
 				return;
 			}
-			auto ended_row = ended_rows.find(row_id);
-			auto ended_range = ended_ranges.upper_bound(row_id);
-			if (ended_row != ended_rows.end()) {
-				deletion.snapshot_id = NumericCast<int64_t>(ended_row->second);
-			} else if (ended_range != ended_ranges.begin() && row_id < (--ended_range)->second.first) {
-				deletion.snapshot_id = NumericCast<int64_t>(ended_range->second.second);
-			} else {
+			if (!ended.IsValid()) {
 				return;
 			}
+			deletion.snapshot_id = NumericCast<int64_t>(ended.GetIndex());
 			positions.insert(deletion);
 		});
-		if (positions.empty()) {
+		if (positions.empty() && inlined_ended_rows == 0) {
 			continue;
 		}
-		auto last_snapshot = NumericCast<int64_t>(MaxSnapshotId(positions));
-		if (positions.size() == row_count) {
+		if (!positions.empty()) {
+			last_snapshot = MaxValue(last_snapshot, NumericCast<int64_t>(MaxSnapshotId(positions)));
+		}
+		if (positions.size() + inlined_ended_rows == row_count) {
 			// the branch deleted every row of the file: it ends, its earlier deletions stay a delete file
 			rewrite.ended_outputs.emplace(output.data_file_id, NumericCast<idx_t>(last_snapshot));
 			for (auto position = positions.begin(); position != positions.end();) {
 				position = position->snapshot_id == last_snapshot ? positions.erase(position) : std::next(position);
 			}
-			if (positions.empty()) {
-				continue;
-			}
+		}
+		if (positions.empty()) {
+			continue;
 		}
 		// the file goes where the delete files of the branch on the table stand, beside the data file without one
 		auto &written_like = delete_files.empty() ? output.path : delete_files[0].path;

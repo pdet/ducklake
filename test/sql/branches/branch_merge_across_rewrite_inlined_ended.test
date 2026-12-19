@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_across_rewrite_inlined_ended.test
-# description: an inlined deletion on a file the branch ended, a state no statement makes, keeps the conflict
+# description: a file the branch deleted from inlined and then removed follows the rewrite of main with both
 # group: [branches]
 
 require ducklake
@@ -14,7 +14,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
 
-# the data file 0 at snapshot 2, main deletes five of its rows inlined at 3, the creation of the branch is snapshot 4
+# t: the data file 0 at snapshot 2, main deletes five of its rows inlined at 3
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
@@ -24,6 +24,27 @@ INSERT INTO dl.t SELECT range FROM range(100)
 statement ok
 DELETE FROM dl.t WHERE i < 5
 
+# u: the data file 1 at snapshot 5, main deletes two of its twelve rows inlined at 6
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(12)
+
+statement ok
+DELETE FROM dl.u WHERE i < 2
+
+# v: the data file 2 at snapshot 8, main deletes three of its rows inlined at 9
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+INSERT INTO dl.v SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.v WHERE i < 3
+
+# the creation of the branch is snapshot 10, main rewrites the three files at 11, 12 and 13
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
@@ -32,48 +53,167 @@ SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't'
 ----
 1	1
 
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 'u', delete_threshold => 0)
+----
+1	1
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 'v', delete_threshold => 0)
+----
+1	1
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
 
-# the branch deletes every row it reads in one statement, which ends the old file at 4
+# t: the branch deletes one row inlined at 10 and removes the file at 11
 statement ok
-DELETE FROM dev.t
+DELETE FROM dev.t WHERE i = 50
+
+statement ok
+SET VARIABLE removed = (SELECT filename FROM dev.t WHERE i = 51)
+
+statement ok
+CALL ducklake_remove_data_files('dev', 't', getvariable('removed'))
+
+# u: the branch deletes every row it reads inlined at 12 and 13, which ends no file, and removes the file at 14
+statement ok
+SET VARIABLE removed = (SELECT filename FROM dev.u WHERE i = 5)
+
+statement ok
+DELETE FROM dev.u WHERE i < 7
+
+statement ok
+DELETE FROM dev.u WHERE i >= 7
+
+statement ok
+CALL ducklake_remove_data_files('dev', 'u', getvariable('removed'))
+
+# v: the branch deletes twenty rows by a delete file at 15 and one inlined at 16, and removes the file at 17
+statement ok
+DELETE FROM dev.v WHERE i BETWEEN 10 AND 29
+
+statement ok
+DELETE FROM dev.v WHERE i = 60
+
+statement ok
+SET VARIABLE removed = (SELECT filename FROM dev.v WHERE i = 61)
+
+statement ok
+CALL ducklake_remove_data_files('dev', 'v', getvariable('removed'))
 
 statement ok
 DETACH dev
 
+# the ends and the inlined deletions of the branch stand on the files main rewrote
 query II
 SELECT data_file_id, snapshot_id FROM meta.ducklake_file_visibility
-WHERE branch_id = 1 AND CAST(is_delete AS BOOLEAN)
+WHERE branch_id = 1 AND CAST(is_delete AS BOOLEAN) ORDER BY ALL
 ----
-0	4
+0	11
+1	14
+2	17
 
-# an inlined deletion of the branch on that file is a row written by hand
-statement ok
-INSERT INTO meta.ducklake_inlined_delete_1 (file_id, row_id, begin_snapshot, branch_id) VALUES (0, 60, 4, 1)
+query III
+SELECT 1, file_id, count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1 GROUP BY ALL
+UNION ALL SELECT 2, file_id, count(*) FROM meta.ducklake_inlined_delete_2 WHERE branch_id = 1 GROUP BY ALL
+UNION ALL SELECT 3, file_id, count(*) FROM meta.ducklake_inlined_delete_3 WHERE branch_id = 1 GROUP BY ALL
+ORDER BY ALL
+----
+1	0	1
+2	1	10
+3	2	1
 
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-4	6	snapshot 5 of main - attempting to delete from file with index "0" - but another transaction has compacted it
+10	14	NULL
+11	15	NULL
+12	16	NULL
+13	17	NULL
+14	18	NULL
+15	19	NULL
+16	20	NULL
+17	21	NULL
 
-statement ok
-DELETE FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1
-
-# without that row the end follows the rewrite: the written file ends at the merged snapshot
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
 ----
-4	6	NULL
+10	14	NULL
+11	15	NULL
+12	16	NULL
+13	17	NULL
+14	18	NULL
+15	19	NULL
+16	20	NULL
+17	21	NULL
 
-query II
-SELECT (SELECT count(*) FROM dl.t AT (VERSION => 5)), (SELECT count(*) FROM dl.t)
+# main reads every replayed snapshot as the branch read its own
+query III
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 13)), (SELECT count(*) FROM dl.t AT (VERSION => 14)),
+       (SELECT count(*) FROM dl.t AT (VERSION => 15))
 ----
-95	0
+95	94	0
 
+query III
+SELECT (SELECT count(*) FROM dl.u AT (VERSION => 15)), (SELECT count(*) FROM dl.u AT (VERSION => 16)),
+       (SELECT count(*) FROM dl.u AT (VERSION => 17))
+----
+10	5	0
+
+query IIII
+SELECT (SELECT count(*) FROM dl.v AT (VERSION => 18)), (SELECT count(*) FROM dl.v AT (VERSION => 19)),
+       (SELECT count(*) FROM dl.v AT (VERSION => 20)), (SELECT count(*) FROM dl.v AT (VERSION => 21))
+----
+97	77	76	0
+
+query III
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.u), (SELECT count(*) FROM dl.v)
+----
+0	0	0
+
+# each written file ends with the removal
 query II
 SELECT data_file_id, snapshot_id FROM meta.ducklake_file_visibility
-WHERE branch_id = 0 AND snapshot_id > 5 AND CAST(is_delete AS BOOLEAN)
+WHERE branch_id = 0 AND snapshot_id > 13 AND CAST(is_delete AS BOOLEAN) ORDER BY ALL
 ----
-1	6
+3	15
+4	18
+5	21
+
+# the deletions before the removal stay as they were made: inlined ones as rows on the written file
+query IIII
+SELECT 1, file_id, begin_snapshot, count(*) FROM meta.ducklake_inlined_delete_1 WHERE file_id > 2 GROUP BY ALL
+UNION ALL SELECT 2, file_id, begin_snapshot, count(*) FROM meta.ducklake_inlined_delete_2 WHERE file_id > 2
+GROUP BY ALL
+UNION ALL SELECT 3, file_id, begin_snapshot, count(*) FROM meta.ducklake_inlined_delete_3 WHERE file_id > 2
+GROUP BY ALL ORDER BY ALL
+----
+1	3	14	1
+2	4	16	5
+2	4	17	5
+3	5	20	1
+
+query I
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id <> 0) +
+       (SELECT count(*) FROM meta.ducklake_inlined_delete_2 WHERE branch_id <> 0) +
+       (SELECT count(*) FROM meta.ducklake_inlined_delete_3 WHERE branch_id <> 0)
+----
+0
+
+# and the twenty of the delete file as one delete file on the written file of v
+query III
+SELECT file.data_file_id, file.delete_count, event.snapshot_id
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE NOT CAST(event.is_delete AS BOOLEAN) ORDER BY ALL
+----
+5	20	19
+
+# the feed names each row at the snapshot it went
+query II
+SELECT snapshot_id, count(*) FROM ducklake_table_deletions('dl', 'main', 'v', 14, 21) GROUP BY ALL ORDER BY ALL
+----
+19	20
+20	1
+21	76

@@ -2414,10 +2414,6 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		optional_idx own_end_snapshot;
 		auto own_end = own_ended_files.find(file);
 		if (own_end != own_ended_files.end()) {
-			if (own_inlined) {
-				// no statement leaves an inlined deletion of the branch on a file the branch ended
-				return followed;
-			}
 			// the branch deleted every row it read where the snapshot of its end lists a deletion and no compaction
 			const auto &own_changes = FindSideSnapshot(own, own_end->second)->changes;
 			bool deleted = false;

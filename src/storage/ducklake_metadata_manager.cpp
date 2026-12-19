@@ -2074,7 +2074,7 @@ string DuckLakeMetadataManager::MoveFileEndsSql(const DuckLakeMergedRewrite &rew
 string DuckLakeMetadataManager::MergedInlinedPositionsQuery(const Identifier &deletion_table, idx_t branch_id,
                                                             idx_t after_snapshot) {
 	return StringUtil::Format("SELECT file_id, row_id, begin_snapshot FROM {METADATA_CATALOG}.%s WHERE branch_id = "
-	                          "%llu AND begin_snapshot > %llu ORDER BY file_id, row_id;",
+	                          "%llu AND begin_snapshot > %llu;",
 	                          deletion_table, branch_id, after_snapshot);
 }
 
