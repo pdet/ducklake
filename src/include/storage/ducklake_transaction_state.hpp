@@ -63,6 +63,9 @@ struct DuckLakeCommitContext {
 	std::function<map<idx_t, optional_idx>(const DuckLakeMergedDeleteFile &)> read_merged_delete_file;
 	//! Writes a delete file of a merged branch again with its snapshots above the fork moved by the offset
 	std::function<DuckLakeDeleteFile(const DuckLakeMergedDeleteFile &, idx_t, idx_t)> rewrite_merged_delete_file;
+	//! The oldest deletion a delete file of main holds above a snapshot, read from the file through the executor
+	std::function<optional_idx(const std::function<unique_ptr<QueryResult>(string)> &, idx_t, idx_t)>
+	    first_deletion_after;
 	//! Writes a data file of a merged branch again with the snapshots of its rows above the fork moved by the offset
 	std::function<DuckLakeDataFile(const DuckLakeMergedDataFile &, idx_t, idx_t)> rewrite_merged_data_file;
 	//! Rewrites the delete files whose new deletes are not dated to the commit snapshot.
@@ -360,7 +363,8 @@ public:
 	PlanBranchMerge(DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head,
 	                const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
 	                const std::function<unique_ptr<QueryResult>(string)> &executor,
-	                const std::function<map<idx_t, optional_idx>(const DuckLakeMergedDeleteFile &)> &read_delete_file);
+	                const std::function<map<idx_t, optional_idx>(const DuckLakeMergedDeleteFile &)> &read_delete_file,
+	                const std::function<optional_idx(idx_t, idx_t)> &first_deletion_after);
 	//! The path a reader takes for a file of a table, from the path its row stores
 	static string StoredFilePath(TableIndex table_id, const DuckLakePath &path,
 	                             const std::function<string(TableIndex)> &known_path,
