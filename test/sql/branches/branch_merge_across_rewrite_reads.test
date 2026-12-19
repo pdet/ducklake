@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_across_rewrite_reads.test
-# description: what a merge finds wrong in the file a rewrite of main wrote ends it with a text that names the file
+# description: what a merge finds wrong in the file a rewrite of main wrote ends it with a text of its own
 # group: [branches]
 
 require ducklake

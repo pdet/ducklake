@@ -1028,6 +1028,11 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 					output.path = DuckLakeMetadataManager::FromRelativePath(
 					    DuckLakePath {output.path, output.path_is_relative}, table_path, separator);
 				}
+				for (auto &entry : followed.sources) {
+					auto &file = entry.second.file;
+					file.path = DuckLakeMetadataManager::FromRelativePath(
+					    DuckLakePath {file.path, file.path_is_relative}, table_path, separator);
+				}
 				vector<DuckLakeMergedDeleteFile> delete_files;
 				for (const auto &file : merge.delete_files) {
 					if (!file.FollowsRewrite() || file.rewrite.GetIndex() != rewrite_idx) {
@@ -1095,6 +1100,11 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 	for (const auto &file : files) {
 		if (file.replaced_begin_snapshot.IsValid() || !file.rewritten.file_name.empty() || file.FollowsRewrite()) {
 			tables.insert(file.table_id);
+		}
+	}
+	for (const auto &rewrite : merge.rewrites) {
+		if (!rewrite.delete_files.empty()) {
+			tables.insert(rewrite.table_id);
 		}
 	}
 	unordered_map<idx_t, string> table_paths;
@@ -2189,7 +2199,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		    later_deletion(file.index).IsValid()) {
 			return followed;
 		}
-		// a snapshot main expired may have taken the delete file or the inlined rows of its deletion with it
+		// a snapshot main expired may have taken with it a file its rewrite wrote, or the delete file or the inlined
+		// rows of its deletion
 		read_other_file_ids();
 		auto kept = other_file_ids.begin();
 		for (const auto &other : others) {
@@ -2203,7 +2214,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			bool deleted = inlined.find(table_id) != inlined.end();
 			bool compacted = false;
 			GetOtherFileChanges(table_id, other.changes, deleted, compacted);
-			if (deleted && (kept == other_file_ids.end() || kept->first != other.snapshot_id)) {
+			bool expired = kept == other_file_ids.end() || kept->first != other.snapshot_id;
+			if (expired && (deleted || other.snapshot_id == end->second)) {
 				return followed;
 			}
 		}

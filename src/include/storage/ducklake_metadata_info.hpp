@@ -410,8 +410,8 @@ struct DuckLakeMergedSnapshot {
 	set<TableIndex> resolved_both;
 };
 
-//! A data file a rewrite of the target wrote, it stores the row id of each of its rows
-struct DuckLakeRewriteOutput {
+//! A data file of a rewrite of the target that stores the row id of each of its rows
+struct DuckLakeRewriteFile {
 	DataFileIndex data_file_id;
 	string path;
 	bool path_is_relative = false;
@@ -422,9 +422,10 @@ struct DuckLakeRewriteOutput {
 
 //! A data file a rewrite of the target ended that a merged branch deleted from or ended
 struct DuckLakeRewriteSource {
-	//! The row id of its first row and the count of its rows
-	idx_t row_id_start = 0;
+	//! The row id of its first row, without one the file stores the row ids of its rows
+	optional_idx row_id_start;
 	idx_t record_count = 0;
+	DuckLakeRewriteFile file;
 	//! The snapshot of the branch that ended the file, set where the branch deleted every row it read
 	optional_idx end_snapshot;
 };
@@ -433,9 +434,9 @@ struct DuckLakeRewriteSource {
 struct DuckLakeMergedRewrite {
 	TableIndex table_id;
 	//! The files the rewrite wrote, which hold the rows of the files it ended
-	vector<DuckLakeRewriteOutput> outputs;
+	vector<DuckLakeRewriteFile> outputs;
 	map<DataFileIndex, DuckLakeRewriteSource> sources;
-	//! The delete file the merge wrote for each written file that holds a row the branch deleted
+	//! The delete files the merge wrote for the written files, one for each that keeps a deletion of the branch
 	vector<DuckLakeDeleteFile> delete_files;
 	//! The written files the branch deleted every row of, each with the snapshot that ends it on the target
 	map<DataFileIndex, idx_t> ended_outputs;
@@ -469,7 +470,7 @@ struct DuckLakeMergedDeleteFile {
 	bool data_file_moved = false;
 	//! The rewrite of the target that ended the data file, by its place among the rewrites of the merge
 	optional_idx rewrite;
-	//! The file the merge wrote in place of this one, without a name when the merge keeps the file
+	//! The file the merge wrote in place of this one, without a name when it keeps the file or follows a rewrite
 	DuckLakeDeleteFile rewritten {};
 
 	//! Whether the file holds snapshot ids, a merge above commits of the target has to move them

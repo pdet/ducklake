@@ -2028,30 +2028,30 @@ ORDER BY file.data_file_id;)",
 DuckLakeMergedRewrite DuckLakeMetadataManager::ReadRewriteFiles(QueryResult &result) {
 	DuckLakeMergedRewrite rewrite;
 	for (auto &row : result) {
-		DataFileIndex file_id(row.GetValue<idx_t>(1));
-		if (row.GetValue<bool>(0)) {
-			if (!row.IsNull(2)) {
-				DuckLakeRewriteSource source;
-				source.row_id_start = row.GetValue<idx_t>(2);
-				source.record_count = row.GetValue<idx_t>(3);
-				rewrite.sources.emplace(file_id, source);
-			}
+		bool ended = row.GetValue<bool>(0);
+		if (!ended && !row.IsNull(2)) {
+			// a written file with a first row id stores none, it holds rows the commit added
 			continue;
 		}
-		if (!row.IsNull(2)) {
-			// a file with a first row id stores none, it holds rows the commit added
-			continue;
-		}
-		DuckLakeRewriteOutput output;
-		output.data_file_id = file_id;
-		output.path = row.GetValue<string>(4);
-		output.path_is_relative = row.GetValue<bool>(5);
-		output.file_size_bytes = row.GetValue<idx_t>(6);
+		DuckLakeRewriteFile file;
+		file.data_file_id = DataFileIndex(row.GetValue<idx_t>(1));
+		file.path = row.GetValue<string>(4);
+		file.path_is_relative = row.GetValue<bool>(5);
+		file.file_size_bytes = row.GetValue<idx_t>(6);
 		if (!row.IsNull(7)) {
-			output.footer_size = row.GetValue<idx_t>(7);
+			file.footer_size = row.GetValue<idx_t>(7);
 		}
-		ReadEncryptionKey(row, 8, output.encryption_key);
-		rewrite.outputs.push_back(std::move(output));
+		ReadEncryptionKey(row, 8, file.encryption_key);
+		if (!ended) {
+			rewrite.outputs.push_back(std::move(file));
+			continue;
+		}
+		DuckLakeRewriteSource source;
+		source.row_id_start = OptIdx(row, 2);
+		source.record_count = row.GetValue<idx_t>(3);
+		auto file_id = file.data_file_id;
+		source.file = std::move(file);
+		rewrite.sources.emplace(file_id, std::move(source));
 	}
 	return rewrite;
 }

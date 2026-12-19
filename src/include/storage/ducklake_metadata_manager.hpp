@@ -1091,7 +1091,7 @@ public:
 	static string MoveFileEndsSql(const DuckLakeMergedRewrite &rewrite, idx_t branch_id, idx_t offset);
 	//! The statement that reads the data files of a table that a snapshot of a branch ended or added
 	static string SnapshotDataFilesQuery(idx_t branch_id, TableIndex table_id, idx_t snapshot_id);
-	//! The files a rewrite ended that number their rows from a first row id, and the files it wrote
+	//! The data files a rewrite ended, and the files it wrote that store the row ids of their rows
 	static DuckLakeMergedRewrite ReadRewriteFiles(QueryResult &result);
 	//! The data files of others a branch ended after a snapshot that hold a row born after it, with the end
 	static string EndedLaterRowFilesQuery(idx_t branch_id, idx_t after_snapshot);
