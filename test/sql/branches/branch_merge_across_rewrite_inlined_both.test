@@ -1,0 +1,123 @@
+# name: test/sql/branches/branch_merge_across_rewrite_inlined_both.test
+# description: a table takes both where the branch inlined deletions on a rewritten file and on a file both deleted from
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# two tables: t with the data files 0 and 1, i with the data file 2; main deletes five rows of the first file of each
+# inlined; the snapshots 1 to 7, the creation of the branch is snapshot 8
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(2000, 2100)
+
+statement ok
+DELETE FROM dl.t WHERE i < 5
+
+statement ok
+CREATE TABLE dl.i (i INTEGER)
+
+statement ok
+INSERT INTO dl.i SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.i WHERE i < 5
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main rewrites the first file of each table at 9, deletes a row of the second file of t inlined at 10 and inserts a
+# row into i at 11
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0)
+
+statement ok
+DELETE FROM dl.t WHERE i = 2050
+
+statement ok
+INSERT INTO dl.i VALUES (1000)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the branch deletes a row of each file of t at 8 and a row of i at 9, all inlined
+statement ok
+DELETE FROM dev.t WHERE i IN (50, 2060)
+
+statement ok
+DELETE FROM dev.i WHERE i = 50
+
+statement ok
+DETACH dev
+
+# the rewritten files are no conflict; the second file of t, from which both sides deleted another row, and the insert
+# of main into i are, and both answers each
+query TIITT
+SELECT unit, table_id, main_snapshot, regexp_extract(rule, 'has (.*)', 1), answers
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
+----
+data file	1	10	deleted from it	[main, both]
+table	2	11	inserted into it	[main, both]
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+8	12	0	NULL
+9	13	0	NULL
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
+
+# t lost the row main deleted and the two of the branch, i lost the row of the branch and keeps the row of main
+query IIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t WHERE i IN (50, 2050, 2060)),
+       (SELECT count(*) FROM dl.i), (SELECT count(*) FROM dl.i WHERE i IN (50, 1000))
+----
+192	0	95	1
+
+# the rows of the branch stand as rows of main: on the written file of each table and on the second file of t
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 0 AND begin_snapshot = 12
+----
+2
+
+query II
+SELECT count(*), count(DISTINCT file_id) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 0 AND file_id > 1
+----
+1	1
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_2 WHERE branch_id = 0 AND begin_snapshot = 13
+----
+1
+
+foreach id 1 2
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_{id} WHERE branch_id <> 0
+----
+0
+
+endloop
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 11)), (SELECT count(*) FROM dl.t AT (VERSION => 12)),
+       (SELECT count(*) FROM dl.i AT (VERSION => 12)), (SELECT count(*) FROM dl.i AT (VERSION => 13))
+----
+194	192	96	95
