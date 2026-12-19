@@ -999,6 +999,7 @@
         "test/sql/branches/branch_replacement_writes_no_branch_rows.test",
         "test/sql/branches/branch_rewrite_deletes.test",
         "test/sql/branches/branch_rewrite_inherited.test",
+        "test/sql/branches/branch_rewrite_inherited_concurrent.test",
         "test/sql/branches/branch_rewrite_inherited_holds_main.test",
         "test/sql/branches/branch_rewrite_inherited_inlined.test",
         "test/sql/branches/branch_rewrite_inherited_parent_deletes.test",
