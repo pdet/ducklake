@@ -35,7 +35,7 @@ SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't'
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch still reads the old file, its delete file names the five rows main deleted and its own two
 statement ok

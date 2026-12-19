@@ -36,9 +36,13 @@ SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't'
 ----
 1	1
 
+# the branch deletes by a delete file
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0)
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 DELETE FROM dev.t WHERE i = 2

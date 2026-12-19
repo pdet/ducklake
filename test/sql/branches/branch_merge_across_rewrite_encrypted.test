@@ -45,7 +45,7 @@ SELECT count(*), count(DISTINCT encryption_key) FROM meta.ducklake_data_file
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch deletes a row of the first old file at 5 and every row it reads of the second at 6
 statement ok
