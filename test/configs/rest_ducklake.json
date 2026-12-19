@@ -1209,6 +1209,7 @@
         "test/sql/branches/branch_merge_fork_above_main.test",
         "test/sql/branches/branch_merge_inlined_rows.test",
         "test/sql/branches/branch_merge_into_main_pinned.test",
+        "test/sql/branches/branch_merge_into_parent.test",
         "test/sql/branches/branch_merge_into_parent_dry_run.test",
         "test/sql/branches/branch_merge_pinned_attach.test",
         "test/sql/branches/branch_merge_refusal_hint.test",
