@@ -1,0 +1,136 @@
+# name: test/sql/branches/branch_merge_across_rewrite_reads.test
+# description: what a merge finds wrong in the file a rewrite of main wrote ends it with a text that names the file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the data file 0 with the delete file 1 on it before the branch, main rewrites it into the data file 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1000)
+
+statement ok
+DELETE FROM dl.t WHERE i < 200
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0.1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 500
+
+statement ok
+DETACH dev
+
+query II
+SELECT data_file_id, row_id_start FROM meta.ducklake_data_file ORDER BY data_file_id
+----
+0	0
+2	NULL
+
+# the old file numbers its rows from another row id, by hand: the written file holds no row for the deletion
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 5000 WHERE data_file_id = 0
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*Cannot merge a deletion at position 500 of a data file that main rewrote, the data file .* holds no row with the row id 5500.*
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE data_file_id = 0
+
+statement ok
+SET VARIABLE written_path = (SELECT path FROM meta.ducklake_data_file WHERE data_file_id = 2)
+
+statement ok
+SET VARIABLE written_size = (SELECT file_size_bytes FROM meta.ducklake_data_file WHERE data_file_id = 2)
+
+# three files stand in for the written file, by hand: one without row ids, one with a row without one, one with a
+# row id twice
+statement ok
+COPY (SELECT 500 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/none.parquet' (FIELD_IDS {i: 1})
+
+statement ok
+COPY (SELECT 500 AS i, NULL::BIGINT AS _ducklake_internal_row_id)
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/missing.parquet'
+(FIELD_IDS {i: 1, _ducklake_internal_row_id: 2147483540})
+
+statement ok
+COPY (SELECT 500 AS i, 500::BIGINT AS _ducklake_internal_row_id FROM range(2))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/twice.parquet'
+(FIELD_IDS {i: 1, _ducklake_internal_row_id: 2147483540})
+
+statement ok
+SET VARIABLE crafted_size = (SELECT size FROM read_blob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/none.parquet'))
+
+statement ok
+UPDATE meta.ducklake_data_file SET path = 'none.parquet', file_size_bytes = getvariable('crafted_size')
+WHERE data_file_id = 2
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*Cannot read the row ids of the data file .*none.parquet, it stores none.*
+
+statement ok
+SET VARIABLE crafted_size = (SELECT size FROM read_blob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/missing.parquet'))
+
+statement ok
+UPDATE meta.ducklake_data_file SET path = 'missing.parquet', file_size_bytes = getvariable('crafted_size')
+WHERE data_file_id = 2
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*Cannot read the row ids of the data file .*missing.parquet, a row stores none.*
+
+statement ok
+SET VARIABLE crafted_size = (SELECT size FROM read_blob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/twice.parquet'))
+
+statement ok
+UPDATE meta.ducklake_data_file SET path = 'twice.parquet', file_size_bytes = getvariable('crafted_size')
+WHERE data_file_id = 2
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*Cannot read the row ids of the data file .*twice.parquet, it stores the row id 500 twice.*
+
+statement ok
+UPDATE meta.ducklake_data_file SET path = getvariable('written_path'), file_size_bytes = getvariable('written_size')
+WHERE data_file_id = 2
+
+# none of the failed merges left a file or a row behind, the merge goes through
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**/ducklake-*-delete.*')
+----
+2
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+4	6	1	NULL
+
+query II
+SELECT count(*), count(*) FILTER (i = 500) FROM dl.t
+----
+799	0

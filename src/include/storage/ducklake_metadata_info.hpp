@@ -411,6 +411,18 @@ struct DuckLakeMergedSnapshot {
 };
 
 //! The delete file of a merged branch on a data file, with what the target holds on that data file
+//! The data file a rewrite of the target wrote for a data file it ended
+struct DuckLakeRewriteOutput {
+	DataFileIndex data_file_id;
+	string path;
+	bool path_is_relative = false;
+	idx_t file_size_bytes = 0;
+	idx_t footer_size = 0;
+	string encryption_key;
+	//! The row id of the first row of the ended data file
+	idx_t source_row_id_start = 0;
+};
+
 struct DuckLakeMergedDeleteFile {
 	DataFileIndex delete_file_id;
 	TableIndex table_id;
@@ -436,6 +448,8 @@ struct DuckLakeMergedDeleteFile {
 	optional_idx folded_begin_snapshot;
 	//! Whether the merge writes the data file again, its delete file then names the new file
 	bool data_file_moved = false;
+	//! Where a rewrite of the target wrote the rows of the data file, the deletions follow them there
+	DuckLakeRewriteOutput rewrite_output;
 	//! The file the merge wrote in place of this one, without a name when the merge keeps the file
 	DuckLakeDeleteFile rewritten {};
 
@@ -443,6 +457,20 @@ struct DuckLakeMergedDeleteFile {
 	bool HoldsSnapshots() const {
 		return partial_max.IsValid() || replaced_begin_snapshot.IsValid() || folded_begin_snapshot.IsValid();
 	}
+	//! Whether a rewrite of the target ended the data file, the merge then writes the file for the written one
+	bool FollowsRewrite() const {
+		return rewrite_output.data_file_id.IsValid();
+	}
+};
+
+//! The inlined deletions of a merged branch on a data file that a rewrite of the target ended
+struct DuckLakeMergedInlinedDeletions {
+	TableIndex table_id;
+	DataFileIndex data_file_id;
+	DuckLakeRewriteOutput rewrite_output;
+	//! The deleted positions of the ended file, and the positions of the same rows in the written file
+	vector<idx_t> positions;
+	vector<idx_t> moved_positions;
 };
 
 //! A data file of a merged branch that holds the snapshot of each of its rows
@@ -526,6 +554,8 @@ struct DuckLakeBranchMerge {
 	vector<DuckLakeMergedDeleteFile> delete_files;
 	//! The data files of the branch that hold snapshot ids
 	vector<DuckLakeMergedDataFile> data_files;
+	//! The inlined deletions of the branch that follow their rows into a file a rewrite of the target wrote
+	vector<DuckLakeMergedInlinedDeletions> rewritten_inlined_deletions;
 	//! The answers of the call by table: the plan leaves out the tables that take main and matches the conflicts
 	map<TableIndex, DuckLakeMergeAnswer> answers;
 	//! Whether a commit attempt plans the merge with the answers its call applied

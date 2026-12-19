@@ -1994,6 +1994,76 @@ WHERE branch_id = %llu AND is_delete = TRUE AND snapshot_id > %llu;)",
 	                          branch_id, after_snapshot);
 }
 
+string DuckLakeMetadataManager::MergedInlinedPositionsQuery(TableIndex table_id, idx_t branch_id,
+                                                            DataFileIndex data_file) {
+	return StringUtil::Format("SELECT DISTINCT row_id FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND file_id = "
+	                          "%llu ORDER BY row_id;",
+	                          InlinedFileDeletionTableName(table_id), branch_id, data_file.index);
+}
+
+string DuckLakeMetadataManager::MoveInlinedDeletionsSql(const DuckLakeMergedInlinedDeletions &deletions,
+                                                        idx_t branch_id) {
+	if (deletions.positions.size() != deletions.moved_positions.size()) {
+		throw InternalException("MoveInlinedDeletionsSql: the positions of the written file are not read");
+	}
+	string moved;
+	for (idx_t i = 0; i < deletions.positions.size(); i++) {
+		moved += StringUtil::Format(" WHEN %llu THEN %llu", deletions.positions[i], deletions.moved_positions[i]);
+	}
+	return StringUtil::Format("UPDATE {METADATA_CATALOG}.%s SET file_id = %llu, row_id = CASE row_id%s END WHERE "
+	                          "branch_id = %llu AND file_id = %llu;\n",
+	                          InlinedFileDeletionTableName(deletions.table_id),
+	                          deletions.rewrite_output.data_file_id.index, moved, branch_id,
+	                          deletions.data_file_id.index);
+}
+
+string DuckLakeMetadataManager::SnapshotDataFilesQuery(idx_t branch_id, TableIndex table_id, idx_t snapshot_id) {
+	return StringUtil::Format(R"(
+SELECT event.is_delete, file.data_file_id, file.row_id_start, file.path, file.path_is_relative, file.file_size_bytes,
+       file.footer_size, file.encryption_key
+FROM {METADATA_CATALOG}.ducklake_file_visibility event
+JOIN {METADATA_CATALOG}.ducklake_data_file file ON file.data_file_id = event.data_file_id
+WHERE event.branch_id = %llu AND event.table_id = %llu AND event.snapshot_id = %llu
+ORDER BY file.data_file_id;)",
+	                          branch_id, table_id.index, snapshot_id);
+}
+
+DuckLakeRewriteOutput DuckLakeMetadataManager::ReadRewriteOutput(QueryResult &result, DataFileIndex ended_file) {
+	DuckLakeRewriteOutput output;
+	optional_idx row_id_start;
+	idx_t ended_files = 0;
+	idx_t written_files = 0;
+	for (auto &row : result) {
+		DataFileIndex file_id(row.GetValue<idx_t>(1));
+		if (row.GetValue<bool>(0)) {
+			ended_files++;
+			if (file_id == ended_file) {
+				row_id_start = OptIdx(row, 2);
+			}
+			continue;
+		}
+		if (!row.IsNull(2)) {
+			// a file with a first row id stores none, it holds rows the commit added
+			continue;
+		}
+		written_files++;
+		output.data_file_id = file_id;
+		output.path = row.GetValue<string>(3);
+		output.path_is_relative = row.GetValue<bool>(4);
+		output.file_size_bytes = row.GetValue<idx_t>(5);
+		if (!row.IsNull(6)) {
+			output.footer_size = row.GetValue<idx_t>(6);
+		}
+		ReadEncryptionKey(row, 7, output.encryption_key);
+	}
+	if (ended_files != 1 || written_files != 1 || !row_id_start.IsValid()) {
+		// the rows of the ended file cannot be told from the rows of another one
+		return DuckLakeRewriteOutput();
+	}
+	output.source_row_id_start = row_id_start.GetIndex();
+	return output;
+}
+
 string DuckLakeMetadataManager::EndedLaterRowFilesQuery(idx_t branch_id, idx_t after_snapshot) {
 	return StringUtil::Format(R"(
 SELECT ended.data_file_id, ended.snapshot_id

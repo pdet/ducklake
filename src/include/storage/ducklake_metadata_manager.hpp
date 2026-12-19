@@ -1087,6 +1087,14 @@ public:
 	static string MergedFileChangesQuery(idx_t branch_id, idx_t after_snapshot, idx_t next_file_id);
 	//! The statement that reads the data files a branch ended above a snapshot, each with its table and no delete file
 	static string EndedDataFilesQuery(idx_t branch_id, idx_t after_snapshot);
+	//! The statement that reads the positions of the inlined deletions of a branch on a data file
+	static string MergedInlinedPositionsQuery(TableIndex table_id, idx_t branch_id, DataFileIndex data_file);
+	//! The statement that moves inlined deletions of a branch to the file a rewrite wrote for their data file
+	static string MoveInlinedDeletionsSql(const DuckLakeMergedInlinedDeletions &deletions, idx_t branch_id);
+	//! The statement that reads the data files of a table that a snapshot of a branch ended or added
+	static string SnapshotDataFilesQuery(idx_t branch_id, TableIndex table_id, idx_t snapshot_id);
+	//! The one file a rewrite wrote for the one file it ended, invalid where the snapshot ended or wrote more
+	static DuckLakeRewriteOutput ReadRewriteOutput(QueryResult &result, DataFileIndex ended_file);
 	//! The data files of others a branch ended after a snapshot that hold a row born after it, with the end
 	static string EndedLaterRowFilesQuery(idx_t branch_id, idx_t after_snapshot);
 	//! The statement that reads the data files with inlined deletions of a branch above a snapshot, newest first
