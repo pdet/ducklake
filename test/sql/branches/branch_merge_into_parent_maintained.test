@@ -55,6 +55,10 @@ CALL ducklake_expire_snapshots('at_expired', versions => [4])
 statement ok
 DETACH at_expired
 
+# dev commits its snapshot 5 above the snapshot expired continues from
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
 # ahead of the merge dev reads its rows by the time of its snapshot 3
 query I
 SELECT list(i ORDER BY i) FROM at_dev.t AT (TIMESTAMP => getvariable('t3'))
@@ -65,42 +69,42 @@ SELECT list(i ORDER BY i) FROM at_dev.t AT (TIMESTAMP => getvariable('t3'))
 query IITT
 SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'expired')
 ----
-4	5	{tables_inserted_into=[1]}	NULL
-5	6	{tables_inserted_into=[1]}	NULL
-6	7	{snapshots_expired=[4]}	NULL
+4	6	{tables_inserted_into=[1]}	NULL
+5	7	{tables_inserted_into=[1]}	NULL
+6	8	{snapshots_expired=[4]}	NULL
 
-# dev holds a copy of each changes row, the copy of the expiry names snapshot 5 of dev
+# dev holds a copy of each changes row, the copy of the expiry names snapshot 6 of dev
 query IT
-SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 4
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 5
 ORDER BY snapshot_id
 ----
-5	inserted_into_table:1
 6	inserted_into_table:1
-7	expired_snapshot:5
+7	inserted_into_table:1
+8	expired_snapshot:6
 
-# dev holds no snapshot 5 and reads by version what it read at its 3 and the rows of both commits at its head
+# dev holds no snapshot 6 and reads by version what it read at its 3 and the rows of both commits at its head
 statement error
-SELECT * FROM at_dev.t AT (VERSION => 5)
+SELECT * FROM at_dev.t AT (VERSION => 6)
 ----
-No snapshot found at version 5
+No snapshot found at version 6
 
 query II
 SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 3)), (SELECT list(i ORDER BY i) FROM at_dev.t)
 ----
-[1, 10]	[1, 10, 20, 21]
+[1, 10]	[1, 10, 11, 20, 21]
 
-# behind the merge dev refuses a read and a creation by that time, snapshot 5 stands expired above the one it names
+# behind the merge dev refuses a read and a creation by that time, snapshot 6 stands expired above the one it names
 statement error
 SELECT list(i ORDER BY i) FROM at_dev.t AT (TIMESTAMP => getvariable('t3'))
 ----
-<REGEX>:.*snapshot 5 was expired and its commit time is not kept.*reaches snapshot 6 .*snapshot 4 or an older.*
+<REGEX>:.*snapshot 6 was expired and its commit time is not kept.*reaches snapshot 7 .*snapshot 5 or an older.*
 
 statement error
 CALL ducklake_create_branch('dl', 'late', from_branch => 'dev', timestamp => getvariable('t3'))
 ----
-<REGEX>:.*snapshot 5 was expired and its commit time is not kept.*reaches snapshot 6 .*snapshot 4 or an older.*
+<REGEX>:.*snapshot 6 was expired and its commit time is not kept.*reaches snapshot 7 .*snapshot 5 or an older.*
 
-# compacted has the id 3 and continues from snapshot 7 of dev, it writes three files at its snapshots 8 to 10
+# compacted has the id 3 and continues from snapshot 8 of dev, it writes three files at its snapshots 9 to 11
 statement ok
 CALL ducklake_create_branch('dl', 'compacted', from_branch => 'dev')
 
@@ -117,7 +121,7 @@ INSERT INTO at_compacted.t VALUES (31)
 statement ok
 INSERT INTO at_compacted.t VALUES (32)
 
-# a merge of its files at its 11 leaves one file that holds the rows of the three snapshots
+# a merge of its files at its 12 leaves one file that holds the rows of the three snapshots
 query II
 SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('at_compacted')
 ----
@@ -130,40 +134,40 @@ statement ok
 CREATE TEMP TABLE merged_file AS
 SELECT data_file_id, path, partial_max FROM meta.ducklake_data_file WHERE partial_max IS NOT NULL
 
-# the merged file begins at snapshot 8 of compacted, where its first source began, and holds ids up to 10
+# the merged file begins at snapshot 9 of compacted, where its first source began, and holds ids up to 11
 query III
 SELECT branch_id, snapshot_id, partial_max FROM merged_file JOIN meta.ducklake_file_visibility USING (data_file_id)
 ----
-3	8	10
+3	9	11
 
-# dev commits its snapshot 9 above the snapshot compacted continues from
+# dev commits its snapshot 10 above the snapshot compacted continues from
 statement ok
-INSERT INTO at_dev.t VALUES (11)
+INSERT INTO at_dev.t VALUES (12)
 
 statement ok
 CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 
-# the snapshots of compacted land behind snapshot 9 of dev, the file that holds snapshot ids is written again
+# the snapshots of compacted land behind snapshot 10 of dev, the file that holds snapshot ids is written again
 query IITTI
 SELECT source_snapshot, snapshot, changes, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'compacted')
 ----
-8	10	{tables_inserted_into=[1]}	NULL	1
-9	11	{tables_inserted_into=[1]}	NULL	0
+9	11	{tables_inserted_into=[1]}	NULL	1
 10	12	{tables_inserted_into=[1]}	NULL	0
-11	13	{merge_adjacent=[1]}	NULL	0
+11	13	{tables_inserted_into=[1]}	NULL	0
+12	14	{merge_adjacent=[1]}	NULL	0
 
-# the row of the file keeps its id and names a new file that holds ids up to 12
+# the row of the file keeps its id and names a new file that holds ids up to 13
 query III
 SELECT f.data_file_id = b.data_file_id, f.path <> b.path, f.partial_max
 FROM meta.ducklake_data_file f, merged_file b WHERE f.partial_max IS NOT NULL
 ----
-true	true	12
+true	true	13
 
-# the file is a file of dev from its snapshot 10
+# the file is a file of dev from its snapshot 11
 query II
 SELECT branch_id, snapshot_id FROM merged_file JOIN meta.ducklake_file_visibility USING (data_file_id)
 ----
-1	10
+1	11
 
 # the one new file under the data path is that file, the old file stays and is scheduled under an id of its own
 query II
@@ -183,13 +187,13 @@ WHERE ends_with('/' || replace(s.path, '\', '/'), '/main/t/' || b.path)
 
 # dev reads each row of the file from the snapshot its insert became
 query IIII
-SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 10)),
-    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 11)),
-    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 12)), (SELECT list(i ORDER BY i) FROM at_dev.t)
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 11)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 12)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 13)), (SELECT list(i ORDER BY i) FROM at_dev.t)
 ----
-[1, 10, 11, 20, 21, 30]	[1, 10, 11, 20, 21, 30, 31]	[1, 10, 11, 20, 21, 30, 31, 32]	[1, 10, 11, 20, 21, 30, 31, 32]
+[1, 10, 11, 12, 20, 21, 30]	[1, 10, 11, 12, 20, 21, 30, 31]	[1, 10, 11, 12, 20, 21, 30, 31, 32]	[1, 10, 11, 12, 20, 21, 30, 31, 32]
 
-# kid has the id 4 and continues from snapshot 13 of dev, gone continues from snapshot 14 of kid and is dropped
+# kid has the id 4 and continues from snapshot 14 of dev, gone continues from snapshot 15 of kid and is dropped
 statement ok
 CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
 
@@ -213,28 +217,28 @@ CALL ducklake_drop_branch('dl', 'gone')
 query IITT
 SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'kid')
 ----
-14	15	{tables_inserted_into=[1]}	NULL
-15	16	{branches_created=[gone]}	NULL
+15	16	{tables_inserted_into=[1]}	NULL
+16	17	{branches_created=[gone]}	NULL
 
-# that snapshot is snapshot 16 of dev and lists no change, the list stays with the id of kid
+# that snapshot is snapshot 17 of dev and lists no change, the list stays with the id of kid
 query IT
-SELECT snapshot_id, changes FROM ducklake_snapshots('at_dev') WHERE snapshot_id > 13 ORDER BY snapshot_id
+SELECT snapshot_id, changes FROM ducklake_snapshots('at_dev') WHERE snapshot_id > 14 ORDER BY snapshot_id
 ----
-14	{branches_created=[kid]}
-15	{tables_inserted_into=[1]}
-16	{}
+15	{branches_created=[kid]}
+16	{tables_inserted_into=[1]}
+17	{}
 
 query IIT
 SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
-WHERE (branch_id = 1 AND snapshot_id > 14) OR branch_id = 4 ORDER BY ALL
+WHERE (branch_id = 1 AND snapshot_id > 15) OR branch_id = 4 ORDER BY ALL
 ----
-1	15	inserted_into_table:1
-1	16	NULL
-4	14	inserted_into_table:1
-4	15	created_branch:"gone"
-4	16	NULL
+1	16	inserted_into_table:1
+1	17	NULL
+4	15	inserted_into_table:1
+4	16	created_branch:"gone"
+4	17	NULL
 
-# rewritten has the id 6, continues from snapshot 16 of dev and inserts, deletes and rewrites at its snapshots 17 to 19
+# rewritten has the id 6, continues from snapshot 17 of dev and inserts, deletes and rewrites at its snapshots 18 to 20
 statement ok
 CALL ducklake_create_branch('dl', 'rewritten', from_branch => 'dev')
 
@@ -262,7 +266,7 @@ include test/template/branch_lake_state.test_template
 statement error
 SELECT source_snapshot FROM ducklake_merge_branch('dl', 'rewritten')
 ----
-Cannot merge branch "rewritten" yet, branch "dev" has committed since snapshot 16, which the branch continues from, and snapshot 19 of the branch flushed inlined data or rewrote data files
+Cannot merge branch "rewritten" yet, branch "dev" has committed since snapshot 17, which the branch continues from, and snapshot 20 of the branch flushed inlined data or rewrote data files
 
 include test/template/branch_lake_state.test_template
 
@@ -272,30 +276,30 @@ SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
 2	1
 
-# with a flush written by hand into the list of its snapshot 17 the refusal names that snapshot
+# with a flush written by hand into the list of its snapshot 18 the refusal names that snapshot
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'flushed_inlined:1'
-WHERE branch_id = 6 AND snapshot_id = 17
+WHERE branch_id = 6 AND snapshot_id = 18
 
 statement error
 SELECT source_snapshot FROM ducklake_merge_branch('dl', 'rewritten')
 ----
-Cannot merge branch "rewritten" yet, branch "dev" has committed since snapshot 16, which the branch continues from, and snapshot 17 of the branch flushed inlined data or rewrote data files
+Cannot merge branch "rewritten" yet, branch "dev" has committed since snapshot 17, which the branch continues from, and snapshot 18 of the branch flushed inlined data or rewrote data files
 
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1'
-WHERE branch_id = 6 AND snapshot_id = 17
+WHERE branch_id = 6 AND snapshot_id = 18
 
-# dev deletes at its 18, a commit of the branch that meets a commit of dev answers ahead of the refusal
+# dev deletes at its 19, a commit of the branch that meets a commit of dev answers ahead of the refusal
 statement ok
 DELETE FROM at_dev.t WHERE i = 10
 
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'rewritten', dry_run => true)
 ----
-17	19	snapshot 18 of branch "dev" - attempting to insert into table with index "1" - but another transaction has deleted from it
-18	20	NULL
+18	20	snapshot 19 of branch "dev" - attempting to insert into table with index "1" - but another transaction has deleted from it
 19	21	NULL
+20	22	NULL
 
 include test/template/branch_merge_named_files.test_template
 
