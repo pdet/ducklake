@@ -44,9 +44,9 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# the branch deletes all but five rows at 4, by positions: it does not end the old file
+# the branch deletes all but one row at 4, by positions: it does not end the old file
 statement ok
-DELETE FROM dev.t WHERE i >= 1005
+DELETE FROM dev.t WHERE i >= 1001
 
 statement ok
 DETACH dev
@@ -64,7 +64,7 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev
 query III
 SELECT count(*), min(i), max(i) FROM dl.t
 ----
-5	1000	1004
+1	1000	1000
 
 # a written file the branch emptied ends at 6, as under a delete of main: none stands under a full delete file
 query I
@@ -91,9 +91,9 @@ true
 query II
 SELECT (SELECT count(*) FROM dl.t AT (VERSION => 5)), (SELECT count(*) FROM dl.t AT (VERSION => 6))
 ----
-5000	5
+5000	1
 
 query II
 SELECT count(*), min(snapshot_id) FROM ducklake_table_deletions('dl', 'main', 't', 6, 6)
 ----
-4995	6
+4999	6
