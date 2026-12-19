@@ -1,5 +1,5 @@
 # name: test/sql/branches/sqlite_wal_branch_merge_into_parent_beside_branch_changes.test
-# description: on a SQLite catalog in WAL mode a merge of a branch beside a reset of the branch it continues from
+# description: on a SQLite catalog in WAL mode a merge beside a reset of its parent and a change of its row by hand
 # group: [branches]
 
 require ducklake
