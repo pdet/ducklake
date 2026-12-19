@@ -4001,6 +4001,8 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 			}
 		}
 		for (const auto &entry : rewrite.ended_outputs) {
+			// a written file can end where the branch ended no file, its table then has no event of the branch
+			table_ids.insert(rewrite.table_id);
 			ended_files[rewrite.table_id].insert(entry.first);
 		}
 	}

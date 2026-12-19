@@ -404,7 +404,6 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 	for (const auto &output : rewrite.outputs) {
 		set<PositionWithSnapshot> positions;
 		idx_t row_count = 0;
-		bool holds_ended_row = false;
 		DuckLakeInsert::ScanStoredRowIds(context, RewriteFileData(output), [&](idx_t position, idx_t row_id) {
 			row_count++;
 			PositionWithSnapshot deletion;
@@ -429,14 +428,13 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 			} else {
 				return;
 			}
-			holds_ended_row = true;
 			positions.insert(deletion);
 		});
 		if (positions.empty()) {
 			continue;
 		}
 		auto last_snapshot = NumericCast<int64_t>(MaxSnapshotId(positions));
-		if (holds_ended_row && positions.size() == row_count) {
+		if (positions.size() == row_count) {
 			// the branch deleted every row of the file: it ends, its earlier deletions stay a delete file
 			rewrite.ended_outputs.emplace(output.data_file_id, NumericCast<idx_t>(last_snapshot));
 			for (auto position = positions.begin(); position != positions.end();) {
