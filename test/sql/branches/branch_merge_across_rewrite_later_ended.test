@@ -52,7 +52,7 @@ SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
 
 # the written file ends at 7 and keeps the deletion of 6 in a delete file, the stats count no row
 query III
-SELECT file.record_count, event.snapshot_id, event.is_delete
+SELECT file.record_count, event.snapshot_id, CAST(event.is_delete AS BOOLEAN)
 FROM meta.ducklake_data_file file JOIN meta.ducklake_file_visibility event USING (data_file_id)
 WHERE event.branch_id = 0 AND file.data_file_id = 2 ORDER BY event.snapshot_id
 ----
