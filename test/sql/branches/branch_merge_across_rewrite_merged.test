@@ -33,17 +33,23 @@ DELETE FROM dl.t WHERE i < 200
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
-# the rewrite writes a file for each partition, main adds a file to the first and merges it with the written one
-query II
-SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.1)
-----
-2	2
-
+# main adds a file to the first partition, the rewrite then writes a file for each partition
 statement ok
 INSERT INTO dl.t VALUES (0, 5000)
 
 query II
-SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 't')
+SELECT sum(files_processed), sum(files_created)
+FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.1)
+----
+2	2
+
+statement ok
+SET VARIABLE rewrite = (SELECT snapshot_id FROM meta.ducklake_snapshot_changes
+    WHERE branch_id = 0 AND changes_made LIKE 'rewrite_delete%')
+
+# a merge of files takes the written file of the first partition and the added file out of the catalog
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
 ----
 2	1
 
@@ -57,9 +63,10 @@ DELETE FROM dev.t WHERE p = 0 AND i = 500
 statement ok
 DETACH dev
 
-# the merge of files took one written file out of the catalog: the rewrite shows one file, which main left alone
+# the merged file begins where the added file began, so one file is left that begins at the rewrite
 query I
-SELECT count(*) FROM meta.ducklake_data_file WHERE row_id_start IS NULL AND record_count = 800
+SELECT count(*) FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND snapshot_id = getvariable('rewrite') AND NOT CAST(is_delete AS BOOLEAN)
 ----
 1
 
