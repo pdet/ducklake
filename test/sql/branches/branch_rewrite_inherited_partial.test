@@ -89,7 +89,7 @@ SELECT COUNT(*) FROM late.table_changes('t', 5, 5)
 ----
 0
 
-# one delete file of dev is left, dev and main read as before
+# dev alone has a live delete file, dev and main read as before
 query I
 SELECT COUNT(*) FROM meta.ducklake_delete_file_visibility v
 WHERE NOT is_delete AND NOT EXISTS (SELECT 1 FROM meta.ducklake_delete_file_visibility e
