@@ -410,7 +410,7 @@ struct DuckLakeMergedSnapshot {
 	set<TableIndex> resolved_both;
 };
 
-//! A data file of a rewrite of the target that stores the row id of each of its rows
+//! A data file a rewrite of the target ended or wrote, with what a scan of it needs
 struct DuckLakeRewriteFile {
 	DataFileIndex data_file_id;
 	string path;

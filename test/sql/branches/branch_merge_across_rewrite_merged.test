@@ -1,0 +1,71 @@
+# name: test/sql/branches/branch_merge_across_rewrite_merged.test
+# description: a merge of files of main behind its rewrite keeps the conflict of the data files the rewrite ended
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a table with a data file in each of two partitions, main deletes 200 rows of each before the branch
+statement ok
+CREATE TABLE dl.t (p INTEGER, i INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO dl.t SELECT 0, range FROM range(1000)
+
+statement ok
+INSERT INTO dl.t SELECT 1, range FROM range(1000)
+
+statement ok
+DELETE FROM dl.t WHERE i < 200
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the rewrite writes a file for each partition, main adds a file to the first and merges it with the written one
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.1)
+----
+2	2
+
+statement ok
+INSERT INTO dl.t VALUES (0, 5000)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE p = 0 AND i = 500
+
+statement ok
+DETACH dev
+
+# the merge of files took one written file out of the catalog: the rewrite shows one file, which main left alone
+query I
+SELECT count(*) FROM meta.ducklake_data_file WHERE row_id_start IS NULL AND record_count = 800
+----
+1
+
+# the files the rewrite wrote are not all there, so the old file of the first partition keeps its conflict
+query TT
+SELECT unit, regexp_extract(rule, 'has (.*)', 1) FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY unit
+----
+data file	compacted it
+table	inserted into it

@@ -1,0 +1,78 @@
+# name: test/sql/branches/branch_merge_across_rewrite_encrypted.test
+# description: a merge across a rewrite of main in an encrypted catalog reads and writes each file under its key
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, ENCRYPTED)
+
+# the data files 0 and 1 at the snapshots 2 and 3, main deletes 200 rows of each at 4, the branch is created at 5
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1000)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1000, 2000)
+
+statement ok
+DELETE FROM dl.t WHERE i < 200 OR i >= 1800
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# one rewrite of main writes the 1600 rows of both into the data file 4 at 6, under a key of its own
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.1)
+----
+2	1
+
+query II
+SELECT count(*), count(DISTINCT encryption_key) FROM meta.ducklake_data_file
+----
+3	3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# the branch deletes a row of the first old file at 5 and every row it reads of the second at 6
+statement ok
+DELETE FROM dev.t WHERE i = 500
+
+statement ok
+DELETE FROM dev.t WHERE i >= 1000
+
+statement ok
+DETACH dev
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+5	7	1	NULL
+6	8	0	NULL
+
+# the written file keeps the rows of the first old file, so it gets one delete file with both dates and a key
+query IIIT
+SELECT file.delete_count, file.partial_max, event.snapshot_id, file.encryption_key IS NOT NULL
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE event.branch_id = 0 AND file.data_file_id = 4
+----
+801	8	7	true
+
+query IIIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 6)), (SELECT count(*) FROM dl.t AT (VERSION => 7)),
+       (SELECT count(*) FROM dl.t), (SELECT min(i) FROM dl.t), (SELECT max(i) FROM dl.t)
+----
+1600	1599	799	200	999

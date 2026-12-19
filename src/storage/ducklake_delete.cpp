@@ -375,9 +375,9 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 			}
 		}
 	}
-	// the rows of the files the branch ended with the snapshot of the end on the target, by the range of row ids
-	// of a file with a first row id and by row id for a file that stores them
+	// the row id ranges of the files with a first row id that the branch ended, each with the snapshot of its end
 	map<idx_t, pair<idx_t, idx_t>> ended_ranges;
+	// the same by row id, for the ended files that store the row ids of their rows
 	unordered_map<idx_t, idx_t> ended_rows;
 	for (const auto &entry : rewrite.sources) {
 		const auto &source = entry.second;

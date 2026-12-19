@@ -2199,23 +2199,20 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		    later_deletion(file.index).IsValid()) {
 			return followed;
 		}
-		// a snapshot main expired may have taken with it a file its rewrite wrote, or the delete file or the inlined
-		// rows of its deletion
+		// the files of a rewrite are all in the catalog while main keeps its snapshot and has merged no files since
 		read_other_file_ids();
-		auto kept = other_file_ids.begin();
+		bool kept = false;
+		for (const auto &record : other_file_ids) {
+			kept = kept || record.first == end->second;
+		}
+		if (!kept) {
+			return followed;
+		}
 		for (const auto &other : others) {
-			if (other.snapshot_id > end->second) {
-				break;
-			}
-			while (kept != other_file_ids.end() && kept->first < other.snapshot_id) {
-				kept++;
-			}
-			const auto &inlined = other.changes.tables_deleted_inlined;
-			bool deleted = inlined.find(table_id) != inlined.end();
-			bool compacted = false;
-			GetOtherFileChanges(table_id, other.changes, deleted, compacted);
-			bool expired = kept == other_file_ids.end() || kept->first != other.snapshot_id;
-			if (expired && (deleted || other.snapshot_id == end->second)) {
+			const auto &merged = other.changes.tables_merge_adjacent;
+			const auto &compacted = other.changes.tables_compacted;
+			if (other.snapshot_id > end->second &&
+			    (merged.find(table_id) != merged.end() || compacted.find(table_id) != compacted.end())) {
 				return followed;
 			}
 		}

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_across_rewrite_expired.test
-# description: what main expired around a rewrite keeps the conflict: the snapshot of a deletion, or of the rewrite
+# description: a rewrite of main at a snapshot it expired keeps the conflict of the data files it ended
 # group: [branches]
 
 require ducklake
@@ -49,17 +49,17 @@ SELECT main_snapshot, regexp_extract(rule, 'has (.*)', 1) FROM ducklake_merge_co
 ----
 4	deleted from it
 
-# main expires the snapshot of its deletion: the delete file goes with it, the list stays
+# main expires the snapshots of its deletion and of its rewrite: the delete file goes with them, the lists stay
 statement ok
-CALL ducklake_expire_snapshots('dl', versions => [4])
+CALL ducklake_expire_snapshots('dl', versions => [4, 5])
 
 query II
 SELECT (SELECT count(*) FROM meta.ducklake_delete_file WHERE data_file_id = 0),
-       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 4)
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id IN (4, 5))
 ----
-1	1
+1	2
 
-# the deletion main listed at a snapshot it no longer keeps may be one from the file, so the conflict stays
+# what stood on the old file until a rewrite main no longer keeps may be gone with it, so the conflict stays
 query T
 SELECT regexp_extract(rule, 'has (.*)', 1) FROM ducklake_merge_conflicts('dl', 'dev')
 ----
