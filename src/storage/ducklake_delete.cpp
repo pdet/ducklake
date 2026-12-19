@@ -443,23 +443,19 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 			PositionWithSnapshot deletion;
 			deletion.position = NumericCast<int64_t>(position);
 			auto deleted = deleted_rows.find(row_id);
+			auto inlined = inlined_rows.find(row_id);
+			bool deleted_by_branch = deleted != deleted_rows.end() || inlined != inlined_rows.end();
+			if (deleted_by_branch && !found_rows.insert(row_id).second) {
+				throw InvalidInputException("Cannot read the row ids of the data file %s, it stores the row id %d "
+				                            "twice",
+				                            output.path, row_id);
+			}
 			if (deleted != deleted_rows.end()) {
-				if (!found_rows.insert(row_id).second) {
-					throw InvalidInputException("Cannot read the row ids of the data file %s, it stores the row id %d "
-					                            "twice",
-					                            output.path, row_id);
-				}
 				deletion.snapshot_id = NumericCast<int64_t>(deleted->second);
 				positions.insert(deletion);
 				return;
 			}
-			auto inlined = inlined_rows.find(row_id);
 			if (inlined != inlined_rows.end()) {
-				if (!found_rows.insert(row_id).second) {
-					throw InvalidInputException("Cannot read the row ids of the data file %s, it stores the row id %d "
-					                            "twice",
-					                            output.path, row_id);
-				}
 				// the deletion stays inlined, on the written file: it ends no file and enters no delete file
 				DuckLakeMovedInlinedDeletion moved;
 				moved.data_file_id = output.data_file_id;

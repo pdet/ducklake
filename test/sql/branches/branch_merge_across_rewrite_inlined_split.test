@@ -44,12 +44,12 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
 
-# the branch deletes the first and the last row it reads at 4 and two rows between them at 5, all inlined
+# the branch deletes ten rows spread over the file at 4 and ten more at 5, all inlined
 statement ok
-DELETE FROM dev.t WHERE i IN (1000, 5999)
+DELETE FROM dev.t WHERE i % 500 = 0
 
 statement ok
-DELETE FROM dev.t WHERE i IN (3000, 3001)
+DELETE FROM dev.t WHERE i % 500 = 250
 
 statement ok
 DETACH dev
@@ -58,8 +58,8 @@ query II
 SELECT begin_snapshot, count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1 AND file_id = 0
 GROUP BY begin_snapshot ORDER BY begin_snapshot
 ----
-4	2
-5	2
+4	10
+5	10
 
 query IIIT
 SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
@@ -68,16 +68,16 @@ SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_
 5	7	0	NULL
 
 query II
-SELECT count(*), count(*) FILTER (i IN (1000, 3000, 3001, 5999)) FROM dl.t
+SELECT count(*), count(*) FILTER (i % 250 = 0) FROM dl.t
 ----
-4996	0
+4980	0
 
-# the four rows are rows of main on the written files, the first and the last row in two of them; no file is written
+# the twenty rows are rows of main on the written files, in more than one of them; no file is written
 query IIII
 SELECT count(*), count(DISTINCT file_id) > 1, count(*) FILTER (file_id = 0), count(DISTINCT begin_snapshot)
 FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 0
 ----
-4	true	0	2
+20	true	0	2
 
 query I
 SELECT count(*) FROM meta.ducklake_delete_file
@@ -88,12 +88,11 @@ query III
 SELECT (SELECT count(*) FROM dl.t AT (VERSION => 5)), (SELECT count(*) FROM dl.t AT (VERSION => 6)),
        (SELECT count(*) FROM dl.t AT (VERSION => 7))
 ----
-5000	4998	4996
+5000	4990	4980
 
-query II
-SELECT rowid, snapshot_id FROM ducklake_table_deletions('dl', 'main', 't', 6, 7) ORDER BY rowid
+query IIII
+SELECT snapshot_id, count(*), min(rowid), max(rowid) FROM ducklake_table_deletions('dl', 'main', 't', 6, 7)
+GROUP BY snapshot_id ORDER BY snapshot_id
 ----
-1000	6
-3000	7
-3001	7
-5999	6
+6	10	1000	5500
+7	10	1250	5750

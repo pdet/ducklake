@@ -2223,14 +2223,16 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	}
 	auto own_file_rows = read(DuckLakeMetadataManager::MergedFileChangesQuery(source, fork, 0),
 	                          "the data files the branch deleted from");
-	// the data files the branch holds a delete file on or ended
+	// the data files the branch holds a delete file on or ended, and their tables
 	set<DataFileIndex> own_event_files;
+	set<TableIndex> own_event_tables;
 	// the data files the branch ended with the snapshot of the end, and those it holds inlined deletions on
 	map<DataFileIndex, idx_t> own_ended_files;
 	set<DataFileIndex> own_inlined_files;
 	for (auto &row : *own_file_rows) {
 		DataFileIndex file(row.GetValue<idx_t>(0));
 		own_event_files.insert(file);
+		own_event_tables.insert(TableIndex(row.GetValue<idx_t>(2)));
 		side_snapshot(source, row.GetValue<idx_t>(1)).files.emplace(file, TableIndex(row.GetValue<idx_t>(2)));
 		if (row.IsNull(3)) {
 			own_ended_files.emplace(file, row.GetValue<idx_t>(1));
@@ -2348,6 +2350,10 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		if (all_others.tables_deleted_inlined.find(table_id) != all_others.tables_deleted_inlined.end()) {
 			read_other_inlined_files(table_id);
 		}
+	}
+	// the table of a file event of the branch is read whatever the lists of the branch name
+	for (auto &table_id : own_event_tables) {
+		read_own_inlined_files(table_id);
 	}
 	// only a compaction of main removes the row of a data file the branch deleted from
 	bool ignored_deleted = false;
