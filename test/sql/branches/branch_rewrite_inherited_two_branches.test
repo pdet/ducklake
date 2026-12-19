@@ -1,0 +1,120 @@
+# name: test/sql/branches/branch_rewrite_inherited_two_branches.test
+# description: two branches rewrite the same file of main, each for itself
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(10)
+
+statement ok
+SET VARIABLE main_file = (SELECT data_file_id FROM meta.ducklake_data_file)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'other')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'other', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DELETE FROM other.t WHERE i = 2
+
+query TTII
+SELECT * FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
+----
+main	t	1	1
+
+# the end event of dev on the file does not stop other
+query TTII
+SELECT * FROM ducklake_rewrite_data_files('other', delete_threshold => 0)
+----
+main	t	1	1
+
+query II
+SELECT branch_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility
+WHERE data_file_id = getvariable('main_file') ORDER BY ALL
+----
+0	false
+1	true
+2	true
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[0, 2, 3, 4, 5, 6, 7, 8, 9]
+
+query I
+SELECT list(i ORDER BY i) FROM other.t
+----
+[0, 1, 3, 4, 5, 6, 7, 8, 9]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+include test/template/branch_write_invariants.test_template
+
+# a merge of a branch that rewrote is refused as before
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev')
+----
+flushed inlined data or rewrote data files
+
+# the drops take the two files and the two delete files of the branches
+statement ok
+DETACH dev
+
+statement ok
+DETACH other
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'other')
+
+query III
+SELECT (SELECT COUNT(*) FROM meta.ducklake_data_file), (SELECT COUNT(*) FROM meta.ducklake_delete_file),
+    (SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+1	0	4
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query I
+SELECT COUNT(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+1
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+include test/template/branch_write_invariants.test_template

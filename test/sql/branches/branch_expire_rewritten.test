@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_expire_rewritten.test
-# description: an expiry on a branch removes the file a rewrite of the branch ended and its delete file
+# description: an expiry on a branch removes the file of the branch a rewrite ended and keeps the file of main
 # group: [branches]
 
 require ducklake
@@ -37,7 +37,7 @@ DELETE FROM dev.t WHERE i = 11
 statement ok
 DELETE FROM dev.t WHERE i = 2
 
-# the rewrite at 6 ends the file of dev and its delete file, dev writes one more file at 7
+# the rewrite at 6 ends the file of dev, the inherited file for dev and both delete files, dev writes at 7
 statement ok
 CALL ducklake_rewrite_data_files('dev', delete_threshold => 0)
 
@@ -50,6 +50,7 @@ SELECT snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility WHERE 
 3	false
 6	false
 6	true
+6	true
 7	false
 
 query IT
@@ -58,8 +59,9 @@ SELECT snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file_visibility
 4	false
 5	false
 6	true
+6	true
 
-# an expiry below the head of dev removes both with their events and schedules the two files
+# an expiry below the head of dev removes the file of dev and both delete files and schedules the three
 query I
 SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [3, 4, 5, 6]) ORDER BY snapshot_id
 ----
@@ -72,29 +74,30 @@ query IT
 SELECT snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility WHERE branch_id = 1 ORDER BY ALL
 ----
 6	false
+6	true
 7	false
 
-# the delete file on the inherited file stays, dev reads through it
-query IT
-SELECT snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1 ORDER BY ALL
+# the end of the inherited file stays, the file is main's
+query I
+SELECT COUNT(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1
 ----
-5	false
+0
 
 query III
 SELECT (SELECT COUNT(*) FROM meta.ducklake_data_file), (SELECT COUNT(*) FROM meta.ducklake_delete_file),
     (SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion)
 ----
-3	1	2
+3	0	3
 
 query I
 SELECT COUNT(*) FROM ducklake_cleanup_old_files('dev', cleanup_all => true)
 ----
-2
+3
 
 query I
 SELECT COUNT(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 ----
-4
+3
 
 query I
 SELECT list(i ORDER BY i) FROM dev.t

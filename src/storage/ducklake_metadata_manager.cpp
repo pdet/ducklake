@@ -5840,8 +5840,25 @@ vector<DuckLakeCompactionFileEntry> DuckLakeMetadataManager::GetFilesForCompacti
 	string data_file_source = DataFiles(table_id) + " data";
 	string delete_file_filter;
 	auto branch_guard = CompactionBranchGuard(type, table_id);
-	string file_filter_clause =
-	    " AND data.end_snapshot IS NULL" + branch_guard + OwnSegmentFilter("data.begin_segment");
+	string file_filter_clause = " AND data.end_snapshot IS NULL";
+	auto &chain = transaction.GetCatalog().AttachedChain();
+	if (type == CompactionType::REWRITE_DELETES && chain.OnBranch()) {
+		// a rewrite on a branch also takes a file of a parent whose delete file is the branch's
+		auto own_segment = chain.Segments().size() - 1;
+		vector<string> inherited;
+		for (idx_t segment = 0; segment < own_segment; segment++) {
+			// the branch reads every row of the file, none is dated past the cap of its segment
+			auto bound = chain.SnapshotBound(segment, snapshot.snapshot_id);
+			inherited.push_back(StringUtil::Format("(data.begin_segment = %llu AND "
+			                                       "COALESCE(data.partial_max, 0) <= %llu)",
+			                                       segment, bound));
+		}
+		file_filter_clause +=
+		    StringUtil::Format(" AND ((data.begin_segment = %llu%s) OR (del.begin_segment = %llu AND (%s)))",
+		                       own_segment, branch_guard, own_segment, StringUtil::Join(inherited, " OR "));
+	} else {
+		file_filter_clause += branch_guard + OwnSegmentFilter("data.begin_segment");
+	}
 	auto partition_value_filter = StringUtil::Format("\n\tWHERE table_id=%d", table_id.index);
 
 	map<idx_t, set<idx_t>> inlined_deletions;
@@ -5867,7 +5884,10 @@ vector<DuckLakeCompactionFileEntry> DuckLakeMetadataManager::GetFilesForCompacti
 		}
 	} else if (type == CompactionType::REWRITE_DELETES) {
 		// Load inlined row IDs before selecting rewrite candidates.
-		inlined_deletions = ReadInlinedFileDeletions(table_id, snapshot);
+		if (!chain.OnBranch()) {
+			// the delete file of a branch holds the inlined deletions the branch inherits
+			inlined_deletions = ReadInlinedFileDeletions(table_id, snapshot);
+		}
 
 		string inlined_candidates;
 		if (!inlined_deletions.empty()) {

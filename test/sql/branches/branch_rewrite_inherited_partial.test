@@ -1,0 +1,110 @@
+# name: test/sql/branches/branch_rewrite_inherited_partial.test
+# description: a rewrite on a branch leaves a merged file of main it reads in part and takes one it reads whole
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# main writes at its snapshots 2 and 3 and merges the two files at 4
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3), (4)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
+----
+2	1
+
+# dev continues from snapshot 2 and reads the rows of the merged file dated up to it, late from 3 reads them all
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'late', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DELETE FROM late.t WHERE i = 1
+
+# the file holds rows dev does not read, the rewrite on dev leaves it with the delete file of dev
+query I
+SELECT COUNT(*) FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
+----
+0
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2]
+
+# late reads every row of the file, its rewrite at 5 takes it
+query TTII
+SELECT * FROM ducklake_rewrite_data_files('late', delete_threshold => 0)
+----
+main	t	1	1
+
+query II
+SELECT rowid, i FROM late.t ORDER BY i
+----
+1	2
+2	3
+3	4
+
+query I
+SELECT list(i ORDER BY i) FROM late.t AT (VERSION => 4)
+----
+[2, 3, 4]
+
+query I
+SELECT list(i ORDER BY i) FROM late.t AT (VERSION => 3)
+----
+[1, 2, 3, 4]
+
+query I
+SELECT COUNT(*) FROM late.table_changes('t', 5, 5)
+----
+0
+
+# one delete file of dev is left, dev and main read as before
+query I
+SELECT COUNT(*) FROM meta.ducklake_delete_file_visibility v
+WHERE NOT is_delete AND NOT EXISTS (SELECT 1 FROM meta.ducklake_delete_file_visibility e
+    WHERE e.delete_file_id = v.delete_file_id AND e.is_delete)
+----
+1
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4]
+
+include test/template/branch_write_invariants.test_template

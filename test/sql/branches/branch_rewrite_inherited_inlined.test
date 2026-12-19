@@ -1,0 +1,88 @@
+# name: test/sql/branches/branch_rewrite_inherited_inlined.test
+# description: a rewrite on a branch of a file with inlined deletions of main leaves them to main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1000)
+
+# the first delete of main writes a delete file, the second is inlined
+statement ok
+DELETE FROM dl.t WHERE i < 100
+
+statement ok
+DELETE FROM dl.t WHERE i IN (500, 501)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev')
+
+# the deletes dev inherits are not deletes of dev
+query I
+SELECT COUNT(*) FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
+----
+0
+
+# the delete file of dev holds the deletes of main too
+statement ok
+DELETE FROM dev.t WHERE i = 600
+
+query I
+SELECT delete_count FROM meta.ducklake_delete_file ORDER BY delete_file_id
+----
+100
+103
+
+# the threshold counts the 103 rows of the 1000 once, the two inlined rows are among them
+query I
+SELECT COUNT(*) FROM ducklake_rewrite_data_files('dev', delete_threshold => 0.104)
+----
+0
+
+query TTII
+SELECT * FROM ducklake_rewrite_data_files('dev', delete_threshold => 0.1)
+----
+main	t	1	1
+
+query II
+SELECT COUNT(*), MIN(i) FROM dev.t
+----
+897	100
+
+# main keeps its delete file and its inlined deletions
+query III
+SELECT COUNT(*), MIN(i), (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_1) FROM dl.t
+----
+898	100	2
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query I
+SELECT COUNT(*) FROM dl.t
+----
+898
+
+query I
+SELECT COUNT(*) FROM dev.t
+----
+897
+
+include test/template/branch_write_invariants.test_template
