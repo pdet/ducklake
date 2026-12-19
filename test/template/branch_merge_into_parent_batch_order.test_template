@@ -128,6 +128,9 @@ duplicate key value violates unique constraint "ducklake_snapshot_pkey"
 
 endloop
 
+statement ok
+RESET ducklake_max_retry_count
+
 # nothing of the merge stays, kid stands and dev holds its commit by hand
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
@@ -347,6 +350,9 @@ COMMIT
 {wait_text}
 
 endloop
+
+statement ok
+RESET ducklake_max_retry_count
 
 # nothing of the merge stays, kid holds its commit by hand
 query II
