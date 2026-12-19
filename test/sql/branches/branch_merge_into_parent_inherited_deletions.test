@@ -65,15 +65,17 @@ FROM ducklake_table_info('dl')
 ----
 1	0	4	[2, 3, 4, 5]
 
-query III
-SELECT file_count, delete_file_count, (SELECT list(i ORDER BY i) FROM at_sib.t) FROM ducklake_table_info('at_sib')
+query IIII
+SELECT file_count, delete_file_count, (SELECT count(*) FROM at_sib.t), (SELECT list(i ORDER BY i) FROM at_sib.t)
+FROM ducklake_table_info('at_sib')
 ----
-3	0	[2, 3, 4, 5, 10, 11, 12, 13]
+3	0	8	[2, 3, 4, 5, 10, 11, 12, 13]
 
-query III
-SELECT file_count, delete_file_count, (SELECT list(i ORDER BY i) FROM at_kid.t) FROM ducklake_table_info('at_kid')
+query IIII
+SELECT file_count, delete_file_count, (SELECT count(*) FROM at_kid.t), (SELECT list(i ORDER BY i) FROM at_kid.t)
+FROM ducklake_table_info('at_kid')
 ----
-3	1	[3, 4, 5, 10, 11, 12, 13]
+3	1	7	[3, 4, 5, 10, 11, 12, 13]
 
 statement ok
 DETACH at_kid
@@ -120,15 +122,17 @@ FROM ducklake_table_info('dl')
 ----
 1	0	4	[2, 3, 4, 5]
 
-query III
-SELECT file_count, delete_file_count, (SELECT list(i ORDER BY i) FROM at_sib.t) FROM ducklake_table_info('at_sib')
+query IIII
+SELECT file_count, delete_file_count, (SELECT count(*) FROM at_sib.t), (SELECT list(i ORDER BY i) FROM at_sib.t)
+FROM ducklake_table_info('at_sib')
 ----
-3	0	[2, 3, 4, 5, 10, 11, 12, 13]
+3	0	8	[2, 3, 4, 5, 10, 11, 12, 13]
 
-query III
-SELECT file_count, delete_file_count, (SELECT list(i ORDER BY i) FROM at_dev.t) FROM ducklake_table_info('at_dev')
+query IIII
+SELECT file_count, delete_file_count, (SELECT count(*) FROM at_dev.t), (SELECT list(i ORDER BY i) FROM at_dev.t)
+FROM ducklake_table_info('at_dev')
 ----
-3	1	[3, 4, 5, 10, 11, 12, 13]
+3	1	7	[3, 4, 5, 10, 11, 12, 13]
 
 # by hand dev holds an inlined deletion of the first row of its first data file since its snapshot 5, sib reads it too
 statement ok
