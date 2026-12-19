@@ -113,12 +113,13 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the call ended ahead of its commit and sent no batch
-query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
+# the call read the newest snapshot of dev once, behind the drops, and ended ahead of a commit, no batch was sent
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_snapshot WHERE branch_id = 4 ORDER BY snapshot_id DESC LIMIT 1%'),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-0
+1	0
 
 # kid stands under the row without a name, which stays for it
 query IIII
