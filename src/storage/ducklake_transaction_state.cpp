@@ -2518,6 +2518,10 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		    compacted_files_read && std::includes(own_files.begin(), own_files.end(), file_ids.begin(), file_ids.end());
 		auto missing_files = rows_read ? compacted_files : files_without_row(file_ids);
 		for (const auto &file : files) {
+			if (followed_rewrite(file.first, table_id).IsValid()) {
+				// main only rewrote the file: what the branch deleted from it follows its rows under every answer
+				continue;
+			}
 			auto other_file = other_files.find(file.first.index);
 			bool changed = other_file != other_files.end();
 			if (changed && other_file->second <= fork) {
