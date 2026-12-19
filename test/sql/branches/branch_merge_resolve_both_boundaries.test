@@ -112,13 +112,13 @@ WHERE event.branch_id = 0 ORDER BY file.delete_file_id
 5	0	8	8
 
 # the file of m is one the delete file of the branch stands in for; those of e and n changed since the fork, each
-# is written into one file with that of the branch, and all three take both
+# is written into one file with that of the branch, and all three take both; the file of n is no conflict of a
+# file, its delete file names its newest deletion, which lies before the fork
 query TIITT
 SELECT unit, table_id, data_file_id, main_change, answers FROM ducklake_merge_conflicts('dl', 'dev')
 ORDER BY table_id, unit DESC, main_change
 ----
 table	1	NULL	inlined_insert	[main, both]
-data file	1	0	NULL	[main, both]
 table	2	NULL	inserted_into_table	[main, both]
 table	3	NULL	inserted_into_table	[main, both]
 data file	3	2	NULL	[main, both]
