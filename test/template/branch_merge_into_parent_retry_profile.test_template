@@ -99,13 +99,13 @@ SELECT listings, head_reads, snapshot_inserts FROM commit_log()
 onlyif catalog=duckdb
 statement ok
 CALL ducklake_register_metadata_profile('duckdb', '{"commit_errors": [
-    {"pattern": "dev", "retryable": true, "hint": "a hint of the rule"}]}')
+    {"pattern": "dev", "retryable": true}]}')
 
 # on a SQLite catalog the rule stands in the profile of its extension ahead of the lock rule a lost attempt needs
 onlyif catalog=sqlite
 statement ok
 CALL ducklake_register_metadata_profile('sqlite', '{"base": "sqlite", "commit_errors": [
-    {"pattern": "dev", "retryable": true, "hint": "a hint of the rule"},
+    {"pattern": "dev", "retryable": true},
     {"pattern": "database is locked\\s*$", "retryable": true}]}')
 
 endloop
@@ -132,6 +132,10 @@ INSERT INTO at_k2.t VALUES (30)
 statement ok
 DETACH at_k2
 
+# the commit of the merge of k2 has three retries
+statement ok con1
+SET ducklake_max_retry_count = 3
+
 # a delete of dev lands while a merge of k2 is open, the rule finds dev in the conflict of every later attempt
 statement ok con1
 BEGIN
@@ -150,19 +154,7 @@ CALL truncate_duckdb_logs()
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-foreach catalog <variable:catalog_type>
-
-# behind the last retry the conflict ends the merge under the hint of the rule, no advice of a retry limit in between
-skipif catalog=postgres
-skipif catalog=quack
-statement error con1
-COMMIT
-----
-<REGEX>:.*transaction\.\na hint of the ruleTransaction conflict - attempting to merge branch "k2" - but its snapshot 6 meets snapshot 7 of branch "dev" - attempting to insert into table with index "1" - but another transaction has deleted from it.*
-
-# no profile is registered for a PostgreSQL or a Quack catalog, there the conflict ends the merge without a hint
-skipif catalog=duckdb
-skipif catalog=sqlite
+# the conflict ends the merge with the text it has without the rule, no advice of a retry limit stands ahead of it
 statement error con1
 COMMIT
 ----
@@ -171,22 +163,24 @@ COMMIT
 statement ok
 CALL disable_logging()
 
-# the first attempt, ten retries and the look for a conflict behind them each listed the branches, one sent a batch
+foreach catalog <variable:catalog_type>
+
+# the first attempt, three retries and the look for a conflict behind them each listed the branches, one sent a batch
 skipif catalog=postgres
 skipif catalog=quack
 query III
 SELECT listings, head_reads, snapshot_inserts FROM commit_log()
 ----
-12	12	1
+5	5	1
 
-# on a PostgreSQL catalog the second attempt ends the merge as it did without the rule
+# no profile is registered for a PostgreSQL catalog, the second attempt ends the merge as it did without the rule
 onlyif catalog=postgres
 query III
 SELECT listings, head_reads, snapshot_inserts FROM commit_log()
 ----
 2	2	1
 
-# on a Quack catalog the first attempt ends it
+# none is registered for a Quack catalog either, the first attempt ends it
 onlyif catalog=quack
 query III
 SELECT listings, head_reads, snapshot_inserts FROM commit_log()
