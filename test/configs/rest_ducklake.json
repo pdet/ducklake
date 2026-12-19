@@ -856,6 +856,7 @@
         "test/sql/quack/branch_create_from_branch_behind_reset.test",
         "test/sql/quack/branch_create_from_branch_beside_expiry.test",
         "test/sql/quack/branch_merge_into_parent_beside_writer.test",
+        "test/sql/quack/branch_merge_into_parent_open_attach.test",
         "test/sql/quack/branch_name_listed_mid_transaction.test",
         "test/sql/quack/branch_reset_drop_concurrent.test",
         "test/sql/quack/branch_reset_fence.test",
