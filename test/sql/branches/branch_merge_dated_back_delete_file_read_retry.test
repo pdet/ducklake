@@ -1,0 +1,144 @@
+# name: test/sql/branches/branch_merge_dated_back_delete_file_read_retry.test
+# description: a merge that reads a delete file tries a failed statement again by the catalog rule and ends at a bad row
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the rules of the profile take both texts of this test for errors that a retry can solve
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"commit_errors": [
+    {"pattern": "row read probe", "retryable": true},
+    {"pattern": "Unknown delete file format", "retryable": true}]}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+# a data file of 20 rows at snapshot 3, three inlined rows at 4, main ends one of them at 5, before the branch
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.t VALUES (100), (101), (102)
+
+statement ok
+DELETE FROM dl.t WHERE i = 100
+
+# the creation is snapshot 6, main deletes from the first file at 7 and flushes at 8
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 102
+
+statement ok
+DETACH dev
+
+statement ok con1
+SET ducklake_max_retry_count = 2
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev')
+
+# main commits behind the call, the first attempt of the merge loses to that snapshot
+statement ok con2
+INSERT INTO dl.u VALUES (1)
+
+# by hand the statement that reads the row of one delete file fails from here on, with an error of a conversion
+statement ok
+ALTER TABLE meta.ducklake_delete_file RENAME TO delete_file_rows
+
+statement ok
+CREATE VIEW meta.ducklake_delete_file AS
+SELECT * REPLACE (CASE WHEN contains(current_query(), 'WHERE file.delete_file_id =')
+    THEN CAST('row read probe' AS INTEGER)::VARCHAR ELSE path END AS path)
+FROM meta.delete_file_rows
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a statement that the catalog fails: the commit goes on to its last attempt and tells the retry limit
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nExceeded the maximum retry count of 2 (.|\n)*row read probe.*
+
+statement ok
+CALL disable_logging()
+
+# the first attempt read the row as the call saw it, two more attempts and the look for a conflict met the failure
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'ducklake_delete_file file\s.*WHERE file\.delete_file_id = \d+;', 's')
+----
+4
+
+statement ok
+DROP VIEW meta.ducklake_delete_file
+
+statement ok
+ALTER TABLE meta.delete_file_rows RENAME TO ducklake_delete_file
+
+statement ok
+SET VARIABLE read_format = (SELECT format FROM meta.ducklake_delete_file WHERE partial_max IS NULL)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok con2
+INSERT INTO dl.u VALUES (2)
+
+# by hand the row names a format that no reader knows, which the second attempt meets
+statement ok
+UPDATE meta.ducklake_delete_file SET format = 'wrong' WHERE partial_max IS NULL
+
+# a row that the read cannot use is no failed statement: the commit ends there, whatever a rule says of its text
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nUnknown delete file format: wrong.*
+
+# with the row back the merge lands
+statement ok
+UPDATE meta.ducklake_delete_file SET format = getvariable('read_format') WHERE partial_max IS NULL
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+6	11
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t WHERE i IN (1, 100, 102))
+----
+20	0
