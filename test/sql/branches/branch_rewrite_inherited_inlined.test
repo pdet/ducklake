@@ -67,10 +67,15 @@ SELECT COUNT(*), MIN(i) FROM dev.t
 897	100
 
 # main keeps its delete file and its inlined deletions
-query III
-SELECT COUNT(*), MIN(i), (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_1) FROM dl.t
+query II
+SELECT COUNT(*), MIN(i) FROM dl.t
 ----
-898	100	2
+898	100
+
+query I
+SELECT COUNT(*) FROM meta.ducklake_inlined_delete_1
+----
+2
 
 statement ok
 CALL ducklake_flush_inlined_data('dl')
