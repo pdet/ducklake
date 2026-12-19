@@ -2583,11 +2583,6 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 		                              committed.name);
 	}
 	auto parent_id = committed.parent_id.GetIndex();
-	if (ducklake_catalog.AttachedChain().OnBranch() || (parent_id != 0 && !dry_run)) {
-		throw NotImplementedException("Cannot merge branch \"%s\" yet, a branch is merged into main, on a DuckLake "
-		                              "attached at main, and it has to continue from main",
-		                              committed.name);
-	}
 	if (parent_id != 0) {
 		// a parent row that is gone and a row without its fork answer as a chain that does not resolve
 		DuckLakeBranchChain::Resolve(branches, committed.branch_id);

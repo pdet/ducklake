@@ -53,10 +53,11 @@ DELETE FROM kid.t WHERE i = 1
 statement ok
 DETACH kid
 
+# kid merges into dev, its delete at snapshot 5 meets the insert dev made at snapshot 4, above the fork of kid
 statement error
 CALL ducklake_merge_branch('dl', 'kid')
 ----
-Cannot merge branch "kid" yet, a branch is merged into main, on a DuckLake attached at main, and it has to continue
+Transaction conflict - attempting to merge branch "kid" - but its snapshot 5 meets snapshot 4 of branch "dev" - attempting to delete from table with index "1" - but another transaction has inserted into it
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
