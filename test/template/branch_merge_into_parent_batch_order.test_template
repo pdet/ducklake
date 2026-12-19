@@ -62,7 +62,7 @@ statement ok
 CALL postgres_execute('meta', 'INSERT INTO ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
     next_catalog_id, next_file_id, branch_id) VALUES (5, NOW(), 1, 2, 4, 1)', prepare=FALSE)
 
-# dev tells main with a file that its batch is open and holds it until the batch of the merge waits for it
+# dev tells the merge with a file that its batch is open and holds it until the batch of the merge waits for it
 onlyif threadid=0
 statement ok
 COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_dev_no_retry.csv'
@@ -291,7 +291,7 @@ CALL postgres_execute('meta', 'INSERT INTO ducklake_snapshot (snapshot_id, snaps
     ''Transaction conflict - another commit moved the row id counter of table 1'' END AS BIGINT) WHERE table_id=1',
     prepare=FALSE)
 
-# kid tells main with a file that its batch is open and holds it until the batch of the merge waits for a row of it
+# kid tells the merge with a file that its batch is open and holds it until the batch of the merge waits for its row
 onlyif threadid=0
 statement ok
 COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_kid_no_retry.csv'
