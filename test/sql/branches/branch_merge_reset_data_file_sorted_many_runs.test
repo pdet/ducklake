@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_reset_data_file_sorted_many_runs.test
-# description: every second row of a flushed file of a sorted table is of an undone commit, an inlined deletion behind them
+# description: every second row of a flushed file of two row groups is of an undone commit, an inlined deletion behind them
 # group: [branches]
 
 require ducklake
@@ -23,6 +23,9 @@ INSERT INTO dl.t VALUES (1), (2), (3)
 
 statement ok
 ALTER TABLE dl.t SET SORTED BY (i)
+
+statement ok
+CALL dl.set_option('parquet_row_group_size', 2048, table_name => 't')
 
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
@@ -65,13 +68,19 @@ SELECT row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1
 ----
 2400	5	2
 
+# the file holds its rows in two row groups
+query II
+SELECT record_count, row_group_count > 1 FROM meta.ducklake_data_file
+----
+2401	true
+
 statement ok
 CALL ducklake_merge_branch('dl', 'dev')
 
-query II
-SELECT record_count, partial_max FROM meta.ducklake_data_file
+query III
+SELECT record_count, partial_max, row_group_count > 1 FROM meta.ducklake_data_file
 ----
-1201	6
+1201	6	false
 
 query III
 SELECT row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1

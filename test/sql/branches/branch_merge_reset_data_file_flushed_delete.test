@@ -1,0 +1,151 @@
+# name: test/sql/branches/branch_merge_reset_data_file_flushed_delete.test
+# description: the delete file of an undone flush for a delete the reset kept stands on a data file that loses a row
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with three inlined rows of main
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev inlines 10 and 11 at its snapshot 3, deletes 10 at 4, inlines 12 at 5 and flushes, the reset keeps snapshot 4
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (10), (11)
+
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('dev')
+----
+3
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 11, 20]	[0, 1, 2, 4, 6]
+
+statement ok
+DETACH dev
+
+# the flush wrote the ended row into the data file and a delete file without dates for it, at the snapshot of the delete
+query II
+SELECT record_count, partial_max FROM meta.ducklake_data_file
+----
+3	5
+
+query II
+SELECT delete_count, partial_max FROM meta.ducklake_delete_file
+----
+1	NULL
+
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_delete_file_visibility
+----
+1	4
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	5
+4	6
+5	7
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# the data file lost the row of snapshot 5, the delete file stands on it at the landing snapshot of the delete
+query II
+SELECT record_count, partial_max FROM meta.ducklake_data_file
+----
+2	5
+
+query I
+SELECT delete_count FROM meta.ducklake_delete_file
+----
+1
+
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_delete_file_visibility
+----
+0	6
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 5)
+----
+[1, 2, 3, 10, 11]	[0, 1, 2, 3, 4]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 6)
+----
+[1, 2, 3, 11]	[0, 1, 2, 4]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 7)
+----
+[1, 2, 3, 11, 20]	[0, 1, 2, 4, 6]
+
+query III
+SELECT (SELECT id FROM dl.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+8	[1, 2, 3, 11, 20]	[0, 1, 2, 4, 6]
+
+query I
+SELECT count(*) FROM dl.t WHERE i = 12
+----
+0
+
+# main flushes and rewrites the file behind its delete file, the reads stay
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query I
+SELECT files_processed > 0 FROM ducklake_rewrite_data_files('dl', delete_threshold => 0)
+----
+true
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 11, 20]	[0, 1, 2, 4, 6]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 5)
+----
+[1, 2, 3, 10, 11]	[0, 1, 2, 3, 4]
