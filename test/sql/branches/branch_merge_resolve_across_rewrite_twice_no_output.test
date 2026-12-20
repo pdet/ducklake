@@ -1,0 +1,94 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_twice_no_output.test
+# description: a second rewrite of main that wrote no file, behind deletions of every row, keeps main alone
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the data file 0 at 2, twenty of its rows deleted at 3, the branch at 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.t WHERE i < 20
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main rewrites at 5, deletes seventy rows of the written file by a delete file at 6 and its last ten inlined at 7
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+DELETE FROM dl.t WHERE i < 90
+
+statement ok
+DELETE FROM dl.t WHERE i >= 90
+
+# an inlined deletion ends no file: the written file stands without a row
+query II
+SELECT data_file_id, snapshot_id FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND CAST(is_delete AS BOOLEAN) ORDER BY data_file_id
+----
+0	5
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i IN (45, 70)
+
+statement ok
+DETACH dev
+
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+----
+data file	1	0	6	[main, both]
+
+# the second rewrite at 8 takes the written file and writes none
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+1	0
+
+query II
+SELECT data_file_id, snapshot_id FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND CAST(is_delete AS BOOLEAN) ORDER BY data_file_id
+----
+0	5
+2	8
+
+# no file holds the rows of the old file any more
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+----
+data file	1	0	5	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+<REGEX>:.*table 1 cannot take both: main holds the end of data file 0 since snapshot 3, which snapshot 4 of the branch deleted from.*
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+4	9	NULL
+
+query I
+SELECT count(*) FROM dl.t
+----
+0

@@ -1,0 +1,85 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_twice_expired.test
+# description: a second rewrite of main whose snapshot main expired keeps main alone
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the data file 0 at 2, twenty of its rows deleted at 3, the branch at 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.t WHERE i < 20
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main rewrites at 5 and 7, deletes twenty rows of the written file at 6 and creates another table at 8
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 40 AND 59
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i IN (45, 70)
+
+statement ok
+DETACH dev
+
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+----
+data file	1	0	6	[main, both]
+
+# main expires the snapshot of its second rewrite at 9: what that rewrite took and wrote is no longer told
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [7])
+
+query I
+SELECT count(*) FROM ducklake_snapshots('dl') WHERE snapshot_id = 7
+----
+0
+
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+----
+data file	1	0	5	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+<REGEX>:.*table 1 cannot take both: main holds the end of data file 0 since snapshot 3, which snapshot 4 of the branch deleted from.*
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+4	10	NULL
+
+query II
+SELECT count(*), count(*) FILTER (i IN (45, 70)) FROM dl.t
+----
+60	1
