@@ -1504,7 +1504,6 @@ struct MergedOtherChange {
 	const char *action;
 };
 
-//! A data file the branch deleted from and main changed since the fork, it keeps the answer both from its table
 //! The files a data file of main reaches through the rewrites of main behind the fork
 struct MergeRewriteChain {
 	//! Whether every rewrite on the way stands in the catalog, wrote a file and lists no deletion beside it
@@ -1515,6 +1514,7 @@ struct MergeRewriteChain {
 	map<DataFileIndex, DuckLakeRewriteFile> rewritten_again;
 };
 
+//! A data file the branch deleted from and main changed since the fork, it keeps the answer both from its table
 struct MergeBothObstacle {
 	//! What main holds on the file: a delete file or the end of the file, an inlined deletion, no row any more, a
 	//! deletion of a row the branch deleted as well, or rows it added behind the fork to a file the branch ended
@@ -3239,9 +3239,15 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				}
 			}
 		}
-		for (const auto &file : inlined_pairs) {
+		// whether the inlined deletions main held on a file at the earlier read still stand, the oldest among them
+		auto inlined_rows_stand = [&](DataFileIndex file) {
+			auto inlined = other_inlined_files.find(file.index);
 			auto oldest = oldest_other_deletions.find(file.index);
-			if (oldest != oldest_other_deletions.end() && oldest->second == other_inlined_files.at(file.index)) {
+			return inlined == other_inlined_files.end() ||
+			       (oldest != oldest_other_deletions.end() && oldest->second == inlined->second);
+		};
+		for (const auto &file : inlined_pairs) {
+			if (inlined_rows_stand(file)) {
 				continue;
 			}
 			// a flush of main takes all its deletions, the oldest one the earlier read saw is gone with them
@@ -3250,10 +3256,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			}
 		}
 		for (const auto &again : rewritten_again) {
-			auto inlined = other_inlined_files.find(again.first.index);
-			auto oldest = oldest_other_deletions.find(again.first.index);
-			if (inlined == other_inlined_files.end() ||
-			    (oldest != oldest_other_deletions.end() && oldest->second == inlined->second)) {
+			if (inlined_rows_stand(again.first)) {
 				continue;
 			}
 			for (const auto &file : again.second) {
@@ -3295,13 +3298,9 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		}
 		for (const auto &written : written_files) {
 			// what the first reads saw of main on a written file has to stand in these reads as well
-			auto inlined = other_inlined_files.find(written.first.index);
-			auto oldest = oldest_other_deletions.find(written.first.index);
-			bool rows_stand = inlined == other_inlined_files.end() ||
-			                  (oldest != oldest_other_deletions.end() && oldest->second == inlined->second);
 			bool file_stands = other_files.find(written.first.index) == other_files.end() ||
 			                   written_delete_files.find(written.first) != written_delete_files.end();
-			if (rows_stand && file_stands) {
+			if (inlined_rows_stand(written.first) && file_stands) {
 				continue;
 			}
 			for (const auto &file : written.second) {
@@ -3310,33 +3309,30 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				}
 			}
 		}
-		for (const auto &file : rewritten_pairs) {
-			auto ended_file = other_delete_files.find(file.index);
+		// reads the delete file of main that a rewrite ended with its data file by its id, false where its row is gone
+		auto read_ended_delete_file = [&](DataFileIndex ended) {
+			auto ended_file = other_delete_files.find(ended.index);
 			if (ended_file == other_delete_files.end()) {
 				// main deleted from the file inlined alone
-				continue;
+				return true;
 			}
-			// the rewrite ended the delete file of main with its data file, its row is read by its id
 			auto ended_rows = read(DuckLakeMetadataManager::MergedDeleteFileQuery(ended_file->second.first),
 			                       "the delete file of main on a data file it rewrote");
 			auto ended_files = DuckLakeMetadataManager::ReadMergedDeleteFiles(*ended_rows);
-			if (!ended_files.empty()) {
-				read_other_file(ended_files[0]);
-			} else if (keeps_both_out(file, MergeBothObstacle::Kind::FILE_CHANGE, files.at(file))) {
+			if (ended_files.empty()) {
+				return false;
+			}
+			read_other_file(ended_files[0]);
+			return true;
+		};
+		for (const auto &file : rewritten_pairs) {
+			if (!read_ended_delete_file(file) &&
+			    keeps_both_out(file, MergeBothObstacle::Kind::FILE_CHANGE, files.at(file))) {
 				return obstacle;
 			}
 		}
 		for (const auto &again : rewritten_again) {
-			auto ended_file = other_delete_files.find(again.first.index);
-			if (ended_file == other_delete_files.end()) {
-				continue;
-			}
-			// the next rewrite ended the delete file of main with the file, its row is read by its id as well
-			auto ended_rows = read(DuckLakeMetadataManager::MergedDeleteFileQuery(ended_file->second.first),
-			                       "the delete file of main on a data file it rewrote again");
-			auto ended_files = DuckLakeMetadataManager::ReadMergedDeleteFiles(*ended_rows);
-			if (!ended_files.empty()) {
-				read_other_file(ended_files[0]);
+			if (read_ended_delete_file(again.first)) {
 				continue;
 			}
 			for (const auto &file : again.second) {
