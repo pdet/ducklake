@@ -504,7 +504,11 @@ struct DuckLakeMergedInlinedTable {
 	Identifier table_name;
 	TableIndex table_id;
 	idx_t schema_version = 0;
-	//! Whether the table holds a row, a table without one goes with the branch
+	//! The row of the branch that registered the table
+	idx_t branch_id = 0;
+	//! The snapshot that row was reset to, the table gives its rows up to it
+	optional_idx cap;
+	//! Whether the table holds a row the merge reads, a table without one goes with the branch
 	bool holds_rows = false;
 };
 

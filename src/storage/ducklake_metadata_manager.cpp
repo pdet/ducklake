@@ -1706,19 +1706,33 @@ vector<string> DuckLakeMetadataManager::BranchInlinedRowsQueries(const vector<Id
 	return queries;
 }
 
-string DuckLakeMetadataManager::MergedInlinedTableProbe(const Identifier &table_name, idx_t branch_id, idx_t fork) {
+string DuckLakeMetadataManager::MergedInlinedTableProbe(const Identifier &table_name, idx_t branch_id, idx_t fork,
+                                                        optional_idx cap) {
 	DuckLakeInlinedColNames col_names(true);
-	return StringUtil::Format("SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s), EXISTS (SELECT 1 FROM "
+	string kept;
+	if (cap.IsValid()) {
+		// a row above the snapshot its branch row was reset to is no row the merge reads
+		kept = StringUtil::Format(" WHERE %s <= %llu", col_names.begin_snapshot, cap.GetIndex());
+	}
+	return StringUtil::Format("SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s%s), EXISTS (SELECT 1 FROM "
 	                          "{METADATA_CATALOG}.%s WHERE %s IS NULL OR %s <> %llu OR %s IS NULL OR %s <= %llu);",
-	                          table_name, table_name, col_names.branch_id, col_names.branch_id, branch_id,
+	                          table_name, kept, table_name, col_names.branch_id, col_names.branch_id, branch_id,
 	                          col_names.begin_snapshot, col_names.begin_snapshot, fork);
 }
 
-string DuckLakeMetadataManager::MergedInlinedAggregatesQuery(const Identifier &table_name, const string &select_list,
-                                                             idx_t branch_id) {
+string DuckLakeMetadataManager::MergedInlinedRowsFilter(const DuckLakeMergedInlinedTable &table) {
 	DuckLakeInlinedColNames col_names(true);
-	return StringUtil::Format("SELECT %s FROM {METADATA_CATALOG}.%s WHERE %s = %llu;", select_list, table_name,
-	                          col_names.branch_id, branch_id);
+	auto filter = StringUtil::Format("%s = %llu", col_names.branch_id, table.branch_id);
+	if (table.cap.IsValid()) {
+		filter += StringUtil::Format(" AND %s <= %llu", col_names.begin_snapshot, table.cap.GetIndex());
+	}
+	return filter;
+}
+
+string DuckLakeMetadataManager::MergedInlinedAggregatesQuery(const DuckLakeMergedInlinedTable &table,
+                                                             const string &select_list) {
+	return StringUtil::Format("SELECT %s FROM {METADATA_CATALOG}.%s WHERE %s;", select_list, table.table_name,
+	                          MergedInlinedRowsFilter(table));
 }
 
 bool DuckLakeMetadataManager::BranchHoldsInlinedRows(const DuckLakeInlinedTables &inlined_tables, idx_t branch_id) {

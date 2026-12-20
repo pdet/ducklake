@@ -1,0 +1,102 @@
+# name: test/sql/branches/branch_merge_reset_inlined_rows_by_hand.test
+# description: a row made by hand in an inlined data table of a reset branch that is no row of its branch row ends the merge
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with three inlined rows of main
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the old row of the branch continues from snapshot 2 of main, the new row from snapshot 3 of the old row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+DETACH dev
+
+# a row of the old row at its fork
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_2_1 VALUES (50, 2, 50, 1)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", its inlined data table ducklake_inlined_data_1_2_1 holds a row that is not a row of the branch above its fork
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_1_2_1 WHERE _ducklake_row_id = 50
+
+# a row of another branch row in the table of the old row
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_2_1 VALUES (51, 3, 51, 2)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", its inlined data table ducklake_inlined_data_1_2_1 holds a row that is not a row of the branch above its fork
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_1_2_1 WHERE _ducklake_row_id = 51
+
+# a row of the new row at its fork, the snapshot the old row was reset to
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_3_2 VALUES (52, 3, 52, 2)
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+Cannot merge branch "dev", its inlined data table ducklake_inlined_data_1_3_2 holds a row that is not a row of the branch above its fork
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", its inlined data table ducklake_inlined_data_1_3_2 holds a row that is not a row of the branch above its fork
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_1_3_2 WHERE _ducklake_row_id = 52
+
+# without them the branch merges
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+7	[1, 2, 3, 10, 20]
