@@ -2466,8 +2466,9 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			count_rewritten_file(file.begin_snapshot);
 		}
 		file.rewrite = followed->second;
-		// the inlined deletions of main on the ended file stay with it
+		// the inlined deletions of main on the ended file stay with it, also where a flush wrote them into a file
 		file.folded_begin_snapshot = optional_idx();
+		file.replaced_begin_snapshot = optional_idx();
 	}
 	if (merge.collect_conflicts) {
 		GroupMergeConflicts(merge.conflicts);
