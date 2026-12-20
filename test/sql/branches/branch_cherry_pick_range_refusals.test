@@ -304,9 +304,15 @@ Binder Error: Invalid named parameter "through" for function ducklake_cherry_pic
 
 # a statement holds one call, a range beside a pick is refused as two picks are
 statement error
-SELECT * FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6), ducklake_cherry_pick('lake', 'dev', 8)
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6) p, ducklake_cherry_pick('lake', 'dev', 13) q
 ----
 Binder Error: ducklake_cherry_pick: one call per statement, call it again for the next commit
+
+# the checks of a second call stand at its bind and answer first, main altered the table that commit 8 of dev wrote
+statement error
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6), ducklake_cherry_pick('lake', 'dev', 8)
+----
+<REGEX>:.*snapshot 8 of branch "dev": the columns of table "u".*are not the columns it had at that snapshot\n.*
 
 statement error
 DELETE FROM lake.t WHERE i IN (SELECT rows_inserted FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6))
