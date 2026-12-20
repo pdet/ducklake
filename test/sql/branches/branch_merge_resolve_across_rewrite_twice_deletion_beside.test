@@ -1,0 +1,95 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_twice_deletion_beside.test
+# description: a second rewrite of main whose commit also names a deletion of the table keeps main alone
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the data file 0 at 2, twenty of its rows deleted at 3, the branch at 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.t WHERE i < 20
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main rewrites the file at 5 and deletes twenty rows of the written file at 6
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 40 AND 59
+
+# no transaction of main holds a deletion beside a rewrite that has a file to write
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.t WHERE i = 70
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement error
+COMMIT
+----
+<REGEX>:.*Transactions can either make changes OR perform compaction - not both.*
+
+# main rewrites the written file at 7
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes a row main deleted between its rewrites and another row at 4
+statement ok
+DELETE FROM dev.t WHERE i IN (45, 70)
+
+statement ok
+DETACH dev
+
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+----
+data file	1	0	6	[main, both]
+
+# a catalog whose changes row of the second rewrite names a deletion as well does not tell which rows it left out
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',deleted_from_table:1'
+WHERE branch_id = 0 AND snapshot_id = 7
+
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+----
+data file	1	0	5	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+<REGEX>:.*table 1 cannot take both: main holds the end of data file 0 since snapshot 3, which snapshot 4 of the branch.*
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+4	8	NULL
+
+query II
+SELECT count(*), count(*) FILTER (i IN (45, 70)) FROM dl.t
+----
+60	1
