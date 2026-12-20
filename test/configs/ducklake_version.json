@@ -816,6 +816,8 @@
         "test/sql/branches/branch_merge_reset_ended_delete_file.test",
         "test/sql/branches/branch_merge_reset_rewritten.test",
         "test/sql/branches/branch_merge_reset_file_conflict.test",
+        "test/sql/branches/branch_merge_reset_deleted_below_fork.test",
+        "test/sql/branches/branch_merge_reset_deleted_thrice.test",
         "test/sql/branches/branch_merge_reset_deleted_twice.test",
         "test/sql/branches/branch_merge_reset_ended.test",
         "test/sql/branches/branch_merge_reset_expired.test",

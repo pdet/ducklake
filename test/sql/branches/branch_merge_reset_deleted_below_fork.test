@@ -1,0 +1,84 @@
+# name: test/sql/branches/branch_merge_reset_deleted_below_fork.test
+# description: a reset branch deletes before and behind its reset from a data file main deleted from below the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# the six rows are data file 0
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4), (5), (6)
+
+# main deletes from the file at 3, dev forks there, deletes at 4 and, behind a reset to 4, at 5
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+query IT
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+5	[4, 5, 6]
+
+statement ok
+DETACH dev
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+4	6	0
+5	7	1
+
+# the one delete file of main begins where the delete of main began and holds the three deletions
+query IIII
+SELECT event.branch_id, event.snapshot_id, file.partial_max, file.delete_count
+FROM meta.ducklake_delete_file_visibility event JOIN meta.ducklake_delete_file file USING (delete_file_id)
+----
+0	3	7	3
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 2)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7))
+----
+[1, 2, 3, 4, 5, 6]	[2, 3, 4, 5, 6]	[3, 4, 5, 6]	[4, 5, 6]
+
+query IT
+SELECT (SELECT count(*) FROM dl.t), (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch)
+----
+3	[0]
