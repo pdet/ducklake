@@ -830,6 +830,7 @@
         "test/sql/branches/branch_merge_reset_data_file_sorted_many_runs.test",
         "test/sql/branches/branch_merge_reset_data_file_sorted_runs.test",
         "test/sql/branches/branch_merge_reset_data_file_two_flushes.test",
+        "test/sql/branches/branch_merge_reset_data_file_undated_row.test",
         "test/sql/branches/branch_merge_reset_data_file_update.test",
         "test/sql/branches/branch_merge_reset_end_conflict.test",
         "test/sql/branches/branch_merge_reset_ended_delete_file.test",

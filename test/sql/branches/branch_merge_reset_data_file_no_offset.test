@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_reset_data_file_no_offset.test
-# description: a kept data file with a row of an undone commit stays refused where main has not moved, on rows made by hand
+# description: a kept data file with a row of an undone commit stays refused where main has not moved (rows by hand)
 # group: [branches]
 
 require ducklake

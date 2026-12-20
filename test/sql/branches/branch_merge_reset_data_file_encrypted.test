@@ -126,7 +126,7 @@ SELECT count(*) FROM ducklake_table_deletions('dl', 'main', 't', 5, 7)
 ----
 0
 
-# main flushes, merges its files, deletes a row and rewrites the file, the row of the undone commit comes back at no step
+# main flushes, merges its files, deletes a row and rewrites the file, the undone row comes back at no step
 statement ok
 CALL ducklake_flush_inlined_data('dl')
 

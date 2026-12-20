@@ -103,12 +103,14 @@ COMMIT
 statement ok
 CALL disable_logging()
 
-# each attempt lowered the deletion from the position the branch gave it
-query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_inlined_delete_1\W+WHERE branch_id = 2 AND file_id = \d+ AND \(row_id BETWEEN 1 AND 1\)')
+# two attempts, each named the row that left once and lowered the deletion behind it once from where the branch put it
+query III
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_inlined_delete_1\W+WHERE branch_id = 2 AND file_id = \d+ AND \(row_id BETWEEN 1 AND 1\)')),
+    sum(len(regexp_extract_all(query, 'DELETE FROM \S+ducklake_inlined_delete_1\W+WHERE branch_id = 2 AND file_id = \d+ AND \(row_id BETWEEN 1 AND 1\)'))),
+    sum(len(regexp_extract_all(query, 'UPDATE \S+ducklake_inlined_delete_1\W+SET row_id = row_id - CASE WHEN row_id > 1 THEN 1 ELSE 0 END WHERE branch_id = 2 AND file_id = \d+ AND row_id > 1')))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-2
+2	2	2
 
 # the file of the first attempt is gone, the second left one
 query I

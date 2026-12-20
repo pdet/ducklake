@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_reset_data_file_second_reader.test
-# description: a flushed file with a row of an undone commit is not written again while a second branch reads the row that holds it
+# description: a flushed file with a row of an undone commit is not written again while a second branch reads it
 # group: [branches]
 
 require ducklake

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_reset_data_file_sorted_inlined.test
-# description: an inlined deletion behind the row of an undone commit in a flushed file of a sorted table that a reset kept
+# description: an inlined deletion behind the row of an undone commit in a flushed file of a sorted table
 # group: [branches]
 
 require ducklake

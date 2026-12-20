@@ -74,6 +74,10 @@ SELECT row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORD
 3	5	2
 6	6	2
 
+# by hand a deletion of the branch names position 1, a row of the undone commit
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_1 SELECT file_id, 1, 5, 2 FROM meta.ducklake_inlined_delete_1 LIMIT 1
+
 query II
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----

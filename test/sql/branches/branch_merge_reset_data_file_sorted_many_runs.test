@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_reset_data_file_sorted_many_runs.test
-# description: every second row of a flushed file of two row groups is of an undone commit, an inlined deletion behind them
+# description: every second row of a flushed file of two row groups is of an undone commit, a deletion behind them
 # group: [branches]
 
 require ducklake

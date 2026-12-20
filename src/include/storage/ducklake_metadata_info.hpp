@@ -503,7 +503,7 @@ struct DuckLakeMergedDataFile {
 	DuckLakeDataFile rewritten {};
 	//! The cap of the row a reset left that holds the file, set where the file names a date above it
 	optional_idx kept_cap;
-	//! The positions of the rows above that cap, which the merge left out of the file it wrote
+	//! The positions of the rows the merge left out of the file it wrote
 	vector<idx_t> left_out_positions;
 	//! The fields whose bounds the table skips, read for a file with a cap
 	set<FieldIndex> skipped_stats_fields;
