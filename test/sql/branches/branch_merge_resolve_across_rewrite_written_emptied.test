@@ -1,0 +1,85 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_written_emptied.test
+# description: both across a rewrite of main where the branch ended the old file and main deleted inlined from the new
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the data file 0 at snapshot 2, five of its rows deleted inlined at 3, the creation of the branch is snapshot 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.t WHERE i < 5
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main rewrites the file at 5 into the data file 1 and deletes a row of it inlined at 6
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+DELETE FROM dl.t WHERE i = 70
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch ends the old file at 4
+statement ok
+DELETE FROM dev.t
+
+statement ok
+DETACH dev
+
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+----
+data file	1	0	6	[main, both]
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+4	7	0	NULL
+
+# the row main deleted counts for the end of the written file, which ends with the end of the branch
+query IIT
+SELECT data_file_id, snapshot_id, CAST(is_delete AS BOOLEAN) FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND data_file_id = 1 ORDER BY snapshot_id
+----
+1	5	false
+1	7	true
+
+# no delete file is written, the inlined deletion of main stands
+query IIIII
+SELECT (SELECT count(*) FROM meta.ducklake_delete_file), file_id, row_id, begin_snapshot, branch_id
+FROM meta.ducklake_inlined_delete_1 WHERE begin_snapshot > 3
+----
+0	1	65	6	0
+
+query III
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 5)), (SELECT count(*) FROM dl.t AT (VERSION => 6)),
+       (SELECT count(*) FROM dl.t)
+----
+95	94	0
+
+query II
+SELECT snapshot_id, count(*) FROM ducklake_table_deletions('dl', 'main', 't', 6, 7)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+6	1
+7	94

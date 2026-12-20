@@ -1,0 +1,98 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_written_update.test
+# description: both stays refused across a rewrite of main where a commit that deleted on either side also inserted
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the data files 0 and 1 at the snapshots 3 and 4, five rows of each deleted inlined at 5 and 6, the branch at 7
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.t WHERE i < 5
+
+statement ok
+DELETE FROM dl.u WHERE i < 5
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main rewrites the files at 8 and 9 into the data files 2 and 3, updates a row of t at 10 and deletes one of u at 11
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'u', delete_threshold => 0)
+
+statement ok
+UPDATE dl.t SET i = i + 1000 WHERE i = 70
+
+statement ok
+DELETE FROM dl.u WHERE i = 70
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes another row of the old file of t at 7 and updates another row of the old file of u at 8
+statement ok
+DELETE FROM dev.t WHERE i = 50
+
+statement ok
+UPDATE dev.u SET i = 1000 WHERE i = 50
+
+statement ok
+DETACH dev
+
+# which rows the two sides share shows only in the written files, which the list does not read
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY table_id, unit
+----
+data file	1	0	10	[main]
+table	1	NULL	10	[main]
+data file	2	1	11	[main]
+table	2	NULL	11	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
+----
+Cannot merge branch "dev" yet, table 1 cannot take both: main rewrote data file 0 and deleted from data file 2, which holds its rows, and snapshot 10 of main also inserted into the table
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both'})
+----
+Cannot merge branch "dev" yet, table 2 cannot take both: main rewrote data file 1 and deleted from data file 3, which holds its rows, and snapshot 8 of the branch also inserted into the table
+
+query IIT
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main'})
+----
+7	12	NULL
+8	13	NULL
+
+# both tables are as main left them
+query IIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t WHERE i IN (50, 1070)), (SELECT count(*) FROM dl.u),
+       (SELECT count(*) FROM dl.u WHERE i IN (50, 1000))
+----
+95	2	94	1

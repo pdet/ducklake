@@ -447,18 +447,35 @@ struct DuckLakeMovedInlinedDeletion {
 	idx_t snapshot_id = 0;
 };
 
+//! What the target deleted from a data file a rewrite wrote, since that rewrite
+struct DuckLakeWrittenFileDeletions {
+	//! The positions it deleted inlined, which stay inlined
+	set<idx_t> inlined_positions;
+	//! The rows of its delete file on the written file, each with its snapshot
+	map<idx_t, idx_t> file_positions;
+	//! That delete file, whose rows a delete file of the merge on the written file takes in
+	DuckLakeOverwrittenDeleteFile delete_file;
+	bool path_is_relative = false;
+};
+
 //! What a merged branch did to the data files that one rewrite of the target ended
 struct DuckLakeMergedRewrite {
 	TableIndex table_id;
 	//! The files the rewrite wrote, which hold the rows of the files it ended
 	vector<DuckLakeRewriteFile> outputs;
 	map<DataFileIndex, DuckLakeRewriteSource> sources;
+	//! What the target deleted from the written files since the rewrite, by the written file
+	map<DataFileIndex, DuckLakeWrittenFileDeletions> target_deletions;
 	//! The delete files the merge wrote for the written files, one for each that keeps a deletion of the branch
 	vector<DuckLakeDeleteFile> delete_files;
-	//! The written files the branch deleted every row of, each with the snapshot that ends it on the target
+	//! The written files whose delete file of the target went into the one the merge wrote
+	set<DataFileIndex> replaced_outputs;
+	//! The written files no row is left of, each with the snapshot that ends it on the target
 	map<DataFileIndex, idx_t> ended_outputs;
 	//! The inlined deletions of the branch on the sources, each where a written file holds its row
 	vector<DuckLakeMovedInlinedDeletion> moved_inlined_deletions;
+	//! The inlined deletions of the branch on rows the target deleted from a written file as well, which go
+	idx_t dropped_inlined_deletions = 0;
 };
 
 //! The delete file of a merged branch on a data file, with what the target holds on that data file

@@ -2090,7 +2090,8 @@ string DuckLakeMetadataManager::MoveInlinedDeletionsSql(const DuckLakeMergedRewr
 	if (sources.empty()) {
 		return {};
 	}
-	if (deletions != rewrite.moved_inlined_deletions.size()) {
+	// a deletion of a row the target deleted from a written file as well moves nowhere, it goes with the others
+	if (deletions != rewrite.moved_inlined_deletions.size() + rewrite.dropped_inlined_deletions) {
 		throw InternalException("MoveInlinedDeletionsSql: the written files are not read for every inlined deletion");
 	}
 	auto deletion_table = InlinedFileDeletionTableName(rewrite.table_id);

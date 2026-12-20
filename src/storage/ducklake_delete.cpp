@@ -445,6 +445,17 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 		// the rows that went inlined before the branch ended their source, and the last of those ends
 		idx_t inlined_ended_rows = 0;
 		int64_t last_snapshot = 0;
+		// whether the target deleted a row of the written file since the rewrite, inlined or in its delete file
+		auto target = rewrite.target_deletions.find(output.data_file_id);
+		bool touched = target != rewrite.target_deletions.end();
+		auto deleted_by_target = [&](idx_t position) {
+			if (!touched) {
+				return false;
+			}
+			const auto &deletions = target->second;
+			return deletions.inlined_positions.find(position) != deletions.inlined_positions.end() ||
+			       deletions.file_positions.find(position) != deletions.file_positions.end();
+		};
 		DuckLakeInsert::ScanStoredRowIds(context, RewriteFileData(output), [&](idx_t position, idx_t row_id) {
 			row_count++;
 			PositionWithSnapshot deletion;
@@ -456,6 +467,13 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 				throw InvalidInputException("Cannot read the row ids of the data file %s, it stores the row id %d "
 				                            "twice",
 				                            output.path, row_id);
+			}
+			if (deleted_by_target(position)) {
+				// a row the target deleted as well stays deleted by the target alone, with its date
+				if (inlined != inlined_rows.end()) {
+					rewrite.dropped_inlined_deletions++;
+				}
+				return;
 			}
 			if (deleted != deleted_rows.end()) {
 				deletion.snapshot_id = NumericCast<int64_t>(deleted->second);
@@ -496,8 +514,13 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 		if (!positions.empty()) {
 			last_snapshot = MaxValue(last_snapshot, NumericCast<int64_t>(MaxSnapshotId(positions)));
 		}
-		if (positions.size() + inlined_ended_rows == row_count) {
-			// the branch deleted every row of the file: it ends, its earlier deletions stay a delete file
+		// the rows the target deleted from the file count for its end as the rows the branch deleted do
+		idx_t target_rows = 0;
+		if (touched) {
+			target_rows = target->second.inlined_positions.size() + target->second.file_positions.size();
+		}
+		if (positions.size() + inlined_ended_rows + target_rows == row_count) {
+			// no row of the file is left: it ends at its last deletion, the earlier ones stay a delete file
 			rewrite.ended_outputs.emplace(output.data_file_id, NumericCast<idx_t>(last_snapshot));
 			for (auto position = positions.begin(); position != positions.end();) {
 				position = position->snapshot_id == last_snapshot ? positions.erase(position) : std::next(position);
@@ -505,6 +528,14 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 		}
 		if (positions.empty()) {
 			continue;
+		}
+		if (touched && !target->second.file_positions.empty()) {
+			// one delete file holds what both sides deleted from the written file, the one of the target goes
+			for (const auto &row : target->second.file_positions) {
+				positions.insert(
+				    PositionWithSnapshot {NumericCast<int64_t>(row.first), NumericCast<int64_t>(row.second)});
+			}
+			rewrite.replaced_outputs.insert(output.data_file_id);
 		}
 		// the file goes where the delete files of the branch on the table stand, beside the data file without one
 		auto &written_like = delete_files.empty() ? output.path : delete_files[0].path;

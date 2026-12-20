@@ -74,13 +74,13 @@ statement ok
 DETACH dev
 
 # the first two files meet a deletion of main, the third only the rewrite: main deleted from another file of its table.
-# both is an answer where main deleted from the old file, not where it deleted from the file the rewrite wrote
+# both is an answer where main deleted from the old file and where it deleted from the file the rewrite wrote
 query ITT
 SELECT table_id, regexp_replace(rule, 'index "\d+"', 'index "N"'), answers
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
 ----
 1	attempting to delete from file with index "N" - but another transaction has deleted from it	[main, both]
-2	attempting to delete from file with index "N" - but another transaction has deleted from it	[main]
+2	attempting to delete from file with index "N" - but another transaction has deleted from it	[main, both]
 
 statement ok
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main'})

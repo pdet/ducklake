@@ -1,0 +1,130 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_written_ended.test
+# description: both across a rewrite of main where the branch ended the old file and main deleted from the written one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the data files 0 and 1 at the snapshots 3 and 4, five rows of each deleted inlined at 5 and 6, the branch at 7
+statement ok
+CREATE TABLE dl.e (i INTEGER)
+
+statement ok
+CREATE TABLE dl.f (i INTEGER)
+
+statement ok
+INSERT INTO dl.e SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.f SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.e WHERE i < 5
+
+statement ok
+DELETE FROM dl.f WHERE i < 5
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main rewrites the files at 8 and 9 into the data files 2 and 3 and deletes twenty rows of each at 10 and 11
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'e', delete_threshold => 0)
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'f', delete_threshold => 0)
+
+statement ok
+DELETE FROM dl.e WHERE i BETWEEN 70 AND 89
+
+statement ok
+DELETE FROM dl.f WHERE i BETWEEN 70 AND 89
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch ends the old file of e at 7, deletes a row of the old file of f at 8 and ends that file at 9
+statement ok
+DELETE FROM dev.e
+
+statement ok
+DELETE FROM dev.f WHERE i = 50
+
+statement ok
+DELETE FROM dev.f
+
+statement ok
+DETACH dev
+
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY table_id
+----
+data file	1	0	10	[main, both]
+data file	2	1	11	[main, both]
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+7	12	0	NULL
+8	13	1	NULL
+9	14	0	NULL
+
+# no row of the written files is left: each ends at the snapshot of the end of the branch
+query II
+SELECT data_file_id, snapshot_id FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND CAST(is_delete AS BOOLEAN) AND data_file_id IN (2, 3) ORDER BY data_file_id
+----
+2	12
+3	14
+
+# the delete file of main on the file of e stands, the one on the file of f took in the earlier row of the branch
+query IIII
+SELECT file.data_file_id, file.delete_count, file.partial_max, event.snapshot_id
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE event.branch_id = 0 AND NOT CAST(event.is_delete AS BOOLEAN) ORDER BY file.data_file_id
+----
+2	20	NULL	10
+3	21	13	11
+
+query IIIIII
+SELECT (SELECT count(*) FROM dl.e AT (VERSION => 11)), (SELECT count(*) FROM dl.e AT (VERSION => 12)),
+       (SELECT count(*) FROM dl.f AT (VERSION => 12)), (SELECT count(*) FROM dl.f AT (VERSION => 13)),
+       (SELECT count(*) FROM dl.f AT (VERSION => 14)), (SELECT count(*) FROM dl.e) + (SELECT count(*) FROM dl.f)
+----
+75	0	75	74	0	0
+
+# the rows main deleted left with its commits, the others with the snapshots of the branch
+query II
+SELECT snapshot_id, count(*) FROM ducklake_table_deletions('dl', 'main', 'e', 10, 14)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+10	20
+12	75
+
+query II
+SELECT snapshot_id, count(*) FROM ducklake_table_deletions('dl', 'main', 'f', 10, 14)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+11	20
+13	1
+14	74
+
+statement ok
+INSERT INTO dl.e VALUES (1)
+
+query II
+SELECT (SELECT count(*) FROM dl.e), (SELECT count(*) FROM dl.f)
+----
+1	0
