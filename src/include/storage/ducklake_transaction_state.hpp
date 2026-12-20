@@ -334,11 +334,11 @@ public:
 	                                             const vector<DuckLakeBranchInfo> &branches,
 	                                             const DuckLakeSnapshot &main_head,
 	                                             const map<idx_t, unique_ptr<DuckLakeSnapshot>> &parent_heads) const;
-	//! Reads the snapshots a merge replays, how far they move on main and the conflict each meets there
+	//! Reads the snapshots a merge replays, how far they move on its target and the conflict each meets there
 	static void PlanBranchMerge(DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head,
 	                            const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
 	                            const std::function<unique_ptr<QueryResult>(string)> &executor);
-	//! Fails on the first snapshot of a merge that meets a conflict on main
+	//! Fails on the first snapshot of a merge that meets a conflict on its target
 	static void ThrowMergeConflict(const DuckLakeBranchMerge &merge);
 	//! Fails for a merged branch that continues from a snapshot its target does not hold
 	[[noreturn]] static void ThrowMergeForkMissing(const DuckLakeBranchMerge &merge);
@@ -349,11 +349,11 @@ public:
 	ReadMergedDeleteFiles(const DuckLakeBranchMerge &merge,
 	                      const std::function<bool(TableIndex)> &deletion_table_exists,
 	                      const std::function<unique_ptr<QueryResult>(string)> &executor);
-	//! The statements that give main the rows of a merged branch, the statements of a drop then end the branch
+	//! The statements that give the target the rows of a merged branch, the statements of a drop then end the branch
 	string WriteBranchMerge(const DuckLakeBranchMerge &merge, optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
 	                        const DuckLakeCommitContext &context, const DuckLakeInlinedTables &inlined_tables,
 	                        DuckLakeCommitState &commit_state);
-	//! Writes the files of the merged branches that hold snapshot ids again with the ids they have on main
+	//! Writes the files of the merged branches that hold snapshot ids again with the ids they have on the target
 	void RewriteMergedFiles(const DuckLakeCommitContext &context, const DuckLakeSnapshot &commit_snapshot);
 	//! Lists a file the attempt is about to write for a merged branch
 	void AddMergedFile(const string &path);
