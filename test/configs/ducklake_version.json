@@ -519,6 +519,8 @@
         "test/sql/branches/branch_merge_across_rewrite_files_ended.test",
         "test/sql/branches/branch_merge_across_rewrite_flushed.test",
         "test/sql/branches/branch_merge_across_rewrite_flushed_dated.test",
+        "test/sql/branches/branch_merge_across_rewrite_flushed_file.test",
+        "test/sql/branches/branch_merge_across_rewrite_flushed_file_ended.test",
         "test/sql/branches/branch_merge_across_rewrite_unlisted.test",
         "test/sql/branches/branch_merge_dated_back_delete_file_read.test",
         "test/sql/branches/branch_merge_dated_back_delete_file_read_encrypted.test",

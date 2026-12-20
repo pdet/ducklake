@@ -422,8 +422,10 @@ struct DuckLakeRewriteFile {
 
 //! A data file a rewrite of the target ended that a merged branch deleted from or ended
 struct DuckLakeRewriteSource {
-	//! The row id of its first row, without one the file stores the row ids of its rows
+	//! The row id of its first row, which counts for a file that stores no row ids
 	optional_idx row_id_start;
+	//! Whether the file was added with a name mapping, the row ids such a file may store are not read
+	bool mapped = false;
 	idx_t record_count = 0;
 	DuckLakeRewriteFile file;
 	//! The snapshot of the branch that ended the file, set where the branch deleted every row it read
