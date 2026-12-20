@@ -2154,6 +2154,19 @@ string DuckLakeMetadataManager::SchemaPathsQuery() {
 string DuckLakeMetadataManager::MergedFileChangesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot,
                                                        idx_t next_file_id) {
 	auto events = ChainConjunct(rows, "event", "snapshot_id");
+	// the newest deletion a file of a row a reset left names can lie above the cap of that row
+	string newest;
+	if (rows.Segments().size() > 1) {
+		vector<string> arms;
+		for (auto &segment : rows.Segments()) {
+			auto arm = StringUtil::Format("event.branch_id = %llu", segment.branch_id);
+			if (segment.last_snapshot.IsValid()) {
+				arm = StringUtil::Format("(%s AND file.partial_max <= %llu)", arm, segment.last_snapshot.GetIndex());
+			}
+			arms.push_back(std::move(arm));
+		}
+		newest = "\n  AND (" + StringUtil::Join(arms, " OR ") + ")";
+	}
 	// a delete file that replaced an older one keeps the add event of the first and names its newest deletion
 	return StringUtil::Format(R"(
 SELECT file.data_file_id, event.snapshot_id, file.table_id, file.delete_file_id, file.partial_max
@@ -2166,9 +2179,9 @@ SELECT file.data_file_id, file.partial_max, file.table_id, file.delete_file_id, 
 FROM {METADATA_CATALOG}.ducklake_delete_file_visibility event
 JOIN {METADATA_CATALOG}.ducklake_delete_file file ON file.delete_file_id = event.delete_file_id
 WHERE %s AND event.is_delete = FALSE AND file.partial_max > event.snapshot_id
-  AND file.partial_max > %llu
+  AND file.partial_max > %llu%s
 UNION ALL)",
-	                          events, after_snapshot, next_file_id, after_snapshot, events, after_snapshot) +
+	                          events, after_snapshot, next_file_id, after_snapshot, events, after_snapshot, newest) +
 	       EndedDataFilesQuery(rows, after_snapshot);
 }
 
