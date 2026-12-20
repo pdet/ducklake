@@ -1759,7 +1759,8 @@ ORDER BY own.delete_file_id;)",
 }
 
 //! The delete files of main with their add events, in the columns of a delete file a branch added
-static const char *const MAIN_DELETE_FILES_SELECT = R"(
+static string MainDeleteFilesSelect() {
+	return R"(
 SELECT file.delete_file_id, file.table_id, file.data_file_id, event.snapshot_id, NULL, NULL, NULL, NULL,
        file.path, file.partial_max, file.path_is_relative, file.format, file.file_size_bytes, file.footer_size,
        file.encryption_key, data.path, data.path_is_relative
@@ -1768,15 +1769,16 @@ JOIN {METADATA_CATALOG}.ducklake_delete_file_visibility event
   ON event.delete_file_id = file.delete_file_id AND event.is_delete = FALSE
 JOIN {METADATA_CATALOG}.ducklake_data_file data ON data.data_file_id = file.data_file_id
 )";
+}
 
 string DuckLakeMetadataManager::MergedDeleteFileQuery(idx_t delete_file_id) {
-	return MAIN_DELETE_FILES_SELECT + StringUtil::Format("WHERE file.delete_file_id = %llu;", delete_file_id);
+	return MainDeleteFilesSelect() + StringUtil::Format("WHERE file.delete_file_id = %llu;", delete_file_id);
 }
 
 string DuckLakeMetadataManager::DataFileDeleteFilesQuery(idx_t branch_id, DataFileIndex data_file_id) {
-	return MAIN_DELETE_FILES_SELECT + StringUtil::Format("WHERE file.data_file_id = %llu AND event.branch_id = %llu\n"
-	                                                     "ORDER BY file.delete_file_id;",
-	                                                     data_file_id.index, branch_id);
+	return MainDeleteFilesSelect() + StringUtil::Format("WHERE file.data_file_id = %llu AND event.branch_id = %llu\n"
+	                                                    "ORDER BY file.delete_file_id;",
+	                                                    data_file_id.index, branch_id);
 }
 
 string DuckLakeMetadataManager::InlinedDeletionPositionsQuery(const Identifier &deletion_table, idx_t branch_id,

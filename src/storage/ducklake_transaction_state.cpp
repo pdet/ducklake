@@ -2170,7 +2170,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	map<pair<TableIndex, idx_t>, idx_t> rewrite_places;
 	// the positions of a data file that main deleted, by its delete files on the file and inlined
 	auto other_deleted_positions = [&](TableIndex table_id, DataFileIndex file) {
-		auto positions = deleted_positions(target, file);
+		// the inlined rows are read first: a flush of main moves them into a delete file, never back
+		set<idx_t> positions;
 		if (deletion_table_exists(table_id)) {
 			auto table = DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id);
 			auto rows = read(DuckLakeMetadataManager::InlinedDeletionPositionsQuery(table, target, file),
@@ -2178,6 +2179,9 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			for (auto &row : *rows) {
 				positions.insert(row.GetValue<idx_t>(0));
 			}
+		}
+		for (const auto &position : deleted_positions(target, file)) {
+			positions.insert(position);
 		}
 		return positions;
 	};
