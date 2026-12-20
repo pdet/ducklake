@@ -1,0 +1,185 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_twice_retried.test
+# description: both across two rewrites of main plans again where main changed the file it wrote last behind the call
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the data file 0 at 2, twenty of its rows deleted at 3, the branch at 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.t WHERE i < 20
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main rewrites at 5 and 7 and deletes twenty rows of the written file at 6
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 40 AND 59
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i IN (45, 70)
+
+statement ok
+DETACH dev
+
+# the call plans the merge above snapshot 7, then main deletes twenty rows more at 8 and rewrites a third time at 9
+statement ok con1
+BEGIN
+
+query IIIT con1
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+4	8	1	NULL
+
+statement ok con2
+DELETE FROM dl.t WHERE i BETWEEN 80 AND 99
+
+query II con2
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok con1
+COMMIT
+
+# the second attempt followed the file through the third rewrite with the answer of the call
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 9
+ORDER BY snapshot_id
+----
+10	deleted_from_table:1
+11	merged_branch:"dev",resolved_both:1
+
+# the file of the first attempt is gone, the one new file is the delete file on the file the third rewrite wrote
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+1	0
+
+query III
+SELECT file.delete_count, file.partial_max, event.snapshot_id
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE event.branch_id = 0 AND event.snapshot_id > 9
+----
+1	NULL	10
+
+query III
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 9)), (SELECT count(*) FROM dl.t),
+       (SELECT count(*) FROM dl.t WHERE i IN (45, 70))
+----
+40	39	0
+
+query IIII
+SELECT snapshot_id, count(*), min(i), max(i) FROM ducklake_table_deletions('dl', 'main', 't', 6, 10)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+6	20	40	59
+8	20	80	99
+10	1	70	70
+
+# a second branch at 12; main rewrites at 13 and 15 and deletes five rows of the written file at 14
+statement ok
+CALL ducklake_create_branch('dl', 'dev2')
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 60 AND 64
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes at 12 a row main deleted between its rewrites and a row main kept
+statement ok
+DELETE FROM dev2.t WHERE i IN (62, 75)
+
+statement ok
+DETACH dev2
+
+# the call plans the merge above snapshot 15, then main updates the row the branch deleted at 16
+statement ok con1
+BEGIN
+
+query IIIT con1
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'dev2', resolve_tables => MAP {1: 'both'})
+----
+12	16	1	NULL
+
+statement ok con2
+UPDATE dl.t SET i = 1075 WHERE i = 75
+
+statement ok
+CREATE TEMP TABLE files_between AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# the next attempt plans on that head, where the answer of the call no longer holds
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to merge branch "dev2" with answers - but table 1 cannot take both any more: snapshot 12 of the branch and snapshot 16 of main both deleted position 35 of data file 7, which a rewrite of main wrote to position 29 of data file 11, and snapshot 16 of main also inserted into the table.*
+
+# the failed merge left no file behind, the branch stands and main reads what it read
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_between)),
+    (SELECT count(*) FROM (SELECT file FROM files_between
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+0	0
+
+query IIII
+SELECT count(*), count(*) FILTER (i = 62), count(*) FILTER (i = 75), count(*) FILTER (i = 1075) FROM dl.t
+----
+34	0	0	1
+
+# a call in a new transaction takes main for the table
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev2', resolve_tables => MAP {1: 'main'})
+----
+12	17	NULL
+
+query II
+SELECT count(*), count(*) FILTER (i = 1075) FROM dl.t
+----
+34	1

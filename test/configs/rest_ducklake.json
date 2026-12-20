@@ -1317,6 +1317,8 @@
         "test/sql/branches/branch_merge_resolve_across_rewrite_twice_update_branch_inlined.test",
         "test/sql/branches/branch_merge_resolve_across_rewrite_twice_update_flushed_file.test",
         "test/sql/branches/branch_merge_resolve_across_rewrite_twice_update_mapped_file.test",
+        "test/sql/branches/branch_merge_resolve_across_rewrite_twice_retried.test",
+        "test/sql/branches/branch_merge_resolve_across_rewrite_twice_encrypted.test",
         "test/sql/branches/branch_merge_resolve_across_rewrite_flushed.test",
         "test/sql/branches/branch_merge_resolve_across_rewrite_flushed_one_snapshot.test",
         "test/sql/branches/branch_merge_resolve_across_rewrite_inlined.test",
