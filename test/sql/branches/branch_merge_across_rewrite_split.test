@@ -1,0 +1,99 @@
+# name: test/sql/branches/branch_merge_across_rewrite_split.test
+# description: a rewrite of main that writes several files for one data file: a file the branch emptied ends
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# one data file of 6000 rows, main deletes 1000 of them at 3, the branch is created at 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(6000)
+
+statement ok
+DELETE FROM dl.t WHERE i < 1000
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# with a small target file size the rewrite of main at 5 writes the 5000 rows into several files
+statement ok
+CALL dl.set_option('parquet_row_group_size', '2048')
+
+statement ok
+CALL dl.set_option('target_file_size', '1KB')
+
+query II
+SELECT sum(files_processed), sum(files_created) > 1
+FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.1)
+----
+1	true
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes all but one row at 4, by positions: it does not end the old file
+statement ok
+DELETE FROM dev.t WHERE i >= 1001
+
+statement ok
+DETACH dev
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND CAST(is_delete AS BOOLEAN)
+----
+0
+
+query III
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+4	6	NULL
+
+query III
+SELECT count(*), min(i), max(i) FROM dl.t
+----
+1	1000	1000
+
+# a written file the branch emptied ends at 6, as under a delete of main: none stands under a full delete file
+query I
+SELECT count(*) > 0 FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND snapshot_id = 6 AND CAST(is_delete AS BOOLEAN)
+----
+true
+
+query I
+SELECT count(*) FROM meta.ducklake_data_file file JOIN meta.ducklake_delete_file del USING (data_file_id)
+WHERE del.delete_count >= file.record_count AND NOT EXISTS (SELECT 1 FROM meta.ducklake_file_visibility ended
+    WHERE ended.branch_id = 0 AND ended.data_file_id = file.data_file_id AND CAST(ended.is_delete AS BOOLEAN))
+----
+0
+
+# the stats count the rows of the files that are left, the feed lists every deletion once at 6
+query I
+SELECT (SELECT record_count FROM meta.ducklake_table_stats) = (SELECT sum(file.record_count)
+    FROM meta.ducklake_data_file file WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_file_visibility ended
+    WHERE ended.branch_id = 0 AND ended.data_file_id = file.data_file_id AND CAST(ended.is_delete AS BOOLEAN)))
+----
+true
+
+query II
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 5)), (SELECT count(*) FROM dl.t AT (VERSION => 6))
+----
+5000	1
+
+query II
+SELECT count(*), min(snapshot_id) FROM ducklake_table_deletions('dl', 'main', 't', 6, 6)
+----
+4999	6

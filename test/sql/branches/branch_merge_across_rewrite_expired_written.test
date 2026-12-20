@@ -1,0 +1,82 @@
+# name: test/sql/branches/branch_merge_across_rewrite_expired_written.test
+# description: a file a rewrite of main wrote can go with the expired snapshot of the rewrite: the conflict stays
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a table with a data file in each of two partitions, main deletes 200 rows of each before the branch
+statement ok
+CREATE TABLE dl.t (p INTEGER, i INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO dl.t SELECT 0, range FROM range(1000)
+
+statement ok
+INSERT INTO dl.t SELECT 1, range FROM range(1000)
+
+statement ok
+DELETE FROM dl.t WHERE i < 200
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the rewrite writes a file for each partition, then main deletes every row of the first, which ends its file
+query II
+SELECT sum(files_processed), sum(files_created)
+FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.1)
+----
+2	2
+
+statement ok
+DELETE FROM dl.t WHERE p = 0
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE p = 0 AND i = 500
+
+statement ok
+DETACH dev
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+1
+
+# main expires the snapshot of the rewrite: the file it wrote and ended goes with it, the other written file stays
+query I
+SELECT snapshot_id FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND changes_made LIKE 'rewrite_delete%'
+----
+7
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [7])
+
+query I
+SELECT count(*) FROM meta.ducklake_data_file WHERE row_id_start IS NULL
+----
+1
+
+# the files of a rewrite at a snapshot main no longer keeps may not all be there, so the conflict stays
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+1
