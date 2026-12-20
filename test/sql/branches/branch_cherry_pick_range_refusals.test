@@ -333,7 +333,7 @@ MERGE INTO lake.t USING ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6
 ----
 Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
-# a range shares no statement with a flush, a compaction or a ducklake_remove_data_files call, in either order
+# a planned range shares no statement with a flush, a compaction or a ducklake_remove_data_files call, in either order
 statement error
 SELECT p.table_name FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6) p,
     ducklake_flush_inlined_data('lake') f
@@ -346,7 +346,7 @@ SELECT p.table_name FROM ducklake_rewrite_data_files('lake', 't') r,
     ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6) p
 ----
 
-# a union with that rewrite plans the range and is refused, so are a join with a merge of files and a file removal
+# a union with that rewrite plans the range and is refused, so is a join with a merge of files
 statement error
 SELECT table_name FROM ducklake_rewrite_data_files('lake', 't')
 UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6)
@@ -362,6 +362,7 @@ Binder Error: ducklake_cherry_pick: not beside ducklake_merge_adjacent_files, ca
 statement ok
 SET VARIABLE fork_file = (SELECT filename FROM lake.t WHERE i = 1)
 
+# so is a union with a ducklake_remove_data_files call
 statement error
 SELECT filename FROM ducklake_remove_data_files('lake', 't', getvariable('fork_file'))
 UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6)
