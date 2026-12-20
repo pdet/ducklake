@@ -1099,6 +1099,8 @@ public:
 	DuckLakeBranchMerge LoadBranchMerge(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
 	//! The statement that counts the files of kept commits a merge does not replay, by the next file id at each cap
 	static string UnmergedKeptFilesQuery(const DuckLakeBranchChain &rows, const map<idx_t, idx_t> &next_file_ids);
+	//! The statement that reads the delete files of a reset branch, each with the position of the row that added it
+	static string ChainDeleteFilesQuery(const DuckLakeBranchChain &rows);
 	//! The statement that counts the inlined deletions of a chain on data files with a delete file of the chain
 	static string KeptDeletionsUnderDeleteFilesQuery(const Identifier &deletion_table, const DuckLakeBranchChain &rows);
 	//! The statements that give the commits a reset kept under a merged branch the id of the branch

@@ -292,8 +292,9 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &contex
                                                            const DuckLakeMergedDeleteFile &delete_file, idx_t fork,
                                                            idx_t offset,
                                                            const std::function<void(const string &)> &on_create) {
-	auto deletes =
-	    DuckLakeDeleteFilter::ScanDeleteFile(context, CommittedDeleteFile(delete_file), optional_idx(), optional_idx());
+	// a file of a row a reset left gives up the rows above the cap of that row
+	auto deletes = DuckLakeDeleteFilter::ScanDeleteFile(context, CommittedDeleteFile(delete_file), optional_idx(),
+	                                                    delete_file.kept_cap);
 	auto &fs = FileSystem::GetFileSystem(context);
 	bool dated = !deletes.snapshot_ids.empty();
 	auto &shared_positions = delete_file.shared_positions;
