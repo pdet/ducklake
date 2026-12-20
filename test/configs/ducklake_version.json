@@ -500,6 +500,7 @@
         "test/sql/branches/branch_cherry_pick_range_scale.test_slow",
         "test/sql/branches/branch_cherry_pick_range_statement_counts.test",
         "test/sql/branches/branch_cherry_pick_range_statements.test",
+        "test/sql/branches/branch_cherry_pick_range_tag_commit.test",
         "test/sql/branches/branch_cherry_pick_range_then_merge.test",
         "test/sql/branches/branch_cherry_pick_range_twice.test",
         "test/sql/branches/branch_cherry_pick_range_two_tables.test",
