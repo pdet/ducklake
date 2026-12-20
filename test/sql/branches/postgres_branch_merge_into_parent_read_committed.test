@@ -153,7 +153,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS read_{branch} (DATA_PATH '{DATA_PATH}
 
 endloop
 
-# the attaches whose transactions the template begins ahead of the merge of kid and leaves open behind it
+# the attaches whose transactions the first template begins ahead of the merge of kid and leaves open behind it
 set variable reader_dev read_dev
 
 set variable reader_kid read_kid
@@ -165,40 +165,7 @@ include test/template/branch_merge_into_parent_open_readers.test_template
 statement ok con_kid
 COMMIT
 
-# the next transaction of that attach ends at its head read
-statement error con_kid
-SELECT list(i ORDER BY i) FROM read_kid.t
-----
-The branch "kid" that DuckLake "read_kid" is attached at was dropped
-
-statement ok
-DETACH read_kid
-
-statement ok con_dev
-COMMIT
-
-statement ok con_sib
-COMMIT
-
-# the next transaction of dev reads the two commits of kid, sib reads on at the snapshot it continues from
-query I
-SELECT list(i ORDER BY i) FROM read_dev.t
-----
-[1, 2, 3, 12, 20]
-
-query I
-SELECT list(i ORDER BY i) FROM read_sib.t
-----
-[1, 2, 3, 11, 12]
-
-# the file that stands in is new under the data path and no file is gone
-query II
-SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
-        EXCEPT SELECT file FROM files_before)),
-    (SELECT count(*) FROM (SELECT file FROM files_before
-        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
-----
-1	0
+include test/template/branch_merge_into_parent_open_readers_end.test_template
 
 # kid has the id 4, continues from snapshot 8 of dev and inserts as its snapshot 9, its creation is snapshot 9 of dev
 statement ok

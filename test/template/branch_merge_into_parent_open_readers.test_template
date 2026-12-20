@@ -25,7 +25,7 @@ SELECT list(i ORDER BY i) FROM {reader_kid}.t
 ----
 [1, 2, 3, 12, 20]
 
-# the files under the data path ahead of the merge, the including file compares them behind it
+# the files under the data path ahead of the merge, the second part compares them behind it
 statement ok
 CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 
