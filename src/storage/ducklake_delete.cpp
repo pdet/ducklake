@@ -291,6 +291,13 @@ optional_idx DuckLakeDeleteFileWriter::FirstSnapshotAfter(ClientContext &context
 	return first;
 }
 
+void DuckLakeDeleteFileWriter::ReadDeletedPositions(ClientContext &context, const DuckLakeMergedDeleteFile &delete_file,
+                                                    set<idx_t> &positions) {
+	auto deletes =
+	    DuckLakeDeleteFilter::ScanDeleteFile(context, MergedFileData(delete_file), optional_idx(), optional_idx());
+	positions.insert(deletes.deleted_rows.begin(), deletes.deleted_rows.end());
+}
+
 DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
                                                            const DuckLakeMergedDeleteFile &delete_file, idx_t fork,
                                                            idx_t offset,
@@ -372,6 +379,8 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 	}
 	// the row id ranges of the files without stored row ids that the branch ended, each with the snapshot of its end
 	map<idx_t, pair<idx_t, idx_t>> ended_ranges;
+	// the row ids in those ranges of rows the target had deleted before its rewrite, an end took none of them
+	unordered_set<idx_t> dead_rows;
 	// the same by row id, for the ended files that store the row ids of their rows
 	unordered_map<idx_t, idx_t> ended_rows;
 	for (const auto &entry : rewrite.sources) {
@@ -382,7 +391,8 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 			auto deletion = deletions.find(position);
 			if (deletion != deletions.end()) {
 				deleted_rows.emplace(row_id, deletion->second);
-			} else if (source.end_snapshot.IsValid()) {
+			} else if (source.end_snapshot.IsValid() &&
+			           source.dead_positions.find(position) == source.dead_positions.end()) {
 				ended_rows.emplace(row_id, source.end_snapshot.GetIndex() + offset);
 			}
 		};
@@ -401,6 +411,9 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 		if (source.end_snapshot.IsValid()) {
 			ended_ranges.emplace(
 			    row_id_start, make_pair(row_id_start + source.record_count, source.end_snapshot.GetIndex() + offset));
+			for (const auto &position : source.dead_positions) {
+				dead_rows.insert(row_id_start + position);
+			}
 		}
 	}
 	auto &fs = FileSystem::GetFileSystem(context);
@@ -427,7 +440,8 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 			auto ended_range = ended_ranges.upper_bound(row_id);
 			if (ended_row != ended_rows.end()) {
 				deletion.snapshot_id = NumericCast<int64_t>(ended_row->second);
-			} else if (ended_range != ended_ranges.begin() && row_id < (--ended_range)->second.first) {
+			} else if (ended_range != ended_ranges.begin() && row_id < (--ended_range)->second.first &&
+			           dead_rows.find(row_id) == dead_rows.end()) {
 				deletion.snapshot_id = NumericCast<int64_t>(ended_range->second.second);
 			} else {
 				return;

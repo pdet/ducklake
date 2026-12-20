@@ -1188,6 +1188,8 @@
         "test/sql/branches/branch_merge_across_rewrite_conflict.test",
         "test/sql/branches/branch_merge_across_rewrite_encrypted.test",
         "test/sql/branches/branch_merge_across_rewrite_ended.test",
+        "test/sql/branches/branch_merge_across_rewrite_ended_updated.test",
+        "test/sql/branches/branch_merge_across_rewrite_ended_updated_flushed.test",
         "test/sql/branches/branch_merge_across_rewrite_inlined.test",
         "test/sql/branches/branch_merge_across_rewrite_later.test",
         "test/sql/branches/branch_merge_across_rewrite_later_ended.test",

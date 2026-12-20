@@ -427,6 +427,8 @@ struct DuckLakeRewriteSource {
 	//! Whether the file was added with a name mapping, the row ids such a file may store are not read
 	bool mapped = false;
 	idx_t record_count = 0;
+	//! The positions the target had deleted from the file before its rewrite, read where the branch ended the file
+	set<idx_t> dead_positions;
 	DuckLakeRewriteFile file;
 	//! The snapshot of the branch that ended the file, set where the branch deleted every row it read
 	optional_idx end_snapshot;
