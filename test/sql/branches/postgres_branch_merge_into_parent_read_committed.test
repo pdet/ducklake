@@ -153,63 +153,14 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS read_{branch} (DATA_PATH '{DATA_PATH}
 
 endloop
 
-# a transaction of each attach reads t and stays open across the merge of kid
-statement ok con_dev
-BEGIN
+# the attaches whose transactions the template begins ahead of the merge of kid and leaves open behind it
+set variable reader_dev read_dev
 
-query I con_dev
-SELECT list(i ORDER BY i) FROM read_dev.t
-----
-[1, 2, 3, 11, 12]
+set variable reader_kid read_kid
 
-statement ok con_sib
-BEGIN
+set variable reader_sib read_sib
 
-query I con_sib
-SELECT list(i ORDER BY i) FROM read_sib.t
-----
-[1, 2, 3, 11, 12]
-
-statement ok con_kid
-BEGIN
-
-query I con_kid
-SELECT list(i ORDER BY i) FROM read_kid.t
-----
-[1, 2, 3, 12, 20]
-
-statement ok
-CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
-
-# the merge writes the delete file of kid again, the commits of kid are the snapshots 7 and 8 of dev
-query IITI
-SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'kid')
-----
-5	7	NULL	1
-6	8	NULL	0
-
-# the new file stands in for the delete file of dev from snapshot 4 of dev on and holds the deletion of snapshot 7
-query IITI
-SELECT branch_id, snapshot_id, is_delete, count(*) FROM meta.ducklake_delete_file_visibility GROUP BY ALL
-----
-1	4	false	1
-
-# the transaction of dev reads that file up to its snapshot 6 and the one of sib up to snapshot 5, the rows they read
-query II con_dev
-SELECT (SELECT id FROM read_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM read_dev.t)
-----
-6	[1, 2, 3, 11, 12]
-
-query II con_sib
-SELECT (SELECT id FROM read_sib.current_snapshot()), (SELECT list(i ORDER BY i) FROM read_sib.t)
-----
-5	[1, 2, 3, 11, 12]
-
-# the transaction of kid stands at its snapshot 6 and reads dev at snapshot 4, row 11 is back and row 20 is gone
-query II con_kid
-SELECT (SELECT id FROM read_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM read_kid.t)
-----
-6	[1, 2, 3, 11, 12]
+include test/template/branch_merge_into_parent_open_readers.test_template
 
 statement ok con_kid
 COMMIT
