@@ -448,8 +448,13 @@ struct DuckLakeMergedDeleteFile {
 	optional_idx carried_inlined_cap;
 	//! The cap of the row a reset left that holds the file, set where the file holds a date above it
 	optional_idx kept_cap;
+	//! The cap of the row a reset left that holds the file, set where the file names no newest date and was written
+	//! behind that cap
+	optional_idx later_cap;
 	//! Whether the merge writes the data file again, its delete file then names the new file
 	bool data_file_moved = false;
+	//! The positions the merge left out of that data file, in their order: the positions behind them move down
+	vector<idx_t> left_out_positions;
 	//! The positions the target deleted inlined as well, the target keeps them and the file gives them up
 	set<idx_t> shared_positions;
 	//! The rows of the delete file of the target that changed since the fork, each with its snapshot: the successor
@@ -497,6 +502,10 @@ struct DuckLakeMergedDataFile {
 	set<idx_t> variant_columns;
 	//! The file the merge wrote in place of this one
 	DuckLakeDataFile rewritten {};
+	//! The cap of the row a reset left that holds the file, set where the file holds a row dated above it
+	optional_idx kept_cap;
+	//! The positions of the rows above that cap, which the merge left out of the file it wrote
+	vector<idx_t> left_out_positions;
 };
 
 //! An inlined data table a merged branch registered, with what its probe found

@@ -1,0 +1,120 @@
+# name: test/sql/branches/branch_merge_reset_data_file_update.test
+# description: an update a reset undid in a flushed file: the version that leaves has the row id of the kept one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with three inlined rows of main
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev inlines 10 and 11, updates 10 at its snapshot 5 and flushes, the reset keeps the two inserts
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+UPDATE dev.t SET i = 100 WHERE i = 10
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('dev')
+----
+3
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 10, 11, 20]	[0, 1, 2, 3, 4, 5]
+
+statement ok
+DETACH dev
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	5	1
+4	6	0
+5	7	0
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 5)
+----
+[1, 2, 3, 10]	[0, 1, 2, 3]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 6)
+----
+[1, 2, 3, 10, 11]	[0, 1, 2, 3, 4]
+
+query III
+SELECT (SELECT id FROM dl.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+8	[1, 2, 3, 10, 11, 20]	[0, 1, 2, 3, 4, 5]
+
+query II
+SELECT record_count, partial_max FROM meta.ducklake_data_file
+----
+2	6
+
+query I
+SELECT count(*) FROM dl.t WHERE i = 100
+----
+0
+
+# main merges and rewrites its files, each row keeps its id
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 10, 11, 20]	[0, 1, 2, 3, 4, 5]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 6)
+----
+[1, 2, 3, 10, 11]	[0, 1, 2, 3, 4]

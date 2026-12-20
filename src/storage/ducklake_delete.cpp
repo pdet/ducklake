@@ -297,6 +297,27 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &contex
 	                                                    delete_file.kept_cap);
 	auto &fs = FileSystem::GetFileSystem(context);
 	bool dated = !deletes.snapshot_ids.empty();
+	auto &left_out = delete_file.left_out_positions;
+	if (!left_out.empty()) {
+		// the data file lost rows, a position behind them moves down and one of them names no row any more
+		idx_t kept = 0;
+		for (idx_t i = 0; i < deletes.deleted_rows.size(); i++) {
+			auto position = deletes.deleted_rows[i];
+			auto below = std::lower_bound(left_out.begin(), left_out.end(), position);
+			if (below != left_out.end() && *below == position) {
+				continue;
+			}
+			deletes.deleted_rows[kept] = position - NumericCast<idx_t>(below - left_out.begin());
+			if (dated) {
+				deletes.snapshot_ids[kept] = deletes.snapshot_ids[i];
+			}
+			kept++;
+		}
+		deletes.deleted_rows.resize(kept);
+		if (dated) {
+			deletes.snapshot_ids.resize(kept);
+		}
+	}
 	auto &shared_positions = delete_file.shared_positions;
 	if (!shared_positions.empty()) {
 		// a row the target deleted as well stays deleted by the target alone

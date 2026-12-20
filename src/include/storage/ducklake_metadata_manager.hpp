@@ -1110,6 +1110,9 @@ public:
 	//! The same for the inlined deletions of those commits
 	static string FoldKeptInlinedDeletionsSql(const DuckLakeBranchMerge &merge,
 	                                          const DuckLakeInlinedTables &inlined_tables);
+	//! The statements that lower the inlined deletions of a merged branch on the data files that lost rows
+	static string LowerInlinedDeletionsSql(const DuckLakeBranchMerge &merge,
+	                                       const DuckLakeInlinedTables &inlined_tables);
 	//! The statement that reads the changes rows of a branch above a snapshot and up to its head, oldest first
 	static string BranchChangesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot, idx_t head);
 	//! The snapshots in the rows of BranchChangesQuery, each with the snapshot it becomes when it moves by the offset
@@ -1120,7 +1123,8 @@ public:
 	static string SnapshotFileIdsQuery(idx_t branch_id, idx_t after_snapshot);
 	//! The statement that reads the data files a branch added that hold the snapshot of each of their rows
 	static string MergedDatedDataFilesQuery(const DuckLakeBranchChain &rows);
-	static vector<DuckLakeMergedDataFile> ReadMergedDatedDataFiles(QueryResult &result);
+	static vector<DuckLakeMergedDataFile> ReadMergedDatedDataFiles(QueryResult &result,
+	                                                               const DuckLakeBranchChain &rows);
 	//! The statement that reads the variant columns of such files with shredded fields in the catalog
 	static string MergedVariantColumnsQuery(const DuckLakeBranchChain &rows);
 	//! The statement that reads the views, macros and defaults a branch wrote above a snapshot as texts

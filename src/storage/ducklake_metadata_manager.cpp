@@ -1788,36 +1788,24 @@ DuckLakeBranchMerge DuckLakeMetadataManager::LoadBranchMerge(const vector<DuckLa
 
 string DuckLakeMetadataManager::UnmergedKeptFilesQuery(const DuckLakeBranchChain &rows,
                                                        const map<idx_t, idx_t> &next_file_ids) {
-	auto kept_files = [&](const char *id_column, bool dated) {
-		vector<string> arms;
-		for (auto &kept : rows.Segments()) {
-			if (!kept.last_snapshot.IsValid()) {
-				continue;
-			}
-			auto cap = kept.last_snapshot.GetIndex();
-			// a file names the newest date it holds, one without that name counts when it was written behind the cap
-			auto undone = StringUtil::Format("(file.partial_max IS NULL AND file.%s >= %llu)", id_column,
-			                                 next_file_ids.at(kept.branch_id));
-			if (dated) {
-				undone = StringUtil::Format("(file.partial_max > %llu OR %s)", cap, undone);
-			}
-			arms.push_back(StringUtil::Format("(event.branch_id = %llu AND event.snapshot_id <= %llu AND %s)",
-			                                  kept.branch_id, cap, undone));
+	vector<string> arms;
+	for (auto &kept : rows.Segments()) {
+		if (!kept.last_snapshot.IsValid()) {
+			continue;
 		}
-		return StringUtil::Join(arms, " OR ");
-	};
-	// a delete file with a date above its cap is written again by the merge, a data file is not
+		// a data file that names no newest date holds one snapshot, it counts when it was written behind the cap
+		arms.push_back(StringUtil::Format("(event.branch_id = %llu AND event.snapshot_id <= %llu AND "
+		                                  "file.data_file_id >= %llu)",
+		                                  kept.branch_id, kept.last_snapshot.GetIndex(),
+		                                  next_file_ids.at(kept.branch_id)));
+	}
+	// a file with a date above its cap is written again by the merge without what lies above it
 	return StringUtil::Format(R"(
 SELECT 'undone', COUNT(*)
 FROM {METADATA_CATALOG}.ducklake_file_visibility event
 JOIN {METADATA_CATALOG}.ducklake_data_file file ON file.data_file_id = event.data_file_id
-WHERE event.is_delete = FALSE AND (%s)
-UNION ALL
-SELECT 'undone', COUNT(*)
-FROM {METADATA_CATALOG}.ducklake_delete_file_visibility event
-JOIN {METADATA_CATALOG}.ducklake_delete_file file ON file.delete_file_id = event.delete_file_id
-WHERE event.is_delete = FALSE AND (%s);)",
-	                          kept_files("data_file_id", true), kept_files("delete_file_id", false));
+WHERE event.is_delete = FALSE AND file.partial_max IS NULL AND (%s);)",
+	                          StringUtil::Join(arms, " OR "));
 }
 
 string DuckLakeMetadataManager::ChainDeleteFilesQuery(const DuckLakeBranchChain &rows) {
@@ -1871,6 +1859,37 @@ string DuckLakeMetadataManager::FoldKeptInlinedDeletionsSql(const DuckLakeBranch
 			                             "begin_snapshot <= %llu;\n",
 			                             table, merge.branch.branch_id, kept.branch_id, kept.last_snapshot.GetIndex());
 		}
+	}
+	return result;
+}
+
+string DuckLakeMetadataManager::LowerInlinedDeletionsSql(const DuckLakeBranchMerge &merge,
+                                                         const DuckLakeInlinedTables &inlined_tables) {
+	set<string> deletion_tables;
+	for (auto &table : inlined_tables.deletion_tables) {
+		deletion_tables.insert(table.GetIdentifierName());
+	}
+	string result;
+	for (auto &file : merge.data_files) {
+		auto &left_out = file.left_out_positions;
+		auto table = InlinedFileDeletionTableName(file.table_id);
+		if (left_out.empty() || deletion_tables.find(table.GetIdentifierName()) == deletion_tables.end()) {
+			continue;
+		}
+		// a deletion names its row by its position in the file, one behind a row that left moves down
+		string positions;
+		string lowered;
+		for (idx_t i = left_out.size(); i > 0; i--) {
+			positions += StringUtil::Format("%s%llu", positions.empty() ? "" : ", ", left_out[i - 1]);
+			lowered += StringUtil::Format(" WHEN row_id > %llu THEN %llu", left_out[i - 1], i);
+		}
+		auto rows =
+		    StringUtil::Format("branch_id = %llu AND file_id = %llu", merge.branch.branch_id, file.data_file_id.index);
+		result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s AND row_id IN (%s);\n", table, rows,
+		                             positions);
+		result += StringUtil::Format("UPDATE {METADATA_CATALOG}.%s SET row_id = row_id - CASE%s ELSE 0 END WHERE %s "
+		                             "AND row_id > %llu;\n",
+		                             table, lowered, rows, left_out[0]);
 	}
 	return result;
 }
@@ -2075,15 +2094,20 @@ string DuckLakeMetadataManager::SnapshotFileIdsQuery(idx_t branch_id, idx_t afte
 }
 
 string DuckLakeMetadataManager::MergedDatedDataFilesQuery(const DuckLakeBranchChain &rows) {
+	// a file of a row a reset left can hold a row dated above the cap of that row
+	string kept;
+	if (rows.Segments().size() > 1) {
+		kept = ",\n       " + rows.SegmentPosition("event") + ", file.partial_max";
+	}
 	return StringUtil::Format(R"(
 SELECT file.data_file_id, file.table_id, file.path, file.path_is_relative, event.snapshot_id, file.file_size_bytes,
        file.footer_size, file.encryption_key,
-       (SELECT MIN(tbl.schema_id) FROM {METADATA_CATALOG}.ducklake_table tbl WHERE tbl.table_id = file.table_id)
+       (SELECT MIN(tbl.schema_id) FROM {METADATA_CATALOG}.ducklake_table tbl WHERE tbl.table_id = file.table_id)%s
 FROM {METADATA_CATALOG}.ducklake_file_visibility event
 JOIN {METADATA_CATALOG}.ducklake_data_file file ON file.data_file_id = event.data_file_id
 WHERE %s AND event.is_delete = FALSE AND file.partial_max IS NOT NULL
 ORDER BY file.data_file_id;)",
-	                          ChainConjunct(rows, "event", "snapshot_id"));
+	                          kept, ChainConjunct(rows, "event", "snapshot_id"));
 }
 
 string DuckLakeMetadataManager::MergedVariantColumnsQuery(const DuckLakeBranchChain &rows) {
@@ -2118,7 +2142,9 @@ ORDER BY 1, 2;)",
 	                          after_snapshot);
 }
 
-vector<DuckLakeMergedDataFile> DuckLakeMetadataManager::ReadMergedDatedDataFiles(QueryResult &result) {
+vector<DuckLakeMergedDataFile> DuckLakeMetadataManager::ReadMergedDatedDataFiles(QueryResult &result,
+                                                                                 const DuckLakeBranchChain &rows) {
+	auto &segments = rows.Segments();
 	vector<DuckLakeMergedDataFile> files;
 	for (auto &row : result) {
 		DuckLakeMergedDataFile file;
@@ -2134,6 +2160,12 @@ vector<DuckLakeMergedDataFile> DuckLakeMetadataManager::ReadMergedDatedDataFiles
 		ReadEncryptionKey(row, 7, file.encryption_key);
 		if (!row.IsNull(8)) {
 			file.schema_id = SchemaIndex(row.GetValue<idx_t>(8));
+		}
+		if (segments.size() > 1) {
+			auto &cap = segments[row.GetValue<idx_t>(9)].last_snapshot;
+			if (cap.IsValid() && row.GetValue<idx_t>(10) > cap.GetIndex()) {
+				file.kept_cap = cap;
+			}
 		}
 		files.push_back(std::move(file));
 	}
@@ -8816,6 +8848,19 @@ static string VariantStatsTuple(idx_t data_file_index, idx_t table_id, idx_t col
 	                          field_stats.extra_stats);
 }
 
+//! The row of the stats of a column of a data file
+static string ColumnStatsTuple(idx_t data_file_index, idx_t table_id, const DuckLakeColumnStatsInfo &column_stats,
+                               bool supports_v1_1_metadata) {
+	auto tuple = StringUtil::Format("(%d, %d, %d, %s, %s, %s, %s, %s, %s, %s", data_file_index, table_id,
+	                                column_stats.column_id.index, column_stats.column_size_bytes,
+	                                column_stats.value_count, column_stats.null_count, column_stats.min_val,
+	                                column_stats.max_val, column_stats.contains_nan, column_stats.extra_stats);
+	if (supports_v1_1_metadata) {
+		tuple += StringUtil::Format(", %s, %s", column_stats.min_is_exact, column_stats.max_is_exact);
+	}
+	return tuple + ")";
+}
+
 string DuckLakeMetadataManager::WriteNewDataFilesSqlBatch(const vector<DuckLakeFileInfo> &new_files,
                                                           const vector<DuckLakePath> &resolved_paths,
                                                           bool supports_v1_1_metadata, bool file_events,
@@ -8862,15 +8907,8 @@ string DuckLakeMetadataManager::WriteNewDataFilesSqlBatch(const vector<DuckLakeF
 		for (auto &raw_stats : file.column_stats) {
 			auto column_stats = DuckLakeColumnStatsInfo::FromColumnStats(raw_stats.first, raw_stats.second);
 			auto column_id = column_stats.column_id.index;
-			auto column_stats_value = StringUtil::Format(
-			    "(%d, %d, %d, %s, %s, %s, %s, %s, %s, %s", data_file_index, table_id, column_id,
-			    column_stats.column_size_bytes, column_stats.value_count, column_stats.null_count, column_stats.min_val,
-			    column_stats.max_val, column_stats.contains_nan, column_stats.extra_stats);
-			if (supports_v1_1_metadata) {
-				column_stats_value +=
-				    StringUtil::Format(", %s, %s", column_stats.min_is_exact, column_stats.max_is_exact);
-			}
-			column_stats_values.push_back(column_stats_value + ")");
+			column_stats_values.push_back(
+			    ColumnStatsTuple(data_file_index, table_id, column_stats, supports_v1_1_metadata));
 			for (auto &variant_stats : column_stats.variant_stats) {
 				variant_stats_values.push_back(VariantStatsTuple(data_file_index, table_id, column_id, variant_stats));
 			}
@@ -9068,16 +9106,29 @@ string DuckLakeMetadataManager::ReplaceMergedDataFilesSql(const vector<DuckLakeM
 	}
 	string batch_query;
 	vector<string> scheduled_deletions;
+	vector<string> column_stats_values;
 	vector<string> variant_stats_values;
 	for (idx_t i = 0; i < files.size(); i++) {
 		auto &written_file = files[i].rewritten;
 		auto data_file_index = files[i].data_file_id.index;
+		bool lost_rows = !files[i].left_out_positions.empty();
+		if (lost_rows) {
+			// the stats of a file that lost rows are those of the rows that stay
+			batch_query += StringUtil::Format(
+			    "DELETE FROM {METADATA_CATALOG}.ducklake_file_column_stats WHERE data_file_id = %llu;\n",
+			    data_file_index);
+		}
 		// the sizes of the columns and the shredded fields of a variant are those of the new file
 		string column_sizes;
 		for (auto &raw_stats : written_file.column_stats) {
 			auto column_stats = DuckLakeColumnStatsInfo::FromColumnStats(raw_stats.first, raw_stats.second);
 			auto column_id = column_stats.column_id.index;
-			column_sizes += StringUtil::Format(" WHEN %d THEN %s", column_id, column_stats.column_size_bytes);
+			if (lost_rows) {
+				column_stats_values.push_back(
+				    ColumnStatsTuple(data_file_index, files[i].table_id.index, column_stats, true));
+			} else {
+				column_sizes += StringUtil::Format(" WHEN %d THEN %s", column_id, column_stats.column_size_bytes);
+			}
 			if (files[i].variant_columns.find(column_id) == files[i].variant_columns.end()) {
 				continue;
 			}
@@ -9100,19 +9151,26 @@ string DuckLakeMetadataManager::ReplaceMergedDataFilesSql(const vector<DuckLakeM
 		auto footer_size = written_file.footer_size.IsValid() ? to_string(written_file.footer_size.GetIndex()) : "NULL";
 		auto row_group_count =
 		    written_file.row_group_count.IsValid() ? to_string(written_file.row_group_count.GetIndex()) : "NULL";
+		auto partial_max = StringUtil::Format(
+		    "CASE WHEN partial_max > %llu THEN partial_max + %llu ELSE partial_max END", fork, offset);
+		if (!files[i].left_out_positions.empty()) {
+			// a file that lost the rows above its cap holds the count and the newest date of the rows that stay
+			partial_max = StringUtil::Format("%llu, record_count = %llu",
+			                                 written_file.max_partial_file_snapshot.GetIndex(), written_file.row_count);
+		}
 		// the row keeps its id, so every row that names the file stays as it is
 		batch_query += StringUtil::Format(
 		    "UPDATE {METADATA_CATALOG}.ducklake_data_file SET path = %s, path_is_relative = %s, file_size_bytes = "
-		    "%llu, footer_size = %s, row_group_count = %s, partial_max = CASE WHEN partial_max > %llu THEN "
-		    "partial_max + %llu ELSE partial_max END WHERE data_file_id = %llu;\n",
+		    "%llu, footer_size = %s, row_group_count = %s, partial_max = %s WHERE data_file_id = %llu;\n",
 		    SQLString(written_paths[i].path), DuckLakeUtil::BoolLiteral(written_paths[i].path_is_relative),
-		    written_file.file_size_bytes, footer_size, row_group_count, fork, offset, files[i].data_file_id.index);
+		    written_file.file_size_bytes, footer_size, row_group_count, partial_max, files[i].data_file_id.index);
 		// merging needs branches, so the catalog always records sizes here. The row now holds the new file's
 		// size, so we take the old one from the merge rather than joining like ScheduleFilesSql does.
 		scheduled_deletions.push_back(
 		    ScheduledDeletionTupleWithSize(scheduled_ids[i], scheduled_paths[i], files[i].file_size_bytes));
 	}
-	return batch_query + InsertValuesSql("ducklake_file_variant_stats", variant_stats_values) +
+	return batch_query + InsertValuesSql("ducklake_file_column_stats", column_stats_values) +
+	       InsertValuesSql("ducklake_file_variant_stats", variant_stats_values) +
 	       InsertValuesSql("ducklake_files_scheduled_for_deletion", scheduled_deletions);
 }
 

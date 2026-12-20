@@ -1,0 +1,161 @@
+# name: test/sql/branches/branch_merge_reset_data_file_deletes.test
+# description: deletes of both rows of a reset branch on a flushed file its reset kept with a row of an undone commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with three inlined rows of main
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev inlines 10, 11 and 12, deletes 10 at its snapshot 5 and inlines 13, the flush and 13 are undone
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (10), (11)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+statement ok
+INSERT INTO dev.t VALUES (13)
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('dev')
+----
+4
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+# the new row deletes 11 into a delete file and 12 into an inlined deletion
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 11
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev.t WHERE i = 12
+
+statement ok
+DETACH dev
+
+# the flush wrote the delete file of the kept delete behind the reset snapshot, the new row carries it
+query IIII
+SELECT delete_file_id, data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file ORDER BY 1
+----
+5	4	1	NULL
+6	4	2	6
+
+query III
+SELECT branch_id, delete_file_id, snapshot_id FROM meta.ducklake_delete_file_visibility ORDER BY 1
+----
+1	5	5
+2	6	6
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1
+----
+4	2	7	2
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	5	1
+4	6	0
+5	7	0
+6	8	1
+7	9	0
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 5)
+----
+[1, 2, 3, 10, 11]	[0, 1, 2, 3, 4]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 6)
+----
+[1, 2, 3, 10, 11, 12]	[0, 1, 2, 3, 4, 5]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 7)
+----
+[1, 2, 3, 11, 12]	[0, 1, 2, 4, 5]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 8)
+----
+[1, 2, 3, 12]	[0, 1, 2, 5]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 9)
+----
+[1, 2, 3]	[0, 1, 2]
+
+# the file of main holds the three kept rows, its stats and those of the table are theirs
+query II
+SELECT record_count, partial_max FROM meta.ducklake_data_file
+----
+3	6
+
+query ITT
+SELECT value_count, min_value, max_value FROM meta.ducklake_file_column_stats
+----
+3	10	12
+
+query TT
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 1
+----
+1	12
+
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+6	7
+
+# the deletions name the rows they named
+query II
+SELECT delete_count, partial_max FROM meta.ducklake_delete_file
+----
+2	8
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1
+----
+4	2	9	0

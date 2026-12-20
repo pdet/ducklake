@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_reset_inlined_rows_undone_flush.test
-# description: a flush a reset undid leaves a kept data file with a row of an undone commit, its branch is not merged yet
+# description: a flush a reset undid leaves a kept data file with a row of an undone commit, the merge leaves the row out
 # group: [branches]
 
 require ducklake
@@ -77,17 +77,27 @@ SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1
 ----
 0
 
-statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-Cannot merge branch "dev" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
+3	5	1
+4	6	0
 
-statement error
+statement ok
 CALL ducklake_merge_branch('dl', 'dev')
-----
-Cannot merge branch "dev" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
 
 query II
-SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 5)
 ----
-4	[1, 2, 3]
+[1, 2, 3, 10]	[0, 1, 2, 3]
+
+query III
+SELECT (SELECT id FROM dl.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+7	[1, 2, 3, 10, 20]	[0, 1, 2, 3, 5]
+
+# the file of main holds the kept row alone
+query II
+SELECT record_count, partial_max FROM meta.ducklake_data_file
+----
+1	5

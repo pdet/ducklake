@@ -1884,8 +1884,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		// the client context has no active transaction during the commit
 		return FirstDeletionAfter(*GetConnection().context, transaction_snapshot, query, delete_file_id, snapshot_id);
 	};
-	context.rewrite_merged_data_file = [&, add_merged_file](const DuckLakeMergedDataFile &file, idx_t fork,
-	                                                        idx_t offset) {
+	context.rewrite_merged_data_file = [&, add_merged_file](DuckLakeMergedDataFile &file, idx_t fork, idx_t offset) {
 		return DuckLakeInsert::MoveSnapshots(*GetConnection().context, *this, file, fork, offset, add_merged_file);
 	};
 	context.set_delete_commit_snapshot = [&](idx_t commit_snapshot) {

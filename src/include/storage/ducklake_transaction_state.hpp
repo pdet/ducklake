@@ -67,7 +67,7 @@ struct DuckLakeCommitContext {
 	std::function<optional_idx(const std::function<unique_ptr<QueryResult>(string)> &, idx_t, idx_t)>
 	    first_deletion_after;
 	//! Writes a data file of a merged branch again with the snapshots of its rows above the fork moved by the offset
-	std::function<DuckLakeDataFile(const DuckLakeMergedDataFile &, idx_t, idx_t)> rewrite_merged_data_file;
+	std::function<DuckLakeDataFile(DuckLakeMergedDataFile &, idx_t, idx_t)> rewrite_merged_data_file;
 	//! Rewrites the delete files whose new deletes are not dated to the commit snapshot.
 	std::function<void(idx_t)> set_delete_commit_snapshot = [](idx_t) {
 	};
@@ -391,9 +391,11 @@ public:
 	//! The snapshots this commit takes over from the branches it merges
 	idx_t MergedSnapshotCount() const;
 	//! The delete files a merged branch added with what main holds on their data files, superseded ones apart
-	static vector<DuckLakeMergedDeleteFile> ReadMergedDeleteFiles(
-	    const DuckLakeBranchMerge &merge, const std::function<bool(TableIndex)> &deletion_table_exists,
-	    const std::function<unique_ptr<QueryResult>(string)> &executor, vector<DuckLakeMergedDeleteFile> &superseded);
+	static vector<DuckLakeMergedDeleteFile>
+	ReadMergedDeleteFiles(const DuckLakeBranchMerge &merge,
+	                      const std::function<bool(TableIndex)> &deletion_table_exists,
+	                      const std::function<unique_ptr<QueryResult>(string)> &executor,
+	                      vector<DuckLakeMergedDeleteFile> &superseded, const map<idx_t, idx_t> &next_file_ids);
 	//! The statements that give main the rows of a merged branch, the statements of a drop then end the branch
 	string WriteBranchMerge(const DuckLakeBranchMerge &merge, optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
 	                        const DuckLakeCommitContext &context, const DuckLakeInlinedTables &inlined_tables,
