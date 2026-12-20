@@ -1,0 +1,129 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_twice_update_mapped_file.test
+# description: a row main updated between two rewrites of a file added by its name is told by the row ids t counts
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 1000)
+
+# a flushed file of the sorted table s stores its row ids, which are not its positions
+statement ok
+CREATE TABLE dl.s (i INTEGER)
+
+statement ok
+INSERT INTO dl.s SELECT range FROM range(100)
+
+statement ok
+ALTER TABLE dl.s SET SORTED BY (i DESC)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# the file of s is added to t, the table 3, by its name as the data file 3: t counts its row ids from the first one
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/s/*.parquet',
+    ignore_extra_columns => true)
+
+# main deletes five rows at 7, two branches are created at 8 and 9, main rewrites the file at 10 into the data file 4
+statement ok
+DELETE FROM dl.t WHERE i < 5
+
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+# main updates the row 60 of the written file at 11 and rewrites that file at 12
+statement ok
+UPDATE dl.t SET i = 1060 WHERE i = 60
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+# the first branch deletes the row 60, at the position 39 of the old file, the second the row 39, at the position 60
+statement ok
+DELETE FROM one.t WHERE i = 60
+
+statement ok
+DELETE FROM two.t WHERE i = 39
+
+statement ok
+DETACH one
+
+statement ok
+DETACH two
+
+# main updated the row the first branch deleted, which t counts as its row 39
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'one')
+ORDER BY unit
+----
+data file	3	3	11	[main]
+table	3	NULL	11	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'one', resolve_tables => MAP {3: 'both'})
+----
+<REGEX>:.*table 3 cannot take both: snapshot 8 of the branch and snapshot 11 of main both deleted position 39 of data file 3, which a rewrite of main wrote to position 39 of data file 4.*
+
+# the row of the second branch stores the row id that t counts for the row main updated
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'two')
+ORDER BY unit
+----
+data file	3	3	11	[main, both]
+table	3	NULL	11	[main, both]
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'two', resolve_tables => MAP {3: 'both'})
+----
+9	13	1	NULL
+
+query IIIIII
+SELECT count(*), count(*) FILTER (i = 39), count(*) FILTER (i = 60), count(*) FILTER (i = 1060),
+       count(*) FILTER (i = 38), count(*) FILTER (i = 40) FROM dl.t
+----
+94	0	0	1	1	1
+
+query IIII
+SELECT snapshot_id, count(*), min(i), max(i) FROM ducklake_table_deletions('dl', 'main', 't', 11, 13)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+11	1	60	60
+13	1	39	39
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'one', resolve_tables => MAP {3: 'main'})
+----
+8	15	NULL
+
+query II
+SELECT count(*), count(*) FILTER (i = 1060) FROM dl.t
+----
+94	1

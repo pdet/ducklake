@@ -1,0 +1,121 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_twice_update_flushed_file.test
+# description: a row main updated between two rewrites of a file a flush wrote is told by the row ids the file stores
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 1000)
+
+# 100 inlined rows at 2, a sort order at 3, the flush at 4 writes them into the data file 1 by that order
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (i DESC)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+# main deletes five rows at 5, two branches are created at 6 and 7, main rewrites the file at 8 into the data file 2
+statement ok
+DELETE FROM dl.t WHERE i < 5
+
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+# main updates the row 60 of the written file at 9 and rewrites that file at 10
+statement ok
+UPDATE dl.t SET i = 1060 WHERE i = 60
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+# the first branch deletes the row 60, at the position 39 of the old file, the second the row 39, at the position 60
+statement ok
+DELETE FROM one.t WHERE i = 60
+
+statement ok
+DELETE FROM two.t WHERE i = 39
+
+statement ok
+DETACH one
+
+statement ok
+DETACH two
+
+# main updated the row the first branch deleted, whose stored row id is 60
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'one')
+ORDER BY unit
+----
+data file	1	1	9	[main]
+table	1	NULL	9	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'one', resolve_tables => MAP {1: 'both'})
+----
+<REGEX>:.*table 1 cannot take both: snapshot 6 of the branch and snapshot 9 of main both deleted position 39 of data file 1, which a rewrite of main wrote to position 39 of data file 2.*
+
+# the row of the second branch stands at the position that is the row id of the row main updated
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'two')
+ORDER BY unit
+----
+data file	1	1	9	[main, both]
+table	1	NULL	9	[main, both]
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'two', resolve_tables => MAP {1: 'both'})
+----
+7	11	1	NULL
+
+query IIIIII
+SELECT count(*), count(*) FILTER (i = 39), count(*) FILTER (i = 60), count(*) FILTER (i = 1060),
+       count(*) FILTER (i = 38), count(*) FILTER (i = 40) FROM dl.t
+----
+94	0	0	1	1	1
+
+query IIII
+SELECT snapshot_id, count(*), min(i), max(i) FROM ducklake_table_deletions('dl', 'main', 't', 9, 11)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+9	1	60	60
+11	1	39	39
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'one', resolve_tables => MAP {1: 'main'})
+----
+6	13	NULL
+
+query II
+SELECT count(*), count(*) FILTER (i = 1060) FROM dl.t
+----
+94	1
