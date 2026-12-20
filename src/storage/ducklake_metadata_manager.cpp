@@ -9094,6 +9094,8 @@ LEFT JOIN {METADATA_CATALOG}.%s f ON f.%s = s.data_file_id;
 	});
 }
 
+static vector<string> DataFileTables();
+
 string DuckLakeMetadataManager::ReplaceMergedDataFilesSql(const vector<DuckLakeMergedDataFile> &files,
                                                           const vector<DuckLakePath> &written_paths,
                                                           const vector<DuckLakePath> &scheduled_paths,
@@ -9110,6 +9112,18 @@ string DuckLakeMetadataManager::ReplaceMergedDataFilesSql(const vector<DuckLakeM
 	for (idx_t i = 0; i < files.size(); i++) {
 		auto &written_file = files[i].rewritten;
 		auto data_file_index = files[i].data_file_id.index;
+		if (files[i].IsEmptied()) {
+			// a file without a row left goes with its events, as the file of a dropped branch goes
+			auto tables = DataFileTables();
+			tables.push_back("ducklake_file_visibility");
+			for (auto &table : tables) {
+				batch_query += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE data_file_id = %llu;\n",
+				                                  table, data_file_index);
+			}
+			scheduled_deletions.push_back(
+			    ScheduledDeletionTupleWithSize(scheduled_ids[i], scheduled_paths[i], files[i].file_size_bytes));
+			continue;
+		}
 		bool lost_rows = !files[i].left_out_positions.empty();
 		if (lost_rows) {
 			// the stats of a file that lost rows are those of the rows that stay

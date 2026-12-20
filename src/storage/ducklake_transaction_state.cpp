@@ -1189,6 +1189,7 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 		}
 		map<idx_t, string> moved_data_files;
 		map<idx_t, vector<idx_t>> left_out_positions;
+		set<idx_t> emptied_data_files;
 		unordered_map<idx_t, string> table_paths;
 		DuckLakeMetadataManager::GetPathsForTables(tables, vector<DuckLakeTableInfo>(), context.get_table_path,
 		                                           context.query_metadata, data_path, separator, table_paths);
@@ -1223,6 +1224,12 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 				    DuckLakePath {file.path, file.path_is_relative}, table_paths[file.table_id.index], separator);
 				file.rewritten = context.rewrite_merged_data_file(committed_file, fork, merge.snapshot_offset);
 				file.left_out_positions = std::move(committed_file.left_out_positions);
+				if (file.IsEmptied()) {
+					// no row of the file stays, main gets no file for it
+					FileSystem::GetFileSystem(db).TryRemoveFile(file.rewritten.file_name);
+					emptied_data_files.insert(file.data_file_id.index);
+					continue;
+				}
 				if (!file.left_out_positions.empty()) {
 					left_out_positions[file.data_file_id.index] = file.left_out_positions;
 					// a column without bounds by its option gets none from the file written again
@@ -1236,6 +1243,9 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 				moved_data_files[file.data_file_id.index] = file.rewritten.file_name;
 			}
 			for (auto &file : merge.delete_files) {
+				if (emptied_data_files.find(file.data_file_id.index) != emptied_data_files.end()) {
+					file.data_file_ended = true;
+				}
 				if (!written_again(file)) {
 					continue;
 				}
@@ -4891,7 +4901,10 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 	// a file that lost the rows above its cap counts by the file the merge wrote
 	map<idx_t, reference<const DuckLakeDataFile>> written_files;
 	for (auto &file : merge.data_files) {
-		if (!file.left_out_positions.empty()) {
+		if (file.IsEmptied()) {
+			// a file without a row left is no file of main
+			added_files[file.table_id].erase(file.data_file_id);
+		} else if (!file.left_out_positions.empty()) {
 			written_files.emplace(file.data_file_id.index, file.rewritten);
 		}
 	}

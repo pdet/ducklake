@@ -1455,6 +1455,7 @@
         "test/sql/branches/branch_merge_reset_data_file_deletes.test",
         "test/sql/branches/branch_merge_reset_data_file_ended.test",
         "test/sql/branches/branch_merge_reset_data_file_merged.test",
+        "test/sql/branches/branch_merge_reset_data_file_no_row.test",
         "test/sql/branches/branch_merge_reset_data_file_null_column.test",
         "test/sql/branches/branch_merge_reset_data_file_second_reader.test",
         "test/sql/branches/branch_merge_reset_data_file_skipped_nested.test",
