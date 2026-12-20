@@ -66,11 +66,15 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
 
-query ITIT
-SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t),
-    (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t)
+query IT
+SELECT (SELECT id FROM dl.current_snapshot()), list(i ORDER BY i) FROM dl.t
 ----
-3	[1, 2, 3]	4	[1, 2, 3, 10]
+3	[1, 2, 3]
+
+query IT
+SELECT (SELECT id FROM dev.current_snapshot()), list(i ORDER BY i) FROM dev.t
+----
+4	[1, 2, 3, 10]
 
 statement ok
 DETACH dev
