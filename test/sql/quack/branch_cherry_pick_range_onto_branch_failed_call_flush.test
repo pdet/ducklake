@@ -94,7 +94,7 @@ DETACH src
 # tgt is the target of the range, an attach of its branch with a metadata catalog of its own
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta_tgt', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 10)
+    METADATA_CATALOG 'meta_tgt', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
 
 # the rows of main and of tgt in front of the calls, these reads load what the two attaches keep of their catalog
 statement ok
