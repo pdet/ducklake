@@ -1,0 +1,131 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_twice_two_groups.test
+# description: both for two data files of a table that main rewrote twice each, in rewrites that share no file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the data files 0 and 1 at 2 and 3, twenty rows of the first deleted at 4, the branch at 5
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+DELETE FROM dl.t WHERE i < 20
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main rewrites the first file at 6, deletes twenty rows of the second at 7 and rewrites that one at 8
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 100 AND 119
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+# main deletes twenty rows of each written file at 9 and 11 and rewrites each alone at 10 and 12
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 40 AND 59
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 140 AND 159
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+query III
+SELECT file.data_file_id, file.record_count, event.snapshot_id
+FROM meta.ducklake_data_file file JOIN meta.ducklake_file_visibility event USING (data_file_id)
+WHERE event.branch_id = 0 AND NOT CAST(event.is_delete AS BOOLEAN) ORDER BY file.data_file_id
+----
+0	100	2
+1	100	3
+3	80	6
+5	80	8
+7	60	10
+9	60	12
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes at 5 a row of each file main kept and a row of each deletion of main
+statement ok
+DELETE FROM dev.t WHERE i IN (45, 70, 110, 145, 170)
+
+statement ok
+DETACH dev
+
+# the second old file meets the deletion of main from it, the first the deletion from the file that held its rows
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY data_file_id
+----
+data file	1	0	9	[main, both]
+data file	1	1	7	[main, both]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*its snapshot 5 meets snapshot 7 of main - attempting to delete from file with index "1" - but another transaction has deleted from it.*
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
+----
+5	13	2	NULL
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+5	13	2	NULL
+
+# each row main kept is deleted from the file the last rewrite of its group wrote
+query IIII
+SELECT file.data_file_id, file.delete_count, file.partial_max, event.snapshot_id
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE event.branch_id = 0 AND event.snapshot_id > 12 ORDER BY file.data_file_id
+----
+7	1	NULL	13
+9	1	NULL	13
+
+query II
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 12)), (SELECT count(*) FROM dl.t)
+----
+120	118
+
+# the rows both sides deleted left with the commits of main
+query IIII
+SELECT snapshot_id, count(*), min(i), max(i) FROM ducklake_table_deletions('dl', 'main', 't', 7, 13)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+7	20	100	119
+9	20	40	59
+11	20	140	159
+13	2	70	170
+
+query I
+SELECT count(*) FROM dl.t WHERE i IN (45, 70, 110, 145, 170)
+----
+0

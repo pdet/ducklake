@@ -1,0 +1,151 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_twice_beside_followed.test
+# description: both and main for a file main rewrote twice beside a file of the table that only follows its rewrite
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the data files 0 and 1 at 2 and 3, twenty rows of the first deleted at 4, two branches at 5 and 6
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+DELETE FROM dl.t WHERE i < 20
+
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+# main rewrites the first file at 7 and leaves the file it wrote alone
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+# main deletes twenty rows of the second file at 8, rewrites it at 9, deletes twenty rows more at 10, rewrites at 11
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 100 AND 119
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 140 AND 159
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+query III
+SELECT file.data_file_id, file.record_count, event.snapshot_id
+FROM meta.ducklake_data_file file JOIN meta.ducklake_file_visibility event USING (data_file_id)
+WHERE event.branch_id = 0 AND NOT CAST(event.is_delete AS BOOLEAN) ORDER BY file.data_file_id
+----
+0	100	2
+1	100	3
+3	80	7
+5	80	9
+7	60	11
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+# each branch deletes two rows of the first file, a row of each deletion of main and a row main kept of the second
+statement ok
+DELETE FROM one.t WHERE i IN (45, 70, 110, 145, 170)
+
+statement ok
+DELETE FROM two.t WHERE i IN (46, 71, 111, 146, 171)
+
+statement ok
+DETACH one
+
+statement ok
+DETACH two
+
+# the first file follows its rewrite without a conflict, the second meets the deletion of main from it
+foreach name one two
+
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', '{name}')
+----
+data file	1	1	8	[main, both]
+
+endloop
+
+statement error
+CALL ducklake_merge_branch('dl', 'two')
+----
+<REGEX>:.*its snapshot 6 meets snapshot 8 of main - attempting to delete from file with index "1" - but another transaction has deleted from it.*
+
+# a table that takes main keeps nothing of the branch, also not what follows a rewrite without a conflict
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'two', resolve_tables => MAP {1: 'main'})
+----
+6	12	0	NULL
+
+query III
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t WHERE i IN (46, 71, 111, 146, 171)),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 0 AND snapshot_id > 11)
+----
+140	3	0
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'one', dry_run => true, resolve_tables => MAP {1: 'both'})
+----
+5	14	2	NULL
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'one', resolve_tables => MAP {1: 'both'})
+----
+5	14	2	NULL
+
+# the rows of the first file are deleted from the file its rewrite wrote, the row of the second from the last one
+query IIII
+SELECT file.data_file_id, file.delete_count, file.partial_max, event.snapshot_id
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE event.branch_id = 0 AND event.snapshot_id > 11 ORDER BY file.data_file_id
+----
+3	2	NULL	14
+7	1	NULL	14
+
+query II
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 13)), (SELECT count(*) FROM dl.t)
+----
+140	137
+
+# the rows both sides deleted left with the commits of main
+query IIII
+SELECT snapshot_id, count(*), min(i), max(i) FROM ducklake_table_deletions('dl', 'main', 't', 8, 14)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+8	20	100	119
+10	20	140	159
+14	3	45	170
+
+query I
+SELECT count(*) FROM dl.t WHERE i IN (45, 70, 110, 145, 170)
+----
+0
