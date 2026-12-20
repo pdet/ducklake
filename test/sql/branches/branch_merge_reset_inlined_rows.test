@@ -21,25 +21,9 @@ CREATE TABLE dl.t (i INTEGER)
 statement ok
 INSERT INTO dl.t VALUES (1), (2), (3)
 
-# a table is counted by its name on the server, the listing of a client is the catalog it loaded last
-statement ok
-SET VARIABLE table_count_begin = (SELECT CASE type
-    WHEN 'postgres' THEN $t$SELECT * FROM postgres_query('meta', 'SELECT count(*) FROM pg_tables
-        WHERE schemaname = current_schema() AND tablename = ''$t$
-    WHEN 'quack' THEN
-        $t$SELECT * FROM quack_query_by_name('meta', 'SELECT count(*) FROM duckdb_tables() WHERE table_name = ''$t$
-    ELSE $t$SELECT count(*) FROM duckdb_tables() WHERE database_name = 'meta' AND table_name = '$t$ END
-    FROM duckdb_databases() WHERE database_name = 'meta')
+include test/template/table_count_by_name.test_template
 
-statement ok
-SET VARIABLE table_count_end = (SELECT CASE WHEN type IN ('postgres', 'quack') THEN $t$''')$t$ ELSE $t$'$t$ END
-    FROM duckdb_databases() WHERE database_name = 'meta')
-
-set variable table_count_begin <variable:table_count_begin>
-
-set variable table_count_end <variable:table_count_end>
-
-# dev is branch 1: it inlines 10 and 11, deletes 10, and the reset undoes the insert of 12 and the delete of 11
+# dev is branch 1, it inlines 10 and 11 and deletes 10, its reset undoes the insert of 12 and the delete of 11
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
@@ -135,41 +119,41 @@ SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'dev'
 statement ok
 CALL ducklake_merge_branch('dl', 'dev')
 
-# main reads each commit of the branch at the snapshot it landed at
-query I
-SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)
+# main reads each commit of the branch at the snapshot it landed at, each row under its row id
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 4)
 ----
-[1, 2, 3]
+[1, 2, 3]	[0, 1, 2]
 
-query I
-SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 5)
 ----
-[1, 2, 3, 10]
+[1, 2, 3, 10]	[0, 1, 2, 3]
 
-query I
-SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 6)
 ----
-[1, 2, 3, 10, 11]
+[1, 2, 3, 10, 11]	[0, 1, 2, 3, 4]
 
-query I
-SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 7)
 ----
-[1, 2, 3, 11]
+[1, 2, 3, 11]	[0, 1, 2, 4]
 
-query I
-SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 8)
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 8)
 ----
-[1, 2, 3, 11, 20, 21]
+[1, 2, 3, 11, 20, 21]	[0, 1, 2, 4, 6, 7]
 
-query I
-SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 9)
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 9)
 ----
-[1, 2, 3, 11, 21]
+[1, 2, 3, 11, 21]	[0, 1, 2, 4, 7]
 
-query I
-SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 10)
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 10)
 ----
-[1, 2, 3, 11, 210]
+[1, 2, 3, 11, 210]	[0, 1, 2, 4, 7]
 
 query III
 SELECT (SELECT id FROM dl.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t

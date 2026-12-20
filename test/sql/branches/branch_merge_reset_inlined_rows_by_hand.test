@@ -36,6 +36,9 @@ statement ok
 INSERT INTO dev.t VALUES (11)
 
 statement ok
+DELETE FROM dev.t WHERE i = 10
+
+statement ok
 DETACH dev
 
 statement ok
@@ -92,11 +95,31 @@ Cannot merge branch "dev", its inlined data table ducklake_inlined_data_1_3_2 ho
 statement ok
 DELETE FROM meta.ducklake_inlined_data_1_3_2 WHERE _ducklake_row_id = 52
 
-# without them the branch merges
+# an end of the new row on the row the old row kept, beside the end of the delete the reset undid
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility VALUES (1, 3, 1, 3, 2, 4)
+
+query IIIIII
+SELECT * FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
+----
+1	3	1	3	1	5
+1	3	1	3	2	4
+
+# the branch merges, its end lands and the undone one does not
 statement ok
 CALL ducklake_merge_branch('dl', 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)
+----
+[1, 2, 3, 10]
 
 query II
 SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
 ----
-7	[1, 2, 3, 10, 20]
+7	[1, 2, 3, 20]
+
+query IIIIII
+SELECT * FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
+----
+1	3	0	5	0	6

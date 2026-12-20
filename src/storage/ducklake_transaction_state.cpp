@@ -4982,7 +4982,8 @@ string DuckLakeTransactionState::MergedInlinedRowsSql(const DuckLakeBranchMerge 
 		moved_snapshot = StringUtil::Format(" + %llu", merge.snapshot_offset);
 	}
 	string result;
-	// the rows of every row of the branch land in one table of main, which the first of them can create
+	// the tables of the rows of a reset branch give their rows to one table of main, which the first can create
+	bool reset = merge.source.Segments().size() > 1;
 	map<TableIndex, Identifier> payloads;
 	for (auto &table : merge.inlined_tables) {
 		if (!merge.MovesInlinedRows(table)) {
@@ -4990,10 +4991,11 @@ string DuckLakeTransactionState::MergedInlinedRowsSql(const DuckLakeBranchMerge 
 			continue;
 		}
 		auto resolved = payloads.find(table.table_id);
-		if (resolved == payloads.end()) {
+		if (resolved == payloads.end() || !reset) {
 			auto created = context.merged_inlined_target(commit_state.commit_snapshot, table.table_id, result);
 			merged_inlined_targets[table.table_id].push_back(created);
-			resolved = payloads.emplace(table.table_id, std::move(created)).first;
+			payloads[table.table_id] = std::move(created);
+			resolved = payloads.find(table.table_id);
 		}
 		auto &payload = resolved->second;
 		auto columns = context.query_metadata_with_snapshot(
