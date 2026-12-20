@@ -1796,8 +1796,9 @@ ORDER BY own.delete_file_id;)",
 	                          branch_id);
 }
 
-string DuckLakeMetadataManager::MergedDeleteFileQuery(idx_t delete_file_id) {
-	return StringUtil::Format(R"(
+//! The delete files of main with their add events, in the columns of a delete file a branch added
+static string MainDeleteFilesSelect() {
+	return R"(
 SELECT file.delete_file_id, file.table_id, file.data_file_id, event.snapshot_id, NULL, NULL, NULL, NULL,
        file.path, file.partial_max, file.path_is_relative, file.format, file.file_size_bytes, file.footer_size,
        file.encryption_key, data.path, data.path_is_relative, NULL
@@ -1805,8 +1806,24 @@ FROM {METADATA_CATALOG}.ducklake_delete_file file
 JOIN {METADATA_CATALOG}.ducklake_delete_file_visibility event
   ON event.delete_file_id = file.delete_file_id AND event.is_delete = FALSE
 JOIN {METADATA_CATALOG}.ducklake_data_file data ON data.data_file_id = file.data_file_id
-WHERE file.delete_file_id = %llu;)",
-	                          delete_file_id);
+)";
+}
+
+string DuckLakeMetadataManager::MergedDeleteFileQuery(idx_t delete_file_id) {
+	return MainDeleteFilesSelect() + StringUtil::Format("WHERE file.delete_file_id = %llu;", delete_file_id);
+}
+
+string DuckLakeMetadataManager::DataFileDeleteFilesQuery(idx_t branch_id, DataFileIndex data_file_id) {
+	return MainDeleteFilesSelect() + StringUtil::Format("WHERE file.data_file_id = %llu AND event.branch_id = %llu\n"
+	                                                    "ORDER BY file.delete_file_id;",
+	                                                    data_file_id.index, branch_id);
+}
+
+string DuckLakeMetadataManager::InlinedDeletionPositionsQuery(const Identifier &deletion_table, idx_t branch_id,
+                                                              DataFileIndex data_file_id) {
+	return StringUtil::Format("SELECT row_id FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND file_id = %llu "
+	                          "ORDER BY row_id;",
+	                          deletion_table, branch_id, data_file_id.index);
 }
 
 vector<DuckLakeMergedDeleteFile> DuckLakeMetadataManager::ReadMergedDeleteFiles(QueryResult &result) {
@@ -2108,7 +2125,7 @@ string DuckLakeMetadataManager::MoveInlinedDeletionsSql(const DuckLakeMergedRewr
 string DuckLakeMetadataManager::SnapshotDataFilesQuery(idx_t branch_id, TableIndex table_id, idx_t snapshot_id) {
 	return StringUtil::Format(R"(
 SELECT event.is_delete, file.data_file_id, file.row_id_start, file.record_count, file.path, file.path_is_relative,
-       file.file_size_bytes, file.footer_size, file.encryption_key
+       file.file_size_bytes, file.footer_size, file.encryption_key, file.mapping_id
 FROM {METADATA_CATALOG}.ducklake_file_visibility event
 JOIN {METADATA_CATALOG}.ducklake_data_file file ON file.data_file_id = event.data_file_id
 WHERE event.branch_id = %llu AND event.table_id = %llu AND event.snapshot_id = %llu
@@ -2139,6 +2156,7 @@ DuckLakeMergedRewrite DuckLakeMetadataManager::ReadRewriteFiles(QueryResult &res
 		}
 		DuckLakeRewriteSource source;
 		source.row_id_start = OptIdx(row, 2);
+		source.mapped = !row.IsNull(9);
 		source.record_count = row.GetValue<idx_t>(3);
 		auto file_id = file.data_file_id;
 		source.file = std::move(file);
