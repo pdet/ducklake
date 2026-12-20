@@ -340,9 +340,16 @@ SELECT p.table_name FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 
 ----
 Binder Error: ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
 
-statement error
+# a join with a rewrite that finds no file to write has no row, its plan holds neither call and nothing is picked
+query T
 SELECT p.table_name FROM ducklake_rewrite_data_files('lake', 't') r,
     ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6) p
+----
+
+# a union with that rewrite plans the range and is refused, so are a join with a merge of files and a file removal
+statement error
+SELECT table_name FROM ducklake_rewrite_data_files('lake', 't')
+UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6)
 ----
 Binder Error: ducklake_cherry_pick: not beside ducklake_rewrite_data_files, call it in a statement of its own
 
