@@ -501,7 +501,7 @@ struct DuckLakeMergedDataFile {
 	set<idx_t> variant_columns;
 	//! The file the merge wrote in place of this one
 	DuckLakeDataFile rewritten {};
-	//! The cap of the row a reset left that holds the file, set where the file holds a row dated above it
+	//! The cap of the row a reset left that holds the file, set where the file names a date above it
 	optional_idx kept_cap;
 	//! The positions of the rows above that cap, which the merge left out of the file it wrote
 	vector<idx_t> left_out_positions;

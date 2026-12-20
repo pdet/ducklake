@@ -4377,8 +4377,7 @@ bool DuckLakeTransactionState::TryMergeInlinedStats(TableIndex table_id,
 }
 
 //! The field ids of `table_id`'s skip_stats_columns option, read from the metadata rather than the catalog so
-//! the server-side commit resolves it too. Only roots matter here: step 3 of the recompute merges inlined stats,
-//! which TryMergeInlinedStats only produces for scalar roots.
+//! the server-side commit resolves it too. The fields below them are not listed.
 static set<FieldIndex> ReadSkippedStatsFields(TableIndex table_id, const DuckLakeCommitContext &context) {
 	set<FieldIndex> result;
 	auto query = StringUtil::Format("SELECT value FROM {METADATA_CATALOG}.ducklake_metadata "

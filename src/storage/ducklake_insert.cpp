@@ -623,7 +623,7 @@ static Value FileFieldIds(const LogicalType &type, const MultiFileColumnDefiniti
 	return Value::STRUCT(std::move(values));
 }
 
-//! The fields of a file down to the one a statistics name of the parquet writer leads to, with where a variant begins
+//! The field ids along a statistics name of the parquet writer, with where the fields of a variant begin
 static vector<idx_t> FindStatsFields(const vector<string> &path, const vector<Identifier> &names,
                                      const vector<LogicalType> &types, const vector<MultiFileColumnDefinition> &columns,
                                      LogicalType &field_type, optional_idx &variant_offset) {
@@ -744,8 +744,8 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 		idx_t kept_count = 0;
 		for (idx_t row_idx = 0; row_idx < chunk.size(); row_idx++) {
 			bool dated = validity.RowIsValid(row_idx);
-			if (dated && kept_cap.IsValid() && snapshot_ids[row_idx] > NumericCast<int64_t>(kept_cap.GetIndex())) {
-				// a row of a commit the reset undid
+			if (kept_cap.IsValid() && (!dated || snapshot_ids[row_idx] > NumericCast<int64_t>(kept_cap.GetIndex()))) {
+				// a row the reader of the branch leaves out by its date
 				left_out.push_back(first_position + row_idx);
 				continue;
 			}
