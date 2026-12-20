@@ -49,7 +49,7 @@ statement ok
 ALTER TABLE dl.t ADD COLUMN j INTEGER
 
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY branch_id
+SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
 ----
 1	4	2	ducklake_inlined_data_2_3_1	3
 1	5	1	ducklake_inlined_data_1_4_1	4

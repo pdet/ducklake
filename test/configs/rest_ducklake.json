@@ -1472,6 +1472,7 @@
         "test/sql/branches/branch_merge_reset_inlined_rows_main.test",
         "test/sql/branches/branch_merge_reset_inlined_rows_no_table.test",
         "test/sql/branches/branch_merge_reset_inlined_rows_three.test",
+        "test/sql/branches/branch_merge_reset_inlined_rows_two_tables.test",
         "test/sql/branches/branch_merge_reset_inlined_rows_types.test",
         "test/sql/branches/branch_merge_reset_inlined_rows_undone.test",
         "test/sql/branches/branch_merge_reset_inlined_rows_undone_altered.test",

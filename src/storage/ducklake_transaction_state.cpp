@@ -4971,10 +4971,11 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 string DuckLakeTransactionState::MergedInlinedRowsSql(const DuckLakeBranchMerge &merge,
                                                       const DuckLakeCommitContext &context,
                                                       DuckLakeCommitState &commit_state) {
+	auto source = merge.branch.branch_id;
 	auto target = merge.branch.parent_id.GetIndex();
 	auto col_names = context.InlinedColNames();
 	// the columns of a table are those the branch reads at its head
-	auto &chain = merged_chains.at(merge.branch.branch_id);
+	auto &chain = merged_chains.at(source);
 	auto head_snapshot = commit_state.commit_snapshot;
 	head_snapshot.snapshot_id = merge.head;
 	string moved_snapshot;
@@ -4982,22 +4983,13 @@ string DuckLakeTransactionState::MergedInlinedRowsSql(const DuckLakeBranchMerge 
 		moved_snapshot = StringUtil::Format(" + %llu", merge.snapshot_offset);
 	}
 	string result;
-	// the tables of the rows of a reset branch give their rows to one table of main, which the first can create
-	bool reset = merge.source.Segments().size() > 1;
-	map<TableIndex, Identifier> payloads;
 	for (auto &table : merge.inlined_tables) {
 		if (!merge.MovesInlinedRows(table)) {
 			// a table without a row goes with the branch, and so does one of a table that takes main
 			continue;
 		}
-		auto resolved = payloads.find(table.table_id);
-		if (resolved == payloads.end() || !reset) {
-			auto created = context.merged_inlined_target(commit_state.commit_snapshot, table.table_id, result);
-			merged_inlined_targets[table.table_id].push_back(created);
-			payloads[table.table_id] = std::move(created);
-			resolved = payloads.find(table.table_id);
-		}
-		auto &payload = resolved->second;
+		auto payload = context.merged_inlined_target(commit_state.commit_snapshot, table.table_id, result);
+		merged_inlined_targets[table.table_id].push_back(payload);
 		auto columns = context.query_metadata_with_snapshot(
 		    head_snapshot,
 		    DuckLakeMetadataManager::GetTableColumnSchemaSql(table.table_id, context.SupportsRowVisibility(), chain));
