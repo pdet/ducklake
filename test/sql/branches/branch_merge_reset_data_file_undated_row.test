@@ -58,8 +58,11 @@ TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/undated.parquet'
 (FIELD_IDS {i: 1, _ducklake_internal_row_id: 2147483540, _ducklake_internal_snapshot_id: 2147483539})
 
 statement ok
+SET VARIABLE undated_size = (SELECT size FROM read_blob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/undated.parquet'))
+
+statement ok
 UPDATE meta.ducklake_data_file SET path = 'undated.parquet', path_is_relative = true, footer_size = NULL,
-    file_size_bytes = (SELECT size FROM read_blob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/undated.parquet'))
+    file_size_bytes = getvariable('undated_size')
 
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 5)
