@@ -1305,6 +1305,8 @@
         "test/sql/branches/branch_merge_resolve_across_rewrite_twice_missing_row.test",
         "test/sql/branches/branch_merge_resolve_across_rewrite_twice_flushed.test",
         "test/sql/branches/branch_merge_resolve_across_rewrite_twice_old.test",
+        "test/sql/branches/branch_merge_resolve_across_rewrite_twice_ended_update.test",
+        "test/sql/branches/branch_merge_resolve_across_rewrite_twice_sibling.test",
         "test/sql/branches/branch_merge_resolve_across_rewrite_flushed.test",
         "test/sql/branches/branch_merge_resolve_across_rewrite_flushed_one_snapshot.test",
         "test/sql/branches/branch_merge_resolve_across_rewrite_inlined.test",
