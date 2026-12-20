@@ -3036,15 +3036,13 @@ void DuckLakeTransactionState::PlanBranchMerge(
 					own_file_deletions.emplace_back(make_pair(file.index, position.first), snapshot_id);
 				}
 			}
-			if (ended_pairs.find(file) != ended_pairs.end()) {
-				// behind an end of main the file goes whole, it carries nothing and stands for no file
+			if (ended_pairs.find(file) != ended_pairs.end() || rewritten_pairs.find(file) != rewritten_pairs.end()) {
+				// behind an end or a rewrite of main the file carries no deletion of main and stands for no file of it
 				continue;
 			}
 			// beside a changed delete file of main the successor takes the rows of that file from the file itself
 			bool merged = file_pairs.find(file) != file_pairs.end();
-			bool rewritten = rewritten_pairs.find(file) != rewritten_pairs.end();
-			auto kind =
-			    merged || rewritten ? MergeBothObstacle::Kind::FILE_CHANGE : MergeBothObstacle::Kind::INLINED_DELETION;
+			auto kind = merged ? MergeBothObstacle::Kind::FILE_CHANGE : MergeBothObstacle::Kind::INLINED_DELETION;
 			bool carries = delete_file.folded_begin_snapshot.IsValid() ||
 			               (!merged && delete_file.replaced_begin_snapshot.IsValid());
 			// a file without snapshots cannot carry the deletions main made before the fork

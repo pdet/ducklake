@@ -1,0 +1,116 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_flushed_one_snapshot.test
+# description: both across a rewrite of main behind a flush where the delete file of the branch holds no snapshots
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the data files 0 and 1 at the snapshots 3 and 4, the creation of the branch is snapshot 5
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(100)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes a row of t at 5 and a row of u at 6, each delete file is of one snapshot
+statement ok
+DELETE FROM dev.t WHERE i = 50
+
+statement ok
+DELETE FROM dev.u WHERE i = 20
+
+statement ok
+DETACH dev
+
+# main deletes another row of t inlined at 6, updates the row of u the branch deleted at 7 and rewrites both files at 8
+statement ok
+DELETE FROM dl.t WHERE i = 20
+
+statement ok
+UPDATE dl.u SET i = 120 WHERE i = 20
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0)
+
+# a flush of main at 9 moves its inlined deletions into delete files on the old files, which have no end
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query III
+SELECT file.data_file_id, file.delete_count, event.snapshot_id
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE event.branch_id = 0 ORDER BY file.data_file_id
+----
+0	1	6
+1	1	7
+
+# the file of t offers both, the row of u that main updated keeps both from its table
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY table_id, unit
+----
+data file	1	0	6	[main, both]
+data file	2	1	7	[main]
+table	2	NULL	7	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+Cannot merge branch "dev", table 2 cannot take both: snapshot 6 of the branch and snapshot 7 of main both deleted position 20 of data file 1, and snapshot 7 of main also inserted into the table
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
+----
+5	10	1	NULL
+6	11	0	NULL
+
+# t lost the rows either side deleted, u is as main left it
+query IIIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t WHERE i IN (20, 50)), (SELECT count(*) FROM dl.u),
+       (SELECT count(*) FROM dl.u WHERE i = 20), (SELECT count(*) FROM dl.u WHERE i = 120)
+----
+98	0	100	0	1
+
+# the delete file of the flush stays with the old file of t, the deletion of the branch stands on the written file
+query TII
+SELECT file.data_file_id = 0, file.delete_count, event.snapshot_id
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE event.branch_id = 0 AND file.table_id = 1 ORDER BY event.snapshot_id
+----
+true	1	6
+false	1	10
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 5)), (SELECT count(*) FROM dl.t AT (VERSION => 6)),
+       (SELECT count(*) FROM dl.t AT (VERSION => 9)), (SELECT count(*) FROM dl.t AT (VERSION => 10))
+----
+100	99	99	98
+
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 't', 6, 11) ORDER BY rowid
+----
+20	6	20
+50	10	50
