@@ -1,0 +1,97 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_written_split.test
+# description: both across a rewrite of main that wrote several files, where main deleted from one of them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# one data file of 6000 rows, main deletes 1000 of them at 3, the branch is created at 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(6000)
+
+statement ok
+DELETE FROM dl.t WHERE i < 1000
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# with a small target file size the rewrite of main at 5 writes the 5000 rows into several files
+statement ok
+CALL dl.set_option('parquet_row_group_size', '2048')
+
+statement ok
+CALL dl.set_option('target_file_size', '1KB')
+
+query II
+SELECT sum(files_processed), sum(files_created) > 1
+FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.1)
+----
+1	true
+
+# main deletes twenty rows at 6, all of one written file
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 1000 AND 1019
+
+query I
+SELECT count(DISTINCT file.data_file_id)
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE event.branch_id = 0 AND event.snapshot_id = 6
+----
+1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes a row main deleted as well and the last row, which stands in another written file, at 4
+statement ok
+DELETE FROM dev.t WHERE i IN (1005, 5999)
+
+statement ok
+DETACH dev
+
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+----
+data file	1	0	6	[main, both]
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+4	7	1	NULL
+
+# the delete file of main stands, the row of the branch has a delete file of its own on another written file
+query II
+SELECT event.snapshot_id, file.delete_count
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE event.branch_id = 0 AND event.snapshot_id > 5 AND NOT CAST(event.is_delete AS BOOLEAN)
+ORDER BY event.snapshot_id
+----
+6	20
+7	1
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 5)), (SELECT count(*) FROM dl.t AT (VERSION => 6)),
+       (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t WHERE i IN (1005, 5999))
+----
+5000	4980	4979	0
+
+query IIII
+SELECT snapshot_id, count(*), min(i), max(i) FROM ducklake_table_deletions('dl', 'main', 't', 6, 7)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+6	20	1000	1019
+7	1	5999	5999
