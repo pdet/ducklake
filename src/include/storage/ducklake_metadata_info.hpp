@@ -442,8 +442,11 @@ struct DuckLakeMergedDeleteFile {
 	optional_idx replaced_begin_snapshot;
 	//! The earliest inlined deletion of the target on the data file that the file of the branch carries
 	optional_idx folded_begin_snapshot;
-	//! The oldest begin of the delete files of older rows of a reset branch that the file stands in for
+	//! The oldest begin of the delete files and inlined deletions of older rows of a reset branch that the file
+	//! stands in for
 	optional_idx superseded_begin_snapshot;
+	//! The cap below the row of the file, set where older rows of a reset branch hold inlined deletions it carries
+	optional_idx carried_inlined_cap;
 	//! The cap of the row a reset left that holds the file, set where the file holds a date above it
 	optional_idx kept_cap;
 	//! Whether the merge writes the data file again, its delete file then names the new file

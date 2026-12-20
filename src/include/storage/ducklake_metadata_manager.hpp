@@ -1101,8 +1101,9 @@ public:
 	static string UnmergedKeptFilesQuery(const DuckLakeBranchChain &rows, const map<idx_t, idx_t> &next_file_ids);
 	//! The statement that reads the delete files of a reset branch, each with the position of the row that added it
 	static string ChainDeleteFilesQuery(const DuckLakeBranchChain &rows);
-	//! The statement that counts the inlined deletions of a chain on data files with a delete file of the chain
-	static string KeptDeletionsUnderDeleteFilesQuery(const Identifier &deletion_table, const DuckLakeBranchChain &rows);
+	//! The statement that reads the oldest inlined deletion of each row of a reset branch on the given data files
+	static string ChainInlinedDeletionsQuery(TableIndex table_id, const set<DataFileIndex> &data_files,
+	                                         const DuckLakeBranchChain &rows);
 	//! The statements that give the commits a reset kept under a merged branch the id of the branch
 	static string FoldKeptCommitsSql(const DuckLakeBranchMerge &merge);
 	//! The same for the inlined deletions of those commits

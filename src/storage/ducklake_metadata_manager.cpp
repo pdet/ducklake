@@ -1814,18 +1814,12 @@ WHERE %s AND event.is_delete = FALSE;)",
 	                          rows.SegmentPosition("event"), ChainConjunct(rows, "event", "snapshot_id"));
 }
 
-string DuckLakeMetadataManager::KeptDeletionsUnderDeleteFilesQuery(const Identifier &deletion_table,
-                                                                   const DuckLakeBranchChain &rows) {
-	return StringUtil::Format(R"(
-SELECT COUNT(*)
-FROM {METADATA_CATALOG}.%s deletion
-WHERE %s AND EXISTS (
-    SELECT 1
-    FROM {METADATA_CATALOG}.ducklake_delete_file_visibility event
-    JOIN {METADATA_CATALOG}.ducklake_delete_file file ON file.delete_file_id = event.delete_file_id
-    WHERE file.data_file_id = deletion.file_id AND event.is_delete = FALSE AND %s);)",
-	                          deletion_table, ChainConjunct(rows, "deletion", "begin_snapshot"),
-	                          ChainConjunct(rows, "event", "snapshot_id"));
+string DuckLakeMetadataManager::ChainInlinedDeletionsQuery(TableIndex table_id, const set<DataFileIndex> &data_files,
+                                                           const DuckLakeBranchChain &rows) {
+	return StringUtil::Format("SELECT file_id, %s, MIN(begin_snapshot) FROM {METADATA_CATALOG}.%s WHERE %s AND file_id "
+	                          "IN (%s) GROUP BY 1, 2;",
+	                          rows.SegmentPosition(""), InlinedFileDeletionTableName(table_id),
+	                          ChainConjunct(rows, "", "begin_snapshot"), GenerateIDList(data_files));
 }
 
 string DuckLakeMetadataManager::FoldKeptCommitsSql(const DuckLakeBranchMerge &merge) {
@@ -1989,6 +1983,7 @@ string DuckLakeMetadataManager::ReplaceMergedDeleteFilesSql(const vector<DuckLak
 	vector<DuckLakeOverwrittenDeleteFile> replaced_files;
 	vector<DuckLakePath> replaced_paths;
 	map<TableIndex, set<DataFileIndex>> folded_deletions;
+	map<TableIndex, map<idx_t, set<DataFileIndex>>> carried_deletions;
 	string result;
 	for (auto &file : files) {
 		// the file is visible from the smallest date it carries, as a flush dates its file
@@ -2005,6 +2000,9 @@ string DuckLakeMetadataManager::ReplaceMergedDeleteFilesSql(const vector<DuckLak
 		if (file.superseded_begin_snapshot.IsValid()) {
 			begin_snapshot = MinValue(begin_snapshot, file.superseded_begin_snapshot.GetIndex());
 		}
+		if (file.carried_inlined_cap.IsValid()) {
+			carried_deletions[file.table_id][file.carried_inlined_cap.GetIndex()].insert(file.data_file_id);
+		}
 		if (begin_snapshot == file.begin_snapshot) {
 			continue;
 		}
@@ -2019,6 +2017,15 @@ string DuckLakeMetadataManager::ReplaceMergedDeleteFilesSql(const vector<DuckLak
 		result += StringUtil::Format("\nDELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = 0 AND begin_snapshot <= "
 		                             "%llu AND file_id IN (%s);\n",
 		                             InlinedFileDeletionTableName(entry.first), fork, GenerateIDList(entry.second));
+	}
+	for (auto &table : carried_deletions) {
+		for (auto &entry : table.second) {
+			// the same for the inlined deletions of older rows of a reset branch, up to the cap below the file
+			result += StringUtil::Format("\nDELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND "
+			                             "begin_snapshot <= %llu AND file_id IN (%s);\n",
+			                             InlinedFileDeletionTableName(table.first), branch_id, entry.first,
+			                             GenerateIDList(entry.second));
+		}
 	}
 	return result;
 }
