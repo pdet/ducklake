@@ -46,7 +46,7 @@ struct DuckLakeCommitContext {
 	//! The inlined data table of main that takes the inlined rows a merge moves for a table
 	std::function<Identifier(DuckLakeSnapshot &, TableIndex, string &)> merged_inlined_target;
 	//! The files that only the given branches name by an event, a branch drop removes them
-	std::function<DuckLakeBranchFiles(const vector<idx_t> &)> list_branch_files;
+	std::function<DuckLakeBranchFiles(const vector<idx_t> &, const map<idx_t, idx_t> &)> list_branch_files;
 	//! Returns the latest snapshot for the first commit attempt.
 	std::function<DuckLakeSnapshot()> get_snapshot;
 	//! What the expiries of the transaction delete in the commit attempt, read after the latest snapshot
@@ -386,6 +386,8 @@ public:
 	                                    const std::function<string(const Identifier &)> &table_reader);
 	//! Fails on the first snapshot of a merge that meets a conflict on main
 	static void ThrowMergeConflict(const DuckLakeBranchMerge &merge);
+	//! Whether the rows without a name under a branch hold commits a reset kept for it alone, down to main
+	static bool MergesKeptCommits(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
 	//! The snapshots this commit takes over from the branches it merges
 	idx_t MergedSnapshotCount() const;
 	//! The delete files a merged branch added, each with what main holds on its data file
@@ -588,6 +590,8 @@ public:
 	vector<DuckLakeBranchMerge> branch_merges;
 	//! The lineage of every branch the commit attempt merges, by the id of the branch
 	map<idx_t, DuckLakeBranchChain> merged_chains;
+	//! The newest snapshot the merges of the commit attempt take from each row without a name, by the id of the row
+	map<idx_t, idx_t> merged_kept_commits;
 	//! The tables whose stats the merges of the commit attempt changed
 	set<TableIndex> merged_stats_tables;
 	//! The inlined data tables of main that took the rows the merges of the attempt moved, by their data table
@@ -604,6 +608,8 @@ public:
 	bool merge_refused = false;
 	//! The newest snapshot of main and of each merged branch as the commit attempt read it, by the id of the branch
 	map<idx_t, idx_t> merge_heads;
+	//! The branch each merged branch lands on as the commit attempt planned it, by the id of the merged branch
+	map<idx_t, idx_t> merge_targets;
 	//! The id that the commit attempt gives the first branch it creates
 	idx_t next_branch_id = DConstants::INVALID_INDEX;
 	//! The snapshot key that the commit attempt takes for every branch it drops or retires, by the id of the branch

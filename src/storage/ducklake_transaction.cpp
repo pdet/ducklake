@@ -1835,8 +1835,8 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 	context.inlined_table_reader = [&](const Identifier &table_name) {
 		return BranchTableReader(table_name);
 	};
-	context.list_branch_files = [&](const vector<idx_t> &branch_ids) {
-		return metadata_manager->ListBranchFiles(branch_ids);
+	context.list_branch_files = [&](const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept) {
+		return metadata_manager->ListBranchFiles(branch_ids, kept);
 	};
 	context.get_snapshot = [&]() {
 		return GetSnapshot();
@@ -2606,23 +2606,31 @@ DuckLakeBranchMerge DuckLakeTransaction::MergeCommittedBranch(const vector<DuckL
 		                            child->name);
 	}
 	auto parent = DuckLakeBranchChain::FindBranch(branches, committed.parent_id.GetIndex());
-	if (parent && parent->branch_id != 0 && parent->name.empty()) {
-		// a row without a name holds the commits a reset kept for the branches that continue from it
+	bool reset_kept = parent && parent->branch_id != 0 && parent->name.empty();
+	if (reset_kept && !DuckLakeTransactionState::MergesKeptCommits(branches, committed)) {
+		// a row without a name that another branch reads or that lies on a branch is no part of a merge
 		throw NotImplementedException("Cannot merge branch \"%s\" yet, it continues from the commits a reset kept "
 		                              "and not from main",
 		                              committed.name);
 	}
-	if (ducklake_catalog.AttachedChain().OnBranch() || committed.parent_id.GetIndex() != 0) {
+	if (ducklake_catalog.AttachedChain().OnBranch() || (!reset_kept && committed.parent_id.GetIndex() != 0)) {
 		throw NotImplementedException("Cannot merge branch \"%s\" yet, a branch is merged into main, on a DuckLake "
 		                              "attached at main, and it has to continue from main",
 		                              committed.name);
 	}
-	auto merge = GetMetadataManager().LoadBranchMerge(committed);
-	auto inlined_tables = GetMetadataManager().ListInlinedTables({committed.branch_id});
-	if (GetMetadataManager().BranchHoldsInlinedRows(inlined_tables, committed.branch_id)) {
-		throw NotImplementedException("Cannot merge branch \"%s\" yet, an inlined data table of main holds rows of "
-		                              "the branch",
-		                              committed.name);
+	auto merge = GetMetadataManager().LoadBranchMerge(branches, committed);
+	// the rows a reset kept are listed with the branch
+	vector<idx_t> chain_rows;
+	for (auto &rows : merge.source.Segments()) {
+		chain_rows.push_back(rows.branch_id);
+	}
+	auto inlined_tables = GetMetadataManager().ListInlinedTables(chain_rows);
+	for (auto &branch_id : chain_rows) {
+		if (GetMetadataManager().BranchHoldsInlinedRows(inlined_tables, branch_id)) {
+			throw NotImplementedException("Cannot merge branch \"%s\" yet, an inlined data table of main holds rows of "
+			                              "the branch",
+			                              committed.name);
+		}
 	}
 	DuckLakeTransactionState::ReadMergedInlinedTables(
 	    merge, inlined_tables,
@@ -2635,7 +2643,7 @@ DuckLakeBranchMerge DuckLakeTransaction::MergeCommittedBranch(const vector<DuckL
 		                            "planned at the head of main, snapshot %d",
 		                            committed.name, target_head.snapshot_id, newest_snapshot_id);
 	}
-	auto fork = committed.parent_branch_snapshot.GetIndex();
+	auto fork = merge.branch.parent_branch_snapshot.GetIndex();
 	if (target_head.snapshot_id < fork) {
 		// a catalog that shows later commits can show a branch newer than what the transaction read of main
 		throw TransactionException("Transaction conflict - attempting to merge branch \"%s\" - but it continues from "
