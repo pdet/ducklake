@@ -1887,6 +1887,10 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		// the client context has no active transaction during the commit
 		return FirstDeletionAfter(*GetConnection().context, transaction_snapshot, query, delete_file_id, snapshot_id);
 	};
+	context.deleted_positions = [&](const std::function<unique_ptr<QueryResult>(string)> &query, idx_t branch_id,
+	                                DataFileIndex data_file_id) {
+		return DeletedPositions(*GetConnection().context, transaction_snapshot, query, branch_id, data_file_id);
+	};
 	context.rewrite_merged_data_file = [&, add_merged_file](const DuckLakeMergedDataFile &file, idx_t fork,
 	                                                        idx_t offset) {
 		return DuckLakeInsert::MoveSnapshots(*GetConnection().context, *this, file, fork, offset, add_merged_file);
@@ -2655,6 +2659,12 @@ DuckLakeBranchMerge DuckLakeTransaction::MergeCommittedBranch(const vector<DuckL
 			    return GetMetadataManager().Query(target_head, std::move(sql));
 		    };
 		    return FirstDeletionAfter(*context.lock(), target_head, query, delete_file_id, snapshot_id);
+	    },
+	    [&](idx_t branch_id, DataFileIndex data_file_id) {
+		    auto query = [&](string sql) {
+			    return GetMetadataManager().Query(target_head, std::move(sql));
+		    };
+		    return DeletedPositions(*context.lock(), target_head, query, branch_id, data_file_id);
 	    });
 	bool conflicts = false;
 	for (const auto &snapshot : merge.snapshots) {
@@ -2869,6 +2879,13 @@ optional_idx DuckLakeTransaction::FirstDeletionAfter(ClientContext &client, Duck
 		                            delete_file_id);
 	}
 	auto &file = files[0];
+	ResolveMergedDeleteFilePath(snapshot, query, file);
+	return DuckLakeDeleteFileWriter::FirstSnapshotAfter(client, file, snapshot_id);
+}
+
+void DuckLakeTransaction::ResolveMergedDeleteFilePath(DuckLakeSnapshot snapshot,
+                                                      const std::function<unique_ptr<QueryResult>(string)> &query,
+                                                      DuckLakeMergedDeleteFile &file) {
 	// the path of a delete file is stored against its table
 	unordered_map<idx_t, string> table_paths;
 	auto &separator = ducklake_catalog.Separator();
@@ -2878,7 +2895,19 @@ optional_idx DuckLakeTransaction::FirstDeletionAfter(ClientContext &client, Duck
 	    ducklake_catalog.DataPath(), separator, table_paths);
 	file.path = DuckLakeMetadataManager::FromRelativePath(DuckLakePath {file.path, file.path_is_relative},
 	                                                      table_paths[file.table_id.index], separator);
-	return DuckLakeDeleteFileWriter::FirstSnapshotAfter(client, file, snapshot_id);
+}
+
+set<idx_t> DuckLakeTransaction::DeletedPositions(ClientContext &client, DuckLakeSnapshot snapshot,
+                                                 const std::function<unique_ptr<QueryResult>(string)> &query,
+                                                 idx_t branch_id, DataFileIndex data_file_id) {
+	auto result = query(DuckLakeMetadataManager::DataFileDeleteFilesQuery(branch_id, data_file_id));
+	result->ThrowIfError("Failed to read the delete files of main on a data file for a merge from DuckLake: ");
+	set<idx_t> positions;
+	for (auto &file : DuckLakeMetadataManager::ReadMergedDeleteFiles(*result)) {
+		ResolveMergedDeleteFilePath(snapshot, query, file);
+		DuckLakeDeleteFileWriter::ReadDeletedPositions(client, file, positions);
+	}
+	return positions;
 }
 
 DuckLakeExpiry DuckLakeTransaction::ExpiredSnapshotsForCommit(idx_t attempt, idx_t latest_snapshot_id) {

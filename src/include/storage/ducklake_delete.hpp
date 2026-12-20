@@ -112,6 +112,9 @@ struct DuckLakeDeleteFileWriter {
 	//! The oldest deletion a committed delete file holds above a snapshot, none for a file without one
 	static optional_idx FirstSnapshotAfter(ClientContext &context, const DuckLakeMergedDeleteFile &delete_file,
 	                                       idx_t snapshot_id);
+	//! Adds the positions a committed delete file holds to a set
+	static void ReadDeletedPositions(ClientContext &context, const DuckLakeMergedDeleteFile &delete_file,
+	                                 set<idx_t> &positions);
 };
 
 //! What a scan of a branch read about the deletes of a data file
