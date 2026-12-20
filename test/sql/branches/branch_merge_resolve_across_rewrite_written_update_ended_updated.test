@@ -1,0 +1,79 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_written_update_ended_updated.test
+# description: an end of the old file shares no row with an update of main on a row main had updated out of that file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# ten rows in the data file 0 at 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(10)
+
+# an update of main at 3 writes the new versions of two rows into a second file, under their row ids
+statement ok
+UPDATE dl.t SET i = i + 100 WHERE i < 2
+
+# main deletes one of them at 4, so a rewrite takes the second file too
+statement ok
+DELETE FROM dl.t WHERE i = 100
+
+# the branch is created at 5, main deletes a row of the first file at 6 and rewrites both files at 7
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+DELETE FROM dl.t WHERE i = 9
+
+query I
+SELECT sum(files_processed) FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+2
+
+# main updates the row it had updated before at 8, in the written file
+statement ok
+UPDATE dl.t SET i = 201 WHERE i = 101
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes every row it reads of the first file at 5 and leaves the updated row
+statement ok
+DELETE FROM dev.t WHERE i < 100
+
+statement ok
+DETACH dev
+
+# the end took no version of the row main updated: the table offers both
+query TIT
+SELECT unit, table_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY unit
+----
+data file	1	[main, both]
+table	1	[main, both]
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+5	9	NULL
+
+query II
+SELECT rowid, i FROM dl.t ORDER BY rowid
+----
+1	201
+
+query III
+SELECT count(*), min(i), max(i) FROM ducklake_table_deletions('dl', 'main', 't', 9, 9)
+----
+7	2	8

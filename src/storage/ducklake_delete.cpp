@@ -375,10 +375,17 @@ static DuckLakeFileData RewriteFileData(const DuckLakeRewriteFile &file) {
 	return file_data;
 }
 
-vector<idx_t> DuckLakeDeleteFileWriter::ReadStoredRowIds(ClientContext &context, const DuckLakeRewriteFile &file) {
+vector<idx_t> DuckLakeDeleteFileWriter::ReadStoredRowIds(ClientContext &context, const DuckLakeRewriteFile &file,
+                                                         bool required) {
 	vector<idx_t> row_ids;
-	DuckLakeInsert::ScanStoredRowIds(context, RewriteFileData(file),
-	                                 [&](idx_t, idx_t row_id) { row_ids.push_back(row_id); });
+	auto read_row = [&](idx_t, idx_t row_id) {
+		row_ids.push_back(row_id);
+	};
+	if (required) {
+		DuckLakeInsert::ScanStoredRowIds(context, RewriteFileData(file), read_row);
+	} else {
+		DuckLakeInsert::TryScanStoredRowIds(context, RewriteFileData(file), read_row);
+	}
 	return row_ids;
 }
 

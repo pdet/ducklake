@@ -938,13 +938,13 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
 		merge_refused = false;
 		return positions;
 	};
-	auto read_row_ids = [&](TableIndex table_id, const DuckLakeRewriteFile &file) {
+	auto read_row_ids = [&](TableIndex table_id, const DuckLakeRewriteFile &file, bool required) {
 		auto stored_file = file;
 		stored_file.path = StoredFilePath(table_id, DuckLakePath {file.path, file.path_is_relative},
 		                                  context.get_table_path, context.query_metadata, data_path, separator);
 		// what the scan of a data file finds is final, its text holds a path
 		merge_refused = true;
-		auto row_ids = context.read_stored_row_ids(stored_file);
+		auto row_ids = context.read_stored_row_ids(stored_file, required);
 		merge_refused = false;
 		return row_ids;
 	};
@@ -2033,7 +2033,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
     const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
     const std::function<unique_ptr<QueryResult>(string)> &executor,
     const std::function<map<idx_t, optional_idx>(const DuckLakeMergedDeleteFile &)> &read_delete_file,
-    const std::function<vector<idx_t>(TableIndex, const DuckLakeRewriteFile &)> &read_row_ids,
+    const std::function<vector<idx_t>(TableIndex, const DuckLakeRewriteFile &, bool)> &read_row_ids,
     const std::function<optional_idx(idx_t, idx_t)> &first_deletion_after,
     const std::function<set<idx_t>(idx_t, DataFileIndex)> &deleted_positions) {
 	auto source = merge.branch.branch_id;
@@ -2487,8 +2487,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	};
 	// the rewrite of main that a data file the branch deleted from follows, none where main did more to its rows
 	map<DataFileIndex, optional_idx> followed_rewrites;
-	// the data files main rewrote and deleted from, before or behind the rewrite, each with the end of the branch
-	map<DataFileIndex, optional_idx> deleted_and_rewritten;
+	// the data files main rewrote and deleted from, each with the end of the branch and the rows that end leaves out
+	map<DataFileIndex, pair<optional_idx, set<idx_t>>> deleted_and_rewritten;
 	auto followed_rewrite = [&](DataFileIndex file, TableIndex table_id) -> optional_idx {
 		auto known = followed_rewrites.find(file);
 		if (known != followed_rewrites.end()) {
@@ -2582,10 +2582,6 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			// the rows such a rewrite left out are not known here either
 			return followed;
 		}
-		if (deleted_from || deleted_written) {
-			deleted_and_rewritten.emplace(file, own_end_snapshot);
-			return followed;
-		}
 		set<idx_t> dead_positions;
 		if (own_end_snapshot.IsValid()) {
 			// an end took the rows that were left, which the rows main had deleted before its rewrite tell
@@ -2593,6 +2589,10 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			if (dead_positions.empty()) {
 				return followed;
 			}
+		}
+		if (deleted_from || deleted_written) {
+			deleted_and_rewritten.emplace(file, make_pair(own_end_snapshot, std::move(dead_positions)));
+			return followed;
 		}
 		followed = add_followed_source(file, table_id, own_end_snapshot, {}, dead_positions);
 		return followed;
@@ -3365,10 +3365,10 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		}
 		// the row ids a data file of a rewrite stores, by position, each file read once
 		map<DataFileIndex, vector<idx_t>> stored_row_ids;
-		auto row_ids_of = [&](const DuckLakeRewriteFile &file) -> const vector<idx_t> & {
+		auto row_ids_of = [&](const DuckLakeRewriteFile &file, bool required) -> const vector<idx_t> & {
 			auto stored = stored_row_ids.find(file.data_file_id);
 			if (stored == stored_row_ids.end()) {
-				stored = stored_row_ids.emplace(file.data_file_id, read_row_ids(table_id, file)).first;
+				stored = stored_row_ids.emplace(file.data_file_id, read_row_ids(table_id, file, required)).first;
 			}
 			return stored->second;
 		};
@@ -3440,25 +3440,29 @@ void DuckLakeTransactionState::PlanBranchMerge(
 					if (output.data_file_id != written.first || !other_rows.empty()) {
 						continue;
 					}
-					const auto &row_ids = row_ids_of(output);
+					const auto &row_ids = row_ids_of(output, true);
 					for (const auto &position : other_positions) {
 						if (position.first < row_ids.size()) {
 							other_rows.emplace(row_ids[position.first], position.first);
 						}
 					}
 				}
-				// the row ids of the old file are counted from its first row id, or stored in the file
+				// the row ids of the old file as a reader takes them: stored unless mapped, counted where none are
 				const auto &source = rewrite.sources.at(file);
 				vector<idx_t> counted;
-				const auto &old_row_ids = source.row_id_start.IsValid() ? counted : row_ids_of(source.file);
-				idx_t row_count = source.row_id_start.IsValid() ? source.record_count : old_row_ids.size();
+				const auto &old_row_ids = source.mapped ? counted : row_ids_of(source.file, false);
+				bool stored = !old_row_ids.empty();
+				if (!stored && !source.row_id_start.IsValid()) {
+					throw InvalidInputException("Cannot read the row ids of the data file %s, it stores none",
+					                            source.file.path);
+				}
+				idx_t row_count = stored ? old_row_ids.size() : source.record_count;
 				// whether main deleted the row at a position of the old file as well, with a commit in doubt on a side
 				auto shared_in_doubt = [&](idx_t position, const pair<idx_t, bool> &own_commit) {
 					if (position >= row_count) {
 						return false;
 					}
-					auto row_id = source.row_id_start.IsValid() ? source.row_id_start.GetIndex() + position
-					                                            : old_row_ids[position];
+					auto row_id = stored ? old_row_ids[position] : source.row_id_start.GetIndex() + position;
 					auto other_row = other_rows.find(row_id);
 					if (other_row == other_rows.end()) {
 						return false;
@@ -3481,9 +3485,11 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				for (const auto &own_row : own_rows) {
 					doubted = doubted || shared_in_doubt(own_row.first, own_row.second);
 				}
-				// an end took every row the branch had left
+				// an end took every row the branch had left, none that main had deleted from the old file
+				const auto &dead_positions = deleted_and_rewritten.at(file).second;
 				for (idx_t position = 0; own_end != own_ends.end() && !doubted && position < row_count; position++) {
 					doubted = own_rows.find(position) == own_rows.end() &&
+					          dead_positions.find(position) == dead_positions.end() &&
 					          shared_in_doubt(position, make_pair(own_end->second, true));
 				}
 				if (doubted && !refused_files) {
@@ -3519,8 +3525,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			}
 			for (const auto &file : rewritten_pairs) {
 				// what the branch did to the file follows the rewrite, without the rows main deleted as well
-				auto end_snapshot = deleted_and_rewritten.at(file);
-				auto place = add_followed_source(file, table_id, end_snapshot, shared_rewritten[file], {});
+				const auto &own_end = deleted_and_rewritten.at(file);
+				auto place = add_followed_source(file, table_id, own_end.first, shared_rewritten[file], own_end.second);
 				if (own_file_pairs.find(file) == own_file_pairs.end()) {
 					continue;
 				}
