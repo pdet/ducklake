@@ -1,0 +1,121 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_shared.test
+# description: both across a rewrite of main for a row both sides deleted: main keeps it, an update of a side refuses
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the tables t and u with the data files 0 and 1 at the snapshots 1 to 4, the creation of the branch is snapshot 5
+foreach name t u
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(100)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# behind the fork main deletes twenty rows of t at 6, updates twenty rows of u at 7 and rewrites both files at 8
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 20 AND 39
+
+statement ok
+UPDATE dl.u SET i = i + 1000 WHERE i BETWEEN 20 AND 39
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes a row main deleted and a row main kept of t at 5, and a row main updated of u at 6
+statement ok
+DELETE FROM dev.t WHERE i IN (30, 50)
+
+statement ok
+DELETE FROM dev.u WHERE i = 30
+
+statement ok
+DETACH dev
+
+# two deletes of one row agree and the file offers both, a delete and an update of one row do not
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY table_id, unit
+----
+data file	1	0	6	[main, both]
+data file	2	1	7	[main]
+table	2	NULL	7	[main]
+
+# a rewrite whose snapshot lists a deletion from the table as well, by hand, keeps both from the file
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',deleted_from_table:1'
+WHERE branch_id = 0 AND snapshot_id = 8
+
+query T
+SELECT answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 1
+----
+[main]
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = replace(changes_made, ',deleted_from_table:1', '')
+WHERE branch_id = 0 AND snapshot_id = 8
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+Cannot merge branch "dev", table 2 cannot take both: snapshot 6 of the branch and snapshot 7 of main both deleted position 30 of data file 1, and snapshot 7 of main also inserted into the table
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
+----
+5	9	1	NULL
+6	10	0	NULL
+
+# t lost the rows either side deleted, u is as main left it
+query IIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t WHERE i IN (30, 50)), (SELECT count(*) FROM dl.u),
+       (SELECT count(*) FROM dl.u WHERE i IN (30, 1030))
+----
+79	0	100	1
+
+# the row main kept is the one deletion of the delete file on the written file of t
+query III
+SELECT file.table_id, file.delete_count, event.snapshot_id
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE event.branch_id = 0 AND event.snapshot_id > 8 AND NOT CAST(event.is_delete AS BOOLEAN)
+----
+1	1	9
+
+query III
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 6)), (SELECT count(*) FROM dl.t AT (VERSION => 8)),
+       (SELECT count(*) FROM dl.t AT (VERSION => 9))
+----
+80	80	79
+
+# the row both sides deleted left with the commit of main, the other one with the merged snapshot of the branch
+query III
+SELECT snapshot_id, count(*), count(*) FILTER (i = 30) FROM ducklake_table_deletions('dl', 'main', 't', 6, 7)
+GROUP BY snapshot_id
+----
+6	20	1
+
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 't', 9, 10) ORDER BY rowid
+----
+50	9	50

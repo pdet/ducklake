@@ -82,7 +82,7 @@ table	1	NULL	dropped it	[main]
 table	2	NULL	altered it	[main]
 table	3	NULL	dropped it	[main]
 table	4	NULL	altered it	[main]
-data file	5	4	deleted from it	[main]
+data file	5	4	deleted from it	[main, both]
 
 statement ok
 CREATE TEMP TABLE file_events_before AS SELECT * FROM meta.ducklake_file_visibility WHERE branch_id = 0

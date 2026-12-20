@@ -435,6 +435,8 @@ struct DuckLakeRewriteSource {
 	optional_idx end_snapshot;
 	//! The positions the branch deleted inlined, each with the snapshot of the branch
 	map<idx_t, idx_t> inlined_deletions;
+	//! The positions the target deleted as well before its rewrite, which wrote those rows to no file
+	set<idx_t> shared_positions;
 };
 
 //! An inlined deletion of a merged branch at the place its row has in a file a rewrite of the target wrote

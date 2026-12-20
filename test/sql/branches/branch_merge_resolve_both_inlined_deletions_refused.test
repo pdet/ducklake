@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_resolve_both_inlined_deletions_refused.test
-# description: both stays refused for a data file the branch ended, or main ended or wrote again
+# description: both for a data file the branch ended or deleted from inlined, and main ended or wrote again
 # group: [branches]
 
 require ducklake
@@ -95,7 +95,7 @@ SELECT (SELECT count(*) FROM meta."ducklake_inlined_delete_1"), (SELECT count(*)
 1	1	1	2
 
 # a delete file or an end of the branch takes both beside an inlined deletion of main, as an inlined deletion of the
-# branch does behind an end of main by a delete; a data file main wrote again does not
+# branch does behind an end of main by a delete or on a data file main deleted from and wrote again
 query TIIT
 SELECT unit, table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
 ORDER BY table_id
@@ -103,7 +103,7 @@ ORDER BY table_id
 data file	1	0	[main, both]
 data file	2	1	[main, both]
 data file	3	2	[main, both]
-data file	4	3	[main]
+data file	4	3	[main, both]
 data file	5	4	[main, both]
 
 # the end of a data file by the branch lands above the inlined deletion of main
@@ -120,11 +120,12 @@ SELECT source_snapshot, snapshot, resolved::VARCHAR FROM ducklake_merge_branch('
 ----
 13	21	{both=[3]}
 
-# an inlined deletion of the branch on a data file main wrote again
-statement error
-CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'both', 5: 'main'})
+# an inlined deletion of the branch on a data file main deleted from and wrote again follows its row
+query IIT
+SELECT source_snapshot, snapshot, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'both', 5: 'main'}) WHERE source_snapshot = 14
 ----
-Cannot merge branch "dev" yet, table 4 cannot take both: main holds the end of data file 3 since snapshot 10, which snapshot 14 of the branch deleted from
+14	22	{both=[4]}
 
 query II
 SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl'))

@@ -1,0 +1,147 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_inlined.test
+# description: both across a rewrite of main where a side deleted inlined: what the branch deleted follows its rows
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the tables t, u and v with the data files 0, 1 and 2, main deletes five rows of each inlined; the snapshots 1 to 9,
+# the creation of the branch is snapshot 10
+foreach name t u v
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.{name} WHERE i < 5
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# behind the fork main deletes two rows of t at 11 and of u at 12 inlined and twenty rows of v by a delete file at 13,
+# and rewrites the three files at 14
+statement ok
+DELETE FROM dl.t WHERE i IN (20, 21)
+
+statement ok
+DELETE FROM dl.u WHERE i IN (20, 21)
+
+statement ok
+DELETE FROM dl.v WHERE i BETWEEN 20 AND 39
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0)
+
+# the branch deletes a row main deleted and a row main kept of each table: of t by a delete file at 10
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i IN (21, 50)
+
+statement ok
+DETACH dev
+
+# of u at 11 and of v at 12 inlined
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev.u WHERE i IN (21, 50)
+
+statement ok
+DELETE FROM dev.v WHERE i IN (30, 50)
+
+statement ok
+DETACH dev
+
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY table_id
+----
+data file	1	0	11	[main, both]
+data file	2	1	12	[main, both]
+data file	3	2	13	[main, both]
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both'})
+----
+10	15	1	NULL
+11	16	0	NULL
+12	17	0	NULL
+
+# main reads no row either side deleted
+query IIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.u), (SELECT count(*) FROM dl.v),
+       (SELECT count(*) FROM dl.t WHERE i IN (21, 50)) + (SELECT count(*) FROM dl.u WHERE i IN (21, 50)) +
+       (SELECT count(*) FROM dl.v WHERE i IN (30, 50))
+----
+92	92	74	0
+
+# the row of t main kept is the one deletion of the delete file on its written file
+query III
+SELECT file.table_id, file.delete_count, event.snapshot_id
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE event.branch_id = 0 AND event.snapshot_id > 14 AND NOT CAST(event.is_delete AS BOOLEAN)
+----
+1	1	15
+
+# the rows both sides deleted stay the rows of main on the old files, the other row of u and of v stands inlined on
+# the written file at its merged snapshot
+query IIIII
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 0 AND file_id = 0),
+       (SELECT count(*) FROM meta.ducklake_inlined_delete_2 WHERE branch_id = 0 AND file_id = 1),
+       (SELECT count(*) FROM meta.ducklake_inlined_delete_3 WHERE branch_id = 0 AND file_id = 2),
+       (SELECT count(*) FROM meta.ducklake_inlined_delete_2 WHERE branch_id = 0 AND file_id > 2 AND begin_snapshot = 16),
+       (SELECT count(*) FROM meta.ducklake_inlined_delete_3 WHERE branch_id = 0 AND file_id > 2
+        AND begin_snapshot = 17)
+----
+7	7	5	1	1
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_1), (SELECT count(*) FROM meta.ducklake_inlined_delete_2),
+       (SELECT count(*) FROM meta.ducklake_inlined_delete_3)
+----
+7	8	6
+
+# main at the fork, at the rewrite and at the merged snapshots
+query IIIIIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 9)), (SELECT count(*) FROM dl.t AT (VERSION => 14)),
+       (SELECT count(*) FROM dl.t AT (VERSION => 15)), (SELECT count(*) FROM dl.u AT (VERSION => 15)),
+       (SELECT count(*) FROM dl.u AT (VERSION => 16)), (SELECT count(*) FROM dl.v AT (VERSION => 16)),
+       (SELECT count(*) FROM dl.v AT (VERSION => 17))
+----
+95	93	92	93	92	75	74
+
+# a row both sides deleted left with the commit of main, the other one with the merged snapshot of the branch
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 'u', 12, 13) ORDER BY rowid
+----
+20	12	20
+21	12	21
+
+foreach name t u v
+
+query I
+SELECT i FROM ducklake_table_deletions('dl', 'main', '{name}', 15, 17)
+----
+50
+
+endloop

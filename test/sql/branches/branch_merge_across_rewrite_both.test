@@ -63,20 +63,23 @@ statement ok
 DETACH dev
 
 # the files of t and e follow their rewrite and are no conflict; the insert of main is one, and both answers it.
-# main deleted from the file of x behind the fork: that file is a conflict and keeps both from its table
+# main deleted from the file of x behind the fork and then rewrote it: that file is a conflict, and both answers it
 query ITITT
 SELECT unit, table_id, main_snapshot, regexp_extract(rule, 'has (.*)', 1), answers
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id, unit
 ----
 table	1	13	inserted into it	[main, both]
 table	2	14	inserted into it	[main, both]
-data file	3	11	deleted from it	[main]
-table	3	15	inserted into it	[main]
+data file	3	11	deleted from it	[main, both]
+table	3	15	inserted into it	[main, both]
 
-statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {3: 'both'})
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both'})
 ----
-<REGEX>:.*Cannot merge branch "dev" yet, table 3 cannot take both: main holds .*data file \d+.*
+10	16	1	NULL
+11	17	0	NULL
+12	18	1	NULL
 
 query IIIT
 SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true,

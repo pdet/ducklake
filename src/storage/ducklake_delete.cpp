@@ -390,8 +390,9 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 		bool dated = !deletes.snapshot_ids.empty();
 		for (idx_t i = 0; i < deletes.deleted_rows.size(); i++) {
 			auto snapshot_id = dated ? deletes.snapshot_ids[i] : delete_file.begin_snapshot;
-			if (snapshot_id <= fork) {
-				// the target deleted the row before the fork, so the rewrite wrote it to no file
+			bool shared = source.shared_positions.find(deletes.deleted_rows[i]) != source.shared_positions.end();
+			if (snapshot_id <= fork || shared) {
+				// the target deleted the row as well, so the rewrite wrote it to no file
 				continue;
 			}
 			if (source.row_id_start.IsValid()) {
