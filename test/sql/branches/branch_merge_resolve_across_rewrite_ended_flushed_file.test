@@ -1,0 +1,110 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_ended_flushed_file.test
+# description: both for an end of a flushed file of a sorted table main deleted from and rewrote leaves an updated row
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 1000)
+
+# 100 inlined rows at 2, a sort order at 3, the flush at 4 writes them into the data file 1 by that order
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (i DESC)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+# main updates two rows at 5, the flush at 6 writes their new versions into the data file 3 under their row ids
+statement ok
+UPDATE dl.t SET i = i + 1000 WHERE i IN (10, 20)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+# main deletes one of them at 7, so a rewrite takes the second file too
+statement ok
+DELETE FROM dl.t WHERE i = 1010
+
+query II
+SELECT rowid, i FROM dl.t WHERE i >= 1000
+----
+20	1020
+
+# the branch is created at 8, main deletes two rows of the first file at 9 and rewrites both files at 10
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+DELETE FROM dl.t WHERE i IN (30, 40)
+
+query I
+SELECT sum(files_processed) FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes one of those two rows at 8 and every row it still reads of the first file at 9
+statement ok
+DELETE FROM dev.t WHERE i = 40
+
+statement ok
+DELETE FROM dev.t WHERE i < 1000
+
+query II
+SELECT rowid, i FROM dev.t ORDER BY rowid
+----
+20	1020
+
+statement ok
+DETACH dev
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND CAST(is_delete AS BOOLEAN)
+----
+1
+
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+----
+data file	1	1	9	[main, both]
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+8	11	NULL
+9	12	NULL
+
+# the end took the 96 rows main had left of the first file, the updated row stands
+query II
+SELECT rowid, i FROM dl.t ORDER BY rowid
+----
+20	1020
+
+# the two rows main deleted keep its snapshot, also the one the branch deleted as well
+query II
+SELECT snapshot_id, count(*) FROM ducklake_table_deletions('dl', 'main', 't', 9, 12) GROUP BY ALL ORDER BY ALL
+----
+9	2
+12	96
+
+query II
+SELECT i, snapshot_id FROM ducklake_table_deletions('dl', 'main', 't', 9, 12) WHERE i IN (30, 40) ORDER BY i
+----
+30	9
+40	9

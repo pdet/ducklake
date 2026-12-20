@@ -1,0 +1,146 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_written_update_mapped_file.test
+# description: a row both sides deleted beside an update is told by the counted row ids of a file added by its name
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 1000)
+
+# s1 and s2 hold 100 inlined rows and a sort order, the flush at 7 writes one data file for each
+foreach name s1 s2
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name s1 s2
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(100)
+
+endloop
+
+foreach name s1 s2
+
+statement ok
+ALTER TABLE dl.{name} SET SORTED BY (i DESC)
+
+endloop
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+# t and u, the tables 5 and 6, take those files by their names at 10 and 11 and count their row ids
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/s1/*.parquet',
+    ignore_extra_columns => true)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'u', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/s2/*.parquet',
+    ignore_extra_columns => true)
+
+query III
+SELECT table_id, data_file_id, mapping_id IS NOT NULL FROM meta.ducklake_data_file WHERE table_id IN (5, 6)
+ORDER BY table_id
+----
+5	5	true
+6	7	true
+
+# each file stores the row ids of its first table: the row 50 stands at the position 49 and has the row id 49 here
+query II
+SELECT (SELECT rowid FROM dl.t WHERE i = 50), (SELECT rowid FROM dl.u WHERE i = 50)
+----
+49	49
+
+# main deletes five rows of each at 12 and 13, the creation of the branch is snapshot 14
+foreach name t u
+
+statement ok
+DELETE FROM dl.{name} WHERE i < 5
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main rewrites the files at 15 and 16, updates the row 50 of t at 17 and the row 49 of u at 18
+foreach name t u
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', '{name}', delete_threshold => 0)
+
+endloop
+
+statement ok
+UPDATE dl.t SET i = 1050 WHERE i = 50
+
+statement ok
+UPDATE dl.u SET i = 1049 WHERE i = 49
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes the row 50 of each old file at 14 and 15
+statement ok
+DELETE FROM dev.t WHERE i = 50
+
+statement ok
+DELETE FROM dev.u WHERE i = 50
+
+statement ok
+DETACH dev
+
+# main updated the row the branch deleted of t and another row of u
+query TIIT
+SELECT unit, table_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY table_id, unit
+----
+data file	5	17	[main]
+table	5	17	[main]
+data file	6	18	[main, both]
+table	6	18	[main, both]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {5: 'both', 6: 'both'})
+----
+<REGEX>:.*table 5 cannot take both: snapshot 14 of the branch and snapshot 17 of main both deleted position 49 of.*
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {5: 'main', 6: 'both'})
+----
+14	19	0	NULL
+15	20	1	NULL
+
+# t keeps the update of main, u lost the row of the branch beside the update of main
+query III
+SELECT count(*), count(*) FILTER (i = 50), count(*) FILTER (i IN (49, 51, 1050)) FROM dl.t
+----
+95	0	3
+
+query IIII
+SELECT count(*), count(*) FILTER (i = 50), count(*) FILTER (i = 49), count(*) FILTER (i IN (51, 1049)) FROM dl.u
+----
+94	0	0	2
+
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 'u', 18, 20) ORDER BY snapshot_id
+----
+50	18	49
+49	20	50
