@@ -623,16 +623,16 @@ static Value FileFieldIds(const LogicalType &type, const MultiFileColumnDefiniti
 	return Value::STRUCT(std::move(values));
 }
 
-//! The field of a file that a statistics name of the parquet writer leads to, with where the fields of a variant begin
-static idx_t FindStatsField(const vector<string> &path, const vector<Identifier> &names,
-                            const vector<LogicalType> &types, const vector<MultiFileColumnDefinition> &columns,
-                            LogicalType &field_type, optional_idx &variant_offset) {
+//! The fields of a file down to the one a statistics name of the parquet writer leads to, with where a variant begins
+static vector<idx_t> FindStatsFields(const vector<string> &path, const vector<Identifier> &names,
+                                     const vector<LogicalType> &types, const vector<MultiFileColumnDefinition> &columns,
+                                     LogicalType &field_type, optional_idx &variant_offset) {
 	reference<const vector<MultiFileColumnDefinition>> level(columns);
 	child_list_t<LogicalType> level_types;
 	for (idx_t col_idx = 0; col_idx < names.size(); col_idx++) {
 		level_types.emplace_back(names[col_idx], types[col_idx]);
 	}
-	optional_idx field_id;
+	vector<idx_t> fields;
 	for (idx_t depth = 0; depth < path.size() && !variant_offset.IsValid(); depth++) {
 		optional_idx child_idx;
 		for (idx_t idx = 0; idx < level_types.size(); idx++) {
@@ -643,7 +643,7 @@ static idx_t FindStatsField(const vector<string> &path, const vector<Identifier>
 		}
 		// the writer names the fields it was given, each of them passed FileFieldIds
 		auto &column = level.get()[child_idx.GetIndex()];
-		field_id = column.identifier.DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
+		fields.push_back(column.identifier.DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>());
 		field_type = level_types[child_idx.GetIndex()].second;
 		if (field_type.id() == LogicalTypeId::VARIANT) {
 			variant_offset = depth + 1;
@@ -655,7 +655,7 @@ static idx_t FindStatsField(const vector<string> &path, const vector<Identifier>
 			}
 		}
 	}
-	return field_id.GetIndex();
+	return fields;
 }
 
 DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
@@ -830,7 +830,8 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 		LogicalType field_type;
 		optional_idx variant_offset;
 		auto path = DuckLakeUtil::ParseQuotedList(stats_name, '.');
-		auto field_id = FindStatsField(path, names, written_types, columns, field_type, variant_offset);
+		auto fields = FindStatsFields(path, names, written_types, columns, field_type, variant_offset);
+		auto field_id = fields.back();
 		if (field_id == MultiFileReader::ROW_ID_FIELD_ID ||
 		    field_id == MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID) {
 			continue;
@@ -847,8 +848,14 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 		}
 		if (!variant_offset.IsValid()) {
 			// a file that lost rows takes the stats of the rows that stay
-			written_file.column_stats.emplace(FieldIndex(field_id),
-			                                  WrittenColumnStats(field_type, stats_list, written_file.row_count));
+			auto field_stats = WrittenColumnStats(field_type, stats_list, written_file.row_count);
+			auto skips_stats = [&](idx_t field) {
+				return data_file.skipped_stats_fields.count(FieldIndex(field)) > 0;
+			};
+			if (std::any_of(fields.begin(), fields.end(), skips_stats)) {
+				field_stats.ClearBounds();
+			}
+			written_file.column_stats.emplace(FieldIndex(field_id), std::move(field_stats));
 			continue;
 		}
 		variant_stats[field_id].ParseVariantStats(path, variant_offset.GetIndex(), stats_list);

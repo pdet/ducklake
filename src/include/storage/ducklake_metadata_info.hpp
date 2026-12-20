@@ -505,6 +505,8 @@ struct DuckLakeMergedDataFile {
 	optional_idx kept_cap;
 	//! The positions of the rows above that cap, which the merge left out of the file it wrote
 	vector<idx_t> left_out_positions;
+	//! The fields whose bounds the table skips, read for a file with a cap
+	set<FieldIndex> skipped_stats_fields;
 
 	//! Whether no row of the file stays, the file then goes with its events and none takes its place
 	bool IsEmptied() const {

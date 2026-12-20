@@ -1877,16 +1877,22 @@ string DuckLakeMetadataManager::LowerInlinedDeletionsSql(const DuckLakeBranchMer
 			continue;
 		}
 		// a deletion names its row by its position in the file, one behind a row that left moves down
-		string positions;
+		string left;
 		string lowered;
+		idx_t run_end = left_out.size();
 		for (idx_t i = left_out.size(); i > 0; i--) {
-			positions += StringUtil::Format("%s%llu", positions.empty() ? "" : ", ", left_out[i - 1]);
-			lowered += StringUtil::Format(" WHEN row_id > %llu THEN %llu", left_out[i - 1], i);
+			if (i > 1 && left_out[i - 2] + 1 == left_out[i - 1]) {
+				continue;
+			}
+			// the positions that left in one run, the last run first
+			left += StringUtil::Format("%srow_id BETWEEN %llu AND %llu", left.empty() ? "" : " OR ", left_out[i - 1],
+			                           left_out[run_end - 1]);
+			lowered += StringUtil::Format(" WHEN row_id > %llu THEN %llu", left_out[run_end - 1], run_end);
+			run_end = i - 1;
 		}
 		auto rows =
 		    StringUtil::Format("branch_id = %llu AND file_id = %llu", merge.branch.branch_id, file.data_file_id.index);
-		result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s AND row_id IN (%s);\n", table, rows,
-		                             positions);
+		result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s AND (%s);\n", table, rows, left);
 		result += StringUtil::Format("UPDATE {METADATA_CATALOG}.%s SET row_id = row_id - CASE%s ELSE 0 END WHERE %s "
 		                             "AND row_id > %llu;\n",
 		                             table, lowered, rows, left_out[0]);

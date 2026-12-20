@@ -1462,6 +1462,7 @@
         "test/sql/branches/branch_merge_reset_data_file_skipped_nested.test",
         "test/sql/branches/branch_merge_reset_data_file_sorted.test",
         "test/sql/branches/branch_merge_reset_data_file_sorted_inlined.test",
+        "test/sql/branches/branch_merge_reset_data_file_sorted_runs.test",
         "test/sql/branches/branch_merge_reset_data_file_two_flushes.test",
         "test/sql/branches/branch_merge_reset_data_file_update.test",
         "test/sql/branches/branch_merge_reset_end_conflict.test",

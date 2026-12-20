@@ -1149,18 +1149,6 @@ void DuckLakeTransactionState::RemoveMergedFiles() {
 
 static set<FieldIndex> ReadSkippedStatsFields(TableIndex table_id, const DuckLakeCommitContext &context);
 
-//! Whether a field or a column above it is among the skipped fields
-static bool SkipsStats(const set<FieldIndex> &skipped_fields, const map<idx_t, idx_t> &parent_columns, idx_t field) {
-	while (skipped_fields.count(FieldIndex(field)) == 0) {
-		auto parent = parent_columns.find(field);
-		if (parent == parent_columns.end()) {
-			return false;
-		}
-		field = parent->second;
-	}
-	return true;
-}
-
 void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &context,
                                                   const DuckLakeSnapshot &commit_snapshot) {
 	// an attempt that did not commit planned for another head of main, a file of it that cannot be removed ends it
@@ -1197,7 +1185,6 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 		auto head_snapshot = commit_snapshot;
 		head_snapshot.snapshot_id = merge.head;
 		map<TableIndex, map<idx_t, LogicalType>> column_types;
-		map<TableIndex, map<idx_t, idx_t>> parent_columns;
 		for (const auto &file : merge.data_files) {
 			if (column_types.find(file.table_id) != column_types.end()) {
 				continue;
@@ -1208,12 +1195,8 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 			                                                     merged_chains.at(merge.branch.branch_id)));
 			columns->ThrowIfError("Failed to read the columns of a table of a merged branch from DuckLake: ");
 			auto &table_types = column_types[file.table_id];
-			auto &table_parents = parent_columns[file.table_id];
 			for (auto &row : *columns) {
 				table_types.emplace(row.GetValue<idx_t>(0), DuckLakeTypes::FromString(row.GetValue<string>(2)));
-				if (!row.IsNull(3)) {
-					table_parents.emplace(row.GetValue<idx_t>(0), row.GetValue<idx_t>(3));
-				}
 			}
 		}
 		try {
@@ -1222,6 +1205,10 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 				committed_file.column_types = column_types[file.table_id];
 				committed_file.path = DuckLakeMetadataManager::FromRelativePath(
 				    DuckLakePath {file.path, file.path_is_relative}, table_paths[file.table_id.index], separator);
+				if (file.kept_cap.IsValid()) {
+					// a column without bounds by its option gets none from the file written again
+					committed_file.skipped_stats_fields = ReadSkippedStatsFields(file.table_id, context);
+				}
 				file.rewritten = context.rewrite_merged_data_file(committed_file, fork, merge.snapshot_offset);
 				file.left_out_positions = std::move(committed_file.left_out_positions);
 				if (file.IsEmptied()) {
@@ -1231,13 +1218,6 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 				}
 				if (!file.left_out_positions.empty()) {
 					left_out_positions[file.data_file_id.index] = file.left_out_positions;
-					// a column without bounds by its option gets none from the file written again
-					auto skipped_fields = ReadSkippedStatsFields(file.table_id, context);
-					for (auto &entry : file.rewritten.column_stats) {
-						if (SkipsStats(skipped_fields, parent_columns[file.table_id], entry.first.index)) {
-							entry.second.ClearBounds();
-						}
-					}
 				}
 				moved_data_files[file.data_file_id.index] = file.rewritten.file_name;
 			}
