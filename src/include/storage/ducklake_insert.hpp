@@ -145,6 +145,9 @@ public:
 	//! Reads the row id a committed data file stores for each of its rows, called with the position and the row id
 	static void ScanStoredRowIds(ClientContext &context, const DuckLakeFileData &data_file,
 	                             const std::function<void(idx_t, idx_t)> &read_row);
+	//! The same for a file that may store none, which returns false and reads no row
+	static bool TryScanStoredRowIds(ClientContext &context, const DuckLakeFileData &data_file,
+	                                const std::function<void(idx_t, idx_t)> &read_row);
 	//! The internal columns that data and delete files can hold besides the columns of the table
 	static constexpr const char *ROW_ID_COLUMN = "_ducklake_internal_row_id";
 	static constexpr const char *SNAPSHOT_ID_COLUMN = "_ducklake_internal_snapshot_id";
