@@ -107,6 +107,10 @@ struct DuckLakeDeleteFileWriter {
 	static DuckLakeDeleteFile MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
 	                                        const DuckLakeMergedDeleteFile &delete_file, idx_t fork, idx_t offset,
 	                                        const std::function<void(const string &)> &on_create);
+	//! Write the deletions of a merged branch for the files a rewrite of the target wrote for their data files
+	static void FollowRewrite(ClientContext &context, DuckLakeTransaction &transaction, DuckLakeMergedRewrite &rewrite,
+	                          const vector<DuckLakeMergedDeleteFile> &delete_files, idx_t fork, idx_t offset,
+	                          const std::function<void(const string &)> &on_create);
 };
 
 //! What a scan of a branch read about the deletes of a data file

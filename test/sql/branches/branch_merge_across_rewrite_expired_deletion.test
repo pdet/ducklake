@@ -1,0 +1,78 @@
+# name: test/sql/branches/branch_merge_across_rewrite_expired_deletion.test
+# description: a deletion of main from another file at a snapshot it expired does not stop a merge across a rewrite
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the data files 0 and 1 at the snapshots 2 and 3, main deletes 200 rows of the first at 4, the branch is created at 5
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1000)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1000, 2000)
+
+statement ok
+DELETE FROM dl.t WHERE i < 200
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# behind the fork main deletes a row of the second file at 6, rewrites the first at 7 and writes another table at 8
+statement ok
+DELETE FROM dl.t WHERE i = 1500
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.1)
+----
+1	1
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 500
+
+statement ok
+DETACH dev
+
+# main expires the snapshot of its deletion and keeps the one of its rewrite
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [6])
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id IN (6, 7)
+----
+1
+
+# what main did to the old file stands in the catalog while the rewrite is kept: nothing, so the merge goes through
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+5	10	1	NULL
+
+query II
+SELECT count(*), count(*) FILTER (i IN (500, 1500)) FROM dl.t
+----
+1798	0
