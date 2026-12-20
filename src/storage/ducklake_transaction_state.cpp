@@ -1267,6 +1267,15 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 	vector<DuckLakePath> rewritten_paths;
 	set<DataFileIndex> kept_dated_files;
 	string moved_ends;
+	// a file the merge lets go is scheduled for deletion under the data path
+	auto let_go = [&](const DuckLakeMergedDeleteFile &file) {
+		DuckLakeOverwrittenDeleteFile overwritten;
+		overwritten.delete_file_id = file.delete_file_id;
+		overwritten.path = DuckLakeMetadataManager::FromRelativePath(DuckLakePath {file.path, file.path_is_relative},
+		                                                             table_paths[file.table_id.index], separator);
+		rewritten_paths.push_back(DuckLakeMetadataManager::GetRelativePath(overwritten.path, data_path, separator));
+		rewritten_files.push_back(std::move(overwritten));
+	};
 	for (auto &file : files) {
 		auto &table_path = table_paths[file.table_id.index];
 		if (file.data_file_ended) {
@@ -1286,12 +1295,7 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 			}
 			continue;
 		}
-		DuckLakeOverwrittenDeleteFile predecessor;
-		predecessor.delete_file_id = file.delete_file_id;
-		predecessor.path = DuckLakeMetadataManager::FromRelativePath(DuckLakePath {file.path, file.path_is_relative},
-		                                                             table_path, separator);
-		rewritten_paths.push_back(DuckLakeMetadataManager::GetRelativePath(predecessor.path, data_path, separator));
-		rewritten_files.push_back(std::move(predecessor));
+		let_go(file);
 		if (file.IsEmptied()) {
 			// main holds every row the file held or ended its data file, it goes without a successor
 			continue;
@@ -1326,14 +1330,9 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 		file.begin_snapshot = begin_snapshot;
 		successors.push_back(std::move(successor));
 	}
-	// the delete files a newer file of a reset branch stands in for go as a file the merge writes again goes
+	// the delete files a newer file of a reset branch stands in for
 	for (const auto &file : merge.superseded_delete_files) {
-		DuckLakeOverwrittenDeleteFile superseded;
-		superseded.delete_file_id = file.delete_file_id;
-		superseded.path = DuckLakeMetadataManager::FromRelativePath(DuckLakePath {file.path, file.path_is_relative},
-		                                                            table_paths[file.table_id.index], separator);
-		rewritten_paths.push_back(DuckLakeMetadataManager::GetRelativePath(superseded.path, data_path, separator));
-		rewritten_files.push_back(std::move(superseded));
+		let_go(file);
 	}
 	auto result =
 	    moved_ends + DuckLakeMetadataManager::DeleteOverwrittenDeleteFiles(rewritten_files, rewritten_paths, true);
@@ -2075,6 +2074,19 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		                            "compared with main",
 		                            name, own_committed - merge.snapshots.size(), own_committed, fork);
 	}
+	// a file that holds snapshot ids is written again with the ids its snapshots get on main
+	auto count_rewritten_file = [&](idx_t begin_snapshot, bool written) {
+		for (auto &snapshot : merge.snapshots) {
+			if (snapshot.source_snapshot >= begin_snapshot) {
+				if (written) {
+					snapshot.rewritten_files++;
+				} else {
+					snapshot.rewritten_files--;
+				}
+				break;
+			}
+		}
+	};
 	// the inlined deletion tables by name, listed where the plan needs them first
 	set<string> deletion_tables;
 	auto deletion_table_exists = [&](TableIndex table_id) {
@@ -2131,9 +2143,14 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			                              "behind the snapshot it was reset to",
 			                              name);
 		}
-		// the delete files of a reset branch are told apart with its plan, whatever main committed since the fork
 		merge.delete_files =
 		    ReadMergedDeleteFiles(merge, deletion_table_exists, executor, merge.superseded_delete_files);
+		for (auto &file : merge.delete_files) {
+			// where main has not moved a file with a date above its cap is written again all the same
+			if (merge.snapshot_offset == 0 && file.kept_cap.IsValid()) {
+				count_rewritten_file(file.begin_snapshot, true);
+			}
+		}
 	}
 	// a call with answers collects every conflict as the list does, the tables that take main are left out
 	bool answered = !merge.answers.empty();
@@ -2197,19 +2214,6 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	for (auto &table : inlined_tables.deletion_tables) {
 		deletion_tables.insert(table.GetIdentifierName());
 	}
-	// a file that holds snapshot ids is written again with the ids its snapshots get on main
-	auto count_rewritten_file = [&](idx_t begin_snapshot, bool written) {
-		for (auto &snapshot : merge.snapshots) {
-			if (snapshot.source_snapshot >= begin_snapshot) {
-				if (written) {
-					snapshot.rewritten_files++;
-				} else {
-					snapshot.rewritten_files--;
-				}
-				break;
-			}
-		}
-	};
 	auto data_files = read(DuckLakeMetadataManager::MergedDatedDataFilesQuery(source), "the data files of the branch");
 	merge.data_files = DuckLakeMetadataManager::ReadMergedDatedDataFiles(*data_files);
 	auto variant_columns =

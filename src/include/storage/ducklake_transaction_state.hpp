@@ -390,8 +390,7 @@ public:
 	static bool MergesKeptCommits(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
 	//! The snapshots this commit takes over from the branches it merges
 	idx_t MergedSnapshotCount() const;
-	//! The delete files a merged branch added, each with what main holds on its data file; those of older rows of a
-	//! reset branch that a newer file of it stands in for are set apart
+	//! The delete files a merged branch added with what main holds on their data files, superseded ones apart
 	static vector<DuckLakeMergedDeleteFile> ReadMergedDeleteFiles(
 	    const DuckLakeBranchMerge &merge, const std::function<bool(TableIndex)> &deletion_table_exists,
 	    const std::function<unique_ptr<QueryResult>(string)> &executor, vector<DuckLakeMergedDeleteFile> &superseded);
