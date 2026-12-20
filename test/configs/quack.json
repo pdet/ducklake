@@ -536,6 +536,12 @@
       ]
     },
     {
+      "reason": "Picks a commit of a branch that holds inlined rows beside the columns of a view over a flush, which a cherry pick refuses on a Quack catalog, test/sql/quack/branch_cherry_pick_inlined_refusal.test covers the refusal and test/sql/branches/branch_cherry_pick_flush_view.test the view beside a pick of files",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_inlined_flush_view.test"
+      ]
+    },
+    {
       "reason": "A quack catalog commits each statement, so a migration leaves no step open for a cleanup in its transaction to wait on",
       "paths": [
         "test/sql/remove_orphans/orphan_cleanup_repair_in_transaction.test",
