@@ -1,0 +1,77 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_twice_missing_row.test
+# description: a row no file holds across two rewrites of main ends the merge unless main deleted it between them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the data file 0 at 2, twenty of its rows deleted at 3, the branch at 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.t WHERE i < 20
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main rewrites the file at 5, deletes twenty rows of the written file at 6 and rewrites that file at 7
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 40 AND 59
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i IN (45, 70)
+
+statement ok
+DETACH dev
+
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+----
+data file	1	0	6	[main, both]
+
+# the old file numbers its rows from another row id, by hand: no file holds the two rows and main deleted neither
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 5000 WHERE data_file_id = 0
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+<REGEX>:.*none of the 1 files of the rewrite holds a row with the row id 50(45|70).*
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE data_file_id = 0
+
+# the row main deleted between its rewrites is no missing row
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+4	8	1	NULL
+
+query II
+SELECT count(*), count(*) FILTER (i IN (45, 70)) FROM dl.t
+----
+59	0

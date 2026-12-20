@@ -462,12 +462,21 @@ struct DuckLakeWrittenFileDeletions {
 	bool path_is_relative = false;
 };
 
-//! What a merged branch did to the data files that one rewrite of the target ended
+//! A data file a rewrite of the target wrote that the target deleted from and rewrote again
+struct DuckLakeRewrittenAgainFile {
+	DuckLakeRewriteFile file;
+	//! The positions the target deleted from it, whose rows no later file holds
+	set<idx_t> deleted_positions;
+};
+
+//! What a merged branch did to the data files that the rewrites of the target ended which share a file
 struct DuckLakeMergedRewrite {
 	TableIndex table_id;
-	//! The files the rewrite wrote, which hold the rows of the files it ended
+	//! The files the rewrites wrote that the target has not ended, which hold the rows of the files they ended
 	vector<DuckLakeRewriteFile> outputs;
 	map<DataFileIndex, DuckLakeRewriteSource> sources;
+	//! The files between the sources and those files that the target deleted from
+	map<DataFileIndex, DuckLakeRewrittenAgainFile> rewritten_again;
 	//! What the target deleted from the written files since the rewrite, by the written file
 	map<DataFileIndex, DuckLakeWrittenFileDeletions> target_deletions;
 	//! The delete files the merge wrote for the written files, one for each that keeps a deletion of the branch

@@ -1,0 +1,82 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_twice_flushed_file.test
+# description: both across two rewrites of a file a flush wrote for a table with a sort order
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 1000)
+
+# 100 inlined rows at 2, a sort order at 3, the flush at 4 writes them into the data file 1 by that order
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (i DESC)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+# main deletes five rows at 5, the branch is created at 6, main rewrites the file at 7 into the data file 2
+statement ok
+DELETE FROM dl.t WHERE i < 5
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+# main deletes two rows of the written file at 8 and rewrites it at 9 into the data file 3
+statement ok
+DELETE FROM dl.t WHERE i IN (60, 61)
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes the rows 50 and 60 at 6: they stand at the positions 49 and 39 of the old file
+statement ok
+DELETE FROM dev.t WHERE i IN (50, 60)
+
+statement ok
+DETACH dev
+
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+----
+data file	1	1	8	[main, both]
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+6	10	1	NULL
+
+# the row 50 left main, the rows whose row ids are its position in the old file and the one beside it stand
+query IIII
+SELECT count(*), count(*) FILTER (i = 50), count(*) FILTER (i = 49), count(*) FILTER (i = 51) FROM dl.t
+----
+92	0	1	1
+
+query IIII
+SELECT snapshot_id, count(*), min(i), max(i) FROM ducklake_table_deletions('dl', 'main', 't', 8, 10)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+8	2	60	61
+10	1	50	50

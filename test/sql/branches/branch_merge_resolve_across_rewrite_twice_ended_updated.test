@@ -1,0 +1,96 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_twice_ended_updated.test
+# description: both for an end across two rewrites of main leaves a row main had updated out of the old file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# ten rows in the data file 0 at 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(10)
+
+# an update of main at 3 writes the new versions of two rows into a second file, under their row ids
+statement ok
+UPDATE dl.t SET i = i + 100 WHERE i < 2
+
+# main deletes one of them at 4, so a rewrite takes the second file too
+statement ok
+DELETE FROM dl.t WHERE i = 100
+
+# the branch is created at 5, main deletes a row of the first file at 6 and rewrites both files at 7
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+DELETE FROM dl.t WHERE i = 9
+
+query I
+SELECT sum(files_processed) FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+2
+
+# main deletes a row of the written file at 8 and rewrites that file at 9
+statement ok
+DELETE FROM dl.t WHERE i = 8
+
+query I
+SELECT sum(files_processed) FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes every row it reads of the first file at 5 and leaves the updated row
+statement ok
+DELETE FROM dev.t WHERE i < 100
+
+statement ok
+DETACH dev
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND CAST(is_delete AS BOOLEAN)
+----
+1
+
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+----
+data file	1	0	6	[main, both]
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+5	10	NULL
+
+# the end took the six rows main had left of the first file, the updated row stands
+query II
+SELECT rowid, i FROM dl.t ORDER BY rowid
+----
+1	101
+
+query II
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 9)), (SELECT count(*) FROM dl.t AT (VERSION => 10))
+----
+7	1
+
+query IIII
+SELECT snapshot_id, count(*), min(i), max(i) FROM ducklake_table_deletions('dl', 'main', 't', 6, 10)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+6	1	9	9
+8	1	8	8
+10	6	2	7

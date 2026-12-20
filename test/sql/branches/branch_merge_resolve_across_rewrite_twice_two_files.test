@@ -1,0 +1,97 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_twice_two_files.test
+# description: both across a second rewrite of main that took a written file and another old file into one file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the data files 0 and 1 at 2 and 3, twenty rows of the first deleted at 4, the branch at 5
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+DELETE FROM dl.t WHERE i < 20
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main rewrites the first file at 6 and deletes a row of the written file and a row of the second file at 7
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+DELETE FROM dl.t WHERE i IN (40, 150)
+
+# the second rewrite at 8 takes the written file and the second old file into one file
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+2	1
+
+query II
+SELECT file.data_file_id, file.record_count
+FROM meta.ducklake_data_file file JOIN meta.ducklake_file_visibility event USING (data_file_id)
+WHERE event.branch_id = 0 AND event.snapshot_id = 8 AND NOT CAST(event.is_delete AS BOOLEAN)
+----
+6	178
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes of each old file the row main deleted behind the fork and another row at 5
+statement ok
+DELETE FROM dev.t WHERE i IN (40, 70, 150, 170)
+
+statement ok
+DETACH dev
+
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY data_file_id
+----
+data file	1	0	7	[main, both]
+data file	1	1	7	[main, both]
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+5	9	2	NULL
+
+# the rows main kept of both old files stand in one delete file on the one file that holds them
+query III
+SELECT file.data_file_id, file.delete_count, event.snapshot_id
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE event.branch_id = 0 AND event.snapshot_id > 8 AND NOT CAST(event.is_delete AS BOOLEAN)
+----
+6	2	9
+
+query II
+SELECT count(*), count(*) FILTER (i IN (40, 70, 150, 170)) FROM dl.t
+----
+176	0
+
+query IIII
+SELECT snapshot_id, count(*), min(i), max(i) FROM ducklake_table_deletions('dl', 'main', 't', 7, 9)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+7	2	40	150
+9	2	70	170

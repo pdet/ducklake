@@ -590,17 +590,42 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 		written_file.begin_snapshot = NumericCast<idx_t>(first_snapshot);
 		rewrite.delete_files.push_back(std::move(written_file));
 	}
-	auto verify_found = [&](const unordered_map<idx_t, idx_t> &rows) {
+	// the row ids of the rows the target deleted from the files it rewrote again, read for a row no file holds
+	unordered_set<idx_t> left_rows;
+	bool left_rows_read = false;
+	auto left_by_target = [&](idx_t row_id) {
+		if (!left_rows_read) {
+			for (const auto &entry : rewrite.rewritten_again) {
+				const auto &positions = entry.second.deleted_positions;
+				DuckLakeInsert::ScanStoredRowIds(context, RewriteFileData(entry.second.file),
+				                                 [&](idx_t position, idx_t stored_row_id) {
+					                                 if (positions.find(position) != positions.end()) {
+						                                 left_rows.insert(stored_row_id);
+					                                 }
+				                                 });
+			}
+			left_rows_read = true;
+		}
+		return left_rows.find(row_id) != left_rows.end();
+	};
+	auto verify_found = [&](const unordered_map<idx_t, idx_t> &rows, bool inlined) {
 		for (const auto &deleted : rows) {
-			if (found_rows.find(deleted.first) == found_rows.end()) {
+			if (found_rows.find(deleted.first) != found_rows.end()) {
+				continue;
+			}
+			if (!left_by_target(deleted.first)) {
 				throw InvalidInputException("Cannot merge a deletion from a data file of table %d that main rewrote, "
 				                            "none of the %d files of the rewrite holds a row with the row id %d",
 				                            rewrite.table_id.index, rewrite.outputs.size(), deleted.first);
 			}
+			// the target deleted the row as well before it rewrote the file again, its deletion stands alone
+			if (inlined) {
+				rewrite.dropped_inlined_deletions++;
+			}
 		}
 	};
-	verify_found(deleted_rows);
-	verify_found(inlined_rows);
+	verify_found(deleted_rows, false);
+	verify_found(inlined_rows, true);
 }
 
 //===--------------------------------------------------------------------===//
