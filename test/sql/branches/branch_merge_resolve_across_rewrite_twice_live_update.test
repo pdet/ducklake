@@ -1,0 +1,129 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_twice_live_update.test
+# description: a row both sides deleted from the file main wrote last across two rewrites is judged by its commits
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t and u hold the data files 0 and 1 at 3 and 4, twenty rows of each are deleted at 5 and 6, the branch at 7
+foreach name t u
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name t u
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(100)
+
+endloop
+
+foreach name t u
+
+statement ok
+DELETE FROM dl.{name} WHERE i < 20
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main rewrites the files at 8 and 9, deletes twenty rows of each written file at 10 and 11
+foreach name t u
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', '{name}', delete_threshold => 0)
+
+endloop
+
+foreach name t u
+
+statement ok
+DELETE FROM dl.{name} WHERE i BETWEEN 40 AND 59
+
+endloop
+
+# main rewrites the written files again at 12 and 13
+foreach name t u
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', '{name}', delete_threshold => 0)
+----
+1	1
+
+endloop
+
+# main updates the row 85 of t at 14 and the row 86 of u at 15, in the files it wrote last
+statement ok
+UPDATE dl.t SET i = 1085 WHERE i = 85
+
+statement ok
+UPDATE dl.u SET i = 1086 WHERE i = 86
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes the rows 45 and 85 of each old file at 7 and 8
+statement ok
+DELETE FROM dev.t WHERE i IN (45, 85)
+
+statement ok
+DELETE FROM dev.u WHERE i IN (45, 85)
+
+statement ok
+DETACH dev
+
+# main updated a row the branch deleted of t and another row of u
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY table_id, unit
+----
+data file	1	0	10	[main]
+table	1	NULL	14	[main]
+data file	2	1	11	[main, both]
+table	2	NULL	15	[main, both]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+<REGEX>:.*table 1 cannot take both: snapshot 7 of the branch and snapshot 14 of main both deleted position 85 of data file 0, which a rewrite of main wrote to position 45 of data file 8.*
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both'})
+----
+7	16	0	NULL
+8	17	1	NULL
+
+# t keeps the update of main, u lost the row of the branch beside the update of main
+query IIII
+SELECT count(*), count(*) FILTER (i = 45), count(*) FILTER (i = 85), count(*) FILTER (i = 1085) FROM dl.t
+----
+60	0	0	1
+
+query IIIII
+SELECT count(*), count(*) FILTER (i = 45), count(*) FILTER (i = 85), count(*) FILTER (i = 86),
+       count(*) FILTER (i = 1086) FROM dl.u
+----
+59	0	0	0	1
+
+# the row both sides deleted between the rewrites left with the commit of main, the row main kept with the branch
+query IIII
+SELECT snapshot_id, count(*), min(i), max(i) FROM ducklake_table_deletions('dl', 'main', 'u', 11, 17)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+11	20	40	59
+15	1	86	86
+17	1	85	85
