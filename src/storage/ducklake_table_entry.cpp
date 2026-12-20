@@ -327,6 +327,10 @@ unique_ptr<FunctionData> DuckLakeFunctions::BindDuckLakeScan(ClientContext &cont
 TableFunction DuckLakeTableEntry::GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data,
                                                   const EntryLookupInfo &lookup_info) {
 	auto &transaction = DuckLakeTransaction::Get(context, ParentCatalog());
+	if (!lookup_info.GetAtClause()) {
+		// a scan lists the files of its transaction at its bind and the deletes at its start, a pick writes between
+		transaction.BindWithoutPick(context, "a scan of a table of the same DuckLake");
+	}
 	if (!lookup_info.GetAtClause() && transaction.IsRenamed(*this)) {
 		auto local_entry = transaction.GetTransactionLocalEntry(CatalogType::TABLE_ENTRY, GetSchemaId(), name);
 		if (!local_entry || local_entry->Cast<DuckLakeTableEntry>().GetTableId() != GetTableId()) {
@@ -709,7 +713,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	// the stats only rule out NULL values when they count no NULL in the committed rows
 	bool stats_show_no_nulls = false;
 	auto stats = GetTableStats(transaction);
-	if (stats && FileStatsShowNulls(col.Type())) {
+	if (stats && StoredStatsShowNulls(col.Type())) {
 		auto column_stats = stats->column_stats.find(field_id.GetFieldIndex());
 		if (column_stats != stats->column_stats.end()) {
 			auto &col_stats = column_stats->second;
@@ -959,6 +963,10 @@ static bool TypePromotionIsAllowed(const LogicalType &source, const LogicalType 
 		// LCOV_EXCL_START
 		return false;
 		// LCOV_EXCL_STOP
+	}
+	if (target.IsJSONType()) {
+		// the max rule prefers an aliased type to any other type, so JSON is checked as the VARCHAR it is
+		return source.id() == LogicalTypeId::VARCHAR || TypePromotionIsAllowed(source, LogicalType::VARCHAR);
 	}
 	LogicalType result;
 	if (!LogicalType::DefaultTryGetMaxLogicalTypeUnchecked(source, target, result)) {

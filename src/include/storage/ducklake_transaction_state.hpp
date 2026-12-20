@@ -251,6 +251,8 @@ public:
 	static bool IsDurableCommitError(const ErrorData &error);
 	//! Whether a commit that failed with the error may have been published anyway, as after a lost answer
 	static bool CommitMayHaveBeenPublished(const ErrorData &error);
+	//! Whether the error starts with one of the texts a rejecting answer of ducklake_commit starts with
+	static bool IsCommitRejection(const ErrorData &error);
 	//! Moves the outcome of the commit to what an attempt reports, never back: PUBLISHED is final
 	void ReportCommitOutcome(DuckLakeCommitOutcome reported) {
 		commit_outcome = MaxValue(commit_outcome, reported);
@@ -283,7 +285,7 @@ public:
 	static void CheckRenameConflicts(const string &kind, const set<TableIndex> &renamed, const set<TableIndex> &dropped,
 	                                 const set<TableIndex> &dropped_by_others, const set<TableIndex> &altered_by_others,
 	                                 const set<TableIndex> &renamed_by_others);
-	//! Fails when a snapshot tagged by this transaction was expired meanwhile
+	//! Fails when a snapshot tagged by this transaction is gone, by an expiry, a drop, a reset or a merge of its branch
 	void CheckTaggedSnapshotsExist(const DuckLakeCommitContext &context) const;
 	//! The snapshot of a picked commit, then the snapshot before it in its lineage if it has one, each with its branch
 	static vector<pair<idx_t, idx_t>> PickedSnapshots(const DuckLakePickedCommit &commit);
@@ -405,7 +407,8 @@ public:
 	bool ApplyDroppedFileStats(TableIndex table_id, DuckLakeNewGlobalStats &new_stats,
 	                           map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats);
 	//! Sets `recomputed_stats` when the column stats of a table were recomputed instead of cleared
-	string UpdateStatsForDroppedFiles(optional_ptr<DuckLakeStats> dl_stats, const DuckLakeCommitContext &context,
+	string UpdateStatsForDroppedFiles(const DuckLakeCommitState &commit_state, optional_ptr<DuckLakeStats> dl_stats,
+	                                  const DuckLakeCommitContext &context,
 	                                  map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats,
 	                                  bool &recomputed_stats);
 	//! The committed statistics of a table with those of the fields this commit adds
@@ -488,7 +491,8 @@ public:
 	set<TableIndex> renamed_tables;
 	set<TableIndex> renamed_views;
 	set<TableIndex> dropped_views;
-	unordered_map<string, DataFileIndex> dropped_files;
+	//! The data files dropped by this transaction and their paths, a path can belong to several tables
+	map<DataFileIndex, string> dropped_files;
 	map<TableIndex, DroppedDataFileStats> dropped_file_stats;
 	set<TableIndex> tables_deleted_from;
 	set<TableIndex> tables_delete_attempted;
@@ -543,11 +547,9 @@ public:
 	vector<DuckLakePickedCommit> picked_commits;
 	//! The cherry picks whose steps began to run and that this transaction has not recorded
 	idx_t picks_in_flight = 0;
-	//! The commit of the pick a statement holds in its plan, expires with the plan
-	weak_ptr<DuckLakePickedCommit> bound_pick;
-	//! The query that bound a cherry pick, none while that pick plans its own steps
+	//! The query that planned a cherry pick
 	idx_t pick_query = MAXIMUM_QUERY_ID;
-	//! The query that bound each function a cherry pick shares no statement with, by the name of the function
+	//! The query that bound each function or scan a cherry pick shares no statement with, by the name of each
 	map<string, idx_t> queries_without_pick;
 	//! The id that the commit attempt gives the first branch it creates
 	idx_t next_branch_id = DConstants::INVALID_INDEX;

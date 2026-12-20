@@ -226,16 +226,14 @@ public:
 	}
 
 	DuckLakeCatalog &catalog;
-	//! Shared with the transaction, which refuses another pick while this plan holds it
+	//! Shared with the checks among the steps of the pick
 	shared_ptr<DuckLakePickedCommit> commit;
 
 public:
 	PhysicalOperator &CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) override {
-		auto &transaction = DuckLakeTransaction::Get(context, catalog);
-		// the delete among the steps of the pick is the one delete, update or merge that its statement plans
-		transaction.SetPickQuery(MAXIMUM_QUERY_ID);
+		// a statement is refused where it plans the pick, a view that is bound for its columns plans none
+		DuckLakeTransaction::Get(context, catalog).PlanPickAlone(context);
 		auto &child = planner.CreatePlan(*children[0]);
-		transaction.SetPickQuery(context.transaction.GetActiveQuery());
 		return planner.Make<DuckLakeCherryPick>(types, catalog, *commit, child);
 	}
 
@@ -808,7 +806,7 @@ static unique_ptr<LogicalOperator> CherryPickBind(ClientContext &context, TableF
 	if (end_snapshot_id.IsValid() && end_snapshot_id.GetIndex() < snapshot_id) {
 		throw BinderException("The end_snapshot option must not be less than snapshot_id.");
 	}
-	auto commit = transaction.BindPickedCommit(context, branch_name, snapshot_id);
+	auto commit = transaction.BindPickedCommit(branch_name, snapshot_id);
 	unique_ptr<LogicalOperator> child;
 	try {
 		child = PlanPickedCommit(context, *input.binder, transaction, commit, end_snapshot_id);

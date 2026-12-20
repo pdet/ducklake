@@ -435,27 +435,101 @@ transaction is launched in read-only mode
 statement ok
 ROLLBACK
 
+# a scan of a table through the attach of dev shares no statement with a pick onto dev, in either order
+statement error
+SELECT p.rows_inserted, list(t.id ORDER BY t.id) FROM dev.t t, ducklake_cherry_pick('dev', 'main', 11) p GROUP BY ALL
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement error
+SELECT p.rows_inserted, list(t.id ORDER BY t.id) FROM ducklake_cherry_pick('dev', 'main', 11) p, dev.t t GROUP BY ALL
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+# a scan through the attach of main reads the rows of main and shares the statement
+statement ok
+BEGIN
+
+query IT
+SELECT p.rows_inserted, list(t.id ORDER BY t.id) FROM lake.t t, ducklake_cherry_pick('dev', 'main', 11) p GROUP BY ALL
+----
+1	[2, 5, 6, 7, 8, 12]
+
+# the pick landed whole
+query I
+SELECT list(id ORDER BY id) FROM dev.t
+----
+[1, 2, 5, 6, 12, 20, 21]
+
+statement ok
+ROLLBACK
+
+# a scan of dev at a snapshot reads the rows of that snapshot and shares the statement
+statement ok
+BEGIN
+
+query IT
+SELECT p.rows_inserted, list(t.id ORDER BY t.id)
+FROM dev.t t AT (VERSION => 10), ducklake_cherry_pick('dev', 'main', 11) p GROUP BY ALL
+----
+1	[1, 2, 5, 12, 20, 21]
+
+query I
+SELECT list(id ORDER BY id) FROM dev.t
+----
+[1, 2, 5, 6, 12, 20, 21]
+
+statement ok
+ROLLBACK
+
+# the change feed of dev reads the commits ahead of the pick and shares the statement
+statement ok
+BEGIN
+
+query IT
+SELECT p.rows_inserted, list((f.snapshot_id, f.change_type, f.id) ORDER BY f.change_type)
+FROM dev.table_changes('t', 9, 10) f, ducklake_cherry_pick('dev', 'main', 11) p GROUP BY ALL
+----
+1	[(9, update_postimage, 2), (9, update_preimage, 2)]
+
+query I
+SELECT list(id ORDER BY id) FROM dev.t
+----
+[1, 2, 5, 6, 12, 20, 21]
+
+statement ok
+ROLLBACK
+
 # a statement of the attach that deletes, updates or merges holds no pick, as on main
 statement error
 DELETE FROM dev.t USING ducklake_cherry_pick('dev', 'main', 11) p WHERE dev.t.id = 2
 ----
-Binder Error: ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 UPDATE dev.t SET s = 'x' FROM ducklake_cherry_pick('dev', 'main', 11) p WHERE dev.t.id = 2
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 MERGE INTO dev.t USING ducklake_cherry_pick('dev', 'main', 11) p ON dev.t.id = 2 WHEN MATCHED THEN UPDATE SET s = 'x'
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
-# also where the DELETE stands in the WITH clause and the plan drops the call
-statement error
+# a pick that its statement asks no row of is not planned, the DELETE in the WITH clause runs alone
+statement ok
+BEGIN
+
+statement ok
 WITH d AS (DELETE FROM dev.t WHERE id = 2) SELECT * FROM ducklake_cherry_pick('dev', 'main', 11) LIMIT 0
+
+query I
+SELECT list(id ORDER BY id) FROM dev.t
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+[1, 5, 12, 20, 21]
+
+statement ok
+ROLLBACK
 
 # a statement holds one call and runs it once
 statement error
@@ -485,7 +559,7 @@ UNION ALL SELECT filename FROM ducklake_remove_data_files('dev', 't', getvariabl
 ----
 ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
 
-# a flush and an added file are refused on a branch attach beside a pick, a compaction by the rule of the pick
+# a flush and an added file are refused on a branch attach beside a pick, a merge of its files by the rule of the pick
 statement error
 SELECT p.table_name FROM ducklake_cherry_pick('dev', 'main', 11) p, ducklake_flush_inlined_data('dev') f
 ----
@@ -498,20 +572,27 @@ UNION ALL SELECT table_name FROM ducklake_cherry_pick('dev', 'main', 11)
 A DuckLake attached at a branch does not support flushing inlined data yet
 
 statement error
-SELECT p.table_name FROM ducklake_cherry_pick('dev', 'main', 11) p, ducklake_merge_adjacent_files('dev') m
-----
-Binder Error: ducklake_cherry_pick: not beside ducklake_merge_adjacent_files, call it in a statement of its own
-
-statement error
-SELECT p.table_name FROM ducklake_rewrite_data_files('dev') r, ducklake_cherry_pick('dev', 'main', 11) p
-----
-Binder Error: ducklake_cherry_pick: not beside ducklake_rewrite_data_files, call it in a statement of its own
-
-statement error
 SELECT p.table_name FROM ducklake_cherry_pick('dev', 'main', 11) p,
     ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet') f
 ----
 A DuckLake attached at a branch does not support adding data files yet
+
+statement error
+SELECT p.table_name FROM ducklake_cherry_pick('dev', 'main', 11) p, ducklake_merge_adjacent_files('dev') m
+----
+Binder Error: ducklake_cherry_pick: not beside ducklake_merge_adjacent_files, call it in a statement of its own
+
+# a join with a rewrite that finds no file to write has no row, its plan holds neither call and nothing is picked
+query T
+SELECT p.table_name FROM ducklake_rewrite_data_files('dev') r, ducklake_cherry_pick('dev', 'main', 11) p
+----
+
+# a union with that rewrite plans the pick and is refused
+statement error
+SELECT table_name FROM ducklake_rewrite_data_files('dev')
+UNION ALL SELECT table_name FROM ducklake_cherry_pick('dev', 'main', 11)
+----
+Binder Error: ducklake_cherry_pick: not beside ducklake_rewrite_data_files, call it in a statement of its own
 
 # an expiry of dev shares a statement with a pick, the transaction holds both and a rollback takes both back
 statement ok
