@@ -516,6 +516,8 @@
         "test/sql/branches/branch_merge_resolve_across_rewrite.test",
         "test/sql/branches/branch_merge_resolve_across_rewrite_ended.test",
         "test/sql/branches/branch_merge_resolve_across_rewrite_ended_updated.test",
+        "test/sql/branches/branch_merge_resolve_across_rewrite_ended_main_reads.test",
+        "test/sql/branches/branch_merge_resolve_across_rewrite_ended_update.test",
         "test/sql/branches/branch_merge_resolve_across_rewrite_flushed.test",
         "test/sql/branches/branch_merge_resolve_across_rewrite_flushed_one_snapshot.test",
         "test/sql/branches/branch_merge_resolve_across_rewrite_inlined.test",

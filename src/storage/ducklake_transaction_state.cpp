@@ -976,8 +976,7 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
 			merge.answers = call->second.answers;
 			merge.commit_attempt = true;
 		}
-		// the plan reads the deletion tables, a delete file of a side for the file rule or the answer both, and the
-		// row ids of a data file of a rewrite of main for the rows both sides deleted beside an update
+		// the plan reads the deletion tables, delete files of a side and the row ids a rewritten data file stores
 		PlanBranchMerge(
 		    merge, target_head, [&]() { return context.list_inlined_tables({}); }, context.conflict_query_executor,
 		    read_delete_file, read_row_ids, first_deletion_after, deleted_positions);
@@ -2582,15 +2581,18 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			// the rows such a rewrite left out are not known here either
 			return followed;
 		}
+		bool conflict = deleted_from || deleted_written;
+		// a table that takes main keeps no end of the branch: the conflict of its file needs no row of main
+		bool taken_by_main = conflict && left_out.find(table_id) != left_out.end();
 		set<idx_t> dead_positions;
-		if (own_end_snapshot.IsValid()) {
+		if (own_end_snapshot.IsValid() && !taken_by_main) {
 			// an end took the rows that were left, which the rows main had deleted before its rewrite tell
 			dead_positions = other_deleted_positions(table_id, file);
 			if (dead_positions.empty()) {
 				return followed;
 			}
 		}
-		if (deleted_from || deleted_written) {
+		if (conflict) {
 			deleted_and_rewritten.emplace(file, make_pair(own_end_snapshot, std::move(dead_positions)));
 			return followed;
 		}
@@ -3372,8 +3374,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			}
 			return stored->second;
 		};
-		// a row both sides deleted across a rewrite is told by its row id: the written file is read where a commit of
-		// either side that deleted is not known to have only deleted, two sides that only deleted agree on every row
+		// a row both sides deleted across a rewrite is told by its row id, read only beside a commit in doubt
 		for (const auto &written : written_files) {
 			// what main deleted from the written file by position: its commits, inlined or by its delete file
 			map<idx_t, vector<pair<idx_t, bool>>> other_positions;
