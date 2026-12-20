@@ -414,7 +414,7 @@ public:
 	void DropBranch(const string &name, optional_idx expected_branch_id = optional_idx());
 	//! Moves the name of a branch to a new branch at the snapshot of the AT clause in its lineage, at the expected head
 	void ResetBranch(const string &name, const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
-	//! The snapshots a merge of the branch gives main, the commit of the transaction merges unless it is a dry run
+	//! The snapshots a merge of the branch gives the branch it continues from, the commit merges unless it is a dry run
 	vector<DuckLakeMergedSnapshot> MergeBranch(const string &name, bool dry_run, bool changes_made);
 	//! Whether the transaction changed or is to change anything besides the branches it merges
 	bool ChangesMadeBesidesMerges() const;

@@ -528,7 +528,7 @@ public:
 	vector<DuckLakeBranchInfo> dropped_branches;
 	//! The head a reset read for the branch it resets, by the id of the branch
 	map<idx_t, idx_t> reset_branch_heads;
-	//! The committed branches this transaction merges into main
+	//! The committed branches this transaction merges, each into the branch it continues from
 	vector<DuckLakeBranchInfo> merged_branches;
 	//! What the commit attempt read of the branches it merges
 	vector<DuckLakeBranchMerge> branch_merges;
