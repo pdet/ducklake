@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_resolve_across_rewrite_written_update.test
-# description: both stays refused across a rewrite of main where a commit that deleted on either side also inserted
+# description: both across a rewrite of main beside an update of either side that shares no row with the other
 # group: [branches]
 
 require ducklake
@@ -63,36 +63,65 @@ UPDATE dev.u SET i = 1000 WHERE i = 50
 statement ok
 DETACH dev
 
-# which rows the two sides share shows only in the written files, which the list does not read
+# the row ids of the written files tell that the two sides share no row: both tables offer both
 query TIIIT
 SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
 ORDER BY table_id, unit
 ----
-data file	1	0	10	[main]
-table	1	NULL	10	[main]
-data file	2	1	11	[main]
-table	2	NULL	11	[main]
+data file	1	0	10	[main, both]
+table	1	NULL	10	[main, both]
+data file	2	1	11	[main, both]
+table	2	NULL	11	[main, both]
 
-statement error
-CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 2: 'both'})
 ----
-Cannot merge branch "dev" yet, table 1 cannot take both: main rewrote data file 0 and deleted from data file 2, which holds its rows, and snapshot 10 of main also inserted into the table
+7	12	1	NULL
+8	13	1	NULL
 
-statement error
-CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both'})
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
 ----
-Cannot merge branch "dev" yet, table 2 cannot take both: main rewrote data file 1 and deleted from data file 3, which holds its rows, and snapshot 8 of the branch also inserted into the table
+7	12	1	NULL
+8	13	1	NULL
 
-query IIT
-SELECT source_snapshot, snapshot, conflict
-FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main'})
-----
-7	12	NULL
-8	13	NULL
-
-# both tables are as main left them
+# the row the branch deleted stands in a delete file on each written file
 query IIII
-SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t WHERE i IN (50, 1070)), (SELECT count(*) FROM dl.u),
-       (SELECT count(*) FROM dl.u WHERE i IN (50, 1000))
+SELECT file.data_file_id, file.delete_count, file.partial_max, event.snapshot_id
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE event.branch_id = 0 ORDER BY file.data_file_id
 ----
-95	2	94	1
+2	1	NULL	12
+3	1	NULL	13
+
+# the inlined deletions of main stand where they stood
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 WHERE file_id = 2
+----
+2	65	10	0
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_2 WHERE file_id = 3
+----
+3	65	11	0
+
+# the update and the deletion of each table stand
+query IIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t WHERE i IN (50, 70, 1070)),
+       (SELECT count(*) FROM dl.u), (SELECT count(*) FROM dl.u WHERE i IN (50, 70, 1000))
+----
+94	1	94	1
+
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 't', 10, 13) ORDER BY snapshot_id
+----
+70	10	70
+50	12	50
+
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 'u', 10, 13) ORDER BY snapshot_id
+----
+70	11	70
+50	13	50

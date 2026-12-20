@@ -375,6 +375,13 @@ static DuckLakeFileData RewriteFileData(const DuckLakeRewriteFile &file) {
 	return file_data;
 }
 
+vector<idx_t> DuckLakeDeleteFileWriter::ReadStoredRowIds(ClientContext &context, const DuckLakeRewriteFile &file) {
+	vector<idx_t> row_ids;
+	DuckLakeInsert::ScanStoredRowIds(context, RewriteFileData(file),
+	                                 [&](idx_t, idx_t row_id) { row_ids.push_back(row_id); });
+	return row_ids;
+}
+
 void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTransaction &transaction,
                                              DuckLakeMergedRewrite &rewrite,
                                              const vector<DuckLakeMergedDeleteFile> &delete_files, idx_t fork,

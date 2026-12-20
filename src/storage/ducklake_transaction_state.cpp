@@ -938,6 +938,16 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
 		merge_refused = false;
 		return positions;
 	};
+	auto read_row_ids = [&](TableIndex table_id, const DuckLakeRewriteFile &file) {
+		auto stored_file = file;
+		stored_file.path = StoredFilePath(table_id, DuckLakePath {file.path, file.path_is_relative},
+		                                  context.get_table_path, context.query_metadata, data_path, separator);
+		// what the scan of a data file finds is final, its text holds a path
+		merge_refused = true;
+		auto row_ids = context.read_stored_row_ids(stored_file);
+		merge_refused = false;
+		return row_ids;
+	};
 	vector<DuckLakeBranchMerge> merges;
 	for (const auto &merged : merged_branches) {
 		merge_heads[merged.parent_id.GetIndex()] = target_head.snapshot_id;
@@ -959,10 +969,11 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
 			merge.answers = call->second.answers;
 			merge.commit_attempt = true;
 		}
-		// the plan reads the deletion tables, and a delete file of a side for the file rule or the answer both
+		// the plan reads the deletion tables, a delete file of a side for the file rule or the answer both, and the
+		// row ids of a data file of a rewrite of main for the rows both sides deleted beside an update
 		PlanBranchMerge(
 		    merge, target_head, [&]() { return context.list_inlined_tables({}); }, context.conflict_query_executor,
-		    read_delete_file, first_deletion_after);
+		    read_delete_file, read_row_ids, first_deletion_after);
 		ThrowMergeConflict(merge);
 		merges.push_back(std::move(merge));
 	}
@@ -1485,21 +1496,10 @@ struct MergedOtherChange {
 //! A data file the branch deleted from and main changed since the fork, it keeps the answer both from its table
 struct MergeBothObstacle {
 	//! What main holds on the file: a delete file or the end of the file, an inlined deletion, no row any more, a
-	//! deletion of a row the branch deleted as well, rows it added behind the fork to a file the branch ended, or
-	//! a deletion from a file its rewrite of the file wrote beside a commit that did more than delete
-	enum class Kind : uint8_t {
-		NONE,
-		FILE_CHANGE,
-		INLINED_DELETION,
-		NO_ROW,
-		SHARED_DELETION,
-		LATER_ROWS,
-		WRITTEN_DELETION
-	};
+	//! deletion of a row the branch deleted as well, or rows it added behind the fork to a file the branch ended
+	enum class Kind : uint8_t { NONE, FILE_CHANGE, INLINED_DELETION, NO_ROW, SHARED_DELETION, LATER_ROWS };
 	Kind kind = Kind::NONE;
 	DataFileIndex data_file_id;
-	//! The file a rewrite of main wrote from the data file, which main deleted from
-	DataFileIndex written_file_id;
 	//! The first snapshot of the branch that deleted from the file or ended it, the one that deleted the shared row,
 	//! or for later rows the one of the end
 	idx_t source_snapshot = 0;
@@ -1508,6 +1508,9 @@ struct MergeBothObstacle {
 	optional_idx position;
 	idx_t main_snapshot = 0;
 	string doubt;
+	//! Where main deleted that row behind its rewrite of the data file: the file the rewrite wrote and the position
+	DataFileIndex written_file_id;
+	optional_idx written_position;
 };
 
 //! What main holds on such a data file, as a refusal of the answer both words it
@@ -1517,6 +1520,10 @@ string BothObstacleText(const MergeBothObstacle &obstacle, idx_t fork, bool ende
 		auto deleted = obstacle.position.IsValid() ? StringUtil::Format("deleted position %d of data file %d",
 		                                                                obstacle.position.GetIndex(), file_id)
 		                                           : StringUtil::Format("ended data file %d", file_id);
+		if (obstacle.written_position.IsValid()) {
+			deleted += StringUtil::Format(", which a rewrite of main wrote to position %d of data file %d",
+			                              obstacle.written_position.GetIndex(), obstacle.written_file_id.index);
+		}
 		return StringUtil::Format("snapshot %d of the branch and snapshot %d of main both %s, and %s",
 		                          obstacle.source_snapshot, obstacle.main_snapshot, deleted, obstacle.doubt);
 	}
@@ -1524,11 +1531,6 @@ string BothObstacleText(const MergeBothObstacle &obstacle, idx_t fork, bool ende
 		return StringUtil::Format("data file %d holds rows main added since snapshot %d, and snapshot %d of the branch "
 		                          "ended the file",
 		                          file_id, fork, obstacle.source_snapshot);
-	}
-	if (obstacle.kind == MergeBothObstacle::Kind::WRITTEN_DELETION) {
-		return StringUtil::Format("main rewrote data file %d and deleted from data file %d, which holds its rows, "
-		                          "and %s",
-		                          file_id, obstacle.written_file_id.index, obstacle.doubt);
 	}
 	string held;
 	switch (obstacle.kind) {
@@ -2024,6 +2026,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
     const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
     const std::function<unique_ptr<QueryResult>(string)> &executor,
     const std::function<map<idx_t, optional_idx>(const DuckLakeMergedDeleteFile &)> &read_delete_file,
+    const std::function<vector<idx_t>(TableIndex, const DuckLakeRewriteFile &)> &read_row_ids,
     const std::function<optional_idx(idx_t, idx_t)> &first_deletion_after) {
 	auto source = merge.branch.branch_id;
 	auto target = merge.branch.parent_id.GetIndex();
@@ -3326,67 +3329,132 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				return obstacle;
 			}
 		}
-		// a row both sides deleted across a rewrite shows at the commit alone, right for commits that only deleted
+		// the row ids a data file of a rewrite stores, by position, each file read once
+		map<DataFileIndex, vector<idx_t>> stored_row_ids;
+		auto row_ids_of = [&](const DuckLakeRewriteFile &file) -> const vector<idx_t> & {
+			auto stored = stored_row_ids.find(file.data_file_id);
+			if (stored == stored_row_ids.end()) {
+				stored = stored_row_ids.emplace(file.data_file_id, read_row_ids(table_id, file)).first;
+			}
+			return stored->second;
+		};
+		// a row both sides deleted across a rewrite is told by its row id: the written file is read where a commit of
+		// either side that deleted is not known to have only deleted, two sides that only deleted agree on every row
 		for (const auto &written : written_files) {
-			// the commits of main that deleted from the written file, inlined or by its delete file
+			// what main deleted from the written file by position: its commits, inlined or by its delete file
+			map<idx_t, vector<pair<idx_t, bool>>> other_positions;
 			set<pair<idx_t, bool>> other_commits;
 			for (auto row = other_deletions.lower_bound(make_pair(written.first.index, idx_t(0)));
 			     row != other_deletions.end() && row->first.first == written.first.index; row++) {
 				for (const auto &other_snapshot : row->second) {
+					other_positions[row->first.second].emplace_back(other_snapshot, false);
 					other_commits.emplace(other_snapshot, false);
 				}
 			}
 			auto file_deletions = other_file_deletions.find(written.first.index);
 			if (file_deletions != other_file_deletions.end()) {
 				for (const auto &row : file_deletions->second) {
+					other_positions[row.first].emplace_back(row.second, true);
 					other_commits.emplace(row.second, true);
 				}
 			}
+			if (other_positions.empty()) {
+				continue;
+			}
+			bool other_doubt = false;
+			for (const auto &other_commit : other_commits) {
+				auto doubt = SharedDeletionDoubt(others, other_commit.first, table_id, "main", other_commit.second);
+				other_doubt = other_doubt || !doubt.empty();
+			}
+			auto rewrite_key = make_pair(table_id, other_ends.at(written.second.begin()->index));
+			const auto &rewrite = rewrite_files.at(rewrite_key).first;
+			// the rows main deleted from the written file by row id, each with its position
+			map<idx_t, idx_t> other_rows;
 			for (const auto &file : written.second) {
 				if (refused_files && refused_files->find(file) != refused_files->end()) {
 					continue;
 				}
-				// the commits of the branch that deleted from the old file or ended it
-				set<pair<idx_t, bool>> own_commits;
+				// what the branch deleted from the old file by position, each with its commit, and its end
+				map<idx_t, pair<idx_t, bool>> own_rows;
 				for (const auto &own_deletion : own_deletions) {
 					if (own_deletion.first.first == file.index) {
-						own_commits.emplace(own_deletion.second, false);
+						own_rows.emplace(own_deletion.first.second, make_pair(own_deletion.second, false));
 					}
 				}
 				for (const auto &own_deletion : own_file_deletions) {
 					if (own_deletion.first.first == file.index) {
-						own_commits.emplace(own_deletion.second, true);
+						own_rows.emplace(own_deletion.first.second, make_pair(own_deletion.second, true));
 					}
+				}
+				set<pair<idx_t, bool>> own_commits;
+				for (const auto &own_row : own_rows) {
+					own_commits.insert(own_row.second);
 				}
 				auto own_end = own_ends.find(file);
 				if (own_end != own_ends.end()) {
 					own_commits.emplace(own_end->second, true);
 				}
-				string doubt;
+				bool commit_doubt = other_doubt;
 				for (const auto &own_commit : own_commits) {
-					if (doubt.empty()) {
-						doubt = SharedDeletionDoubt(own, own_commit.first, table_id, "the branch", own_commit.second);
-					}
+					auto doubt = SharedDeletionDoubt(own, own_commit.first, table_id, "the branch", own_commit.second);
+					commit_doubt = commit_doubt || !doubt.empty();
 				}
-				for (const auto &other_commit : other_commits) {
-					if (doubt.empty()) {
-						doubt = SharedDeletionDoubt(others, other_commit.first, table_id, "main", other_commit.second);
-					}
-				}
-				if (doubt.empty()) {
+				if (!commit_doubt) {
 					continue;
 				}
-				if (obstacle.kind == MergeBothObstacle::Kind::NONE) {
-					obstacle.kind = MergeBothObstacle::Kind::WRITTEN_DELETION;
-					obstacle.data_file_id = file;
-					obstacle.written_file_id = written.first;
-					obstacle.source_snapshot = files.at(file);
-					obstacle.doubt = std::move(doubt);
+				for (const auto &output : rewrite.outputs) {
+					if (output.data_file_id != written.first || !other_rows.empty()) {
+						continue;
+					}
+					const auto &row_ids = row_ids_of(output);
+					for (const auto &position : other_positions) {
+						if (position.first < row_ids.size()) {
+							other_rows.emplace(row_ids[position.first], position.first);
+						}
+					}
 				}
-				if (!refused_files) {
+				// the row ids of the old file are counted from its first row id, or stored in the file
+				const auto &source = rewrite.sources.at(file);
+				vector<idx_t> counted;
+				const auto &old_row_ids = source.row_id_start.IsValid() ? counted : row_ids_of(source.file);
+				idx_t row_count = source.row_id_start.IsValid() ? source.record_count : old_row_ids.size();
+				// whether main deleted the row at a position of the old file as well, with a commit in doubt on a side
+				auto shared_in_doubt = [&](idx_t position, const pair<idx_t, bool> &own_commit) {
+					if (position >= row_count) {
+						return false;
+					}
+					auto row_id = source.row_id_start.IsValid() ? source.row_id_start.GetIndex() + position
+					                                            : old_row_ids[position];
+					auto other_row = other_rows.find(row_id);
+					if (other_row == other_rows.end()) {
+						return false;
+					}
+					for (const auto &other_commit : other_positions.at(other_row->second)) {
+						bool first = obstacle.kind == MergeBothObstacle::Kind::NONE;
+						if (!in_doubt(file, position, own_commit.first, own_commit.second, other_commit.first,
+						              other_commit.second)) {
+							continue;
+						}
+						if (first) {
+							obstacle.written_file_id = written.first;
+							obstacle.written_position = other_row->second;
+						}
+						return true;
+					}
+					return false;
+				};
+				bool doubted = false;
+				for (const auto &own_row : own_rows) {
+					doubted = doubted || shared_in_doubt(own_row.first, own_row.second);
+				}
+				// an end took every row the branch had left
+				for (idx_t position = 0; own_end != own_ends.end() && !doubted && position < row_count; position++) {
+					doubted = own_rows.find(position) == own_rows.end() &&
+					          shared_in_doubt(position, make_pair(own_end->second, true));
+				}
+				if (doubted && !refused_files) {
 					return obstacle;
 				}
-				refused_files->insert(file);
 			}
 		}
 		if (passed.find(table_id) != passed.end()) {

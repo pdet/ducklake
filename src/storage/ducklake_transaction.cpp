@@ -1879,6 +1879,9 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 	context.read_merged_delete_file = [&](const DuckLakeMergedDeleteFile &file) {
 		return DuckLakeDeleteFileWriter::ReadPositions(*GetConnection().context, file);
 	};
+	context.read_stored_row_ids = [&](const DuckLakeRewriteFile &file) {
+		return DuckLakeDeleteFileWriter::ReadStoredRowIds(*GetConnection().context, file);
+	};
 	context.follow_rewrite = [&, add_merged_file](DuckLakeMergedRewrite &rewrite,
 	                                              const vector<DuckLakeMergedDeleteFile> &files, idx_t fork,
 	                                              idx_t offset) {
@@ -2650,17 +2653,26 @@ DuckLakeBranchMerge DuckLakeTransaction::MergeCommittedBranch(const vector<DuckL
 	}
 	merge.collect_conflicts = collect_conflicts;
 	merge.answers = answers;
+	// the path a read of the plan takes for a file of a table
+	auto stored_path = [&](TableIndex file_table, const string &path, bool path_is_relative) {
+		return DuckLakeTransactionState::StoredFilePath(
+		    file_table, DuckLakePath {path, path_is_relative},
+		    [&](TableIndex table_id) { return ducklake_catalog.GetLoadedTableDataPath(target_head, table_id); },
+		    [&](string query) { return GetMetadataManager().Query(std::move(query)); }, ducklake_catalog.DataPath(),
+		    ducklake_catalog.Separator());
+	};
 	DuckLakeTransactionState::PlanBranchMerge(
 	    merge, target_head, [&]() { return GetMetadataManager().ListInlinedTables({}); },
 	    [&](string query) { return GetMetadataManager().Query(std::move(query)); },
 	    [&](const DuckLakeMergedDeleteFile &file) {
 		    auto committed_file = file;
-		    committed_file.path = DuckLakeTransactionState::StoredFilePath(
-		        file.table_id, DuckLakePath {file.path, file.path_is_relative},
-		        [&](TableIndex table_id) { return ducklake_catalog.GetLoadedTableDataPath(target_head, table_id); },
-		        [&](string query) { return GetMetadataManager().Query(std::move(query)); }, ducklake_catalog.DataPath(),
-		        ducklake_catalog.Separator());
+		    committed_file.path = stored_path(file.table_id, file.path, file.path_is_relative);
 		    return DuckLakeDeleteFileWriter::ReadPositions(*context.lock(), committed_file);
+	    },
+	    [&](TableIndex table_id, const DuckLakeRewriteFile &file) {
+		    auto stored_file = file;
+		    stored_file.path = stored_path(table_id, file.path, file.path_is_relative);
+		    return DuckLakeDeleteFileWriter::ReadStoredRowIds(*context.lock(), stored_file);
 	    },
 	    [&](idx_t delete_file_id, idx_t snapshot_id) {
 		    auto query = [&](string sql) {

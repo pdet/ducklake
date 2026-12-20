@@ -1,0 +1,137 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_written_update_stored.test
+# description: both across a rewrite of main beside an update of main, the old file stores the row ids of its rows
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the data files 0 and 1 at the snapshots 3 and 4, five rows of each deleted inlined at 5 and 6
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.t WHERE i < 5
+
+statement ok
+DELETE FROM dl.u WHERE i < 5
+
+# a first rewrite of each at 7 and 8 writes the data files 2 and 3, which store the row ids of their 95 rows; five
+# more rows of each are deleted inlined at 9 and 10, the creation of the branch is snapshot 11
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'u', delete_threshold => 0)
+
+statement ok
+DELETE FROM dl.t WHERE i < 10
+
+statement ok
+DELETE FROM dl.u WHERE i < 10
+
+query II
+SELECT count(*), count(row_id_start) FROM meta.ducklake_data_file WHERE record_count = 95
+----
+2	0
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main rewrites the files again at 12 and 13 into the data files 4 and 5 and updates a row of each at 14 and 15
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'u', delete_threshold => 0)
+
+statement ok
+UPDATE dl.t SET i = i + 1000 WHERE i = 70
+
+statement ok
+UPDATE dl.u SET i = i + 1000 WHERE i = 70
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes another row of the file of the first rewrite of t at 11, and the row main updated with another
+# row of the one of u at 12
+statement ok
+DELETE FROM dev.t WHERE i = 50
+
+statement ok
+DELETE FROM dev.u WHERE i IN (50, 70)
+
+statement ok
+DETACH dev
+
+# the row ids are read from the old files and from the files of the second rewrite
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY table_id, unit
+----
+data file	1	2	14	[main, both]
+table	1	NULL	14	[main, both]
+data file	2	3	15	[main]
+table	2	NULL	15	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+Cannot merge branch "dev", table 2 cannot take both: snapshot 12 of the branch and snapshot 15 of main both deleted position 65 of data file 3, which a rewrite of main wrote to position 60 of data file 5, and snapshot 15 of main also inserted into the table
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
+----
+11	16	1	NULL
+12	17	0	NULL
+
+# the row the branch deleted stands in a delete file on the file of the second rewrite of t
+query IIII
+SELECT file.data_file_id, file.delete_count, file.partial_max, event.snapshot_id
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE event.branch_id = 0
+----
+4	1	NULL	16
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 WHERE file_id = 4
+----
+4	60	14	0
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 15)), (SELECT count(*) FROM dl.t AT (VERSION => 16)),
+       (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t WHERE i IN (50, 70, 1070))
+----
+90	89	89	1
+
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 't', 14, 17) ORDER BY snapshot_id
+----
+70	14	70
+50	16	50
+
+# u is as main left it
+query II
+SELECT (SELECT count(*) FROM dl.u), (SELECT count(*) FROM dl.u WHERE i IN (50, 1070))
+----
+90	2

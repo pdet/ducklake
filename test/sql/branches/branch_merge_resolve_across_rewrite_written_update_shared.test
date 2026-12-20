@@ -1,0 +1,109 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_written_update_shared.test
+# description: both stays refused across a rewrite of main where an update of a side deleted a row both sides deleted
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the data files 0 and 1 at the snapshots 3 and 4, five rows of each deleted inlined at 5 and 6, the branch at 7
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.t WHERE i < 5
+
+statement ok
+DELETE FROM dl.u WHERE i < 5
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main rewrites the files at 8 and 9 into the data files 2 and 3, updates a row of t at 10 and deletes one of u at 11
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'u', delete_threshold => 0)
+
+statement ok
+UPDATE dl.t SET i = i + 1000 WHERE i = 70
+
+statement ok
+DELETE FROM dl.u WHERE i = 70
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes the row main updated with another row of t at 7 and updates the row main deleted from u at 8
+statement ok
+DELETE FROM dev.t WHERE i IN (50, 70)
+
+statement ok
+UPDATE dev.u SET i = 1000 WHERE i = 70
+
+statement ok
+DETACH dev
+
+# the row ids of the written files tell the row both sides deleted, one of its two commits also inserted
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY table_id, unit
+----
+data file	1	0	10	[main]
+table	1	NULL	10	[main]
+data file	2	1	11	[main]
+table	2	NULL	11	[main]
+
+# the dry run and the call refuse alike
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 2: 'main'})
+----
+Cannot merge branch "dev", table 1 cannot take both: snapshot 7 of the branch and snapshot 10 of main both deleted position 70 of data file 0, which a rewrite of main wrote to position 65 of data file 2, and snapshot 10 of main also inserted into the table
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
+----
+Cannot merge branch "dev", table 1 cannot take both: snapshot 7 of the branch and snapshot 10 of main both deleted position 70 of data file 0, which a rewrite of main wrote to position 65 of data file 2, and snapshot 10 of main also inserted into the table
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'both'})
+----
+Cannot merge branch "dev", table 2 cannot take both: snapshot 8 of the branch and snapshot 11 of main both deleted position 70 of data file 1, which a rewrite of main wrote to position 65 of data file 3, and snapshot 8 of the branch also inserted into the table
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both'})
+----
+Cannot merge branch "dev", table 2 cannot take both: snapshot 8 of the branch and snapshot 11 of main both deleted position 70 of data file 1, which a rewrite of main wrote to position 65 of data file 3, and snapshot 8 of the branch also inserted into the table
+
+query IIT
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main'})
+----
+7	12	NULL
+8	13	NULL
+
+# both tables are as main left them
+query IIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t WHERE i IN (50, 1070)), (SELECT count(*) FROM dl.u),
+       (SELECT count(*) FROM dl.u WHERE i IN (50, 1000))
+----
+95	2	94	1
