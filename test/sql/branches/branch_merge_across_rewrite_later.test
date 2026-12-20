@@ -1,0 +1,119 @@
+# name: test/sql/branches/branch_merge_across_rewrite_later.test
+# description: what a merge across a rewrite wrote is main's own behind it: a delete, a rewrite, the feed, an expiry
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the data files 0 and 1, main deletes 200 rows of each at 4 and rewrites both into the data file 4 at 6
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1000)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1000, 2000)
+
+statement ok
+DELETE FROM dl.t WHERE i < 200 OR i >= 1800
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.1)
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes a row of each old file at 5 and every row it still reads of the second at 6
+statement ok
+DELETE FROM dev.t WHERE i IN (500, 1500)
+
+statement ok
+DELETE FROM dev.t WHERE i >= 1000
+
+statement ok
+DETACH dev
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+5	7
+6	8
+
+# a delete of main at 10 takes the deletions of the merge into its delete file, which keeps their snapshots
+statement ok
+DELETE FROM dl.t WHERE i = 600
+
+query III
+SELECT file.delete_count, file.partial_max, event.snapshot_id
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE event.branch_id = 0 AND file.data_file_id = 4
+----
+802	10	7
+
+query IIIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 6)), (SELECT count(*) FROM dl.t AT (VERSION => 7)),
+       (SELECT count(*) FROM dl.t AT (VERSION => 8)), (SELECT count(*) FROM dl.t AT (VERSION => 9)),
+       (SELECT count(*) FROM dl.t)
+----
+1600	1598	799	799	798
+
+# a second rewrite of main at 11 takes the written file with the deletions of both sides
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.1)
+----
+1	1
+
+query IIII
+SELECT snapshot_id, count(*), min(i), max(i) FROM ducklake_table_deletions('dl', 'main', 't', 6, 10)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+7	2	500	1500
+8	799	1000	1799
+10	1	600	600
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 7)), (SELECT count(*) FROM dl.t AT (VERSION => 8)),
+       (SELECT count(*) FROM dl.t AT (VERSION => 10)), (SELECT count(*) FROM dl.t)
+----
+1598	799	798	798
+
+# an expiry of the snapshots 2 to 9 and a cleanup keep what the second rewrite ended
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dl', versions => [2, 3, 4, 5, 6, 7, 8, 9])
+----
+8
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file)
+----
+2	1
+
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**/ducklake-*-delete.*')),
+       (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
+----
+1	0
+
+query III
+SELECT count(*), min(i), max(i) FROM dl.t
+----
+798	200	999
