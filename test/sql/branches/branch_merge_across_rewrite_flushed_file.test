@@ -14,7 +14,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 1000)
 
-# 100 inlined rows at 2, a sort order at 3, the flush at 4 writes them into the data file 0 by that order
+# 100 inlined rows at 2, a sort order at 3, the flush at 4 writes them into the data file 1 by that order
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
