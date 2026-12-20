@@ -484,7 +484,7 @@ struct DuckLakeBranchMerge {
 	bool LandsOnCommit() const {
 		return branch.parent_id.GetIndex() == 0;
 	}
-	//! The name of the branch the commits are checked against, as the texts of a merge print it
+	//! How a merge prints its target, main or branch "dev"
 	string Target() const {
 		return branch.parent_id.GetIndex() == 0 ? "main" : "branch \"" + target_name + "\"";
 	}
