@@ -1,0 +1,92 @@
+# name: test/sql/branches/branch_merge_across_rewrite_flushed_file_split.test
+# description: a merge across a rewrite that splits a file a flush wrote for a table with a sort order
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10000)
+
+# 6000 inlined rows, a sort order, and a flush that writes them into one data file by that order
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(6000)
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (i DESC)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query II
+SELECT record_count, row_id_start FROM meta.ducklake_data_file
+----
+6000	0
+
+# the row id of a row is its value, its position in the file is not
+query II
+SELECT rowid, i FROM dl.t WHERE i IN (1500, 5999) ORDER BY i
+----
+1500	1500
+5999	5999
+
+statement ok
+DELETE FROM dl.t WHERE i < 1000
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# with a small target file size the rewrite of main writes the 5000 rows into several files
+statement ok
+CALL dl.set_option('parquet_row_group_size', '2048')
+
+statement ok
+CALL dl.set_option('target_file_size', '1KB')
+
+query II
+SELECT sum(files_processed), sum(files_created) > 1
+FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.1)
+----
+1	true
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes four rows of the old file, among them the row at its first position
+statement ok
+DELETE FROM dev.t WHERE i IN (1500, 3000, 4500, 5999)
+
+statement ok
+DETACH dev
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+query I
+SELECT count(*) FILTER (conflict IS NOT NULL) FROM ducklake_merge_branch('dl', 'dev')
+----
+0
+
+# the four rows left main, the rows beside them stand, and every row kept its row id
+query III
+SELECT count(*), count(*) FILTER (i IN (1500, 3000, 4500, 5999)),
+       count(*) FILTER (i IN (1499, 1501, 2999, 3001, 4499, 4501, 5998)) FROM dl.t
+----
+4996	0	7
+
+query I
+SELECT count(*) FROM dl.t WHERE rowid <> i
+----
+0
