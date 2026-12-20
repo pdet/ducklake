@@ -531,10 +531,7 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 		}
 		if (touched && !target->second.file_positions.empty()) {
 			// one delete file holds what both sides deleted from the written file, the one of the target goes
-			for (const auto &row : target->second.file_positions) {
-				positions.insert(
-				    PositionWithSnapshot {NumericCast<int64_t>(row.first), NumericCast<int64_t>(row.second)});
-			}
+			MergeDatedDeletes(target->second.file_positions, positions);
 			rewrite.replaced_outputs.insert(output.data_file_id);
 		}
 		// the file goes where the delete files of the branch on the table stand, beside the data file without one

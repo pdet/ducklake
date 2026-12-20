@@ -52,7 +52,8 @@ void MergeDeletesWithSnapshots(const T &deletes, idx_t fallback_snapshot, set<Po
 }
 
 //! Adds the positions with their snapshots, a position the result holds keeps its snapshot
-inline void MergeDatedDeletes(const unordered_map<idx_t, idx_t> &deletes, set<PositionWithSnapshot> &result) {
+template <class T>
+void MergeDatedDeletes(const T &deletes, set<PositionWithSnapshot> &result) {
 	for (auto &entry : deletes) {
 		PositionWithSnapshot pos_with_snap;
 		pos_with_snap.position = static_cast<int64_t>(entry.first);

@@ -2738,7 +2738,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				continue;
 			}
 			auto other_end = other_ends.find(file.index);
-			if (other_end != other_ends.end() && other_snapshot == other_end->second) {
+			bool follows_under_both = deleted_and_rewritten.find(file) != deleted_and_rewritten.end();
+			if (follows_under_both && other_end != other_ends.end() && other_snapshot == other_end->second) {
 				auto key = make_pair(table_id, other_end->second);
 				if (deleted_rewrites.find(key) != deleted_rewrites.end()) {
 					// main deleted from the files its rewrite wrote alone: the oldest of those deletions is met

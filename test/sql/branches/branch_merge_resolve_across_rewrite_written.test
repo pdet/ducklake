@@ -75,15 +75,15 @@ ORDER BY table_id
 data file	1	0	10	[main, both]
 data file	2	1	11	[main, both]
 
-# a rewrite whose snapshot lists a deletion from the table as well, by hand, keeps both from the file
+# a rewrite whose snapshot lists a deletion from the table as well, by hand, keeps both from the file, which meets it
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',deleted_from_table:1'
 WHERE branch_id = 0 AND snapshot_id = 8
 
-query T
-SELECT answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 1
+query IT
+SELECT main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 1
 ----
-[main]
+8	[main]
 
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = replace(changes_made, ',deleted_from_table:1', '')
