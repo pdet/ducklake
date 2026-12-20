@@ -9113,7 +9113,6 @@ string DuckLakeMetadataManager::ReplaceMergedDataFilesSql(const vector<DuckLakeM
 		auto &written_file = files[i].rewritten;
 		auto data_file_index = files[i].data_file_id.index;
 		if (files[i].IsEmptied()) {
-			// a file without a row left goes with its events, as the file of a dropped branch goes
 			auto tables = DataFileTables();
 			tables.push_back("ducklake_file_visibility");
 			for (auto &table : tables) {
@@ -9166,8 +9165,8 @@ string DuckLakeMetadataManager::ReplaceMergedDataFilesSql(const vector<DuckLakeM
 		    written_file.row_group_count.IsValid() ? to_string(written_file.row_group_count.GetIndex()) : "NULL";
 		auto partial_max = StringUtil::Format(
 		    "CASE WHEN partial_max > %llu THEN partial_max + %llu ELSE partial_max END", fork, offset);
-		if (!files[i].left_out_positions.empty()) {
-			// a file that lost the rows above its cap holds the count and the newest date of the rows that stay
+		if (files[i].kept_cap.IsValid()) {
+			// a file a reset kept holds the count and the newest date of the rows that stay
 			partial_max = StringUtil::Format("%llu, record_count = %llu",
 			                                 written_file.max_partial_file_snapshot.GetIndex(), written_file.row_count);
 		}

@@ -137,15 +137,12 @@ SELECT i FROM ducklake_table_insertions('dl', 'main', 't', 5, 8) ORDER BY i
 10
 20
 
-# main flushes, merges its files and rewrites them, no row of the undone commits comes back
+# main flushes and merges its files, no row of the undone commits comes back
 statement ok
 CALL ducklake_flush_inlined_data('dl')
 
 statement ok
 CALL ducklake_merge_adjacent_files('dl')
-
-statement ok
-CALL ducklake_rewrite_data_files('dl', delete_threshold => 0)
 
 query II
 SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t

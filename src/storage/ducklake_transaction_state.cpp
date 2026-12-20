@@ -1225,7 +1225,6 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 				file.rewritten = context.rewrite_merged_data_file(committed_file, fork, merge.snapshot_offset);
 				file.left_out_positions = std::move(committed_file.left_out_positions);
 				if (file.IsEmptied()) {
-					// no row of the file stays, main gets no file for it
 					FileSystem::GetFileSystem(db).TryRemoveFile(file.rewritten.file_name);
 					emptied_data_files.insert(file.data_file_id.index);
 					continue;
@@ -4902,7 +4901,6 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 	map<idx_t, reference<const DuckLakeDataFile>> written_files;
 	for (auto &file : merge.data_files) {
 		if (file.IsEmptied()) {
-			// a file without a row left is no file of main
 			added_files[file.table_id].erase(file.data_file_id);
 		} else if (!file.left_out_positions.empty()) {
 			written_files.emplace(file.data_file_id.index, file.rewritten);

@@ -459,8 +459,7 @@ struct DuckLakeMergedDeleteFile {
 	//! The rows of the delete file of the target that changed since the fork, each with its snapshot: the successor
 	//! holds them as well and stands for both files
 	map<idx_t, idx_t> merged_positions;
-	//! Whether the target ended the data file since the fork or the merge left no row of it: the file then goes whole
-	//! and none takes its place
+	//! Whether the data file ended or lost every row, the delete file then goes without a successor
 	bool data_file_ended = false;
 	//! The file the merge wrote in place of this one, without a name when the merge keeps the file or no position
 	//! of it is left
