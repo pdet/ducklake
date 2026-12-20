@@ -913,7 +913,6 @@ void DuckLakeTransactionState::RecheckBranchConflicts(const DuckLakeCommitContex
 string DuckLakeTransactionState::MergeMetCommit(const DuckLakeCommitContext &context) const {
 	try {
 		for (const auto &merged : merged_branches) {
-			// the commits a reset kept land on the branch their oldest row continues from
 			auto planned = merge_targets.find(merged.branch_id);
 			auto target = planned == merge_targets.end() ? merged.parent_id.GetIndex() : planned->second;
 			for (auto branch_id : {merged.branch_id, target}) {
@@ -2004,7 +2003,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	}
 	auto own_committed = merge.head - fork;
 	if (merge.snapshots.size() != own_committed) {
-		// the count of one link: a snapshot of it without its changes row cannot be compared with main
+		// a snapshot of the branch without its changes row cannot be compared with main
 		throw InvalidInputException("Cannot merge branch \"%s\", it holds no changes row for %d of its %d snapshots "
 		                            "since snapshot %d, which it continues from, so what they changed cannot be "
 		                            "compared with main",

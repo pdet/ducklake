@@ -49,8 +49,8 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 2	dev	1	3
 
 query IIII
-SELECT branch_id, data_file_id, snapshot_id, is_delete FROM meta.ducklake_file_visibility
-WHERE is_delete AND snapshot_id <= 3
+SELECT branch_id, data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility
+WHERE is_delete::BOOLEAN AND snapshot_id <= 3
 ----
 1	0	3	true
 

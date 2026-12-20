@@ -276,7 +276,7 @@ query IIII
 3	NULL	0	9
 4	near	3	10
 
-# a reset branch alone merges, one whose old row a second branch reads stays refused: kid reads the row of the id 3
+# kid reads the row of the id 3 as well
 statement ok
 CALL postgres_execute('pg', 'INSERT INTO {schema}.ducklake_branch_rows VALUES (8, ''kid'', 3, 10)')
 

@@ -146,7 +146,7 @@ SELECT * FROM merge_reads()
 statement ok
 CALL ducklake_reset_branch('dl', 'far', version => 6)
 
-# a reset branch alone merges, one whose old row another branch reads is refused: kid reads the row of the id 2
+# kid reads the row of the id 2 as well
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (8, 'kid', 2, 6)
 
