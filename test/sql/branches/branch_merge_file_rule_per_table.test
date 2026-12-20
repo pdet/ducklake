@@ -152,7 +152,7 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'apa
 ----
 10	15	NULL
 
-# each file is named by what main did to its own table: the file of w was rewritten, the file of t deleted from
+# the file of w was only rewritten and meets nothing, the file of t meets the deletion of main in both snapshots
 query IIIT
 SELECT source_snapshot, snapshot,
     (SELECT table_id FROM meta.ducklake_data_file
@@ -160,13 +160,13 @@ SELECT source_snapshot, snapshot,
     regexp_replace(conflict, 'index "\d+"', 'index "N"')
 FROM ducklake_merge_branch('dl', 'shared', dry_run => true)
 ----
-11	15	3	snapshot 13 of main - attempting to delete from file with index "N" - but another transaction has compacted it
+11	15	1	snapshot 14 of main - attempting to delete from file with index "N" - but another transaction has deleted from it
 12	16	1	snapshot 14 of main - attempting to delete from file with index "N" - but another transaction has deleted from it
 
 statement error
 CALL ducklake_merge_branch('dl', 'shared')
 ----
-<REGEX>:.*attempting to merge branch "shared" - but its snapshot 11 meets snapshot 13 of main - attempting to delete from file with index "\d+" - but another transaction has compacted it.*
+<REGEX>:.*attempting to merge branch "shared" - but its snapshot 11 meets snapshot 14 of main - attempting to delete from file with index "\d+" - but another transaction has deleted from it.*
 
 # the first branch merges whole, its snapshot lands at 15 and the deletions of both sides stand
 query IIT
