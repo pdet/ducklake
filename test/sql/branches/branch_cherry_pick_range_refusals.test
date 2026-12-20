@@ -314,23 +314,24 @@ SELECT * FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6), ducklak
 ----
 <REGEX>:.*snapshot 8 of branch "dev": the columns of table "u".*are not the columns it had at that snapshot\n.*
 
+# a statement that deletes rows of the lake scans its target, so a range inside it is refused beside that scan
 statement error
 DELETE FROM lake.t WHERE i IN (SELECT rows_inserted FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6))
 ----
-Binder Error: ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 # so is a range inside an UPDATE and as the source of a MERGE
 statement error
 UPDATE lake.t SET v = 'z'
 WHERE i IN (SELECT rows_inserted FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6))
 ----
-Binder Error: ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 MERGE INTO lake.t USING ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6) p ON lake.t.i = 1
     WHEN MATCHED THEN UPDATE SET v = 'z'
 ----
-Binder Error: ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 # a range shares no statement with a flush, a compaction or a ducklake_remove_data_files call, in either order
 statement error
