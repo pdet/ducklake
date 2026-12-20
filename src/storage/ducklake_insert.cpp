@@ -812,7 +812,6 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 	}
 	written_file.encryption_key = data_file.encryption_key;
 	if (!left_out.empty()) {
-		// the newest date of the rows that stay
 		written_file.max_partial_file_snapshot = NumericCast<idx_t>(newest_snapshot);
 	}
 	// the catalog holds the size of each column in its file and the fields a variant is shredded into

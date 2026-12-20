@@ -140,8 +140,7 @@ public:
 	static void GetRowGroupLimits(const DuckLakeCatalog &catalog, const DuckLakeOptionScope &scope,
 	                              idx_t &row_group_size, optional_idx &row_group_size_bytes);
 	static DuckLakeCopyOptions GetCopyOptions(ClientContext &context, DuckLakeCopyInput &copy_input);
-	//! Write a committed data file again with the snapshots of its rows above the fork moved, without the rows above
-	//! the cap of a file a reset kept
+	//! Write a committed data file again with its snapshots above the fork moved and without the rows above its cap
 	static DuckLakeDataFile MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
 	                                      DuckLakeMergedDataFile &data_file, idx_t fork, idx_t offset,
 	                                      const std::function<void(const string &)> &on_create);

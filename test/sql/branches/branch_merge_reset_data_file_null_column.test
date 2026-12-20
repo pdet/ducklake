@@ -1,0 +1,78 @@
+# name: test/sql/branches/branch_merge_reset_data_file_null_column.test
+# description: a data file a reset kept with a column of NULLs alone leaves the bounds of main standing
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with three inlined rows of main, its column j holds no value
+statement ok
+CREATE TABLE dl.t (i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, NULL), (2, NULL), (3, NULL)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev inlines a row at each of its snapshots 3 and 4 and flushes both, the reset keeps snapshot 3
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (10, NULL)
+
+statement ok
+INSERT INTO dev.t VALUES (11, NULL)
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('dev')
+----
+2
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (20, NULL)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query II
+SELECT list(i ORDER BY i), count(j) FROM dl.t
+----
+[1, 2, 3, 10, 20]	0
+
+# the file lost the row of snapshot 4, its column without a value leaves the bounds of i known
+query ITT
+SELECT column_id, min_value, max_value FROM meta.ducklake_file_column_stats ORDER BY column_id
+----
+1	10	10
+2	NULL	NULL
+
+query ITT
+SELECT column_id, min_value, max_value FROM meta.ducklake_table_column_stats ORDER BY column_id
+----
+1	1	20
+2	NULL	NULL

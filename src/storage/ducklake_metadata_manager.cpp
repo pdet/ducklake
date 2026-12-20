@@ -8848,7 +8848,6 @@ static string VariantStatsTuple(idx_t data_file_index, idx_t table_id, idx_t col
 	                          field_stats.extra_stats);
 }
 
-//! The row of the stats of a column of a data file
 static string ColumnStatsTuple(idx_t data_file_index, idx_t table_id, const DuckLakeColumnStatsInfo &column_stats,
                                bool supports_v1_1_metadata) {
 	auto tuple = StringUtil::Format("(%d, %d, %d, %s, %s, %s, %s, %s, %s, %s", data_file_index, table_id,

@@ -448,12 +448,11 @@ struct DuckLakeMergedDeleteFile {
 	optional_idx carried_inlined_cap;
 	//! The cap of the row a reset left that holds the file, set where the file holds a date above it
 	optional_idx kept_cap;
-	//! The cap of the row a reset left that holds the file, set where the file names no newest date and was written
-	//! behind that cap
+	//! The cap of the row a reset left that holds the file, set for a file without a newest date written behind it
 	optional_idx later_cap;
 	//! Whether the merge writes the data file again, its delete file then names the new file
 	bool data_file_moved = false;
-	//! The positions the merge left out of that data file, in their order: the positions behind them move down
+	//! The positions the merge left out of that data file in ascending order
 	vector<idx_t> left_out_positions;
 	//! The positions the target deleted inlined as well, the target keeps them and the file gives them up
 	set<idx_t> shared_positions;

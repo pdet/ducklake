@@ -1,0 +1,87 @@
+# name: test/sql/branches/branch_merge_reset_data_file_skipped_nested.test
+# description: a data file a reset kept is written again without bounds for a field below a column that skips them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1, i is its column 1 and the field x of st its column 3
+statement ok
+CREATE TABLE dl.t (i INTEGER, st STRUCT(x INTEGER))
+
+statement ok
+INSERT INTO dl.t VALUES (1, {'x': 1})
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL dl.set_option('skip_stats_columns', ['st'], table_name => 't')
+
+# dev inlines a row at each of its snapshots 3 and 4 and flushes both, the reset keeps snapshot 3
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (10, {'x': 10})
+
+statement ok
+INSERT INTO dev.t VALUES (11, {'x': 11})
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('dev')
+----
+2
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (20, {'x': 20})
+
+statement ok
+DETACH dev
+
+# the flush wrote no bounds for x
+query ITT
+SELECT column_id, min_value, max_value FROM meta.ducklake_file_column_stats ORDER BY column_id
+----
+1	10	11
+3	NULL	NULL
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query II
+SELECT list(i ORDER BY i), list(st.x ORDER BY i) FROM dl.t
+----
+[1, 10, 20]	[1, 10, 20]
+
+# the file lost the row of snapshot 4 and holds the bounds of i alone
+query I
+SELECT record_count FROM meta.ducklake_data_file
+----
+1
+
+query ITT
+SELECT column_id, min_value, max_value FROM meta.ducklake_file_column_stats ORDER BY column_id
+----
+1	10	10
+3	NULL	NULL
