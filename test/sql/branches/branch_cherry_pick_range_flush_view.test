@@ -134,5 +134,9 @@ SELECT count(*), count(DISTINCT data_file), count(delete_file) FROM ducklake_lis
 ----
 4	4	4
 
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
 statement ok
 DETACH lake

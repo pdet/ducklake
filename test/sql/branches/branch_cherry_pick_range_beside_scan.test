@@ -169,3 +169,7 @@ query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 6
 ----
 inserted_into_table:1,deleted_from_table:1
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
