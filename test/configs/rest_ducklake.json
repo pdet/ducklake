@@ -1280,6 +1280,7 @@
         "test/sql/branches/branch_merge_across_rewrite_both_delete_file_pair.test",
         "test/sql/branches/branch_merge_across_rewrite_both_ended_pair.test",
         "test/sql/branches/branch_merge_across_rewrite_both_inlined_pair.test",
+        "test/sql/branches/branch_merge_across_rewrite_both_maintained.test",
         "test/sql/branches/branch_merge_across_rewrite_checkpoint.test",
         "test/sql/branches/branch_merge_across_rewrite_conflict.test",
         "test/sql/branches/branch_merge_across_rewrite_encrypted.test",
