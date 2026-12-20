@@ -1,0 +1,93 @@
+# name: test/sql/branches/branch_merge_across_rewrite_inlined_encrypted.test
+# description: the inlined deletions of a branch follow a rewrite of main in an encrypted catalog
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, ENCRYPTED)
+
+# the data file 0 at snapshot 2, main deletes 200 of its rows into the delete file 1 at 3, the branch is created at 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1000)
+
+statement ok
+DELETE FROM dl.t WHERE i < 200
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the rewrite of main writes the 800 rows into the data file 2 at 5, under a key of its own
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.1)
+----
+1	1
+
+query II
+SELECT count(*), count(DISTINCT encryption_key) FROM meta.ducklake_data_file
+----
+2	2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the branch deletes two rows of the old file inlined at 4 and fifty into a delete file at 5
+statement ok
+DELETE FROM dev.t WHERE i IN (500, 501)
+
+statement ok
+DELETE FROM dev.t WHERE i BETWEEN 600 AND 649
+
+statement ok
+DETACH dev
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+4	6	0	NULL
+5	7	1	NULL
+
+# the merge read the row ids of the written file under its key: both rows stand at their positions in it
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
+----
+2	300	6	0
+2	301	6	0
+
+# the delete file the merge wrote for the fifty rows has a key of its own
+query IIIT
+SELECT file.data_file_id, file.delete_count, event.snapshot_id, file.encryption_key IS NOT NULL
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE event.branch_id = 0 AND file.data_file_id = 2 AND NOT CAST(event.is_delete AS BOOLEAN)
+----
+2	50	7	true
+
+# main reads what the branch kept, at each snapshot
+query III
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 5)), (SELECT count(*) FROM dl.t AT (VERSION => 6)),
+       (SELECT count(*) FROM dl.t)
+----
+800	798	748
+
+query IIII
+SELECT count(*) FILTER (i IN (500, 501)), count(*) FILTER (i BETWEEN 600 AND 649), min(i), max(i) FROM dl.t
+----
+0	0	200	999
