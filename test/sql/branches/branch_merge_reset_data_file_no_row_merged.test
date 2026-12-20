@@ -64,7 +64,7 @@ statement ok
 DETACH dev
 
 query III
-SELECT branch_id, snapshot_id, is_delete FROM meta.ducklake_file_visibility ORDER BY ALL
+SELECT branch_id, snapshot_id, CAST(is_delete AS BOOLEAN) FROM meta.ducklake_file_visibility ORDER BY ALL
 ----
 0	3	false
 1	2	false
@@ -113,7 +113,7 @@ SELECT record_count, partial_max FROM meta.ducklake_data_file ORDER BY ALL
 1	NULL
 
 query III
-SELECT branch_id, snapshot_id, is_delete FROM meta.ducklake_file_visibility ORDER BY ALL
+SELECT branch_id, snapshot_id, CAST(is_delete AS BOOLEAN) FROM meta.ducklake_file_visibility ORDER BY ALL
 ----
 0	3	false
 0	5	false
