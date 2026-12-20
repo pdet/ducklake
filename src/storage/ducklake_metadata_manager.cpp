@@ -8989,7 +8989,7 @@ map<idx_t, DuckLakePickedCommit> DuckLakeMetadataManager::ReadPickedCommits(cons
 	auto result = Query(StringUtil::Format(R"(
 SELECT c.snapshot_id, c.branch_id, %s
 WHERE c.snapshot_id >= %llu AND c.snapshot_id <= %llu%s
-ORDER BY c.snapshot_id;)",
+ORDER BY c.snapshot_id ASC;)",
 	                                       PICKED_COMMIT_COLUMNS, first_snapshot_id, last_snapshot_id,
 	                                       BranchLineageFilter(commit.chain, "c")));
 	result->ThrowIfError("Failed to read the commits of a cherry pick from DuckLake: ");
