@@ -1,0 +1,110 @@
+# name: test/sql/branches/branch_merge_across_rewrite_files_ended.test
+# description: ends of data files main rewrote together end the written file only where it holds no other row
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# two tables with two data files each, main deletes 200 rows of each file; the snapshots 1 to 8
+foreach name part whole
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(1000)
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(1000, 2000)
+
+statement ok
+DELETE FROM dl.{name} WHERE i < 200 OR i >= 1800
+
+endloop
+
+# the creation of the branch is snapshot 9, one rewrite of main writes the 1600 rows of each table into one file at 10
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0.1)
+
+query II
+SELECT table_id, count(*) FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND snapshot_id = 10 AND NOT CAST(is_delete AS BOOLEAN) GROUP BY table_id ORDER BY table_id
+----
+1	1
+2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch ends the first old file of part at 9, the first of whole at 10 and the second of whole at 11
+statement ok
+DELETE FROM dev.part WHERE i < 1000
+
+statement ok
+DELETE FROM dev.whole WHERE i < 1000
+
+statement ok
+DELETE FROM dev.whole
+
+statement ok
+DETACH dev
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND CAST(is_delete AS BOOLEAN)
+----
+3
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+9	11	0	NULL
+10	12	0	NULL
+11	13	0	NULL
+
+# the written file of part keeps the rows of the other old file, the one of whole ends with the last deletion
+query II
+SELECT table_id, snapshot_id FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND snapshot_id > 10 AND CAST(is_delete AS BOOLEAN) ORDER BY table_id
+----
+2	13
+
+query IIIIII
+SELECT (SELECT count(*) FROM dl.part AT (VERSION => 10)), (SELECT count(*) FROM dl.part),
+       (SELECT min(i) FROM dl.part), (SELECT count(*) FROM dl.whole AT (VERSION => 11)),
+       (SELECT count(*) FROM dl.whole AT (VERSION => 12)), (SELECT count(*) FROM dl.whole)
+----
+1600	800	1000	1600	800	0
+
+query II
+SELECT snapshot_id, count(*) FROM ducklake_table_deletions('dl', 'main', 'whole', 12, 13)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+12	800
+13	800
+
+# both tables count their rows from what the merge left
+foreach name part whole
+
+statement ok
+INSERT INTO dl.{name} VALUES (7)
+
+endloop
+
+query IIII
+SELECT (SELECT count(*) FROM dl.part), (SELECT min(i) FROM dl.part), (SELECT count(*) FROM dl.whole),
+       (SELECT max(i) FROM dl.whole)
+----
+801	7	1	7

@@ -1,0 +1,96 @@
+# name: test/sql/branches/branch_merge_across_rewrite_stored.test
+# description: a merge across a rewrite of a data file that stores row ids, one an earlier rewrite wrote
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# two tables with a data file each, main deletes 200 rows of each; the snapshots 1 to 6
+foreach name t e
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(1000)
+
+statement ok
+DELETE FROM dl.{name} WHERE i < 200
+
+endloop
+
+# a first rewrite at 7 writes a file of 800 rows for each table, which stores their row ids
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0.1)
+
+statement ok
+DELETE FROM dl.t WHERE i < 400
+
+statement ok
+DELETE FROM dl.e WHERE i < 400
+
+query II
+SELECT count(*), count(row_id_start) FROM meta.ducklake_data_file WHERE record_count = 800
+----
+2	0
+
+# the creation of the branch is snapshot 10, a second rewrite of main at 11 writes the 600 rows of each table again
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0.1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch still reads the files of the first rewrite: it deletes a row of t at 10 and every row of e at 11
+statement ok
+DELETE FROM dev.t WHERE i = 500
+
+statement ok
+DELETE FROM dev.e
+
+statement ok
+DETACH dev
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+10	12	1	NULL
+11	13	0	NULL
+
+# the row ids of the deleted rows are read from the old files and found in the files of the second rewrite
+query IIIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 11)), (SELECT count(*) FROM dl.t),
+       (SELECT count(*) FROM dl.t WHERE i = 500), (SELECT count(*) FROM dl.e AT (VERSION => 12)),
+       (SELECT count(*) FROM dl.e)
+----
+600	599	0	600	0
+
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 't', 12, 13) ORDER BY rowid
+----
+500	12	500
+
+# the file the second rewrite wrote for e ends at the merged snapshot of the branch's end
+query II
+SELECT table_id, snapshot_id FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND snapshot_id > 11 AND CAST(is_delete AS BOOLEAN)
+----
+2	13

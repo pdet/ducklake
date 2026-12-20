@@ -115,7 +115,7 @@ statement ok
 INSERT INTO dl.att VALUES (5)
 
 statement ok
-CALL ducklake_rewrite_data_files('dl', 'rew', delete_threshold => 0)
+DELETE FROM dl.rew WHERE i = 4
 
 # main inlines what it writes
 foreach name ins del att inl
@@ -155,7 +155,7 @@ ORDER BY snapshot_id
 22	inserted_into_table:2
 23	deleted_from_table:2
 24	inserted_into_table:3
-25	rewrite_delete:5
+25	deleted_from_table:5
 26	inlined_delete:1
 27	inlined_insert:2
 28	inlined_insert:3
@@ -186,7 +186,7 @@ table	2	NULL	deleted_from_table	dropped_table	dropped it	33	1	[main]	[]	1	0	1
 table	3	NULL	delete_attempted_on_table	inserted_into_table	inserted into it	24	1	[main, both]	[]	1	1	0
 table	3	NULL	delete_attempted_on_table	inlined_insert	inserted into it	28	1	[main, both]	[]	1	1	0
 data file	4	3	NULL	NULL	deleted from it	29	1	[main, both]	[]	1	0	1
-data file	5	4	NULL	NULL	compacted it	25	2	[main]	[]	2	0	1
+data file	5	4	NULL	NULL	deleted from it	25	2	[main, both]	[]	2	0	1
 
 # both for a table main altered and then dropped is refused by the drop, which is final
 statement error
@@ -381,7 +381,7 @@ SELECT table_id, data_file_id, answers, tables_in_same_snapshots, left_out_snaps
     left_out_delete_files
 FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 5
 ----
-5	4	[]	[10]	3	1	1
+5	4	[both]	[10]	3	1	1
 
 # nor for a table the branch wrote a table row for, as a create and a rename do
 statement ok
