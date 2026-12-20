@@ -1310,6 +1310,7 @@
         "test/sql/branches/branch_merge_across_rewrite_inlined_flushed_file.test",
         "test/sql/branches/branch_merge_across_rewrite_inlined_flushed_file_ended.test",
         "test/sql/branches/branch_merge_across_rewrite_inlined_ended_updated.test",
+        "test/sql/branches/branch_merge_across_rewrite_inlined_mapped_file.test",
         "test/sql/branches/branch_merge_across_rewrite_later.test",
         "test/sql/branches/branch_merge_across_rewrite_later_ended.test",
         "test/sql/branches/branch_merge_across_rewrite_merged.test",
