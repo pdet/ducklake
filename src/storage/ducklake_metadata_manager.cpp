@@ -2164,15 +2164,7 @@ string DuckLakeMetadataManager::MergedFileChangesQuery(const DuckLakeBranchChain
 	// the newest deletion a file of a row a reset left names can lie above the cap of that row
 	string newest;
 	if (rows.Segments().size() > 1) {
-		vector<string> arms;
-		for (auto &segment : rows.Segments()) {
-			auto arm = StringUtil::Format("event.branch_id = %llu", segment.branch_id);
-			if (segment.last_snapshot.IsValid()) {
-				arm = StringUtil::Format("(%s AND file.partial_max <= %llu)", arm, segment.last_snapshot.GetIndex());
-			}
-			arms.push_back(std::move(arm));
-		}
-		newest = "\n  AND (" + StringUtil::Join(arms, " OR ") + ")";
+		newest = "\n  AND " + ChainConjunct(rows, "", "file.partial_max", "event.branch_id");
 	}
 	// a delete file that replaced an older one keeps the add event of the first and names its newest deletion
 	return StringUtil::Format(R"(

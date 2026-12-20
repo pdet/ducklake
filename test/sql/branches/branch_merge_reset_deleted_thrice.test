@@ -21,7 +21,7 @@ CREATE TABLE dl.t (i INTEGER)
 statement ok
 INSERT INTO dl.t VALUES (1), (2), (3), (4), (5), (6)
 
-# dev forks at 2, each of its rows deletes from the file once: at 3, behind a reset to 3 at 4, behind a reset to 4 at 5
+# dev forks at 2 and deletes from the file at 3, behind a reset to 3 at 4 and behind a reset to 4 at 5
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
