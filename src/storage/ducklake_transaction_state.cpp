@@ -2424,6 +2424,21 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			own_ended_files.emplace(file, row.GetValue<idx_t>(1));
 		}
 	}
+	for (const auto &file : merge.delete_files) {
+		if (!file.kept_cap.IsValid()) {
+			continue;
+		}
+		// the row of such a file names a deletion a reset undid, the newest one it kept stands in the file alone
+		idx_t newest = MaxValue(fork, file.begin_snapshot);
+		for (const auto &position : read_delete_file(file)) {
+			if (position.second.IsValid()) {
+				newest = MaxValue(newest, position.second.GetIndex());
+			}
+		}
+		if (newest > MaxValue(fork, file.begin_snapshot)) {
+			side_snapshot(source.BranchId(), newest).files.emplace(file.data_file_id, file.table_id);
+		}
+	}
 	map<idx_t, idx_t> other_files;
 	// the data files main ended behind the fork, each with the snapshot of its end
 	map<idx_t, idx_t> other_ends;
