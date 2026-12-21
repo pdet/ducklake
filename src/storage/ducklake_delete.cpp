@@ -278,8 +278,9 @@ static DuckLakeFileData CommittedDeleteFile(const DuckLakeMergedDeleteFile &dele
 
 map<idx_t, optional_idx> DuckLakeDeleteFileWriter::ReadPositions(ClientContext &context,
                                                                  const DuckLakeMergedDeleteFile &delete_file) {
-	auto deletes =
-	    DuckLakeDeleteFilter::ScanDeleteFile(context, CommittedDeleteFile(delete_file), optional_idx(), optional_idx());
+	// a file of a row a reset left gives up the rows above the cap of that row
+	auto deletes = DuckLakeDeleteFilter::ScanDeleteFile(context, CommittedDeleteFile(delete_file), optional_idx(),
+	                                                    delete_file.kept_cap);
 	map<idx_t, optional_idx> positions;
 	for (idx_t i = 0; i < deletes.deleted_rows.size(); i++) {
 		positions[deletes.deleted_rows[i]] =
