@@ -1,0 +1,52 @@
+# Needs meta. Gives the merged files of main the form of a catalog written before a merge ended its sources.
+# The merged file begins at its first row, the rows and events of its sources are gone, their files scheduled.
+# One merge per table and snapshot. A file with a delete file of main is the source of a rewrite and stays.
+
+statement ok
+CREATE OR REPLACE TEMP TABLE merged_files AS
+SELECT f.table_id, f.data_file_id, b.snapshot_id AS merge_snapshot
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility b
+    ON b.data_file_id = f.data_file_id AND b.branch_id = 0 AND b.is_delete = FALSE
+WHERE f.partial_max < b.snapshot_id
+
+statement ok
+CREATE OR REPLACE TEMP TABLE merged_sources AS
+SELECT e.data_file_id, m.data_file_id AS merged_file_id, b.snapshot_id AS begin_snapshot
+FROM merged_files m JOIN meta.ducklake_file_visibility e
+    ON e.table_id = m.table_id AND e.branch_id = 0 AND e.is_delete = TRUE AND e.snapshot_id = m.merge_snapshot
+JOIN meta.ducklake_file_visibility b
+    ON b.data_file_id = e.data_file_id AND b.branch_id = 0 AND b.is_delete = FALSE
+WHERE e.data_file_id NOT IN (SELECT d.data_file_id FROM meta.ducklake_delete_file d
+    JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) WHERE v.branch_id = 0)
+
+statement ok
+DELETE FROM meta.ducklake_file_visibility WHERE branch_id = 0 AND is_delete = FALSE AND data_file_id IN
+    (SELECT data_file_id FROM merged_files)
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility
+SELECT 0, m.table_id, m.data_file_id, min(s.begin_snapshot), FALSE
+FROM merged_files m JOIN merged_sources s ON s.merged_file_id = m.data_file_id GROUP BY ALL
+
+# the older merge scheduled the files of its sources under their path from the data path
+statement ok
+INSERT INTO meta.ducklake_files_scheduled_for_deletion
+SELECT f.data_file_id, s.path || t.path || f.path, f.path_is_relative, NOW(), f.file_size_bytes
+FROM meta.ducklake_data_file f JOIN meta.ducklake_table t USING (table_id)
+JOIN meta.ducklake_schema s USING (schema_id)
+WHERE f.data_file_id IN (SELECT data_file_id FROM merged_sources)
+QUALIFY row_number() OVER (PARTITION BY f.data_file_id ORDER BY t.begin_snapshot DESC, s.begin_snapshot DESC) = 1
+
+foreach file_table ducklake_file_visibility ducklake_file_column_stats ducklake_file_partition_value
+
+statement ok
+DELETE FROM meta.{file_table} WHERE data_file_id IN (SELECT data_file_id FROM merged_sources)
+
+endloop
+
+foreach file_table ducklake_file_variant_stats ducklake_data_file
+
+statement ok
+DELETE FROM meta.{file_table} WHERE data_file_id IN (SELECT data_file_id FROM merged_sources)
+
+endloop

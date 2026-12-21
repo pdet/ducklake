@@ -519,6 +519,12 @@ OpenFileInfo DuckLakeMultiFileList::GetFile(idx_t i) const {
 			snapshot_id = Value(LogicalType::BIGINT);
 		}
 		extended_info->options["snapshot_id"] = std::move(snapshot_id);
+		auto &filter_max = files[i].snapshot_filter_max;
+		if (filter_max.IsValid() && files[i].snapshot_id.IsValid() &&
+		    filter_max.GetIndex() < files[i].snapshot_id.GetIndex()) {
+			// every row of a merged file was inserted before the file began
+			extended_info->options["rows_precede_file"] = Value::BOOLEAN(true);
+		}
 		if (!file.encryption_key.empty()) {
 			extended_info->options["encryption_key"] = Value::BLOB_RAW(file.encryption_key);
 		}

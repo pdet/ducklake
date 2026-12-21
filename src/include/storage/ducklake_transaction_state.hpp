@@ -235,8 +235,6 @@ struct DuckLakeConflictChecks {
 	std::function<void()> renames;
 	//! The tables whose inlined rows the commit deleted
 	set<TableIndex> tables_deleted_inlined_rows;
-	//! Whether a branch created meanwhile can read the files a compaction merged
-	bool branches_read_merged_files = true;
 };
 
 //! Holds the per-transaction mutable change state (new/dropped/renamed catalog entries, local file
