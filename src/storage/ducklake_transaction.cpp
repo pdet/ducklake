@@ -2568,8 +2568,8 @@ void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> 
 	state->dropped_branches.push_back(committed);
 }
 
-DuckLakeBranchMerge DuckLakeTransaction::PlanMerge(const string &name, bool collect_conflicts, bool queue,
-                                                   bool changes_made, const DuckLakeSnapshot &target_head,
+DuckLakeBranchMerge DuckLakeTransaction::PlanMerge(ClientContext &context, const string &name, bool collect_conflicts,
+                                                   bool queue, bool changes_made, const DuckLakeSnapshot &target_head,
                                                    const map<TableIndex, DuckLakeMergeAnswer> &answers) {
 	if (DuckLakeBranchChain::FindBranch(state->new_branches, name)) {
 		if (state->ResetsBranch(name)) {
@@ -2581,7 +2581,8 @@ DuckLakeBranchMerge DuckLakeTransaction::PlanMerge(const string &name, bool coll
 	auto &committed = LoadCommittedBranch(name, "merged", branches);
 	DuckLakeBranchMerge merge;
 	try {
-		merge = MergeCommittedBranch(branches, committed, collect_conflicts, queue, changes_made, target_head, answers);
+		merge = MergeCommittedBranch(context, branches, committed, collect_conflicts, queue, changes_made, target_head,
+		                             answers);
 	} catch (const std::exception &ex) {
 		if (DuckLakeTransactionState::IsMergeRefusal(ErrorData(ex))) {
 			// a drop, a merge or a reset of the branch since its listing is told first, a failed listing tells none
@@ -2602,7 +2603,8 @@ DuckLakeBranchMerge DuckLakeTransaction::PlanMerge(const string &name, bool coll
 	return merge;
 }
 
-DuckLakeBranchMerge DuckLakeTransaction::MergeCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
+DuckLakeBranchMerge DuckLakeTransaction::MergeCommittedBranch(ClientContext &context,
+                                                              const vector<DuckLakeBranchInfo> &branches,
                                                               const DuckLakeBranchInfo &committed,
                                                               bool collect_conflicts, bool queue, bool changes_made,
                                                               const DuckLakeSnapshot &target_head,
@@ -2664,19 +2666,19 @@ DuckLakeBranchMerge DuckLakeTransaction::MergeCommittedBranch(const vector<DuckL
 		        [&](TableIndex table_id) { return ducklake_catalog.GetLoadedTableDataPath(target_head, table_id); },
 		        [&](string query) { return GetMetadataManager().Query(std::move(query)); }, ducklake_catalog.DataPath(),
 		        ducklake_catalog.Separator());
-		    return DuckLakeDeleteFileWriter::ReadPositions(*context.lock(), committed_file);
+		    return DuckLakeDeleteFileWriter::ReadPositions(context, committed_file);
 	    },
 	    [&](idx_t delete_file_id, idx_t snapshot_id) {
 		    auto query = [&](string sql) {
 			    return GetMetadataManager().Query(target_head, std::move(sql));
 		    };
-		    return FirstDeletionAfter(*context.lock(), target_head, query, delete_file_id, snapshot_id);
+		    return FirstDeletionAfter(context, target_head, query, delete_file_id, snapshot_id);
 	    },
 	    [&](idx_t branch_id, DataFileIndex data_file_id) {
 		    auto query = [&](string sql) {
 			    return GetMetadataManager().Query(target_head, std::move(sql));
 		    };
-		    return DeletedPositions(*context.lock(), target_head, query, branch_id, data_file_id);
+		    return DeletedPositions(context, target_head, query, branch_id, data_file_id);
 	    });
 	bool conflicts = false;
 	for (const auto &snapshot : merge.snapshots) {
@@ -2712,19 +2714,20 @@ DuckLakeBranchMerge DuckLakeTransaction::MergeCommittedBranch(const vector<DuckL
 	return merge;
 }
 
-vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &name, bool dry_run, bool changes_made,
+vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(ClientContext &context, const string &name,
+                                                                bool dry_run, bool changes_made,
                                                                 const map<TableIndex, DuckLakeMergeAnswer> &answers) {
 	// an attach at a snapshot name takes the tag lock to resolve the name
 	auto target_head = GetSnapshot();
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	return PlanMerge(name, false, !dry_run, changes_made, target_head, answers).snapshots;
+	return PlanMerge(context, name, false, !dry_run, changes_made, target_head, answers).snapshots;
 }
 
-DuckLakeBranchMerge DuckLakeTransaction::MergeConflicts(const string &name) {
+DuckLakeBranchMerge DuckLakeTransaction::MergeConflicts(ClientContext &context, const string &name) {
 	// an attach at a snapshot name takes the tag lock to resolve the name
 	auto target_head = GetSnapshot();
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	return PlanMerge(name, true, false, false, target_head, {});
+	return PlanMerge(context, name, true, false, false, target_head, {});
 }
 
 string DuckLakeTransaction::BranchTableReader(const Identifier &table_name) const {
