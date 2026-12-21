@@ -1,0 +1,132 @@
+# name: test/sql/branches/branch_merge_reset_into_parent_tags.test
+# description: the tags of the kept commits and of the commits behind the reset land with the branch, an undone tag does not
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev continues from snapshot 3 of main and commits its snapshots 4 and 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+DETACH dev
+
+# kid continues from snapshot 5 of dev, its creation is snapshot 6 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+# kid inserts at its 6 and tags it at 7, inserts into u at 8 and tags that at 9, the reset keeps 6 and 7
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO kid.t VALUES (20)
+
+statement ok
+CALL ducklake_create_tag('kid', 'kept')
+
+statement ok
+INSERT INTO kid.u VALUES (12)
+
+statement ok
+CALL ducklake_create_tag('kid', 'undone')
+
+statement ok
+DETACH kid
+
+statement ok
+CALL ducklake_reset_branch('dl', 'kid', version => 7)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO kid.u VALUES (13)
+
+statement ok
+CALL ducklake_create_tag('kid', 'behind')
+
+# the tag of the undone commit is gone with it
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('kid') ORDER BY tag_name
+----
+behind	8	9
+kept	6	7
+
+statement ok
+DETACH kid
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+----
+6	7	{tables_inserted_into=[1]}	NULL
+7	8	{tags_created=[kept]}	NULL
+8	9	{tables_inserted_into=[2]}	NULL
+9	10	{tags_created=[behind]}	NULL
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'kid')
+----
+6	7	{tables_inserted_into=[1]}	NULL
+7	8	{tags_created=[kept]}	NULL
+8	9	{tables_inserted_into=[2]}	NULL
+9	10	{tags_created=[behind]}	NULL
+
+# dev lists both tags on the snapshots the commits landed as
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+behind	9	10
+kept	7	8
+
+query T
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 7)
+----
+[1, 2, 3, 10, 11, 20]
+
+query T
+SELECT list(i ORDER BY i) FROM dev.u AT (VERSION => 9)
+----
+[13]
+
+query TIIII
+SELECT tag_name, snapshot_id, snapshot_branch_id, begin_snapshot, branch_id FROM meta.ducklake_snapshot_tag
+ORDER BY tag_name
+----
+behind	9	1	10	1
+kept	7	1	8	1
