@@ -394,6 +394,10 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 				// the target deleted the row before the fork, so the rewrite wrote it to no file
 				continue;
 			}
+			if (delete_file.kept_cap.IsValid() && snapshot_id > delete_file.kept_cap.GetIndex()) {
+				// a deletion of a commit the reset undid
+				continue;
+			}
 			own_deletions[delete_file.data_file_id].emplace(deletes.deleted_rows[i], snapshot_id + offset);
 		}
 	}
