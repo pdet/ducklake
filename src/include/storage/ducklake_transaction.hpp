@@ -390,9 +390,11 @@ public:
 	void MarkInlinedFileDeletionsFlushed(TableIndex table_id, idx_t flush_snapshot_id,
 	                                     set<DataFileIndex> data_files = {});
 	bool InlinedFileDeletionsFlushed(TableIndex table_id);
-	//! Marks that the transaction called a flush through an attach at a branch
-	void MarkBranchFlush();
+	//! Marks that the transaction called a flush through an attach at a branch, prepared for a prepared statement
+	void MarkBranchFlush(bool prepared);
 	bool HoldsBranchFlush();
+	//! Whether a prepared statement of another query bound the flush and no flush ran since
+	bool HoldsPreparedBranchFlush();
 	//! Refuses what a transaction that flushes on a branch holds beside its flush
 	[[noreturn]] void ThrowBranchFlushNotAlone() const;
 
@@ -620,6 +622,14 @@ private:
 	optional_idx FirstDeletionAfter(ClientContext &client, DuckLakeSnapshot snapshot,
 	                                const std::function<unique_ptr<QueryResult>(string)> &query, idx_t delete_file_id,
 	                                idx_t snapshot_id);
+	//! The positions a branch deleted from a data file by its delete files, read for the plan of a merge
+	set<idx_t> DeletedPositions(ClientContext &client, DuckLakeSnapshot snapshot,
+	                            const std::function<unique_ptr<QueryResult>(string)> &query, idx_t branch_id,
+	                            DataFileIndex data_file_id);
+	//! Sets the path a reader takes for a delete file a merge reads, from the path its row stores
+	void ResolveMergedDeleteFilePath(DuckLakeSnapshot snapshot,
+	                                 const std::function<unique_ptr<QueryResult>(string)> &query,
+	                                 DuckLakeMergedDeleteFile &file);
 	bool ChangesMadeBesidesExpiry() const;
 	//! Whether the commit holds a change besides the branches it merges and the snapshots it expires
 	bool CommitChangesMade() const;

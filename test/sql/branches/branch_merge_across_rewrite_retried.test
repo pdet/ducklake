@@ -1,0 +1,153 @@
+# name: test/sql/branches/branch_merge_across_rewrite_retried.test
+# description: a merge across a rewrite whose first attempt fails behind the file it wrote plans again on main's head
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the data file 0 at 3, main deletes 200 rows at 4, the branch is created at 5, main rewrites the file at 6
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1000)
+
+statement ok
+DELETE FROM dl.t WHERE i < 200
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 500
+
+statement ok
+DETACH dev
+
+# the call plans the merge above snapshot 6 of main, then main commits its snapshot 7 on another table
+statement ok con1
+BEGIN
+
+query III con1
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+5	7	1
+
+statement ok con2
+INSERT INTO dl.o VALUES (1)
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok con1
+COMMIT
+
+# the second attempt landed the deletion of the branch behind that commit
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 6
+ORDER BY snapshot_id
+----
+7	inserted_into_table:2
+8	deleted_from_table:1
+9	merged_branch:"dev"
+
+# the file of the first attempt is gone, the one new file is the delete file of the second on the written file
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+1	0
+
+query III
+SELECT file.delete_count, file.partial_max, event.snapshot_id
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE event.branch_id = 0 AND file.data_file_id = 2
+----
+1	NULL	8
+
+query III
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 7)), (SELECT count(*) FROM dl.t AT (VERSION => 8)),
+       (SELECT count(*) FROM dl.t WHERE i = 500)
+----
+800	799	0
+
+# main deletes 200 rows more at 10, a second branch is created at 11, main rewrites the written file at 12
+statement ok
+DELETE FROM dl.t WHERE i < 400
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev2')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev2.t WHERE i = 600
+
+statement ok
+DETACH dev2
+
+# the call plans the merge above the rewrite, then main deletes from the file the rewrite wrote
+statement ok con1
+BEGIN
+
+query III con1
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev2')
+----
+11	13	1
+
+statement ok con2
+DELETE FROM dl.t WHERE i = 700
+
+statement ok
+CREATE TEMP TABLE files_between AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# the next attempt plans on that head: the file the branch deleted from no longer follows its rewrite
+statement error con1
+COMMIT
+----
+<REGEX>:.*merge branch "dev2".*snapshot 11 meets snapshot \d+ of main.*file with index "2".*has deleted from it.*
+
+# the failed merge left no file behind, the branch stands and main reads what it read
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_between)),
+    (SELECT count(*) FROM (SELECT file FROM files_between
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+0	0
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev2')
+----
+1
+
+query II
+SELECT count(*), count(*) FILTER (i = 600) FROM dl.t
+----
+598	1
