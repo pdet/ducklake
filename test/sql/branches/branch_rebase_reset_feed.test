@@ -1,0 +1,141 @@
+# name: test/sql/branches/branch_rebase_reset_feed.test
+# description: the change feed, the cleanup and an expiry of main behind the rebase of a reset branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev commits its snapshots 4, 5 and 6, a reset to 5 keeps two of them, then it inserts as 6 and deletes as 7
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('t', 4, 7) ORDER BY ALL
+----
+4	3	insert	10
+5	4	insert	11
+6	6	insert	20
+7	3	delete	10
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+query IIT
+SELECT source_snapshot, snapshot, changes FROM ducklake_rebase_branch('dl', 'dev') ORDER BY source_snapshot
+----
+4	7	{tables_inserted_into=[1]}
+5	8	{tables_inserted_into=[1]}
+6	9	{tables_inserted_into=[1]}
+7	10	{tables_deleted_from=[1]}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the feed lists the four commits at the snapshots they moved to, nothing of the undone commit
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('t', 4, 10) ORDER BY ALL
+----
+7	3	insert	10
+8	4	insert	11
+9	6	insert	20
+10	3	delete	10
+
+statement ok
+DETACH dev
+
+# the cleanup removes the file of the undone commit alone
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+1
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+1
+
+# the snapshots of main that carried the creation and the reset expire
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [4, 5])
+----
+[4, 5]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query ITT
+SELECT (SELECT id FROM dev.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
+----
+10	[1, 2, 3, 11, 20]	[0, 1, 2, 4, 6]
+
+statement ok
+DETACH dev
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+query IIT
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'dev') ORDER BY source_snapshot
+----
+7	9	{tables_inserted_into=[1]}
+8	10	{tables_inserted_into=[1]}
+9	11	{tables_inserted_into=[1]}
+10	12	{tables_deleted_from=[1]}
+
+query ITT
+SELECT (SELECT id FROM dl.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+13	[1, 2, 3, 11, 20]	[0, 1, 2, 4, 6]
