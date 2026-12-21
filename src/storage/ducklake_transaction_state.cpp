@@ -1365,12 +1365,7 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 		}
 		if (file.FollowsRewrite()) {
 			// its deletions stand in the files written for the rewrite its data file follows, the file itself goes
-			DuckLakeOverwrittenDeleteFile followed;
-			followed.delete_file_id = file.delete_file_id;
-			followed.path = DuckLakeMetadataManager::FromRelativePath(DuckLakePath {file.path, file.path_is_relative},
-			                                                          table_path, separator);
-			rewritten_paths.push_back(DuckLakeMetadataManager::GetRelativePath(followed.path, data_path, separator));
-			rewritten_files.push_back(std::move(followed));
+			let_go(file);
 			continue;
 		}
 		auto &written_file = file.rewritten;
