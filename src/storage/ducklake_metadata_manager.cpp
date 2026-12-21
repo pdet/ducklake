@@ -3413,8 +3413,10 @@ DuckLakeSnapshot DuckLakeMetadataManager::GetTableCreationSnapshot(TableIndex ta
 	// without a version row the table is read as created, under the schema version of its creation: the schema
 	// is cached per version, and a snapshot with another version would cache this one under that version
 	auto begin_snapshot = GetBeginSnapshotForTable(table_id);
-	auto result = Query(StringUtil::Format(
-	    "SELECT schema_version FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id = %d", begin_snapshot));
+	// a branch numbers its snapshots from its fork on, so the id alone can name a snapshot of another branch
+	auto result = Query(
+	    StringUtil::Format("SELECT schema_version FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id = %d%s",
+	                       begin_snapshot, BranchLineageFilter()));
 	result->ThrowIfError("Failed to get the schema version of the creation of a table from DuckLake: ");
 	for (auto &row : *result) {
 		return DuckLakeSnapshot(begin_snapshot, row.GetValue<idx_t>(0), 0, 0);

@@ -1,0 +1,112 @@
+# name: test/sql/branches/branch_table_creation_snapshot_id.test
+# description: a table without a version row is read as created where a branch holds a snapshot with the id of its creation
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 100)
+
+# t0 is created at snapshot 1, a at snapshot 2 and filled at snapshot 3, b at snapshot 4
+statement ok
+CREATE TABLE dl.t0(i BIGINT)
+
+statement ok
+CREATE TABLE dl.a(i BIGINT)
+
+statement ok
+INSERT INTO dl.a VALUES (1), (2)
+
+statement ok
+CREATE TABLE dl.b(i BIGINT)
+
+query III
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE table_id = 2
+----
+2	ducklake_inlined_data_2_2	2
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [2, 3])
+
+# the version rows a catalog migrated from 0.2 holds behind an expiry: a has no row at or below 2 and its creation
+# snapshot is gone
+statement ok
+DELETE FROM meta.ducklake_schema_versions WHERE table_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_schema_versions VALUES (4, 3, 2, 0)
+
+# a branch that continues from snapshot 1 commits its own snapshot 2
+statement ok
+CALL ducklake_create_branch('dl', 'old', version => 1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', BRANCH 'old', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO old.t0 VALUES (7)
+
+query III
+SELECT snapshot_id, branch_id, schema_version FROM meta.ducklake_snapshot WHERE snapshot_id = 2
+----
+2	1	1
+
+statement ok
+DETACH old
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+# the schema of version 1, the version of that snapshot of the branch, is loaded
+query I
+SELECT count(*) FROM dl.t0 AT (VERSION => 1)
+----
+0
+
+# main reads a as created, the snapshot of the branch is not its creation
+query I
+SELECT * FROM dl.a ORDER BY ALL
+----
+1
+2
+
+statement error
+SELECT * FROM dl.a AT (VERSION => 1)
+----
+does not exist at version 1
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query I
+SELECT * FROM dl.a ORDER BY ALL
+----
+1
+2
+
+# a fresh attach that reads a first loads its creation under no version of the branch
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+query I
+SELECT * FROM dl.a ORDER BY ALL
+----
+1
+2
+
+statement error
+SELECT * FROM dl.a AT (VERSION => 1)
+----
+does not exist at version 1
