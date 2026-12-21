@@ -112,6 +112,20 @@ ORDER BY ALL
 3	7	2	5	8
 3	7	2	6	9
 
+# the changes rows of the two ended ids stay as after a drop, the moved commits have theirs under the new id
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0 ORDER BY ALL
+----
+1	4
+1	5
+1	6
+1	7
+2	6
+2	7
+3	7
+3	8
+3	9
+
 # the file of the undone commit is scheduled with the rebase
 query I
 SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
