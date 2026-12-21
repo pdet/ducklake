@@ -486,9 +486,9 @@ struct DuckLakeBranchMerge {
 
 	//! Whether the rows land on the branch that commits, a merge and a rebase commit on main
 	bool LandsOnCommit() const {
-		return moved_to == 0;
+		return !rebase && branch.parent_id.GetIndex() == 0;
 	}
-	//! How a merge prints its target, main or branch "dev"
+	//! How a merge or a rebase prints its target, main or branch "dev"
 	string Target() const {
 		return branch.parent_id.GetIndex() == 0 ? "main" : "branch \"" + target_name + "\"";
 	}
