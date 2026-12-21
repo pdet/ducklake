@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_table_creation_snapshot_id.test
-# description: a table without a version row is read as created where a branch holds a snapshot with the id of its creation
+# description: a table without a version row is read as created beside a branch snapshot with the id of its creation
 # group: [branches]
 
 require ducklake
@@ -11,7 +11,8 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 test-env DATA_PATH {TEST_DIR}
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 100)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 100)
 
 # t0 is created at snapshot 1, a at snapshot 2 and filled at snapshot 3, b at snapshot 4
 statement ok
@@ -47,7 +48,8 @@ statement ok
 CALL ducklake_create_branch('dl', 'old', version => 1)
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', BRANCH 'old', DATA_INLINING_ROW_LIMIT 0)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'old', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO old.t0 VALUES (7)
@@ -64,7 +66,8 @@ statement ok
 DETACH dl
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
 
 # the schema of version 1, the version of that snapshot of the branch, is loaded
 query I
@@ -98,7 +101,8 @@ statement ok
 DETACH dl
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
 
 query I
 SELECT * FROM dl.a ORDER BY ALL
@@ -108,5 +112,29 @@ SELECT * FROM dl.a ORDER BY ALL
 
 statement error
 SELECT * FROM dl.a AT (VERSION => 1)
+----
+does not exist at version 1
+
+# a branch that continues from the head of main reads a through its chain, the snapshot of old is not in it
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT count(*) FROM dev.t0 AT (VERSION => 1)
+----
+0
+
+query I
+SELECT * FROM dev.a ORDER BY ALL
+----
+1
+2
+
+statement error
+SELECT * FROM dev.a AT (VERSION => 1)
 ----
 does not exist at version 1
