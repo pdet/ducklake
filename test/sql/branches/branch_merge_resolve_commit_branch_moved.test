@@ -63,11 +63,15 @@ SELECT branch_id, branch_name FROM ducklake_branches('dl') ORDER BY branch_id
 0	main
 1	dev
 
-query ITT
-SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t),
-    (SELECT list(i ORDER BY i) FROM dev.t)
+query IT
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
 ----
-5	[2, 3]	[1, 2, 3, 10, 11]
+5	[2, 3]
+
+query T
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 10, 11]
 
 query I
 SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
