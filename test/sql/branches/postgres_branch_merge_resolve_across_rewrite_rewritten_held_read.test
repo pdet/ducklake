@@ -1,0 +1,167 @@
+# name: test/sql/branches/postgres_branch_merge_resolve_across_rewrite_rewritten_held_read.test
+# description: a merge with both across a rewrite beside a second rewrite of main between two reads of the commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+include test/template/gate_wait.test_template
+
+# main rewrites the file it wrote between the two reads
+statement ok
+SET VARIABLE between = 'CALL ducklake_rewrite_data_files(''dl'', ''t'', delete_threshold => 0)'
+
+set variable between <variable:between>
+
+# a plan asks which data files the branch deleted from still have a row between its read of the delete files of
+# main and its read of the data files main ended
+set variable gated ducklake_data_file
+
+# the text the scanner sends for that statement, an underscore of the pattern stands for any character
+set variable held_statement %SELECT_"data_file_id"_FROM_%ducklake_data_file"_WHERE_"data_file_id"_=_%
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_across_rewritten_held_read_rr CASCADE')
+
+# the catalog at the isolation level of its attach, which is repeatable read: the attempt reads one state
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_merge_across_rewritten_held_read_rr', DATA_INLINING_ROW_LIMIT 10)
+
+set variable schema branch_merge_across_rewritten_held_read_rr
+
+set variable batches 2
+
+set variable call_snapshot 7
+
+include test/template/branch_merge_resolve_across_rewrite_rewrite_setup.test_template
+
+include test/template/branch_read_gate_statement.test_template
+
+include test/template/branch_merge_resolve_across_rewrite_held_read.test_template
+
+# the merge landed above that rewrite: the deletion of the branch stands on the file it wrote, the delete file of
+# main ended with the file between
+query IIII
+SELECT * FROM postgres_query('pg', 'SELECT file_id, row_id, begin_snapshot, branch_id
+    FROM {schema}.ducklake_inlined_delete_1 ORDER BY begin_snapshot')
+----
+4	1	8	0
+
+query II
+SELECT * FROM postgres_query('pg', 'SELECT data_file_id, delete_count FROM {schema}.ducklake_delete_file
+    ORDER BY data_file_id')
+----
+0	20
+2	20
+
+query III
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t),
+    (SELECT count(*) FROM ducklake_branches('dl'))
+----
+9	59	1
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_across_rewritten_held_read_rr CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_across_rewritten_held_read_rc CASCADE')
+
+# every statement reads the rows of the moment: the written file has an end by a rewrite the attempt does not know,
+# it refuses both, reads the head of main again and is tried again
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_read_committed_files',
+    METADATA_SCHEMA 'branch_merge_across_rewritten_held_read_rc', META_ISOLATION_LEVEL 'READ COMMITTED',
+    DATA_INLINING_ROW_LIMIT 10)
+
+set variable schema branch_merge_across_rewritten_held_read_rc
+
+set variable batches 1
+
+set variable call_snapshot 7
+
+include test/template/branch_merge_resolve_across_rewrite_rewrite_setup.test_template
+
+include test/template/branch_read_gate_statement.test_template
+
+include test/template/branch_merge_resolve_across_rewrite_held_read.test_template
+
+# the merge landed above that rewrite: the deletion of the branch stands on the file it wrote, the delete file of
+# main ended with the file between
+query IIII
+SELECT * FROM postgres_query('pg', 'SELECT file_id, row_id, begin_snapshot, branch_id
+    FROM {schema}.ducklake_inlined_delete_1 ORDER BY begin_snapshot')
+----
+4	1	8	0
+
+query II
+SELECT * FROM postgres_query('pg', 'SELECT data_file_id, delete_count FROM {schema}.ducklake_delete_file
+    ORDER BY data_file_id')
+----
+0	20
+2	20
+
+query III
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t),
+    (SELECT count(*) FROM ducklake_branches('dl'))
+----
+9	59	1
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_across_rewritten_held_read_rc CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_across_rewritten_held_read_nr CASCADE')
+
+# at READ COMMITTED without a retry: the attempt that met the rewrite is the last one
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_no_retry_files',
+    METADATA_SCHEMA 'branch_merge_across_rewritten_held_read_nr', META_ISOLATION_LEVEL 'READ COMMITTED',
+    DATA_INLINING_ROW_LIMIT 10)
+
+set variable schema branch_merge_across_rewritten_held_read_nr
+
+set variable call_snapshot 7
+
+include test/template/branch_merge_resolve_across_rewrite_rewrite_setup.test_template
+
+include test/template/branch_read_gate_statement.test_template
+
+include test/template/branch_merge_resolve_across_rewrite_no_retry.test_template
+
+# nothing of the merge landed: the deletion of the branch stands on the old file
+query IIII
+SELECT * FROM postgres_query('pg', 'SELECT file_id, row_id, begin_snapshot, branch_id
+    FROM {schema}.ducklake_inlined_delete_1 ORDER BY begin_snapshot')
+----
+0	21	4	1
+
+query III
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t),
+    (SELECT count(*) FROM ducklake_branches('dl'))
+----
+7	60	2
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_across_rewritten_held_read_nr CASCADE')
