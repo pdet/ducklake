@@ -633,9 +633,10 @@ DuckLakeTransactionState::ContinuingBranches(const vector<DuckLakeBranchInfo> &b
 		}
 	};
 	for (auto &branch : branches) {
-		// a row this commit drops, resets or merges is no named branch behind it
+		// a row this commit drops, resets, merges or rebases is no named branch behind it
 		if (!branch.name.empty() && !DuckLakeBranchChain::FindBranch(dropped_branches, branch.branch_id) &&
-		    !DuckLakeBranchChain::FindBranch(merged_branches, branch.branch_id)) {
+		    !DuckLakeBranchChain::FindBranch(merged_branches, branch.branch_id) &&
+		    !DuckLakeBranchChain::FindBranch(rebased_branches, branch.branch_id)) {
 			walk(branch);
 		}
 	}
@@ -726,7 +727,7 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
 	vector<DuckLakeBranchMerge> merges;
 	auto read_merge = [&](const DuckLakeBranchInfo &replayed, bool rebase) {
 		auto &branch = *DuckLakeBranchChain::FindBranch(branches, replayed.branch_id);
-		if (branch.parent_id.GetIndex() != 0 && (rebase || !MergesKeptCommits(branches, branch))) {
+		if (branch.parent_id.GetIndex() != 0 && !MergesKeptCommits(branches, branch)) {
 			throw NotImplementedException("Cannot %s branch \"%s\" yet, it continues from the commits a reset kept "
 			                              "and not from main",
 			                              DuckLakeBranchMerge::Verb(rebase), branch.name);
@@ -1370,9 +1371,9 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				continue;
 			}
 			if (row.GetValue<string>(0) == "undone") {
-				throw NotImplementedException("Cannot merge branch \"%s\" yet, a file of the commits its reset kept "
+				throw NotImplementedException("Cannot %s branch \"%s\" yet, a file of the commits its reset kept "
 				                              "holds rows or deletions of the commits the reset undid",
-				                              name);
+				                              merge.Verb(), name);
 			}
 			deleted_twice = true;
 		}
@@ -1388,9 +1389,9 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			}
 		}
 		if (deleted_twice) {
-			throw NotImplementedException("Cannot merge branch \"%s\" yet, it deleted from a data file before and "
+			throw NotImplementedException("Cannot %s branch \"%s\" yet, it deleted from a data file before and "
 			                              "behind the snapshot it was reset to",
-			                              name);
+			                              merge.Verb(), name);
 		}
 	}
 	if (merge.snapshot_offset == 0) {

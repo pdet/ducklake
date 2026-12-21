@@ -2570,8 +2570,8 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &n
 	}
 	auto parent = DuckLakeBranchChain::FindBranch(branches, committed.parent_id.GetIndex());
 	bool reset_kept = parent && parent->branch_id != 0 && parent->name.empty();
-	if (reset_kept && (rebase || !DuckLakeTransactionState::MergesKeptCommits(branches, committed))) {
-		// a rebase takes no row without a name, a merge one that lies on main and that nothing else reads
+	if (reset_kept && !DuckLakeTransactionState::MergesKeptCommits(branches, committed)) {
+		// a row without a name that another branch reads or that lies on a branch is not replayed
 		throw NotImplementedException("Cannot %s branch \"%s\" yet, it continues from the commits a reset kept "
 		                              "and not from main",
 		                              verb, committed.name);
