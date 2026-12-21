@@ -714,8 +714,17 @@ void DuckLakeTransactionState::CheckBranchConflicts(
 	}
 	for (auto &branch : merged_branches) {
 		CheckMergedBranchRow(branches, branch);
-		if (continuing.find(branch.branch_id) != continuing.end()) {
-			ThrowNameConflict(branch.name, "merge branch", "created a branch that continues from it");
+		auto row = DuckLakeBranchChain::FindBranch(branches, branch.branch_id);
+		// the rows a reset left without a name are folded with the branch, a reader of one ends the merge too
+		for (idx_t step = 0; step < branches.size() && row; step++) {
+			if (continuing.find(row->branch_id) != continuing.end()) {
+				ThrowNameConflict(branch.name, "merge branch", "created a branch that continues from it");
+			}
+			row = row->parent_id.IsValid() ? DuckLakeBranchChain::FindBranch(branches, row->parent_id.GetIndex())
+			                               : nullptr;
+			if (row && !row->name.empty()) {
+				break;
+			}
 		}
 	}
 	for (auto &branch : new_branches) {

@@ -1314,6 +1314,7 @@
         "test/sql/branches/branch_merge_reset_idle.test",
         "test/sql/branches/branch_merge_reset_inlined_deleted_twice.test",
         "test/sql/branches/branch_merge_reset_inlined_deletions.test",
+        "test/sql/branches/branch_merge_reset_into_parent_beside_creation.test",
         "test/sql/branches/branch_merge_reset_into_parent_twice.test",
         "test/sql/branches/branch_merge_reset_into_parent_tags.test",
         "test/sql/branches/branch_merge_reset_into_parent_files.test",

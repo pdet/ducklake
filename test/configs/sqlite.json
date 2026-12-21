@@ -312,6 +312,7 @@
         "test/sql/branches/branch_merge_reset_concurrent_commit.test",
         "test/sql/branches/branch_merge_reset_concurrent_branch.test",
         "test/sql/branches/branch_merge_reset_concurrent_drop.test",
+        "test/sql/branches/branch_merge_reset_into_parent_beside_creation.test",
         "test/sql/branches/branch_merge_reset_into_parent_beside_target_reset.test",
         "test/sql/branches/branch_merge_reset_into_parent_retried.test",
         "test/sql/branches/branch_snapshot_tags_conflict.test",
