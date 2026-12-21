@@ -461,11 +461,15 @@ struct DuckLakeMergedDataFile {
 	DuckLakeDataFile rewritten {};
 };
 
-//! A branch that a commit merges into the branch it continues from
+//! A branch that a commit merges into the branch it continues from, or rebases onto the head of that branch
 struct DuckLakeBranchMerge {
 	DuckLakeBranchInfo branch;
 	//! The name of the branch it continues from, empty for main
 	string target_name;
+	//! Whether the commit rebases the branch
+	bool rebase = false;
+	//! The branch that takes the rows of the branch
+	idx_t moved_to = 0;
 	//! The newest snapshot the branch holds itself, the snapshot it continues from when it holds none
 	idx_t head = 0;
 	//! The highest schema version the snapshots of the branch recorded, zero when it holds none
@@ -480,13 +484,20 @@ struct DuckLakeBranchMerge {
 	//! The data files of the branch that hold snapshot ids
 	vector<DuckLakeMergedDataFile> data_files;
 
-	//! Whether the rows land on the branch that commits, a merge commits on main
+	//! Whether the rows land on the branch that commits, a merge and a rebase commit on main
 	bool LandsOnCommit() const {
-		return branch.parent_id.GetIndex() == 0;
+		return moved_to == 0;
 	}
 	//! How a merge prints its target, main or branch "dev"
 	string Target() const {
 		return branch.parent_id.GetIndex() == 0 ? "main" : "branch \"" + target_name + "\"";
+	}
+	//! The verb that names the operation in the texts of its refusals
+	static const char *Verb(bool rebase) {
+		return rebase ? "rebase" : "merge";
+	}
+	const char *Verb() const {
+		return Verb(rebase);
 	}
 };
 
