@@ -264,6 +264,8 @@ public:
 	idx_t GetNewestVisibleSnapshotId();
 	//! Whether the transaction has read its latest snapshot
 	bool HasLatestSnapshot();
+	//! Fails behind a read once the row of the attached branch is gone, allow_missing passes a dropped branch
+	void VerifyAttachedBranchRow(bool allow_missing = false);
 
 	static DuckLakeTransaction &Get(ClientContext &context, Catalog &catalog);
 
@@ -415,9 +417,12 @@ public:
 	//! The snapshots a merge of the branch gives main, the commit of the transaction merges unless it is a dry run
 	vector<DuckLakeMergedSnapshot> MergeBranch(ClientContext &context, const string &name, bool dry_run,
 	                                           bool changes_made, const map<TableIndex, DuckLakeMergeAnswer> &answers);
+	//! The snapshots a rebase of the branch moves above the head of main, the commit rebases unless it is a dry run
+	vector<DuckLakeMergedSnapshot> RebaseBranch(ClientContext &context, const string &name, bool dry_run,
+	                                            bool changes_made);
 	//! The plan of a merge of the branch with every conflict it meets on main, nothing is merged
 	DuckLakeBranchMerge MergeConflicts(ClientContext &context, const string &name);
-	//! Whether the transaction changed or is to change anything besides the branches it merges
+	//! Whether the transaction changed or is to change anything besides the branches it merges or rebases
 	bool ChangesMadeBesidesMerges() const;
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
@@ -526,10 +531,10 @@ private:
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTagsInternal(bool with_snapshot_time = true);
 	//! The snapshot of a name under which this transaction changed a tag or a branch, unset when it changed neither
 	optional_idx ResolveChangedSnapshotName(const string &name);
-	//! The plan of a merge of the branch at the snapshot its caller read before taking the tag lock, queued for a call
-	DuckLakeBranchMerge PlanMerge(ClientContext &context, const string &name, bool collect_conflicts, bool queue,
-	                              bool changes_made, const DuckLakeSnapshot &target_head,
-	                              const map<TableIndex, DuckLakeMergeAnswer> &answers);
+	//! The plan a merge and a rebase share at the snapshot its caller read before the tag lock, queued for a call
+	DuckLakeBranchMerge ReplayBranch(ClientContext &context, const string &name, bool collect_conflicts, bool queue,
+	                                 bool changes_made, const DuckLakeSnapshot &target_head,
+	                                 const map<TableIndex, DuckLakeMergeAnswer> &answers, bool rebase);
 	//! The version as the catalog looks it up, where a string can be the name of a tag or a branch
 	Value GetLookupVersion(const Value &version) const;
 	//! Forgets the snapshots of the versions that the catalog looks up as the name
@@ -545,11 +550,11 @@ private:
 	//! Reads the head and the target of a listed branch over its chain and queues its reset, or refuses it
 	void ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed,
 	                          const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
-	//! Plans the merge of a listed branch at the head of main and queues it for a call, or refuses it
-	DuckLakeBranchMerge MergeCommittedBranch(ClientContext &context, const vector<DuckLakeBranchInfo> &branches,
-	                                         const DuckLakeBranchInfo &committed, bool collect_conflicts, bool queue,
-	                                         bool changes_made, const DuckLakeSnapshot &target_head,
-	                                         const map<TableIndex, DuckLakeMergeAnswer> &answers);
+	//! Plans the replay of a listed branch at the head of main and queues it for a call, or refuses it
+	DuckLakeBranchMerge ReplayCommittedBranch(ClientContext &context, const vector<DuckLakeBranchInfo> &branches,
+	                                          const DuckLakeBranchInfo &committed, bool collect_conflicts, bool queue,
+	                                          bool changes_made, const DuckLakeSnapshot &target_head,
+	                                          const map<TableIndex, DuckLakeMergeAnswer> &answers, bool rebase);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none
@@ -582,7 +587,7 @@ private:
 	                                 const std::function<unique_ptr<QueryResult>(string)> &query,
 	                                 DuckLakeMergedDeleteFile &file);
 	bool ChangesMadeBesidesExpiry() const;
-	//! Whether the commit holds a change besides the branches it merges and the snapshots it expires
+	//! Whether the commit holds a change besides the branches it merges or rebases and the snapshots it expires
 	bool CommitChangesMade() const;
 	//! Whether this transaction added a name map
 	bool HasNewNameMaps() const;
@@ -642,6 +647,8 @@ private:
 	//! Schema cache entries referenced by this transaction's catalog entries. These pins keep transaction-local
 	//! parent references valid even if another transaction invalidates the global object-cache entry.
 	unique_ptr<DuckLakeSchemaPinState> schema_pins;
+	//! The query that checked the attached branch last, a later one checks it again
+	transaction_t branch_checked_query = MAXIMUM_QUERY_ID;
 	//! Per-transaction mutable change state (new/dropped/renamed entries, local file changes, flushed
 	//! inlined tables) and the Commit loop. Owns the data formerly held directly on the transaction.
 	unique_ptr<DuckLakeTransactionState> state;
