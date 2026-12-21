@@ -45,6 +45,9 @@ SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'main', branch
 
 # the first branch listing of the call returns the row of dev, the drop of dev lands ahead of the head read of its chain
 statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
 {arm}
 
 concurrentloop threadid 0 2
@@ -70,6 +73,16 @@ statement ok
 
 endloop
 
+statement ok
+CALL disable_logging()
+
+# the refused call read the head of the chain its first listing gave
+query I
+SELECT count(*) > 0 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE
+    '%(SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE (branch_id = 0 AND snapshot_id <= 2) OR branch_id = 1);%'
+----
+true
+
 # dev has the id 2, continues from snapshot 4 of main and commits its snapshot 5
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
@@ -88,6 +101,9 @@ query II
 SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'main', branch => 'dev')
 ----
 5	2
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 statement ok
 {arm}
@@ -115,6 +131,16 @@ statement ok
 
 endloop
 
+statement ok
+CALL disable_logging()
+
+# the refused call read the head of the chain its first listing gave
+query I
+SELECT count(*) > 0 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE
+    '%(SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE (branch_id = 0 AND snapshot_id <= 4) OR branch_id = 2);%'
+----
+true
+
 # dev has the id 3 and continues from snapshot 6 of main, an expiry behind its drop takes every snapshot of its chain
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
@@ -123,6 +149,9 @@ query II
 SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'main', branch => 'dev')
 ----
 0	6
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 statement ok
 {arm}
@@ -155,6 +184,16 @@ statement ok
 {release}
 
 endloop
+
+statement ok
+CALL disable_logging()
+
+# the refused call read the head of the chain its first listing gave
+query I
+SELECT count(*) > 0 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE
+    '%(SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE (branch_id = 0 AND snapshot_id <= 6) OR branch_id = 3);%'
+----
+true
 
 # the three drops and the expiry committed
 query IIII
