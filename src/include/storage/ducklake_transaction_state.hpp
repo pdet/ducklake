@@ -337,7 +337,7 @@ public:
 	                            const std::function<unique_ptr<QueryResult>(string)> &executor);
 	//! Fails on the first snapshot of a merge or a rebase that meets a conflict on its target
 	static void ThrowMergeConflict(const DuckLakeBranchMerge &merge);
-	//! Fails for a merged branch that continues from a snapshot its target does not hold
+	//! Fails for a merged or rebased branch that continues from a snapshot its target does not hold
 	[[noreturn]] static void ThrowMergeForkMissing(const DuckLakeBranchMerge &merge);
 	//! The snapshots this commit takes over from the branches it merges
 	idx_t MergedSnapshotCount() const;

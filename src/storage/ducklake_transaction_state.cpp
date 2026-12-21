@@ -825,7 +825,7 @@ void DuckLakeTransactionState::RemoveMergedFiles() {
 
 void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &context,
                                                   const DuckLakeSnapshot &commit_snapshot) {
-	// an attempt that did not commit planned for another head of main, a file of it that cannot be removed is final
+	// an attempt that did not commit planned at the head it read, a file of it that cannot be removed is final
 	merge_refused = true;
 	RemoveMergedFiles();
 	merge_refused = false;
@@ -1048,7 +1048,7 @@ optional_ptr<MergeSideSnapshot> FindSideSnapshot(vector<MergeSideSnapshot> &side
 	return side.empty() ? nullptr : &side.back();
 }
 
-//! What CheckChangeConflicts reads of a commit of main, commits with equal keys get equal answers from it
+//! What CheckChangeConflicts reads of a commit of the target, commits with equal keys get equal answers from it
 string MergeSideKey(const MergeSideSnapshot &snapshot) {
 	auto id = [](const TableIndex &entry) {
 		return to_string(entry.index);
@@ -1342,7 +1342,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	                     "the snapshot changes of the branch");
 	merge.snapshots = DuckLakeMetadataManager::ReadMergedSnapshots(*own_rows, merge.snapshot_offset);
 	if (merge.head != fork && (merge.snapshots.empty() || merge.snapshots[0].source_snapshot != fork + 1)) {
-		// the first changes row takes the key a commit of main would take next, which orders the two
+		// the first changes row takes the key a commit of the target would take next, which orders the two
 		throw InvalidInputException("Cannot %s branch \"%s\", its changes do not begin at snapshot %d, the one "
 		                            "behind the snapshot it continues from",
 		                            merge.Verb(), name, fork + 1);
@@ -1435,7 +1435,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	if (own.empty()) {
 		return;
 	}
-	// what main committed since the fork, as the commits a transaction that began at the fork meets
+	// what the target committed since the fork, as the commits a transaction that began at the fork meets
 	vector<MergeSideSnapshot> others;
 	auto other_rows = read(DuckLakeMetadataManager::BranchChangesQuery(target, fork, target_head.snapshot_id),
 	                       "the snapshot changes of " + merge.Target());
@@ -1454,7 +1454,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		                            "be compared with the branch",
 		                            merge.Verb(), name, merge.Target(), committed - others.size(), committed, fork);
 	}
-	// a row of main counts only where main holds a change list since the fork
+	// a row of the target counts only where the target holds a change list since the fork
 	MergeSideSnapshot unlisted;
 	auto side_snapshot = [&](idx_t branch_id, idx_t snapshot_id) -> MergeSideSnapshot & {
 		auto snapshot = FindSideSnapshot(branch_id == source ? own : others, snapshot_id);
@@ -1485,7 +1485,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		side_snapshot(source, row.GetValue<idx_t>(1))
 		    .tables_deleted_inlined_rows.insert(TableIndex(row.GetValue<idx_t>(0)));
 	}
-	// the data files each side deleted from or ended, the inlined deletions of main apart as a commit reads them
+	// the data files each side deleted from or ended, the inlined deletions of the target apart as a commit reads them
 	set<TableIndex> own_deleted_tables;
 	SnapshotChangeInformation all_others;
 	bool schemas_dropped = false;
@@ -1539,14 +1539,14 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		auto other_inlined_rows = read(DuckLakeMetadataManager::MergedInlinedFileChangesQuery(table, target, fork),
 		                               "the inlined deletions of " + merge.Target());
 		for (auto &row : *other_inlined_rows) {
-			// the rows come newest first, the oldest deletion of main on a file is the one a snapshot meets
+			// the rows come newest first, the oldest deletion of the target on a file is the one a snapshot meets
 			other_inlined_files[row.GetValue<idx_t>(0)] = row.GetValue<idx_t>(1);
 		}
 	}
 	bool compacted_by_others = false;
 	set<DataFileIndex> own_files;
 	for (auto &snapshot : own) {
-		// a file of the snapshot that main holds as well belongs to a table the snapshot deleted from
+		// a file of the snapshot that the target holds as well belongs to a table the snapshot deleted from
 		auto tables = snapshot.changes.tables_deleted_from;
 		tables.insert(snapshot.changes.tables_deleted_inlined.begin(), snapshot.changes.tables_deleted_inlined.end());
 		GetOtherFileChanges(tables, all_others, snapshot.deleted_by_others, snapshot.compacted_by_others);
@@ -1581,7 +1581,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		}
 		return StringUtil::Format("snapshot %d of %s - %s", other_snapshot, merge.Target(), message);
 	};
-	// a commit of main with the key of an older one meets a snapshot as the older one does
+	// a commit of the target with the key of an older one meets a snapshot as the older one does
 	vector<const_reference<MergeSideSnapshot>> distinct_others;
 	set<string> other_keys;
 	for (const auto &other : others) {
@@ -1609,7 +1609,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				                     other.changes.altered_views, other.renamed_views);
 			};
 			checks.tables_deleted_inlined_rows = snapshot.tables_deleted_inlined_rows;
-			// a branch merges files it added itself, which lie above every branch main created since the fork
+			// a branch merges files it added itself, which lie above every branch the target created since the fork
 			checks.branches_read_merged_files = false;
 			try {
 				CheckChangeConflicts(changes, other.changes, checks);
@@ -1619,7 +1619,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				break;
 			}
 		}
-		// the files meet everything main committed since the fork, as the files of a commit do
+		// the files meet everything the target committed since the fork, as the files of a commit do
 		for (auto &file : snapshot.files) {
 			auto other_file = other_files.find(file.index);
 			auto other_inlined_file = other_inlined_files.find(file.index);
@@ -1639,12 +1639,12 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			// a delete file that was dated back names no snapshot above the fork
 			other_snapshot = other_snapshot > fork ? other_snapshot : target_head.snapshot_id;
 			if (other_inlined_file != other_inlined_files.end() && other_inlined_file->second < other_snapshot) {
-				// an inlined deletion of main on the file is the older of the two
+				// an inlined deletion of the target on the file is the older of the two
 				conflict_action = "deleted from it";
 				other_snapshot = other_inlined_file->second;
 			}
 			if (other_snapshot >= conflict_snapshot) {
-				// an older commit of main is the one the snapshot meets first
+				// an older commit of the target is the one the snapshot meets first
 				continue;
 			}
 			conflict_snapshot = other_snapshot;
@@ -4262,7 +4262,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		// every attempt lists again, a commit since the last listing can have created an inlined table
 		inlined_tables = context.list_inlined_tables();
 	}
-	// a merged branch gives its rows to main and then ends as a dropped branch does, its files are those of main
+	// a merged or rebased branch gives its rows away and ends as a dropped branch does, its files stay with the rows
 	auto ended_branches = deleted_branches;
 	auto ended_branch_keys = dropped_branch_keys;
 	auto created_branches = new_branches;
@@ -5077,7 +5077,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			for (auto &tag : expiry.tags) {
 				attempt_changes.dropped_snapshot_tags.insert(tag.name);
 			}
-			// the snapshots of a merged branch land above the head of main, the snapshot of the merge follows them
+			// the snapshots of a branch merged into main land above its head, the snapshot of the commit follows them
 			commit_snapshot.snapshot_id += MergedSnapshotCount();
 			merged_schema_version = optional_idx();
 			for (auto &merge : branch_merges) {
@@ -5111,7 +5111,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				for (const auto &merge : branch_merges) {
 					// the record names the snapshot rows of the branch, so it is written before they move
 					batch_queries += DuckLakeMetadataManager::RecordMergedSnapshotsSql(merge);
-					// they take their keys ahead of the id counter, the order a commit of main takes the two in
+					// they take their keys ahead of the id counter, the order a commit takes the two in
 					batch_queries += DuckLakeMetadataManager::MoveBranchSnapshotsSql(merge);
 				}
 				if (commit_state.read_id_counter) {
