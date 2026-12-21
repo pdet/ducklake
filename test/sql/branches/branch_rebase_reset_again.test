@@ -104,6 +104,8 @@ SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_rebase_branch(
 5	8	{tables_inserted_into=[1]}	NULL
 6	9	{tables_inserted_into=[1]}	NULL
 
+include test/template/branch_write_invariants.test_template
+
 # a reset of the rebased branch keeps two of the moved commits
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 8)
@@ -163,6 +165,8 @@ query I
 SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
 ----
 2
+
+include test/template/branch_write_invariants.test_template
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',

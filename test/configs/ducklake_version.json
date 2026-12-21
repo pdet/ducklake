@@ -608,6 +608,7 @@
         "test/sql/branches/postgres_branch_rebase_held_read.test",
         "test/sql/branches/postgres_branch_rebase_held_read_read_committed.test",
         "test/sql/branches/postgres_branch_rebase_held_statement_read_committed.test",
+        "test/sql/branches/postgres_branch_rebase_reset_held_statement_read_committed.test",
         "test/sql/branches/branch_ref_names.test",
         "test/sql/branches/branch_ref_names_attach.test",
         "test/sql/branches/branch_ref_names_expired_tag.test",

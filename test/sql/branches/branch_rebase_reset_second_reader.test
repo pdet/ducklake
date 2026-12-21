@@ -96,3 +96,5 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 ----
 0	main	NULL	NULL
 3	dev	0	6
+
+include test/template/branch_write_invariants.test_template
