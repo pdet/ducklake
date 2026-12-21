@@ -284,8 +284,7 @@ static DeleteFileScanResult ScanMergedDeleteFile(ClientContext &context, const D
 
 map<idx_t, optional_idx> DuckLakeDeleteFileWriter::ReadPositions(ClientContext &context,
                                                                  const DuckLakeMergedDeleteFile &delete_file) {
-	auto deletes =
-	    DuckLakeDeleteFilter::ScanDeleteFile(context, CommittedDeleteFile(delete_file), optional_idx(), optional_idx());
+	auto deletes = ScanMergedDeleteFile(context, delete_file);
 	map<idx_t, optional_idx> positions;
 	for (idx_t i = 0; i < deletes.deleted_rows.size(); i++) {
 		positions[deletes.deleted_rows[i]] =
