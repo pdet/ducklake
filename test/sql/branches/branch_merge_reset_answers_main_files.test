@@ -70,7 +70,7 @@ INSERT INTO dev.t VALUES (8)
 statement ok
 DETACH dev
 
-# the list counts the files main leaves out: the data files of 5 and 8, the delete files of 4 and 7
+# main leaves out the data files of 5 and 8 and the delete files of 4 and 7
 query IIITII
 SELECT table_id, first_source_snapshot, snapshots, answers, left_out_data_files, left_out_delete_files
 FROM ducklake_merge_conflicts('dl', 'dev')

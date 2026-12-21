@@ -3530,7 +3530,6 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			table_changes.data_files[TableIndex(row.GetValue<idx_t>(0))]++;
 		}
 	}
-	// a delete file a newer one stands in for goes with its table as well
 	for (auto files : {&merge.delete_files, &merge.superseded_delete_files}) {
 		for (auto &file : *files) {
 			table_changes.delete_files[file.table_id]++;
