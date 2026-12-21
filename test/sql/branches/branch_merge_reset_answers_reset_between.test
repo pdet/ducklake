@@ -1,0 +1,118 @@
+# name: test/sql/branches/branch_merge_reset_answers_reset_between.test
+# description: a reset between a call with answers and its commit ends the commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t and u have the ids 1 and 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev deletes from t at its snapshot 4 and inserts into u at 5 and 6, main inserts into t as its snapshot 5
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+statement ok
+INSERT INTO dev.u VALUES (10)
+
+statement ok
+INSERT INTO dev.u VALUES (12)
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.t VALUES (9)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.u VALUES (11)
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+DETACH dev
+
+# a call with an answer plans the merge of the four commits
+statement ok con1
+BEGIN
+
+query IIT con1
+SELECT source_snapshot, snapshot, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+4	7	{both=[1]}
+5	8	{}
+6	9	{}
+7	10	{both=[1]}
+
+# another connection resets the branch to its snapshot 6, which undoes the second delete
+statement ok con2
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+# the answers of the call were given for another history, its commit lands nothing
+statement error con1
+COMMIT
+----
+attempting to merge branch with name dev - but another transaction has reset it already
+
+query ITT
+SELECT (SELECT id FROM dl.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+7	[1, 2, 3, 9]	[0, 1, 2, 3]
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	3
+2	(empty)	1	5
+3	dev	2	6
+
+# a new call reads the branch as it stands, one conflict of one commit
+query IIIT
+SELECT table_id, first_source_snapshot, snapshots, answers FROM ducklake_merge_conflicts('dl', 'dev')
+----
+1	4	1	[main, both]
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+
+query ITT
+SELECT (SELECT id FROM dl.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+11	[1, 2, 9]	[0, 1, 3]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.u
+----
+[10, 11]

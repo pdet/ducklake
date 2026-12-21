@@ -2210,12 +2210,6 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		return deletion_tables.find(table.GetIdentifierName()) != deletion_tables.end();
 	};
 	if (source.Segments().size() > 1) {
-		if (!merge.answers.empty()) {
-			// the tables an answer leaves out and the rows it takes from both sides are those of one branch row
-			throw NotImplementedException("Cannot merge branch \"%s\" with answers yet, it continues from the commits "
-			                              "a reset kept",
-			                              name);
-		}
 		// a reader leaves out what lies above the cap of a row without a name and takes the nearest delete file
 		map<idx_t, idx_t> next_file_ids;
 		for (auto &kept : source.Segments()) {
@@ -3509,8 +3503,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	bool table_conflict =
 	    std::any_of(merge.conflicts.begin(), merge.conflicts.end(),
 	                [](const DuckLakeMergeConflict &kept) { return kept.unit != DuckLakeMergeConflictUnit::OTHER; });
-	if (!table_conflict || source.Segments().size() > 1) {
-		// a merge with answers is refused for the commits a reset kept, the list of such a branch names no answer
+	if (!table_conflict) {
 		return;
 	}
 	// the files the branch added are counted by their add events, no file is read

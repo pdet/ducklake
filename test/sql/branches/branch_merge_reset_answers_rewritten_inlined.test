@@ -1,0 +1,101 @@
+# name: test/sql/branches/branch_merge_reset_answers_rewritten_inlined.test
+# description: inlined deletions of a reset branch on a file main rewrote take main for the table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t and u have the ids 1 and 2, main deletes a row of t before the fork
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4), (5)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev deletes 3 inlined at its snapshot 5 and 4 at 6, main rewrites the file as its snapshot 6
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+statement ok
+DELETE FROM dev.t WHERE i = 4
+
+statement ok
+DETACH dev
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', delete_threshold => 0)
+----
+1	1
+
+# the reset keeps snapshot 5, the new row deletes 2 inlined at its snapshot 6
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+query ITT
+SELECT (SELECT id FROM dev.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
+----
+6	[4, 5]	[3, 4]
+
+statement ok
+DETACH dev
+
+# the merge stack moves no inlined deletion to a file a rewrite wrote, the table takes main
+query ITIIIT
+SELECT table_id, rule, first_source_snapshot, main_snapshot, snapshots, answers
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+1	attempting to delete from file with index "0" - but another transaction has compacted it	5	6	2	[main]
+
+query IITT
+SELECT source_snapshot, snapshot, changes, resolved FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+----
+5	8	{}	{main=[1]}
+6	9	{}	{main=[1]}
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+
+# nothing the branch did to t lands, no inlined deletion of it is left
+query ITT
+SELECT (SELECT id FROM dl.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+10	[2, 3, 4, 5]	[1, 2, 3, 4]
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1
+----
+0
+
+query I
+SELECT branch_id FROM meta.ducklake_branch
+----
+0
