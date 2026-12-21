@@ -27,7 +27,7 @@ INSERT INTO dl.t VALUES (1), (2), (3)
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
-# dev deletes from t at its snapshot 4, inserts into t at 5 and into u at 6, main inserts into t as its 5
+# dev deletes from t at its snapshot 4, inserts into t at 5, into u at 6 and into t at 7, main inserts into t
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
@@ -40,6 +40,9 @@ INSERT INTO dev.t VALUES (7)
 
 statement ok
 INSERT INTO dev.u VALUES (12)
+
+statement ok
+INSERT INTO dev.t VALUES (6)
 
 statement ok
 DETACH dev
@@ -67,10 +70,12 @@ INSERT INTO dev.t VALUES (8)
 statement ok
 DETACH dev
 
-query IIIT
-SELECT table_id, first_source_snapshot, snapshots, answers FROM ducklake_merge_conflicts('dl', 'dev')
+# the list counts the files main leaves out: the data files of 5 and 8, the delete files of 4 and 7
+query IIITII
+SELECT table_id, first_source_snapshot, snapshots, answers, left_out_data_files, left_out_delete_files
+FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-1	4	2	[main, both]
+1	4	2	[main, both]	2	2
 
 query IITT
 SELECT source_snapshot, snapshot, changes, resolved FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
@@ -87,14 +92,14 @@ CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 query ITT
 SELECT (SELECT id FROM dl.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
 ----
-12	[1, 2, 3, 9]	[0, 1, 2, 4]
+12	[1, 2, 3, 9]	[0, 1, 2, 5]
 
 query T
 SELECT list(i ORDER BY i) FROM dl.u
 ----
 [11]
 
-# the two data files and the two delete files of the branch on t are gone, with the file of the undone commit
+# the two data files and the two delete files of the branch on t are gone, with the two files of undone commits
 query II
 SELECT table_id, record_count FROM meta.ducklake_data_file ORDER BY ALL
 ----
@@ -117,10 +122,10 @@ SELECT count(*) FROM meta.ducklake_delete_file
 query I
 SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
 ----
-5
+6
 
 query III
 SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY ALL
 ----
-1	4	6
+1	4	7
 2	1	2

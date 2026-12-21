@@ -3515,8 +3515,11 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			table_changes.data_files[TableIndex(row.GetValue<idx_t>(0))]++;
 		}
 	}
-	for (auto &file : merge.delete_files) {
-		table_changes.delete_files[file.table_id]++;
+	// a delete file a newer one stands in for goes with its table as well
+	for (auto files : {&merge.delete_files, &merge.superseded_delete_files}) {
+		for (auto &file : *files) {
+			table_changes.delete_files[file.table_id]++;
+		}
 	}
 	// the test is made once for each table with a rule on rows or a conflict of a data file, it names the data files
 	// that keep both from the table
