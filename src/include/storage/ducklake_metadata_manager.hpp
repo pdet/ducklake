@@ -1060,8 +1060,8 @@ public:
 	                                          const DuckLakeBranchInfo &branch);
 	//! Takes the head of a branch to merge from the row of BranchHeadQuery
 	static void ReadBranchHead(DuckLakeBranchMerge &merge, QueryResult &result);
-	//! A branch to merge with the newest snapshot it holds
-	DuckLakeBranchMerge LoadBranchMerge(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
+	//! Reads the newest snapshot a branch to merge holds
+	void LoadBranchHead(DuckLakeBranchMerge &merge);
 	//! The statement that counts the files of kept commits a merge does not replay, by the next file id at each cap
 	static string UnmergedKeptFilesQuery(const DuckLakeBranchChain &rows, const map<idx_t, idx_t> &next_file_ids);
 	//! The statement that counts the inlined deletions of a chain on data files with a delete file of the chain

@@ -172,3 +172,20 @@ query I
 SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1]
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_remap
+----
+0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_side2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'side2')
+
+query I
+SELECT list(i ORDER BY i) FROM at_side2.t
+----
+[1, 30]
+
+statement ok
+DETACH at_side2

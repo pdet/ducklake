@@ -1740,13 +1740,10 @@ void DuckLakeMetadataManager::ReadBranchHead(DuckLakeBranchMerge &merge, QueryRe
 	}
 }
 
-DuckLakeBranchMerge DuckLakeMetadataManager::LoadBranchMerge(const vector<DuckLakeBranchInfo> &branches,
-                                                             const DuckLakeBranchInfo &branch) {
-	auto merge = NewBranchMerge(branches, branch);
+void DuckLakeMetadataManager::LoadBranchHead(DuckLakeBranchMerge &merge) {
 	auto result = Query(BranchHeadQuery(merge.source));
 	result->ThrowIfError("Failed to get the newest snapshot of a branch from DuckLake: ");
 	ReadBranchHead(merge, *result);
-	return merge;
 }
 
 string DuckLakeMetadataManager::UnmergedKeptFilesQuery(const DuckLakeBranchChain &rows,

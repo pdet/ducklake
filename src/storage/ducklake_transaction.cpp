@@ -2589,16 +2589,19 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 		// a parent row that is gone and a row without its fork answer as a chain that does not resolve
 		DuckLakeBranchChain::Resolve(branches, committed.branch_id);
 	}
+	auto merge = DuckLakeMetadataManager::NewBranchMerge(branches, committed);
+	// the commits a reset kept land with the branch, on the branch its oldest row continues from
+	auto fork = merge.branch.parent_branch_snapshot.GetIndex();
+	auto parent_id = merge.branch.parent_id.GetIndex();
 	// a row this transaction resets or drops holds no name behind its commit
-	auto target_id = DuckLakeMetadataManager::NewBranchMerge(branches, committed).branch.parent_id.GetIndex();
-	bool dropped_target = target_id != 0 && DuckLakeBranchChain::FindBranch(state->dropped_branches, target_id);
+	bool dropped_target = parent_id != 0 && DuckLakeBranchChain::FindBranch(state->dropped_branches, parent_id);
 	if (dropped_target || (reset_kept && !DuckLakeTransactionState::MergesKeptCommits(branches, committed))) {
 		// a row without a name that another branch reads is no part of a merge
 		throw NotImplementedException("Cannot merge branch \"%s\" yet, it continues from the commits a reset kept "
 		                              "and not from main",
 		                              committed.name);
 	}
-	auto merge = GetMetadataManager().LoadBranchMerge(branches, committed);
+	GetMetadataManager().LoadBranchHead(merge);
 	for (auto &rows : merge.source.Segments()) {
 		if (GetMetadataManager().BranchHoldsInlinedRows(rows.branch_id)) {
 			throw NotImplementedException("Cannot merge branch \"%s\" yet, it holds inlined rows", committed.name);
@@ -2610,9 +2613,6 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 		                            "planned at the head of main, snapshot %d",
 		                            committed.name, target_head.snapshot_id, newest_snapshot_id);
 	}
-	// the commits a reset kept land with the branch, on the branch its oldest row continues from
-	auto fork = merge.branch.parent_branch_snapshot.GetIndex();
-	auto parent_id = merge.branch.parent_id.GetIndex();
 	// the commit checks the branch against the row the plan lands on
 	auto merged = merge.branch;
 	if (parent_id == 0) {
