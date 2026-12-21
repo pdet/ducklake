@@ -31,12 +31,12 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 include test/template/branch_rebase_reset_kept_concurrent_branch.test_template
 
-statement ok
-CALL disable_logging()
-
 # the commit of the rebase read the commit of the branch and sent one batch
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
 ----
 1
+
+statement ok
+CALL disable_logging()
