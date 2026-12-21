@@ -2479,7 +2479,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		if (!file.kept_cap.IsValid()) {
 			continue;
 		}
-		// the row of such a file names a deletion a reset undid, the newest one it kept stands in the file alone
+		// the newest deletion the reset kept is named by the file alone
 		idx_t newest = MaxValue(fork, file.begin_snapshot);
 		for (const auto &position : read_delete_file(file)) {
 			if (position.second.IsValid()) {
