@@ -1,0 +1,163 @@
+# name: test/sql/branches/branch_rebase_reset_twice.test
+# description: a branch that was reset twice is rebased with the commits both resets kept
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev commits 4 and 5 and is reset to 4, commits 5 and 6 and is reset to 5, then commits 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+INSERT INTO dev.t VALUES (13)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+query ITT
+SELECT (SELECT id FROM dev.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
+----
+6	[1, 2, 3, 10, 12, 20]	[0, 1, 2, 3, 5, 7]
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+# two rows without a name lie between main and the branch
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	3
+2	(empty)	1	4
+3	dev	2	5
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+ORDER BY source_snapshot
+----
+4	8	{tables_inserted_into=[1]}	NULL
+5	9	{tables_inserted_into=[1]}	NULL
+6	10	{tables_inserted_into=[1]}	NULL
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_rebase_branch('dl', 'dev') ORDER BY source_snapshot
+----
+4	8	{tables_inserted_into=[1]}	NULL
+5	9	{tables_inserted_into=[1]}	NULL
+6	10	{tables_inserted_into=[1]}	NULL
+
+# both rows went with the rebase, the files of the two undone commits are scheduled
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	dev	0	7
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id IN (1, 2, 3)
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+2
+
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
+----
+4	8	3	4	8
+4	8	3	5	9
+4	8	3	6	10
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query ITT
+SELECT (SELECT id FROM dev.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
+----
+10	[1, 2, 3, 10, 12, 20]	[0, 1, 2, 3, 5, 7]
+
+query T
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 8)
+----
+[1, 2, 3, 10]
+
+query T
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 9)
+----
+[1, 2, 3, 10, 12]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev') ORDER BY source_snapshot
+----
+8	9
+9	10
+10	11
+
+query ITT
+SELECT (SELECT id FROM dl.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+12	[1, 2, 3, 10, 12, 20]	[0, 1, 2, 3, 5, 7]
