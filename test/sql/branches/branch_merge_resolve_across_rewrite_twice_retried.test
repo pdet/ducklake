@@ -71,7 +71,7 @@ CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_
 statement ok con1
 COMMIT
 
-# the second attempt followed the file through the third rewrite with the answer of the call
+# the commit followed the file through the third rewrite with the answer of the call
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 9
 ORDER BY snapshot_id
@@ -79,7 +79,7 @@ ORDER BY snapshot_id
 10	deleted_from_table:1
 11	merged_branch:"dev",resolved_both:1
 
-# the file of the first attempt is gone, the one new file is the delete file on the file the third rewrite wrote
+# one new file stands, the delete file on the file the third rewrite wrote: an attempt that failed left none
 query II
 SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
         EXCEPT SELECT file FROM files_before)),
@@ -153,7 +153,7 @@ UPDATE dl.t SET i = 1075 WHERE i = 75
 statement ok
 CREATE TEMP TABLE files_between AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 
-# the next attempt plans on that head, where the answer of the call no longer holds
+# the commit plans on that head, where the answer of the call no longer holds
 statement error con1
 COMMIT
 ----

@@ -55,7 +55,7 @@ SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM duckla
 ----
 data file	1	0	6	[main, both]
 
-# main expires the snapshot of its second rewrite at 9: what that rewrite took and wrote is no longer told
+# main expires the snapshot of its second rewrite at 9: its changes row stays, main keeps no snapshot of it
 statement ok
 CALL ducklake_expire_snapshots('dl', versions => [7])
 
