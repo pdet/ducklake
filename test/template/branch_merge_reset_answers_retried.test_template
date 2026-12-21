@@ -1,0 +1,107 @@
+# A merge of a reset branch is called with an answer, main commits on another table, the merge commits above it
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# t, u and o have the ids 1, 2 and 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev deletes from t at its snapshot 5 and inserts into u at 6 and 7, main inserts into t as its snapshot 6
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+statement ok
+INSERT INTO dev.u VALUES (10)
+
+statement ok
+INSERT INTO dev.u VALUES (12)
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.t VALUES (9)
+
+# the reset keeps snapshot 6, the new row inserts into u at 7 and deletes from t at 8
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.u VALUES (11)
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+DETACH dev
+
+query ITTIIIT
+SELECT table_id, branch_change, main_change, first_source_snapshot, main_snapshot, snapshots, answers
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+1	deleted_from_table	inserted_into_table	5	6	2	[main, both]
+
+# the call plans the merge above snapshot 7 of main, then main commits its snapshot 8 on another table
+statement ok con1
+BEGIN
+
+query IIT con1
+SELECT source_snapshot, snapshot, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+5	8	{both=[1]}
+6	9	{}
+7	10	{}
+8	11	{both=[1]}
+
+statement ok con2
+INSERT INTO dl.o VALUES (1)
+
+statement ok con1
+COMMIT
+
+# the commit planned again with the answer of the call, the branch landed one snapshot further up
+query ITT
+SELECT (SELECT id FROM dl.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+13	[1, 9]	[0, 3]
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.u), (SELECT list(i) FROM dl.o)
+----
+[10, 11]	[1]
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 7
+ORDER BY snapshot_id
+----
+8	inserted_into_table:3
+9	deleted_from_table:1
+10	inserted_into_table:2
+11	inserted_into_table:2
+12	deleted_from_table:1
+13	merged_branch:"dev",resolved_both:1
