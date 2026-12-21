@@ -153,7 +153,7 @@ ORDER BY branch_id, snapshot_id
 1	30	inserted_into_table:9
 
 # a rule on rows of a table lists both where every data file of it that the branch deleted from passes the test of
-# both: the data file of w, which main wrote again, does not
+# both: the data file of w, which main only rewrote, follows its rewrite and is not tested
 query TIITT
 SELECT unit, table_id, data_file_id, main_change, answers FROM ducklake_merge_conflicts('dl', 'dev')
 ORDER BY table_id, unit DESC, main_change
@@ -162,8 +162,7 @@ table	1	NULL	dropped_table	[main]
 table	2	NULL	altered_table	[main]
 table	3	NULL	inserted_into_table	[main, both]
 data file	3	2	NULL	[main, both]
-table	4	NULL	inserted_into_table	[main]
-data file	4	3	NULL	[main]
+table	4	NULL	inserted_into_table	[main, both]
 table	5	NULL	inserted_into_table	[main, both]
 table	6	NULL	inlined_insert	[main, both]
 data file	6	5	NULL	[main, both]
@@ -190,11 +189,13 @@ SELECT source_snapshot, conflict, resolved::VARCHAR FROM ducklake_merge_branch('
 ----
 23	NULL	{both=[3]}
 
-# the data file main rewrote has its end
-statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {4: 'both'})
+# the data file main only rewrote follows its rewrite and keeps both from nothing
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {4: 'both'})
+WHERE source_snapshot = 24
 ----
-Cannot merge branch "dev" yet, table 4 cannot take both: main holds the end of data file 3 since snapshot 20, which snapshot 24 of the branch deleted from
+24	38	NULL	{both=[4]}
 
 # an inlined deletion of main on the data file stands beside the delete file of the branch, another row
 query ITT
@@ -226,14 +227,13 @@ UPDATE meta.ducklake_data_file SET data_file_id = 4 WHERE data_file_id = 4000
 
 # a merge makes the checks of its dry run, and no table falls back to main
 statement error
-CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'both', 5: 'both',
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both', 3: 'main', 4: 'both', 5: 'both',
     6: 'main', 7: 'main', 8: 'both', 9: 'both'})
 ----
-Cannot merge branch "dev" yet, table 4 cannot take both: main holds the end of data file 3 since snapshot 20, which snapshot 24 of the branch deleted from
+Cannot merge branch "dev" yet, table 2 cannot take both: snapshot 24 of main altered it
 
 # the test reads the rows of main and none of its lists: the lists of its delete, its rewrite and its inlined delete
-# are emptied by hand, the data files have no conflict of their own any more and both is still no answer for the
-# table whose data file main ended
+# are emptied by hand: no data file has a conflict of its own, no list names the rewrite, both is still no answer
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = NULL WHERE branch_id = 0 AND snapshot_id IN (30, 31, 32)
 

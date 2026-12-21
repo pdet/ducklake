@@ -16,6 +16,7 @@
 #include "storage/ducklake_transaction.hpp"
 #include "common/ducklake_util.hpp"
 #include "common/parquet_file_scanner.hpp"
+#include "storage/ducklake_multi_file_reader.hpp"
 #include "storage/ducklake_scan.hpp"
 #include "storage/ducklake_inline_data.hpp"
 #include "storage/ducklake_geo_stats.hpp"
@@ -864,6 +865,38 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 		written_file.column_stats.emplace(FieldIndex(entry.first), entry.second.Finalize());
 	}
 	return written_file;
+}
+
+void DuckLakeInsert::ScanStoredRowIds(ClientContext &context, const DuckLakeFileData &data_file,
+                                      const std::function<void(idx_t, idx_t)> &read_row) {
+	if (!TryScanStoredRowIds(context, data_file, read_row)) {
+		throw InvalidInputException("Cannot read the row ids of the data file %s, it stores none", data_file.path);
+	}
+}
+
+bool DuckLakeInsert::TryScanStoredRowIds(ClientContext &context, const DuckLakeFileData &data_file,
+                                         const std::function<void(idx_t, idx_t)> &read_row) {
+	ParquetFileScanner scanner(context, data_file, true);
+	auto row_id_column =
+	    DuckLakeMultiFileReader::FindColumnByFieldId(scanner.GetColumns(), MultiFileReader::ROW_ID_FIELD_ID);
+	if (!row_id_column.IsValid() || scanner.GetTypes()[row_id_column.GetIndex()].id() != LogicalTypeId::BIGINT) {
+		return false;
+	}
+	scanner.SetColumnIds({row_id_column.GetIndex()});
+	DataChunk chunk;
+	chunk.Initialize(context, {LogicalType::BIGINT});
+	idx_t position = 0;
+	while (scanner.Scan(chunk)) {
+		auto row_ids = chunk.data[0].Values<int64_t>();
+		for (idx_t row_idx = 0; row_idx < chunk.size(); row_idx++, position++) {
+			if (!row_ids[row_idx].IsValid() || row_ids[row_idx].GetValue() < 0) {
+				throw InvalidInputException("Cannot read the row ids of the data file %s, a row stores none",
+				                            data_file.path);
+			}
+			read_row(position, NumericCast<idx_t>(row_ids[row_idx].GetValue()));
+		}
+	}
+	return true;
 }
 
 DuckLakeCopyOptions DuckLakeInsert::GetCopyOptions(ClientContext &context, DuckLakeCopyInput &copy_input) {
