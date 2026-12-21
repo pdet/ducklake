@@ -1,8 +1,4 @@
-# A rebase of a reset branch is called, main commits, and the rebase commits above that commit
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+# A rebase of a reset branch lands above a commit of main behind its call, needs dl, meta and {writer_catalog}
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -19,7 +15,7 @@ CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev.t VALUES (10)
@@ -38,7 +34,7 @@ CALL ducklake_reset_branch('dl', 'dev', version => 5)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev.t VALUES (20)
@@ -83,7 +79,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query ITT
 SELECT (SELECT id FROM dev.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t

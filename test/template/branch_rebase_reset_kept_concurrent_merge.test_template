@@ -1,8 +1,4 @@
-# A merge of a reset branch lands behind the call of its rebase, a rebase behind the call of its merge or rebase
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+# A rebase of a reset branch beside a merge or a rebase of it that lands first, needs dl, meta and {writer_catalog}
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -19,7 +15,7 @@ CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev.t VALUES (10)
@@ -38,7 +34,7 @@ CALL ducklake_reset_branch('dl', 'dev', version => 5)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev.t VALUES (20)
@@ -83,7 +79,7 @@ CALL ducklake_create_branch('dl', 'mrg')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS mrg (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'mrg', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'mrg', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO mrg.t VALUES (30)
@@ -102,7 +98,7 @@ CALL ducklake_reset_branch('dl', 'mrg', version => 12)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS mrg (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'mrg', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'mrg', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO mrg.t VALUES (40)
@@ -158,7 +154,7 @@ CALL ducklake_create_branch('dl', 'two')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO two.t VALUES (50)
@@ -177,7 +173,7 @@ CALL ducklake_reset_branch('dl', 'two', version => 19)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO two.t VALUES (60)
@@ -224,7 +220,7 @@ WHERE branch_id = 8 ORDER BY ALL
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
 
 query ITT
 SELECT (SELECT id FROM two.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM two.t

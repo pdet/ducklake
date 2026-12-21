@@ -1,0 +1,29 @@
+# name: test/sql/branches/branch_rebase_reset_kept_concurrent_branch_read_committed_postgres.test
+# description: under READ COMMITTED the rebase of a reset branch takes a commit of the branch behind its call
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')
+----
+read committed
+
+# a statement of main reads what is committed, a branch attach writes through a catalog of its own
+set variable writer_catalog meta_writer
+
+include test/template/branch_rebase_reset_kept_concurrent_branch.test_template

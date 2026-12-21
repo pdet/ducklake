@@ -1,8 +1,4 @@
-# A reset of a reset branch lands behind the call of its rebase, and a rebase behind the call of such a reset
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+# A rebase and a second reset of a reset branch, each behind the call of the other, needs dl, meta and {writer_catalog}
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -19,7 +15,7 @@ CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev.t VALUES (10)
@@ -38,7 +34,7 @@ CALL ducklake_reset_branch('dl', 'dev', version => 5)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev.t VALUES (20)
@@ -101,7 +97,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query ITT
 SELECT (SELECT id FROM dev.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
@@ -117,7 +113,7 @@ CALL ducklake_create_branch('dl', 'near')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS near (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'near', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'near', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO near.t VALUES (30)
@@ -136,7 +132,7 @@ CALL ducklake_reset_branch('dl', 'near', version => 10)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS near (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'near', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'near', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO near.t VALUES (40)
@@ -185,7 +181,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS near (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'near', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'near', DATA_INLINING_ROW_LIMIT 0)
 
 query ITT
 SELECT (SELECT id FROM near.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM near.t
@@ -201,7 +197,7 @@ CALL ducklake_create_branch('dl', 'rst')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rst (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'rst', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'rst', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO rst.t VALUES (50)
@@ -220,7 +216,7 @@ CALL ducklake_reset_branch('dl', 'rst', version => 14)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rst (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'rst', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'rst', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO rst.t VALUES (60)
@@ -257,7 +253,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rst (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'rst', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'rst', DATA_INLINING_ROW_LIMIT 0)
 
 query ITT
 SELECT (SELECT id FROM rst.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM rst.t
