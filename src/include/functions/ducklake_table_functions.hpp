@@ -69,6 +69,12 @@ public:
 	//! The side of the attached branch against the branch the value names
 	static DuckLakeBranchSide BranchSideFromInput(ClientContext &context, DuckLakeCatalog &catalog,
 	                                              const Value &base_branch);
+	//! The side of the branch the branch option of the input names, of the attached branch without the option
+	static DuckLakeBranchSide BranchSideFromInput(ClientContext &context, DuckLakeCatalog &catalog,
+	                                              const Value &base_branch, const TableFunctionBindInput &input);
+	//! Refuses the side of a branch that is not attached once the row of that branch is gone
+	static void VerifyBranchSide(ClientContext &context, DuckLakeCatalog &catalog, const DuckLakeBranchSide &side,
+	                             const TableFunctionBindInput &input);
 };
 
 struct MetadataBindData : public TableFunctionData {

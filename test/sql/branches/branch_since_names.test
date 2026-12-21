@@ -187,22 +187,22 @@ A branch with the name "nope" does not exist
 query TT
 SELECT parameters, parameter_types FROM duckdb_functions() WHERE function_name = 'ducklake_shared_snapshot'
 ----
-[catalog, base_branch]	[VARCHAR, VARCHAR]
+[catalog, base_branch, branch]	[VARCHAR, VARCHAR, VARCHAR]
 
 statement error
 FROM ducklake_shared_snapshot('dl', base_branch => 'dev')
 ----
-Invalid named parameter "base_branch"
+No function matches
 
 query TT
 SELECT parameters, parameter_types FROM duckdb_functions() WHERE function_name = 'ducklake_snapshots_since'
 ----
-[catalog, base_branch]	[VARCHAR, VARCHAR]
+[catalog, base_branch, branch]	[VARCHAR, VARCHAR, VARCHAR]
 
 statement error
 FROM ducklake_snapshots_since('dl', base_branch => 'dev')
 ----
-Invalid named parameter "base_branch"
+No function matches
 
 # a row function takes the schema and the table of a change feed, then the base, all four by position
 query TTT

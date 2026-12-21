@@ -201,7 +201,8 @@ static unique_ptr<FunctionData> BranchesBind(ClientContext &context, TableFuncti
 static unique_ptr<FunctionData> SharedSnapshotBind(ClientContext &context, TableFunctionBindInput &input,
                                                    vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
-	auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[1]);
+	auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[1], input);
+	DuckLakeTableFunctionUtil::VerifyBranchSide(context, catalog, side, input);
 	auto result = make_uniq<MetadataBindData>();
 	names.emplace_back("branch_id");
 	return_types.emplace_back(LogicalType::BIGINT);
@@ -263,6 +264,8 @@ DuckLakeBranchesFunction::DuckLakeBranchesFunction() : DuckLakeBaseMetadataFunct
 DuckLakeSharedSnapshotFunction::DuckLakeSharedSnapshotFunction()
     : DuckLakeBaseMetadataFunction("ducklake_shared_snapshot", SharedSnapshotBind) {
 	GetSignature().AddPositionalOnly("base_branch", LogicalType::VARCHAR);
+	GetSignature().WithTypedKwargs("options",
+	                               [&](TypedKwargs &options) { options.Add("branch", LogicalType::VARCHAR); });
 }
 
 } // namespace duckdb
