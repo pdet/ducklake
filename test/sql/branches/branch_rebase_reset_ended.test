@@ -107,6 +107,14 @@ SELECT count(*) FROM ducklake_tags('dev')
 ----
 0
 
+# the tag and its end stand under the new row at the moved snapshots
+query IIIIIIII
+SELECT t.branch_id, t.begin_snapshot, t.snapshot_branch_id, t.snapshot_id, v.branch_id, v.row_branch_id, v.row_snapshot,
+    v.end_snapshot
+FROM meta.ducklake_snapshot_tag t JOIN meta.ducklake_snapshot_tag_visibility v USING (tag_name) WHERE t.tag_name = 'k'
+----
+3	8	3	7	3	3	8	10
+
 # the name of the ended tag is free again on the branch
 statement ok
 CALL ducklake_create_tag('dev', 'k')

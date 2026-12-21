@@ -67,17 +67,16 @@ ORDER BY source_snapshot
 5	8	1
 6	9	0
 
-# the rows of the lake that a rebase writes, as they stand before it
-foreach kind branch snapshot snapshot_changes file_visibility delete_file delete_file_visibility id_counter
-
+# the name of the delete file that a logged commit batch adds
 statement ok
-CREATE TEMP TABLE before_{kind} AS SELECT * FROM meta.ducklake_{kind}
-
-endloop
+CREATE MACRO written_file(batch) AS
+    regexp_extract(batch, 'ducklake_delete_file VALUES \(\d+, \d+, \d+, ''+([^'']+)''', 1)
 
 # a record under the id the rebase takes for the branch and the first snapshot it moves fails every batch
 statement ok
 INSERT INTO meta.ducklake_snapshot_remap VALUES (3, 99, 99, 1, 8)
+
+include test/template/branch_lake_state.test_template
 
 statement ok
 CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
@@ -85,34 +84,51 @@ CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_
 statement ok
 SET ducklake_max_retry_count = 2
 
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 # the call ends with the limit of the retries
 statement error
 CALL ducklake_rebase_branch('dl', 'dev')
 ----
 Exceeded the maximum retry count of 2 set by the ducklake_max_retry_count setting.
 
-# no attempt left a file under the data path or took one away
+statement ok
+CALL disable_logging()
+
+# each of the three attempts wrote a delete file of its own and sent its batch
+statement ok
+CREATE TEMP TABLE attempts AS SELECT written_file(query) AS name FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
+
 query II
-SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+SELECT count(*), count(DISTINCT name) FROM attempts
+----
+3	3
+
+# none of them left a file
+query III
+SELECT (SELECT count(*) FROM attempts WHERE name IN (
+        SELECT regexp_extract(file, '[^/\\]+$') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))),
+    (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
         EXCEPT SELECT file FROM files_before)),
     (SELECT count(*) FROM (SELECT file FROM files_before
         EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
 ----
-0	0
+0	0	0
 
-# none of them left a row, the rows of the reset, the files and the id counter are the rows they were
-foreach kind branch snapshot snapshot_changes file_visibility delete_file delete_file_visibility id_counter
+include test/template/branch_stored_files.test_template
 
-statement ok
-CREATE TEMP TABLE behind_{kind} AS SELECT * FROM meta.ducklake_{kind}
+# none of them left a row in any table of the catalog
+include test/template/branch_lake_state.test_template
 
 query I
-SELECT count(*) FROM ((SELECT * FROM behind_{kind} EXCEPT SELECT * FROM before_{kind})
-    UNION ALL (SELECT * FROM before_{kind} EXCEPT SELECT * FROM behind_{kind}))
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
 ----
-0
-
-endloop
+1
 
 query II
 SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion), (SELECT count(*) FROM meta.ducklake_snapshot_remap)

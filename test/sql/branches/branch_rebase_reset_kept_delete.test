@@ -135,3 +135,9 @@ query ITT
 SELECT (SELECT id FROM dl.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
 ----
 11	[1, 20]	[0, 4]
+
+# the deletion of main keeps its date in the file that was written again
+query T
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)
+----
+[1, 2]

@@ -26,4 +26,17 @@ read committed
 # a statement of main reads what is committed, a branch attach writes through a catalog of its own
 set variable writer_catalog meta_writer
 
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 include test/template/branch_rebase_reset_kept_concurrent_reset.test_template
+
+statement ok
+CALL disable_logging()
+
+# a commit that lost read what had landed and sent no batch, the three rebases that landed sent one each
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
+----
+3
