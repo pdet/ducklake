@@ -76,6 +76,10 @@ DETACH dev
 statement ok
 INSERT INTO dl.o VALUES (1)
 
+statement ok
+SET VARIABLE old_tail = (SELECT '{BASE_TEST_NAME}_files/main/t/' || path FROM meta.ducklake_data_file
+    WHERE data_file_id = 3)
+
 # the merged file counts at the snapshot it is dated at, the delete file on it at its own
 query IITI
 SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
@@ -86,6 +90,22 @@ ORDER BY source_snapshot
 6	9	NULL	0
 7	10	NULL	1
 8	11	NULL	0
+
+statement ok
+SET VARIABLE new_tail = (SELECT '{BASE_TEST_NAME}_files/main/t/' || path FROM meta.ducklake_data_file
+    WHERE data_file_id = 3)
+
+statement ok
+SET VARIABLE new_delete_file = (SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' || path
+    FROM meta.ducklake_delete_file WHERE data_file_id = 3)
+
+# the delete file written again names the merged file by the path the rebase gave it
+query IIT
+SELECT getvariable('new_tail') <> getvariable('old_tail'),
+    bool_and(ends_with(replace(file_path, '\', '/'), getvariable('new_tail'))), list(pos)
+FROM read_parquet(getvariable('new_delete_file'))
+----
+true	true	[0]
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',

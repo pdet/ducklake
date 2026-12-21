@@ -24,19 +24,9 @@ SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isola
 read committed
 
 # a statement of main reads what is committed, a branch attach writes through a catalog of its own
+statement ok
+SET VARIABLE main_reads = ['committed']
+
 set variable writer_catalog meta_writer
 
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
 include test/template/branch_rebase_reset_kept_concurrent_rewrite.test_template
-
-# the commit of the rebase read the commit of main and sent one batch with its record and its row
-query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE regexp_matches(query, '(?s)INSERT INTO \S+ducklake_snapshot_remap.*INSERT INTO \S+ducklake_branch \(')
-----
-1
-
-statement ok
-CALL disable_logging()
