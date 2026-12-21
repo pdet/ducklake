@@ -395,6 +395,12 @@
       ]
     },
     {
+      "reason": "A quack catalog sends every read through quack_query_by_name, so the client log holds each as a literal and no pinned hash of a read fits",
+      "paths": [
+        "test/sql/branches/branch_merge_into_main_pinned.test"
+      ]
+    },
+    {
       "reason": "Quack selects an expiry at its commit, where a new branch keeps the tags it reads at its fork",
       "paths": [
         "test/sql/branches/branch_stale_tag_same_transaction.test"
