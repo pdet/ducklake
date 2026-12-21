@@ -2353,6 +2353,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	}
 	if (!left_out.empty()) {
 		LeaveOutFiles(merge.delete_files, left_out);
+		LeaveOutFiles(merge.superseded_delete_files, left_out);
 	}
 	// the delete file the branch holds on a data file, none where it holds more than one
 	map<DataFileIndex, optional_idx> own_delete_files;
@@ -3793,13 +3794,31 @@ string DuckLakeTransactionState::LeftOutTablesSql(const DuckLakeBranchMerge &mer
 		return string();
 	}
 	// the files the branch added to these tables go as the files of a dropped branch go
-	auto files = context.list_branch_files({merge.branch.branch_id}, {});
-	auto of_other_table = [&](const DuckLakeBranchFile &file) {
-		return left_out.find(file.table_id) == left_out.end();
-	};
-	for (auto listed : {&files.data_files, &files.delete_files}) {
-		listed->erase(std::remove_if(listed->begin(), listed->end(), of_other_table), listed->end());
+	vector<idx_t> rows;
+	vector<idx_t> left_rows;
+	map<idx_t, idx_t> kept;
+	for (auto &segment : merge.source.Segments()) {
+		rows.push_back(segment.branch_id);
+		if (segment.last_snapshot.IsValid()) {
+			left_rows.push_back(segment.branch_id);
+			kept.emplace(segment.branch_id, segment.last_snapshot.GetIndex());
+		}
 	}
+	auto files = context.list_branch_files(rows, {});
+	// the files of the commits a reset undid go with the rows a reset left
+	auto undone = left_rows.empty() ? DuckLakeBranchFiles() : context.list_branch_files(left_rows, kept);
+	auto leave = [&](vector<DuckLakeBranchFile> &listed, const vector<DuckLakeBranchFile> &undone_files) {
+		set<idx_t> undone_ids;
+		for (auto &file : undone_files) {
+			undone_ids.insert(file.id.index);
+		}
+		auto stays = [&](const DuckLakeBranchFile &file) {
+			return left_out.find(file.table_id) == left_out.end() || undone_ids.find(file.id.index) != undone_ids.end();
+		};
+		listed.erase(std::remove_if(listed.begin(), listed.end(), stays), listed.end());
+	};
+	leave(files.data_files, undone.data_files);
+	leave(files.delete_files, undone.delete_files);
 	// the tables among them that the branch registered an inlined data table for
 	set<TableIndex> inlined;
 	for (auto &table : merge.inlined_tables) {
