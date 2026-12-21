@@ -25,8 +25,7 @@ SET VARIABLE between = 'CALL ducklake_flush_inlined_data(''dl'', table_name => '
 
 set variable between <variable:between>
 
-# a plan asks which data files the branch deleted from still have a row between its read of the files main deleted
-# inlined from and its read of the inlined deletions of both sides
+# the gated statement stands between the two reads of the inlined deletions of main
 set variable gated ducklake_data_file
 
 # the text the scanner sends for that statement, an underscore of the pattern stands for any character
@@ -52,8 +51,7 @@ include test/template/branch_read_gate_statement.test_template
 
 include test/template/branch_merge_resolve_across_rewrite_held_read.test_template
 
-# the merge landed above the flush: the deletion of the branch moved to the file main wrote last, those of main
-# stand in a delete file on each file it wrote
+# the merge landed above the flush, the deletions of main stand in a delete file on each file it wrote
 query IIII
 SELECT * FROM postgres_query('pg', 'SELECT file_id, row_id, begin_snapshot, branch_id
     FROM {schema}.ducklake_inlined_delete_1 ORDER BY begin_snapshot')
@@ -83,8 +81,7 @@ CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_across_twice_flush_held_re
 statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_across_twice_flush_held_read_rc CASCADE')
 
-# every statement reads the rows of the moment: the read of the deletions finds those of main gone, the attempt
-# reads the head of main again and is tried again
+# the later read finds the inlined deletions of main gone, the attempt is tried again
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_read_committed_files',
     METADATA_SCHEMA 'branch_merge_across_twice_flush_held_read_rc', META_ISOLATION_LEVEL 'READ COMMITTED',
@@ -102,8 +99,7 @@ include test/template/branch_read_gate_statement.test_template
 
 include test/template/branch_merge_resolve_across_rewrite_held_read.test_template
 
-# the merge landed above the flush: the deletion of the branch moved to the file main wrote last, those of main
-# stand in a delete file on each file it wrote
+# the merge landed above the flush, the deletions of main stand in a delete file on each file it wrote
 query IIII
 SELECT * FROM postgres_query('pg', 'SELECT file_id, row_id, begin_snapshot, branch_id
     FROM {schema}.ducklake_inlined_delete_1 ORDER BY begin_snapshot')
