@@ -49,7 +49,7 @@ SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
 2	1
 
 query IIII
-SELECT branch_id, data_file_id, snapshot_id, is_delete FROM meta.ducklake_file_visibility ORDER BY ALL
+SELECT branch_id, data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility ORDER BY ALL
 ----
 0	0	2	false
 0	0	5	true
