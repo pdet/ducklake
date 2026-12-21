@@ -1,0 +1,106 @@
+# name: test/sql/branches/branch_merge_reset_answers_kept_end.test
+# description: an end of a data file by a commit a reset kept lands with the answer both
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t and u have the ids 1 and 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev deletes every row of t at its snapshot 4, which ends the file, main deletes 1 as its snapshot 5
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t
+
+statement ok
+INSERT INTO dev.u VALUES (10)
+
+statement ok
+DETACH dev
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+# the reset keeps snapshot 4, the new row inserts into u at its snapshot 5
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.u VALUES (11)
+
+statement ok
+DETACH dev
+
+query IIIT
+SELECT table_id, first_source_snapshot, snapshots, answers FROM ducklake_merge_conflicts('dl', 'dev')
+----
+1	4	1	[main, both]
+
+query IITT
+SELECT source_snapshot, snapshot, changes, resolved FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
+----
+4	7	{tables_deleted_from=[1]}	{both=[1]}
+5	8	{tables_inserted_into=[2]}	{}
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+
+# the end of the kept commit lands on main, beside the delete file of main
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), count(*) FROM dl.t
+----
+9	0
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)
+----
+[2, 3, 4]
+
+query I
+SELECT count(*) FROM dl.t AT (VERSION => 7)
+----
+0
+
+query T
+SELECT list(i ORDER BY i) FROM dl.u
+----
+[11]
+
+query IIT
+SELECT table_id, snapshot_id, CAST(is_delete AS BOOLEAN) FROM meta.ducklake_file_visibility ORDER BY ALL
+----
+1	3	false
+1	7	true
+2	8	false
+
+query I
+SELECT delete_count FROM meta.ducklake_delete_file
+----
+1
