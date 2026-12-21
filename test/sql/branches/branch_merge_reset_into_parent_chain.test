@@ -175,6 +175,13 @@ SELECT list(i ORDER BY i) FROM dev.u
 ----
 [13]
 
+# the creation of gk landed with the commits of kid and lists no branch on dev
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dev') WHERE snapshot_id IN (7, 8) ORDER BY snapshot_id
+----
+7	{tables_inserted_into=[1]}
+8	{}
+
 # main lists the two merges and reads what it read
 query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 7 ORDER BY snapshot_id

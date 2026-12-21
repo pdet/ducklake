@@ -342,9 +342,6 @@ public:
 	static void ThrowMergeConflict(const DuckLakeBranchMerge &merge);
 	//! Whether the rows without a name under a branch hold commits a reset kept for it alone
 	static bool MergesKeptCommits(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
-	//! The row a merge of the branch lands on, the nearest row it continues from that holds a name
-	static optional_ptr<const DuckLakeBranchInfo> MergeTarget(const vector<DuckLakeBranchInfo> &branches,
-	                                                          const DuckLakeBranchInfo &branch);
 	//! Fails for a merged branch that continues from a snapshot its target does not hold
 	[[noreturn]] static void ThrowMergeForkMissing(const DuckLakeBranchMerge &merge);
 	//! The snapshots this commit takes over from the branches it merges

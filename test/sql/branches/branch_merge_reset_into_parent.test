@@ -133,6 +133,18 @@ SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 2, 3]
 
+# the changes of both rows of kid stay as after a drop, each row with the key that ends it
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id IN (2, 3) ORDER BY ALL
+----
+2	6	inserted_into_table:1
+2	7	deleted_from_table:1
+2	8	inserted_into_table:2
+2	9	NULL
+3	8	inserted_into_table:2
+3	9	deleted_from_table:1
+3	10	NULL
+
 # dev reads the rows kid read and holds its commits as its snapshots 7 to 10
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',

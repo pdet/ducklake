@@ -110,3 +110,27 @@ SELECT (SELECT id FROM at_kid.current_snapshot()), list(i ORDER BY i) FROM at_ki
 
 statement ok
 DETACH at_kid
+
+# kid lands on main now, the row its reset left is removed by hand while a merge of kid is open, the merge ends
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+----
+3	7
+4	8
+5	9
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 2
+
+statement error con1
+COMMIT
+----
+attempting to merge branch with name kid - but another transaction has removed the branch it continues from
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1]

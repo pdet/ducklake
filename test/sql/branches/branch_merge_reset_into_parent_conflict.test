@@ -76,7 +76,7 @@ CALL ducklake_merge_branch('dl', 'kid')
 ----
 Transaction conflict - attempting to merge branch "kid" - but its snapshot 7 meets snapshot 7 of branch "dev" - attempting to delete from table with index "1" - but another transaction has inserted into it
 
-# a reset below the delete and a delete behind it: the commit behind the reset meets the insert
+# kid is reset below the delete and deletes again, the commit behind the reset meets the insert
 statement ok
 CALL ducklake_reset_branch('dl', 'kid', version => 6)
 

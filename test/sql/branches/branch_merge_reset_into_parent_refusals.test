@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_reset_into_parent_refusals.test
-# description: what stays refused for a reset branch on a named branch: a second reader, a parent that is reset
+# description: a second reader and a reset of the parent stay refused for a reset branch on a named branch
 # group: [branches]
 
 require ducklake

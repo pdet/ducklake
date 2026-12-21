@@ -2574,19 +2574,18 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 	}
 	auto parent = DuckLakeBranchChain::FindBranch(branches, committed.parent_id.GetIndex());
 	bool reset_kept = parent && parent->branch_id != 0 && parent->name.empty();
-	auto target = DuckLakeTransactionState::MergeTarget(branches, committed);
+	if (committed.parent_id.GetIndex() != 0) {
+		// a parent row that is gone and a row without its fork answer as a chain that does not resolve
+		DuckLakeBranchChain::Resolve(branches, committed.branch_id);
+	}
 	// a row this transaction resets or drops holds no name behind its commit
-	bool dropped_target =
-	    target && target->branch_id != 0 && DuckLakeBranchChain::FindBranch(state->dropped_branches, target->branch_id);
+	auto target_id = DuckLakeMetadataManager::NewBranchMerge(branches, committed).branch.parent_id.GetIndex();
+	bool dropped_target = target_id != 0 && DuckLakeBranchChain::FindBranch(state->dropped_branches, target_id);
 	if (dropped_target || (reset_kept && !DuckLakeTransactionState::MergesKeptCommits(branches, committed))) {
 		// a row without a name that another branch reads is no part of a merge
 		throw NotImplementedException("Cannot merge branch \"%s\" yet, it continues from the commits a reset kept "
 		                              "and not from main",
 		                              committed.name);
-	}
-	if (committed.parent_id.GetIndex() != 0) {
-		// a parent row that is gone and a row without its fork answer as a chain that does not resolve
-		DuckLakeBranchChain::Resolve(branches, committed.branch_id);
 	}
 	auto merge = GetMetadataManager().LoadBranchMerge(branches, committed);
 	for (auto &rows : merge.source.Segments()) {
@@ -2613,7 +2612,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 			                           committed.name, fork, target_head.snapshot_id);
 		}
 	} else {
-		merge.target_name = target->name;
+		merge.target_name = DuckLakeBranchChain::FindBranch(branches, parent_id)->name;
 		// the snapshot of the transaction is one of main, the head of the parent is read past it
 		auto result = GetMetadataManager().Query(DuckLakeMetadataManager::NewestOwnSnapshotRowQuery(parent_id));
 		result->ThrowIfError("Failed to get the newest snapshot of a branch from DuckLake: ");

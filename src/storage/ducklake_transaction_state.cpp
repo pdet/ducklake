@@ -604,16 +604,6 @@ bool DuckLakeTransactionState::MergesKeptCommits(const vector<DuckLakeBranchInfo
 	return parent && (parent->branch_id == 0 || !parent->name.empty());
 }
 
-optional_ptr<const DuckLakeBranchInfo> DuckLakeTransactionState::MergeTarget(const vector<DuckLakeBranchInfo> &branches,
-                                                                             const DuckLakeBranchInfo &branch) {
-	auto target = DuckLakeBranchChain::FindBranch(branches, branch.parent_id.GetIndex());
-	// the rows a reset left without a name lead to the row that holds one
-	for (idx_t step = 0; step < branches.size() && target && target->name.empty(); step++) {
-		target = DuckLakeBranchChain::FindBranch(branches, target->parent_id.GetIndex());
-	}
-	return target;
-}
-
 bool DuckLakeTransactionState::ResetsBranch(const string &name) const {
 	auto dropped = DuckLakeBranchChain::FindBranch(dropped_branches, name);
 	return dropped && ResetsBranch(dropped->branch_id);
