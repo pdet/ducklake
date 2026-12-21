@@ -595,6 +595,7 @@
         "test/sql/branches/branch_rebase_reset_feed.test",
         "test/sql/branches/branch_rebase_reset_feed_main.test",
         "test/sql/branches/branch_rebase_reset_inlined_deletions.test",
+        "test/sql/branches/branch_rebase_reset_inlined_main.test",
         "test/sql/branches/branch_rebase_reset_kept_delete.test",
         "test/sql/branches/branch_rebase_reset_kept_delete_moved.test",
         "test/sql/branches/branch_rebase_reset_maintained.test",

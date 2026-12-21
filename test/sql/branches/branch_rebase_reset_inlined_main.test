@@ -1,0 +1,122 @@
+# name: test/sql/branches/branch_rebase_reset_inlined_main.test
+# description: a kept delete file over an inlined deletion of main is written again with the date main gave it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT * FROM range(40)
+
+# main deletes a row inlined as its snapshot 4, ahead of the fork
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
+----
+0	0	4	0
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the delete file of snapshot 5 of dev names the row main deleted too, a reset to 5 keeps it and undoes snapshot 6
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+INSERT INTO dev.t SELECT * FROM range(100, 140)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t SELECT * FROM range(200, 240)
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.o SELECT * FROM range(40)
+
+query IITI
+SELECT source_snapshot, snapshot, changes, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
+ORDER BY source_snapshot
+----
+5	8	{tables_deleted_from=[1]}	1
+6	9	{tables_inserted_into=[1]}	0
+
+# the inlined deletion of main is the row it was
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
+----
+0	0	4	0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query III
+SELECT (SELECT id FROM dev.current_snapshot()), count(*), min(i) FROM dev.t
+----
+9	78	2
+
+query I
+SELECT count(*) FROM dev.t AT (VERSION => 8)
+----
+38
+
+statement ok
+DETACH dev
+
+query II
+SELECT count(*), min(i) FROM dl.t
+----
+39	1
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev') ORDER BY source_snapshot
+----
+8	9
+9	10
+
+query II
+SELECT count(*), min(i) FROM dl.t
+----
+78	2
+
+# the deletion of main keeps its date behind the merge
+query II
+SELECT count(*), min(i) FROM dl.t AT (VERSION => 4)
+----
+39	1
