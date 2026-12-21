@@ -510,9 +510,13 @@ struct DuckLakeMergeConflict {
 	idx_t left_out_delete_files = 0;
 };
 
-//! A branch that a commit merges into the branch it continues from
+//! A branch that a commit merges into the branch it continues from, or rebases onto the head of that branch
 struct DuckLakeBranchMerge {
 	DuckLakeBranchInfo branch;
+	//! Whether the commit rebases the branch
+	bool rebase = false;
+	//! The branch that takes the rows of the branch
+	idx_t moved_to = 0;
 	//! The newest snapshot the branch holds itself, the snapshot it continues from when it holds none
 	idx_t head = 0;
 	//! The highest schema version the snapshots of the branch recorded, zero when it holds none
@@ -552,6 +556,14 @@ struct DuckLakeBranchMerge {
 	//! The tables the answers of the call leave out of the merge, those that take main
 	set<TableIndex> LeftOutTables() const {
 		return TablesWithAnswer(DuckLakeMergeAnswer::MAIN);
+	}
+
+	//! The verb that names the operation in the texts of its refusals
+	static const char *Verb(bool rebase) {
+		return rebase ? "rebase" : "merge";
+	}
+	const char *Verb() const {
+		return Verb(rebase);
 	}
 };
 
