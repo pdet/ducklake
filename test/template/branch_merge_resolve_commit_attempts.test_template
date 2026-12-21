@@ -108,11 +108,16 @@ SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME
 0	0
 
 # main and the branch stay as they were, the one file scheduled is the first delete file of the branch
-query IITT
+query IIT
 SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl')),
-    (SELECT list(i ORDER BY i) FROM dl.k), (SELECT list(i ORDER BY i) FROM dev.k)
+    (SELECT list(i ORDER BY i) FROM dl.k)
 ----
-9	2	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]	[0, 3, 4, 5, 6, 7, 8, 9]
+9	2	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+query T
+SELECT list(i ORDER BY i) FROM dev.k
+----
+[0, 3, 4, 5, 6, 7, 8, 9]
 
 query I
 SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
