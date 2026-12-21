@@ -413,10 +413,10 @@ public:
 	//! Moves the name of a branch to a new branch at the snapshot of the AT clause in its lineage, at the expected head
 	void ResetBranch(const string &name, const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
 	//! The snapshots a merge of the branch gives main, the commit of the transaction merges unless it is a dry run
-	vector<DuckLakeMergedSnapshot> MergeBranch(const string &name, bool dry_run, bool changes_made,
-	                                           const map<TableIndex, DuckLakeMergeAnswer> &answers);
+	vector<DuckLakeMergedSnapshot> MergeBranch(ClientContext &context, const string &name, bool dry_run,
+	                                           bool changes_made, const map<TableIndex, DuckLakeMergeAnswer> &answers);
 	//! The plan of a merge of the branch with every conflict it meets on main, nothing is merged
-	DuckLakeBranchMerge MergeConflicts(const string &name);
+	DuckLakeBranchMerge MergeConflicts(ClientContext &context, const string &name);
 	//! Whether the transaction changed or is to change anything besides the branches it merges
 	bool ChangesMadeBesidesMerges() const;
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
@@ -527,8 +527,8 @@ private:
 	//! The snapshot of a name under which this transaction changed a tag or a branch, unset when it changed neither
 	optional_idx ResolveChangedSnapshotName(const string &name);
 	//! The plan of a merge of the branch at the snapshot its caller read before taking the tag lock, queued for a call
-	DuckLakeBranchMerge PlanMerge(const string &name, bool collect_conflicts, bool queue, bool changes_made,
-	                              const DuckLakeSnapshot &target_head,
+	DuckLakeBranchMerge PlanMerge(ClientContext &context, const string &name, bool collect_conflicts, bool queue,
+	                              bool changes_made, const DuckLakeSnapshot &target_head,
 	                              const map<TableIndex, DuckLakeMergeAnswer> &answers);
 	//! The version as the catalog looks it up, where a string can be the name of a tag or a branch
 	Value GetLookupVersion(const Value &version) const;
@@ -546,7 +546,7 @@ private:
 	void ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed,
 	                          const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
 	//! Plans the merge of a listed branch at the head of main and queues it for a call, or refuses it
-	DuckLakeBranchMerge MergeCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
+	DuckLakeBranchMerge MergeCommittedBranch(ClientContext &context, const vector<DuckLakeBranchInfo> &branches,
 	                                         const DuckLakeBranchInfo &committed, bool collect_conflicts, bool queue,
 	                                         bool changes_made, const DuckLakeSnapshot &target_head,
 	                                         const map<TableIndex, DuckLakeMergeAnswer> &answers);

@@ -193,7 +193,8 @@ static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_
 	if (!state.executed) {
 		state.executed = true;
 		auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
-		for (auto &snapshot : transaction.MergeBranch(data.name, data.dry_run, data.changes_made, data.answers)) {
+		for (auto &snapshot :
+		     transaction.MergeBranch(context, data.name, data.dry_run, data.changes_made, data.answers)) {
 			vector<Value> row;
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.source_snapshot)));
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.snapshot)));
@@ -285,7 +286,7 @@ static void MergeConflictsExecute(ClientContext &context, TableFunctionInput &da
 	if (!state.executed) {
 		state.executed = true;
 		auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
-		auto merge = transaction.MergeConflicts(data.name);
+		auto merge = transaction.MergeConflicts(context, data.name);
 		// the rows of a table share one lookup of its names
 		map<TableIndex, optional_ptr<CatalogEntry>> tables;
 		for (auto &conflict : merge.conflicts) {
