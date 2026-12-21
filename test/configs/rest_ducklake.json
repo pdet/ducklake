@@ -1490,6 +1490,8 @@
         "test/sql/branches/branch_merge_reset_concurrent_commit.test",
         "test/sql/branches/branch_merge_reset_capped_conflict.test",
         "test/sql/branches/branch_merge_reset_across_rewrite.test",
+        "test/sql/branches/branch_merge_reset_across_rewrite_end.test",
+        "test/sql/branches/branch_merge_reset_across_rewrite_inlined.test",
         "test/sql/branches/branch_merge_reset_capped_no_offset.test",
         "test/sql/branches/branch_merge_reset_conflict.test",
         "test/sql/branches/branch_merge_reset_data_file.test",
