@@ -1,0 +1,101 @@
+# A rebase of a reset branch is called, main commits, and the rebase commits above that commit
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev commits its snapshots 4, 5 and 6, a reset to 5 keeps two of them, then it commits 6 again
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+# the call plans at snapshot 6 of main, another connection commits snapshot 7 before the commit of the rebase
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev') ORDER BY source_snapshot
+----
+4	7
+5	8
+6	9
+
+statement ok con2
+INSERT INTO dl.o VALUES (2)
+
+statement ok con1
+COMMIT
+
+# the kept commits and the one behind the reset land above the commit of main
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
+----
+3	8	2	4	8
+3	8	2	5	9
+3	8	2	6	10
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	dev	0	7
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query ITT
+SELECT (SELECT id FROM dev.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
+----
+10	[1, 2, 3, 10, 11, 20]	[0, 1, 2, 3, 4, 6]
+
+statement ok
+DETACH dev
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), count(*) FROM dl.o
+----
+8	2
+
+include test/template/branch_write_invariants.test_template
