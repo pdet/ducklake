@@ -109,6 +109,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 
 	DuckLakeMergeConflictsFunction merge_conflicts;
 	loader.RegisterFunction(merge_conflicts);
+	DuckLakeRebaseBranchFunction rebase_branch;
+	loader.RegisterFunction(rebase_branch);
 
 	DuckLakeBranchesFunction branches;
 	loader.RegisterFunction(branches);
