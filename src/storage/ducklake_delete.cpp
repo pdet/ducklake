@@ -276,6 +276,12 @@ static DuckLakeFileData CommittedDeleteFile(const DuckLakeMergedDeleteFile &dele
 	return committed_file;
 }
 
+//! The rows of a delete file that a merge names, a file of a row a reset left without those above the cap of that row
+static DeleteFileScanResult ScanMergedDeleteFile(ClientContext &context, const DuckLakeMergedDeleteFile &delete_file) {
+	return DuckLakeDeleteFilter::ScanDeleteFile(context, CommittedDeleteFile(delete_file), optional_idx(),
+	                                            delete_file.kept_cap);
+}
+
 map<idx_t, optional_idx> DuckLakeDeleteFileWriter::ReadPositions(ClientContext &context,
                                                                  const DuckLakeMergedDeleteFile &delete_file) {
 	auto deletes =
@@ -292,9 +298,7 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &contex
                                                            const DuckLakeMergedDeleteFile &delete_file, idx_t fork,
                                                            idx_t offset,
                                                            const std::function<void(const string &)> &on_create) {
-	// a file of a row a reset left gives up the rows above the cap of that row
-	auto deletes = DuckLakeDeleteFilter::ScanDeleteFile(context, CommittedDeleteFile(delete_file), optional_idx(),
-	                                                    delete_file.kept_cap);
+	auto deletes = ScanMergedDeleteFile(context, delete_file);
 	auto &fs = FileSystem::GetFileSystem(context);
 	bool dated = !deletes.snapshot_ids.empty();
 	auto &left_out = delete_file.left_out_positions;
@@ -406,9 +410,7 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 	// the same by data file and position, as the delete files of the branch hold them
 	map<DataFileIndex, unordered_map<idx_t, idx_t>> own_deletions;
 	for (const auto &delete_file : delete_files) {
-		// a file of a row a reset left gives up the rows above the cap of that row
-		auto deletes = DuckLakeDeleteFilter::ScanDeleteFile(context, CommittedDeleteFile(delete_file), optional_idx(),
-		                                                    delete_file.kept_cap);
+		auto deletes = ScanMergedDeleteFile(context, delete_file);
 		bool dated = !deletes.snapshot_ids.empty();
 		for (idx_t i = 0; i < deletes.deleted_rows.size(); i++) {
 			auto snapshot_id = dated ? deletes.snapshot_ids[i] : delete_file.begin_snapshot;
