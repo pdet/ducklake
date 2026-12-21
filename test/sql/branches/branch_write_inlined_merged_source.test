@@ -1,0 +1,148 @@
+# name: test/sql/branches/branch_write_inlined_merged_source.test
+# description: a merge of files of main ends a file that carries an inlined deletion row of a branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# two files of two rows at the snapshots 2 and 3
+statement ok
+INSERT INTO dl.t VALUES (1), (11)
+
+statement ok
+INSERT INTO dl.t VALUES (2), (12)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines a deletion on the first file at 4
+query I
+DELETE FROM dev.t WHERE i = 1
+----
+1
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1
+----
+0	0	4	1
+
+# main merges the two files at 5, the file with the deletion row of dev ends there
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
+----
+2	1
+
+query IIII
+SELECT branch_id, data_file_id, snapshot_id, is_delete FROM meta.ducklake_file_visibility ORDER BY ALL
+----
+0	0	2	false
+0	0	5	true
+0	1	3	false
+0	1	5	true
+0	2	5	false
+
+# main reads the merged file, dev the sources with its deletion row
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 11, 12]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 11, 12]
+
+# a merge of dev meets the merge of files, as a delete file of a branch does
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+4	6	snapshot 5 of main - attempting to delete from file with index "0" - but another transaction has compacted it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+its snapshot 4 meets snapshot 5 of main - attempting to delete from file with index "0" - but another transaction has compacted it
+
+# main goes on, an expiry of what it can expire and a cleanup leave the sources dev reads
+statement ok
+INSERT INTO dl.t VALUES (3), (13)
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', older_than => now())
+----
+[0, 1, 2, 4, 5]
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+0
+
+query II
+SELECT data_file_id, record_count FROM meta.ducklake_data_file ORDER BY ALL
+----
+0	2
+1	2
+2	4
+3	2
+
+# the deletion row of dev stands, dev reads as before
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1
+----
+0	0	4	1
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 11, 12]
+
+# a flush of dev writes its deletion row into a delete file on the file main ended
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1
+----
+0
+
+query IIII
+SELECT v.branch_id, d.data_file_id, d.delete_count, v.snapshot_id
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+----
+1	0	1	4
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 11, 12]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 11, 12, 13]
+
+# the merge of dev meets the merge of files with its delete file as well
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+its snapshot 4 meets snapshot 5 of main - attempting to delete from file with index "0" - but another transaction has compacted it
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
