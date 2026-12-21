@@ -1,0 +1,95 @@
+# name: test/sql/branches/branch_merge_across_rewrite_ended_updated_both.test
+# description: ends of two rewritten files by the branch, where one holds the old version of a row of the other
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# ten rows in the data file 0 at 2, an update at 3 writes two of them into a second file under their row ids
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(10)
+
+statement ok
+UPDATE dl.t SET i = i + 100 WHERE i < 2
+
+# main deletes one updated row at 4, the branch is created at 5, main rewrites both files at 6
+statement ok
+DELETE FROM dl.t WHERE i = 100
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query I
+SELECT sum(files_processed) FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes every row it reads of the first file at 5 and the updated row of the second at 6
+statement ok
+DELETE FROM dev.t WHERE i < 100
+
+statement ok
+DELETE FROM dev.t WHERE i = 101
+
+query I
+SELECT count(*) FROM dev.t
+----
+0
+
+statement ok
+DETACH dev
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+5	7	NULL
+6	8	NULL
+
+# the first end took its eight rows at 7 and left the updated row, which the second end took at 8
+query II
+SELECT rowid, i FROM dl.t AT (VERSION => 7)
+----
+1	101
+
+query III
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 6)), (SELECT count(*) FROM dl.t AT (VERSION => 7)),
+       (SELECT count(*) FROM dl.t)
+----
+9	1	0
+
+query IIII
+SELECT snapshot_id, count(*), min(i), max(i) FROM ducklake_table_deletions('dl', 'main', 't', 7, 8)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+7	8	2	9
+8	1	101	101
+
+# the table counts its rows from an empty table on
+statement ok
+INSERT INTO dl.t VALUES (7)
+
+query III
+SELECT count(*), min(i), max(i) FROM dl.t
+----
+1	7	7

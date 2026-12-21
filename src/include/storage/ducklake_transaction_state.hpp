@@ -63,9 +63,14 @@ struct DuckLakeCommitContext {
 	std::function<map<idx_t, optional_idx>(const DuckLakeMergedDeleteFile &)> read_merged_delete_file;
 	//! Writes a delete file of a merged branch again with its snapshots above the fork moved by the offset
 	std::function<DuckLakeDeleteFile(const DuckLakeMergedDeleteFile &, idx_t, idx_t)> rewrite_merged_delete_file;
+	//! Writes the deletions of a merged branch for the files a rewrite of main wrote for their data files
+	std::function<void(DuckLakeMergedRewrite &, const vector<DuckLakeMergedDeleteFile> &, idx_t, idx_t)> follow_rewrite;
 	//! The oldest deletion a delete file of main holds above a snapshot, read from the file through the executor
 	std::function<optional_idx(const std::function<unique_ptr<QueryResult>(string)> &, idx_t, idx_t)>
 	    first_deletion_after;
+	//! The positions a branch deleted from a data file by its delete files, read from the files through the executor
+	std::function<set<idx_t>(const std::function<unique_ptr<QueryResult>(string)> &, idx_t, DataFileIndex)>
+	    deleted_positions;
 	//! Writes a data file of a merged branch again with the snapshots of its rows above the fork moved by the offset
 	std::function<DuckLakeDataFile(const DuckLakeMergedDataFile &, idx_t, idx_t)> rewrite_merged_data_file;
 	//! Rewrites the delete files whose new deletes are not dated to the commit snapshot.
@@ -366,7 +371,8 @@ public:
 	                const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
 	                const std::function<unique_ptr<QueryResult>(string)> &executor,
 	                const std::function<map<idx_t, optional_idx>(const DuckLakeMergedDeleteFile &)> &read_delete_file,
-	                const std::function<optional_idx(idx_t, idx_t)> &first_deletion_after);
+	                const std::function<optional_idx(idx_t, idx_t)> &first_deletion_after,
+	                const std::function<set<idx_t>(idx_t, DataFileIndex)> &deleted_positions);
 	//! The path a reader takes for a file of a table, from the path its row stores
 	static string StoredFilePath(TableIndex table_id, const DuckLakePath &path,
 	                             const std::function<string(TableIndex)> &known_path,
@@ -556,6 +562,8 @@ public:
 	map<TableIndex, FlushedInlinedFileDeletions> flushed_inlined_file_deletions;
 	//! Whether the transaction called a flush through an attach at a branch
 	bool holds_branch_flush = false;
+	//! The query that bound that flush for a prepared statement, which a bind of another query may follow
+	transaction_t branch_flush_query = MAXIMUM_QUERY_ID;
 	vector<DuckLakeConfigOption> committed_table_options;
 	//! The statistics written for the fields that this commit adds to existing tables
 	map<TableIndex, map<FieldIndex, DuckLakeColumnStats>> added_field_stats;

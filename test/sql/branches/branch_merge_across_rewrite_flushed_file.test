@@ -1,0 +1,88 @@
+# name: test/sql/branches/branch_merge_across_rewrite_flushed_file.test
+# description: a merge across a rewrite of a file a flush wrote for a table with a sort order
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 1000)
+
+# 100 inlined rows at 2, a sort order at 3, the flush at 4 writes them into the data file 1 by that order
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (i DESC)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+# the file has a first row id and stores the row id of each row, which is not its position
+query II
+SELECT record_count, row_id_start FROM meta.ducklake_data_file
+----
+100	0
+
+query II
+SELECT rowid, i FROM dl.t WHERE i IN (49, 50, 51) ORDER BY i
+----
+49	49
+50	50
+51	51
+
+# main deletes five rows at 5, the branch is created at 6, main rewrites the file at 7
+statement ok
+DELETE FROM dl.t WHERE i < 5
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes one row of the old file at 6
+statement ok
+DELETE FROM dev.t WHERE i = 50
+
+statement ok
+DETACH dev
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+6	8	1	NULL
+
+# the row the branch deleted left main at the snapshot of its commit, the rows beside it stand
+query IIII
+SELECT count(*), count(*) FILTER (i = 50), count(*) FILTER (i = 49), count(*) FILTER (i = 51) FROM dl.t
+----
+94	0	1	1
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 't', 8, 8)
+----
+8	50
+
+query II
+SELECT count(*), count(*) FILTER (i = 50) FROM dl.t AT (VERSION => 7)
+----
+95	1
