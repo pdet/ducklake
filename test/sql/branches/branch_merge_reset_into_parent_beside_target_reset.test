@@ -1,0 +1,13 @@
+# name: test/sql/branches/branch_merge_reset_into_parent_beside_target_reset.test
+# description: a merge of a reset branch into its parent ends when another connection resets the parent to its fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_merge_reset_into_parent_beside_target_reset.test_template

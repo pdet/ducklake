@@ -601,7 +601,17 @@ bool DuckLakeTransactionState::MergesKeptCommits(const vector<DuckLakeBranchInfo
 		below = parent->branch_id;
 		parent = DuckLakeBranchChain::FindBranch(branches, parent->parent_id.GetIndex());
 	}
-	return parent && parent->branch_id == 0;
+	return parent && (parent->branch_id == 0 || !parent->name.empty());
+}
+
+optional_ptr<const DuckLakeBranchInfo> DuckLakeTransactionState::MergeTarget(const vector<DuckLakeBranchInfo> &branches,
+                                                                             const DuckLakeBranchInfo &branch) {
+	auto target = DuckLakeBranchChain::FindBranch(branches, branch.parent_id.GetIndex());
+	// the rows a reset left without a name lead to the row that holds one
+	for (idx_t step = 0; step < branches.size() && target && target->name.empty(); step++) {
+		target = DuckLakeBranchChain::FindBranch(branches, target->parent_id.GetIndex());
+	}
+	return target;
 }
 
 bool DuckLakeTransactionState::ResetsBranch(const string &name) const {
@@ -672,10 +682,10 @@ void DuckLakeTransactionState::CheckMergedBranchRow(const vector<DuckLakeBranchI
 		// a reset took the name from the row, which stays for a branch that continues from it
 		ThrowNameConflict(branch.name, "merge branch", "reset it already");
 	}
-	auto parent_id = committed->parent_id.GetIndex();
-	auto parent = DuckLakeBranchChain::FindBranch(branches, parent_id);
-	if (parent_id != 0 && (!parent || (parent->name.empty() && branch.parent_named))) {
-		// the merge ends when the branch it lands on is gone or lost its name
+	auto parent = DuckLakeBranchChain::FindBranch(branches, committed->parent_id.GetIndex());
+	auto target = DuckLakeBranchChain::FindBranch(branches, branch.parent_id.GetIndex());
+	if (!parent || !target || target->name.empty()) {
+		// the merge ends when the row it continues from is gone or the branch it lands on lost its name
 		ThrowNameConflict(branch.name, "merge branch", "removed the branch it continues from");
 	}
 }

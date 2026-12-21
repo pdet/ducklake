@@ -1,0 +1,127 @@
+# name: test/sql/branches/branch_merge_reset_into_parent_conflict.test
+# description: a commit of the parent meets a kept commit and a commit behind the reset of its branch, no undone one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev continues from snapshot 3 of main and commits its snapshots 4 and 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+# kid continues from snapshot 5 of dev, inserts at its 6, deletes at 7 and inserts into u at 8
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO kid.t VALUES (20)
+
+statement ok
+DELETE FROM kid.t WHERE i = 2
+
+statement ok
+INSERT INTO kid.u VALUES (12)
+
+statement ok
+DETACH kid
+
+# the reset keeps the delete, dev inserts into t behind the fork of kid at its snapshot 7
+statement ok
+CALL ducklake_reset_branch('dl', 'kid', version => 7)
+
+statement ok
+INSERT INTO dev.t VALUES (30)
+
+# the kept delete meets the insert of dev
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+----
+6	8	{tables_inserted_into=[1]}	NULL
+7	9	{tables_deleted_from=[1]}	snapshot 7 of branch "dev" - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid')
+----
+Transaction conflict - attempting to merge branch "kid" - but its snapshot 7 meets snapshot 7 of branch "dev" - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# a reset below the delete and a delete behind it: the commit behind the reset meets the insert
+statement ok
+CALL ducklake_reset_branch('dl', 'kid', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM kid.t WHERE i = 3
+
+statement ok
+DETACH kid
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+----
+6	8	{tables_inserted_into=[1]}	NULL
+7	9	{tables_deleted_from=[1]}	snapshot 7 of branch "dev" - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid')
+----
+Transaction conflict - attempting to merge branch "kid" - but its snapshot 7 meets snapshot 7 of branch "dev" - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# with both deletes undone nothing of the branch meets dev, its insert lands as snapshot 8 of dev
+statement ok
+CALL ducklake_reset_branch('dl', 'kid', version => 6)
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'kid')
+----
+6	8	{tables_inserted_into=[1]}	NULL
+
+query IT
+SELECT (SELECT id FROM dev.current_snapshot()), list(i ORDER BY i) FROM dev.t
+----
+8	[1, 2, 3, 10, 11, 20, 30]
+
+query I
+SELECT count(*) FROM dev.u
+----
+0
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	3

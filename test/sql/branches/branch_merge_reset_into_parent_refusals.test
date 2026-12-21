@@ -1,0 +1,153 @@
+# name: test/sql/branches/branch_merge_reset_into_parent_refusals.test
+# description: what stays refused for a reset branch on a named branch: a second reader, a parent that is reset
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev continues from snapshot 2 of main and commits its snapshots 3 and 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+DETACH dev
+
+# kid continues from snapshot 4 of dev and commits its snapshots 5 and 6
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO kid.t VALUES (20)
+
+statement ok
+DELETE FROM kid.t WHERE i = 2
+
+statement ok
+DETACH kid
+
+# gk continues from snapshot 6 of kid, its creation is snapshot 7 of kid, and kid commits its snapshot 8
+statement ok
+CALL ducklake_create_branch('dl', 'gk', from_branch => 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO kid.t VALUES (21)
+
+statement ok
+DETACH kid
+
+# the reset of kid to 6 leaves its row to gk and to the new row of kid
+statement ok
+CALL ducklake_reset_branch('dl', 'kid', version => 6)
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	(empty)	1	4
+3	gk	2	6
+4	kid	2	6
+
+# a row without a name with two readers is no part of a merge
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+----
+Cannot merge branch "kid" yet, it continues from the commits a reset kept and not from main
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid')
+----
+Cannot merge branch "kid" yet, it continues from the commits a reset kept and not from main
+
+statement error
+CALL ducklake_merge_branch('dl', 'gk')
+----
+Cannot merge branch "gk" yet, it continues from the commits a reset kept and not from main
+
+# with gk dropped kid alone reads the row and its two kept commits would land behind snapshot 5 of dev
+statement ok
+CALL ducklake_drop_branch('dl', 'gk')
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+----
+5	6
+6	7
+
+# inside a transaction that resets dev the plan answers for the row the reset leaves without a name
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+----
+Cannot merge branch "kid" yet, it continues from the commits a reset kept and not from main
+
+statement ok
+ROLLBACK
+
+# dev is not dropped while the reset branch continues from it
+statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+Cannot drop branch "dev", branch "kid" continues from it
+
+# a reset of dev to a snapshot of its own leaves its row to the new row of dev and to kid
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+----
+Cannot merge branch "kid" yet, it continues from the commits a reset kept and not from main
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid')
+----
+Cannot merge branch "kid" yet, it continues from the commits a reset kept and not from main
+
+# kid reads what it read
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query IT
+SELECT (SELECT id FROM kid.current_snapshot()), list(i ORDER BY i) FROM kid.t
+----
+6	[1, 3, 10, 11, 20]
