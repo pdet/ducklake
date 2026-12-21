@@ -1342,7 +1342,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	                     "the snapshot changes of the branch");
 	merge.snapshots = DuckLakeMetadataManager::ReadMergedSnapshots(*own_rows, merge.snapshot_offset);
 	if (merge.head != fork && (merge.snapshots.empty() || merge.snapshots[0].source_snapshot != fork + 1)) {
-		// the first changes row takes the key a commit of the target would take next, which orders the two
+		// the first changes row of a merge takes the key a commit of its target would take next, which orders the two
 		throw InvalidInputException("Cannot %s branch \"%s\", its changes do not begin at snapshot %d, the one "
 		                            "behind the snapshot it continues from",
 		                            merge.Verb(), name, fork + 1);
