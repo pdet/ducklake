@@ -385,17 +385,14 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 	// the same by data file and position, as the delete files of the branch hold them
 	map<DataFileIndex, unordered_map<idx_t, idx_t>> own_deletions;
 	for (const auto &delete_file : delete_files) {
+		// a file of a row a reset left gives up the rows above the cap of that row
 		auto deletes = DuckLakeDeleteFilter::ScanDeleteFile(context, CommittedDeleteFile(delete_file), optional_idx(),
-		                                                    optional_idx());
+		                                                    delete_file.kept_cap);
 		bool dated = !deletes.snapshot_ids.empty();
 		for (idx_t i = 0; i < deletes.deleted_rows.size(); i++) {
 			auto snapshot_id = dated ? deletes.snapshot_ids[i] : delete_file.begin_snapshot;
 			if (snapshot_id <= fork) {
 				// the target deleted the row before the fork, so the rewrite wrote it to no file
-				continue;
-			}
-			if (delete_file.kept_cap.IsValid() && snapshot_id > delete_file.kept_cap.GetIndex()) {
-				// a deletion of a commit the reset undid
 				continue;
 			}
 			own_deletions[delete_file.data_file_id].emplace(deletes.deleted_rows[i], snapshot_id + offset);
