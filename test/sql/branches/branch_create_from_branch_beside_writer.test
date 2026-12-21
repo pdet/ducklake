@@ -1,0 +1,39 @@
+# name: test/sql/branches/branch_create_from_branch_beside_writer.test
+# description: a creation under a branch beside commits, a merge of files and an expiry of that branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_create_from_branch_beside_writer.test_template
+
+# an expiry of dev that selected its snapshots 11 and 13 is open across a creation at 13 and keeps that snapshot
+statement ok con_writer
+BEGIN
+
+query I con_writer
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_dev', versions => [11, 13]) ORDER BY snapshot_id
+----
+11
+13
+
+statement ok
+CALL ducklake_create_branch('dl', 'g', from_branch => 'dev', version => 13)
+
+statement ok con_writer
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 13
+ORDER BY snapshot_id
+----
+14	created_branch:"f"
+15	created_branch:"g"
+16	expired_snapshot:11
+
+include test/template/branch_write_invariants.test_template

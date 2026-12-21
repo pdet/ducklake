@@ -386,6 +386,8 @@ struct DuckLakeBranchInfo {
 	//! The parent branch and the snapshot of it the branch continues from, unset on main
 	optional_idx parent_id;
 	optional_idx parent_branch_snapshot;
+	//! Whether the parent held a name when the branch was queued, false on a committed row
+	bool parent_named = false;
 };
 
 //! The inlined tables a branch drop clears
@@ -466,6 +468,8 @@ struct DuckLakeBranchMerge {
 	DuckLakeBranchInfo branch;
 	//! The rows the merge replays, those of the branch and the commits a reset kept on a row without a name
 	DuckLakeBranchChain source = DuckLakeBranchChain::Main();
+	//! The name of the branch it continues from, empty for main
+	string target_name;
 	//! The newest snapshot of the source, the snapshot the branch continues from when the source holds none
 	idx_t head = 0;
 	//! The highest schema version the snapshots of the source recorded, zero when it holds none
@@ -479,6 +483,15 @@ struct DuckLakeBranchMerge {
 	vector<DuckLakeMergedDeleteFile> delete_files;
 	//! The data files of the branch that hold snapshot ids
 	vector<DuckLakeMergedDataFile> data_files;
+
+	//! Whether the rows land on the branch that commits, a merge commits on main
+	bool LandsOnCommit() const {
+		return branch.parent_id.GetIndex() == 0;
+	}
+	//! How a merge prints its target, main or branch "dev"
+	string Target() const {
+		return branch.parent_id.GetIndex() == 0 ? "main" : "branch \"" + target_name + "\"";
+	}
 };
 
 struct DuckLakeSnapshotTagInfo {
