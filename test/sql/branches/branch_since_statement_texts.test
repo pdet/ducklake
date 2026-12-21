@@ -723,7 +723,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta')
 
-# the head read of the chain of dev, the first statement of an attach at dev
+# the head read of the chain of dev
 statement ok
 CREATE TEMP MACRO reads_head_of_dev(query) AS query LIKE '%FROM %ducklake_snapshot%WHERE ((branch_id = 0 AND ' ||
     'snapshot_id <= 2) OR branch_id = 1) AND snapshot_id = (SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE ' ||

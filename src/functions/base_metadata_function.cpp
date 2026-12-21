@@ -224,9 +224,9 @@ static idx_t BranchIdFromName(const vector<DuckLakeBranchInfo> &branches, const 
 	return branch->branch_id;
 }
 
-//! Refuses a branch whose row is gone, the branches are listed again behind the reads of its chain
+//! Refuses a branch whose row is gone
 static void VerifyBranchRow(DuckLakeTransaction &transaction, idx_t branch_id, const string &name) {
-	// a row found now stood while the chain was read
+	// listed behind the reads of the chain, a row found now stood while they ran
 	auto branches = transaction.GetMetadataManager().LoadBranches();
 	if (!DuckLakeBranchChain::FindBranch(branches, branch_id)) {
 		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
