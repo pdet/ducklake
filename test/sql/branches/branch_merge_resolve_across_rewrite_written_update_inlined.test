@@ -105,8 +105,12 @@ SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 't', 10
 50	12	50
 
 # u is as main left it
-query III
-SELECT (SELECT count(*) FROM dl.u), (SELECT count(*) FROM dl.u WHERE i IN (50, 1070)),
-       (SELECT count(*) FROM meta.ducklake_inlined_delete_2 WHERE begin_snapshot > 6)
+query II
+SELECT (SELECT count(*) FROM dl.u), (SELECT count(*) FROM dl.u WHERE i IN (50, 1070))
 ----
-95	2	1
+95	2
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_2 WHERE begin_snapshot > 6
+----
+1

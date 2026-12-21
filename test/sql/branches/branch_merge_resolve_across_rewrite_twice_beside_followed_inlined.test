@@ -113,11 +113,15 @@ FROM ducklake_merge_branch('dl', 'two', resolve_tables => MAP {1: 'main'})
 ----
 6	12	0	NULL
 
-query III
-SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t WHERE i IN (46, 71, 111, 146, 171)),
-       (SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 0)
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t WHERE i IN (46, 71, 111, 146, 171))
 ----
-140	3	0
+140	3
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 0
+----
+0
 
 # the replayed commit lists nothing and the stats of the table stand as they stood
 query IT
