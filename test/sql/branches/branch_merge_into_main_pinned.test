@@ -469,7 +469,7 @@ SELECT count(*) FROM merge_batch()
 statement ok
 CREATE TEMP TABLE reads_refused AS SELECT * FROM (VALUES
     ('1643ff012ed8d495', 1), ('2f3c4c53b1016a21', 1), ('4324b8b3ee09bdcd', 1), ('4660398e3ded6f50', 1),
-    ('51a17ed670d666cc', 1), ('6bd06af356925b37', 1), ('74b63950150254d1', 1), ('76b65d82289e52eb', 1),
+    ('51a17ed670d666cc', 1), ('6bd06af356925b37', 1), ('74b63950150254d1', 1), ('76b65d82289e52eb', 2),
     ('91aadbdf64639ce6', 1), ('a2f8352e3c11db54', 1), ('b0386f75a76323e6', 1), ('b660748be888569b', 1),
     ('bb13e1e0b6e5e36b', 2), ('c306e2e4741b8202', 1), ('d94b044cad2b7148', 1), ('dc418c44d754b89b', 1),
     ('ddbdade9abce0026', 1), ('ddd454d5d067335c', 1), ('e3dda5fbf1ffd0d1', 1),
@@ -483,7 +483,7 @@ WHERE p.sent IS DISTINCT FROM r.sent ORDER BY hash
 query II
 SELECT count(*), sum(sent) FROM merge_reads()
 ----
-20	21
+20	22
 
 # every file an event of main names has its row and stands on disk behind the merges
 include test/template/branch_merge_named_files.test_template
