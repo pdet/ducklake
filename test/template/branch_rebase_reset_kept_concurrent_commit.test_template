@@ -45,7 +45,7 @@ DETACH dev
 statement ok
 INSERT INTO dl.o VALUES (1)
 
-# the call plans at snapshot 6 of main, another connection commits snapshot 7 before the commit of the rebase
+# the call plans at snapshot 6 of main, another connection commits a row and a column as 7 and 8 before its commit
 statement ok con1
 BEGIN
 
@@ -59,23 +59,34 @@ SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev') ORDER 
 statement ok con2
 INSERT INTO dl.o VALUES (2)
 
+statement ok con2
+ALTER TABLE dl.o ADD COLUMN j INTEGER
+
 statement ok con1
 COMMIT
 
-# the kept commits and the one behind the reset land above the commit of main
+# the kept commits and the one behind the reset land above the commits of main
 query IIIII
 SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
 ORDER BY ALL
 ----
-3	8	2	4	8
-3	8	2	5	9
-3	8	2	6	10
+3	9	2	4	9
+3	9	2	5	10
+3	9	2	6	11
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-3	dev	0	7
+3	dev	0	8
+
+# they stand at the schema version main has behind its new column
+query II
+SELECT snapshot_id, schema_version FROM meta.ducklake_snapshot WHERE branch_id = 3 ORDER BY snapshot_id
+----
+9	3
+10	3
+11	3
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -84,7 +95,13 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 query ITT
 SELECT (SELECT id FROM dev.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
 ----
-10	[1, 2, 3, 10, 11, 20]	[0, 1, 2, 3, 4, 6]
+11	[1, 2, 3, 10, 11, 20]	[0, 1, 2, 3, 4, 6]
+
+# the branch reads the rows and the column of main
+query II
+SELECT count(*), count(j) FROM dev.o
+----
+2	0
 
 statement ok
 DETACH dev
@@ -92,4 +109,4 @@ DETACH dev
 query II
 SELECT (SELECT id FROM dl.current_snapshot()), count(*) FROM dl.o
 ----
-8	2
+9	2
