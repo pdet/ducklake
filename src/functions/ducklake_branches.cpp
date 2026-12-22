@@ -68,10 +68,8 @@ static void CreateBranchExecute(ClientContext &context, TableFunctionInput &data
 
 static unique_ptr<FunctionData> RenameBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
-	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog,
-	                                                DatabaseModificationType::DROP_CATALOG_ENTRY |
-	                                                    DatabaseModificationType::CREATE_CATALOG_ENTRY);
+	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(
+	    context, input, DatabaseModificationType::DROP_CATALOG_ENTRY | DatabaseModificationType::CREATE_CATALOG_ENTRY);
 	RefuseBranchAttach(catalog, "renaming branches", "rename a branch on an attach of main");
 	auto result =
 	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
