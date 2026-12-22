@@ -86,6 +86,7 @@
         "test/sql/branches/branch_cherry_pick_range_removed_file_sqlite.test",
         "test/sql/branches/branch_cherry_pick_range_beside_inlined_target_sqlite.test",
         "test/sql/branches/branch_cherry_pick_range_beside_maintenance_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_range_beside_rebase_sqlite.test",
         "test/sql/concurrent/column_id_counter_concurrent_sqlite.test",
         "test/sql/concurrent/id_counter_concurrent_sqlite.test",
         "test/sql/retry/retry_conflict_read_branch_events_sqlite.test",
