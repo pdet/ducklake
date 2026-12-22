@@ -6,7 +6,12 @@ SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev') ORDER B
 9	10
 10	11
 
-# the deletion of main keeps its date in the file written again
+# main reads the rows of the branch, the deletion of main keeps its date in the file written again
+query ITT
+SELECT (SELECT id FROM dl.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+12	[1, 20]	[0, 4]
+
 query T
 SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)
 ----

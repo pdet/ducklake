@@ -159,6 +159,7 @@
         "test/sql/branches/branch_rebase_orphan_cleanup_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_reset_concurrent_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_reset_kept_concurrent_branch_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_reset_kept_concurrent_delete_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_reset_kept_concurrent_commit_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_reset_kept_concurrent_reset_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_reset_kept_concurrent_rewrite_read_committed_postgres.test",

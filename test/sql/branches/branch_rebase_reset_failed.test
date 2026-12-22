@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_rebase_reset_failed.test
-# description: a rebase of a reset branch whose batches fail at their first or last write leaves no file and no row
+# description: a rebase of a reset branch whose batches fail early, late or at their end leaves no file and no row
 # group: [branches]
 
 require ducklake
@@ -93,7 +93,7 @@ include test/template/branch_named_files.test_template
 statement ok
 DELETE FROM meta.ducklake_snapshot_remap WHERE old_branch_id = 99
 
-# the key the batch writes last, for the row the name leaves, stands already and fails every batch behind its moves
+# the key the batch writes for the row the name leaves stands already and fails every batch behind its moves
 statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (7, NULL, NULL, NULL, NULL, 2)
 
@@ -111,9 +111,30 @@ include test/template/branch_write_invariants.test_template
 
 include test/template/branch_named_files.test_template
 
-# without the record and the key the rebase commits, its delete file is the one new file under the data path
 statement ok
 DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 2 AND snapshot_id = 7
+
+# the changes row of the snapshot the rebase takes on main stands already and fails the last statement of every batch
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (8, NULL, NULL, NULL, NULL, 0)
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_rebase_reset_failed_call.test_template
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_rebase_reset_failed_state.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+# without the three rows the rebase commits, its delete file is the one new file under the data path
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 8
 
 query III
 SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_rebase_branch('dl', 'dev') ORDER BY source_snapshot

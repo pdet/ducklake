@@ -12,6 +12,10 @@ require quack
 
 test-env DATA_PATH {TEST_DIR}
 
+# the test reads a delete file as parquet
+statement ok
+SET ducklake_write_deletion_vectors = false
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     DATA_INLINING_ROW_LIMIT 0)
@@ -30,7 +34,13 @@ include test/template/branch_rebase_reset_kept_concurrent_rewrite_2.test_templat
 
 include test/template/branch_write_invariants.test_template
 
+include test/template/branch_named_files.test_template
+
 include test/template/branch_rebase_reset_kept_concurrent_rewrite_3.test_template
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template
 
 statement ok
 DETACH dl

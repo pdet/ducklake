@@ -68,7 +68,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# from the old fork on the feed lists the commit of main and then the moved commits
+# after the old fork the feed lists the commit of main and then the moved commits
 query IITI
 SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('t', 3, 8) ORDER BY ALL
 ----
