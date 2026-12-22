@@ -1412,6 +1412,7 @@
         "test/sql/branches/branch_merge_into_parent_reads.test",
         "test/sql/branches/branch_merge_into_parent_refusals.test",
         "test/sql/branches/branch_merge_into_parent_reset.test",
+        "test/sql/branches/branch_merge_into_parent_reset_concurrent.test",
         "test/sql/branches/branch_merge_into_parent_refused_call.test",
         "test/sql/branches/branch_merge_into_parent_retried_files.test",
         "test/sql/branches/branch_merge_into_parent_retry_profile.test",
