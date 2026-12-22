@@ -522,6 +522,7 @@
         "test/sql/branches/branch_merge_across_rewrite_expired_deletion.test",
         "test/sql/branches/branch_merge_across_rewrite_expired_written.test",
         "test/sql/branches/branch_merge_across_rewrite_files.test",
+        "test/sql/branches/branch_merge_across_rewrite_ended_vectors.test",
         "test/sql/branches/branch_merge_across_rewrite_files_ended.test",
         "test/sql/branches/branch_merge_across_rewrite_flushed.test",
         "test/sql/branches/branch_merge_across_rewrite_flushed_dated.test",

@@ -2324,6 +2324,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		if (place == rewrite_places.end()) {
 			DuckLakeMergedRewrite merged;
 			merged.table_id = table_id;
+			merged.schema_id = rewrite.schema_id;
 			merged.outputs = rewrite.outputs;
 			merge.rewrites.push_back(std::move(merged));
 			place = rewrite_places.emplace(key, merge.rewrites.size() - 1).first;

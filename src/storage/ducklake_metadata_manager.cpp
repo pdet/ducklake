@@ -2036,17 +2036,21 @@ string DuckLakeMetadataManager::MoveFileEndsSql(const DuckLakeMergedRewrite &rew
 string DuckLakeMetadataManager::SnapshotDataFilesQuery(idx_t branch_id, TableIndex table_id, idx_t snapshot_id) {
 	return StringUtil::Format(R"(
 SELECT event.is_delete, file.data_file_id, file.row_id_start, file.record_count, file.path, file.path_is_relative,
-       file.file_size_bytes, file.footer_size, file.encryption_key, file.mapping_id
+       file.file_size_bytes, file.footer_size, file.encryption_key, file.mapping_id,
+       (SELECT MIN(tbl.schema_id) FROM {METADATA_CATALOG}.ducklake_table tbl WHERE tbl.table_id = %llu)
 FROM {METADATA_CATALOG}.ducklake_file_visibility event
 JOIN {METADATA_CATALOG}.ducklake_data_file file ON file.data_file_id = event.data_file_id
 WHERE event.branch_id = %llu AND event.table_id = %llu AND event.snapshot_id = %llu
 ORDER BY file.data_file_id;)",
-	                          branch_id, table_id.index, snapshot_id);
+	                          table_id.index, branch_id, table_id.index, snapshot_id);
 }
 
 DuckLakeMergedRewrite DuckLakeMetadataManager::ReadRewriteFiles(QueryResult &result) {
 	DuckLakeMergedRewrite rewrite;
 	for (auto &row : result) {
+		if (!row.IsNull(10)) {
+			rewrite.schema_id = SchemaIndex(row.GetValue<idx_t>(10));
+		}
 		bool ended = row.GetValue<bool>(0);
 		if (!ended && !row.IsNull(2)) {
 			// a written file with a first row id stores none, it holds rows the commit added

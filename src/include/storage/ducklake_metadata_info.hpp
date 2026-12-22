@@ -437,6 +437,8 @@ struct DuckLakeRewriteSource {
 //! What a merged branch did to the data files that one rewrite of the target ended
 struct DuckLakeMergedRewrite {
 	TableIndex table_id;
+	//! The schema of the table, its options are asked with both
+	SchemaIndex schema_id;
 	//! The files the rewrite wrote, which hold the rows of the files it ended
 	vector<DuckLakeRewriteFile> outputs;
 	map<DataFileIndex, DuckLakeRewriteSource> sources;

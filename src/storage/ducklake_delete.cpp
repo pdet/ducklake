@@ -465,7 +465,10 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 		// the file goes where the delete files of the branch on the table stand, beside the data file without one
 		auto &written_like = delete_files.empty() ? output.path : delete_files[0].path;
 		auto &encryption_key = delete_files.empty() ? output.encryption_key : delete_files[0].encryption_key;
-		bool use_deletion_vectors = !delete_files.empty() && delete_files[0].format == DeleteFileFormat::PUFFIN;
+		// and has their format, without one the format the catalog writes for the table
+		DuckLakeOptionScope table_scope(rewrite.schema_id, rewrite.table_id);
+		bool use_deletion_vectors = delete_files.empty() ? transaction.GetCatalog().WriteDeletionVectors(table_scope)
+		                                                 : delete_files[0].format == DeleteFileFormat::PUFFIN;
 		auto first_snapshot = positions.begin()->snapshot_id;
 		bool dated = false;
 		for (const auto &position : positions) {
