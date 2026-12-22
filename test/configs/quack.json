@@ -26,6 +26,12 @@
       ]
     },
     {
+      "reason": "Counts the reads of a view of the metadata catalog with a sequence the view names by the alias of the catalog, a Quack server knows the sequence in its own schema alone",
+      "paths": [
+        "test/sql/branches/branch_rename_merge_refused.test"
+      ]
+    },
+    {
       "reason": "Only DuckDB catalogs drop the empty inlined data table that an ALTER supersedes",
       "paths": [
         "test/sql/alter/alter_drops_empty_inlined_tables.test"
