@@ -776,6 +776,17 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'own_base_reader'
 statement ok
 CALL truncate_duckdb_logs()
 
+# the branch option reads the name as the base does, the row that carries it now holds the first of the two commits
+query II own_steps
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('own_base_reader', 'main', branch => 'own_base')
+----
+2	2
+
+query II own_shared
+SELECT * FROM ducklake_shared_snapshot('own_base_reader', 'OWN_BASE', branch => 'own_base')
+----
+30	5
+
 # each transaction goes on and commits
 query I own_steps
 SELECT 42
