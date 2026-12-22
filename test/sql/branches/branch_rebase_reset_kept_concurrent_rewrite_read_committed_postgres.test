@@ -37,6 +37,8 @@ include test/template/branch_rebase_reset_kept_concurrent_rewrite_1.test_templat
 
 include test/template/branch_stored_files.test_template
 
+include test/template/branch_merge_scheduled_live.test_template
+
 include test/template/branch_rebase_reset_kept_concurrent_rewrite_2.test_template
 
 include test/template/branch_write_invariants.test_template

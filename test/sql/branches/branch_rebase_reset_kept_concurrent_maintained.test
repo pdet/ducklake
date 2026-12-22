@@ -28,6 +28,8 @@ include test/template/branch_rebase_reset_kept_concurrent_maintained_1.test_temp
 
 include test/template/branch_stored_files.test_template
 
+include test/template/branch_merge_scheduled_live.test_template
+
 include test/template/branch_rebase_reset_kept_concurrent_maintained_2.test_template
 
 include test/template/branch_write_invariants.test_template

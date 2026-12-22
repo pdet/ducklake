@@ -95,14 +95,14 @@ foreach reads <variable:main_reads>
 # a transaction that holds one snapshot plans below the commit of main first and loses that batch to it
 onlyif reads=snapshot
 query II
-SELECT count(*), count(DISTINCT name) FROM attempts
+SELECT count(*), count(DISTINCT nullif(name, '')) FROM attempts
 ----
 2	2
 
 # a commit that reads what is committed plans above the commit of main in its one attempt
 onlyif reads=committed
 query II
-SELECT count(*), count(DISTINCT name) FROM attempts
+SELECT count(*), count(DISTINCT nullif(name, '')) FROM attempts
 ----
 1	1
 

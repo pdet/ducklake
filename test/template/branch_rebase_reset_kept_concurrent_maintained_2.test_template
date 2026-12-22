@@ -1,5 +1,9 @@
 # The rebased reset branch behind the rebase that wrote a merged file again, needs dl and {writer_catalog}
 
+# the cleanup takes no file the branch reads
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)

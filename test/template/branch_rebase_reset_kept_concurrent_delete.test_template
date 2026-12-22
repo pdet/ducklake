@@ -90,14 +90,14 @@ foreach reads <variable:main_reads>
 # a transaction that holds one snapshot plans without the late delete first, that attempt wrote a file and sent a batch
 onlyif reads=snapshot
 query II
-SELECT count(*), count(DISTINCT name) FROM attempts
+SELECT count(*), count(DISTINCT nullif(name, '')) FROM attempts
 ----
 1	1
 
 # a commit that reads what is committed is refused in its one attempt, ahead of a file and of a batch
 onlyif reads=committed
 query II
-SELECT count(*), count(DISTINCT name) FROM attempts
+SELECT count(*), count(DISTINCT nullif(name, '')) FROM attempts
 ----
 0	0
 
