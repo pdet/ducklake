@@ -352,6 +352,18 @@ COMMIT
 ----
 attempting to merge branch "dev6" - but its snapshot 35 meets snapshot 36 of main - attempting to delete from file with index "9" - but another transaction has deleted from it. Table 2 had no conflict at the call. Run the dry run again, in a new transaction
 
+# the refused commit published nothing
+query IIT
+SELECT (SELECT count(*) FROM ducklake_branches('dl')), (SELECT id FROM dl.current_snapshot()),
+    (SELECT list(i ORDER BY i) FROM dl.u)
+----
+3	36	[30, 31]
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_remap WHERE old_snapshot_id > 33
+----
+0
+
 statement ok
 DETACH dev6
 
