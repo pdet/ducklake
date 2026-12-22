@@ -180,6 +180,17 @@ CHECKPOINT at_dev
 ----
 The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
 
+# a reset and a cherry pick end there as well, the reset ahead of the refusal of an attach at a branch
+statement error
+CALL ducklake_reset_branch('at_dev', 'feature', version => 2)
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
+statement error
+CALL ducklake_cherry_pick('at_dev', 'main', 6)
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
 # the options of the attach keep the name as it was typed
 query I
 SELECT options['branch'] FROM duckdb_databases() WHERE database_name = 'at_dev'
