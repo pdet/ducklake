@@ -617,6 +617,8 @@
         "test/sql/branches/branch_rebase_reset_twice.test",
         "test/sql/branches/branch_rebase_reset_undone_compaction.test",
         "test/sql/branches/branch_rebase_reset_conflict.test",
+        "test/sql/branches/branch_rebase_reset_inlined_end_conflict.test",
+        "test/sql/branches/branch_rebase_reset_kept_conflicts.test",
         "test/sql/branches/branch_rebase_reset_ended.test",
         "test/sql/branches/branch_rebase_reset_twice_ended.test",
         "test/sql/branches/branch_rebase_reset_expired.test",
