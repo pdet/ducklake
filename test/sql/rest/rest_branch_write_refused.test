@@ -98,6 +98,12 @@ DuckLake REST catalogs do not support branches
 
 endloop
 
+# a cherry pick answers the same text
+statement error
+CALL ducklake_cherry_pick('dev', 'dev', 3)
+----
+DuckLake REST catalogs do not support branches
+
 # a DELETE, an UPDATE and a TRUNCATE that reach the inlined row of main are refused
 statement error
 DELETE FROM dev.t WHERE i = 3
