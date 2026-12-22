@@ -32,7 +32,7 @@ statement ok
 CREATE MACRO asks_server() AS (SELECT count(*) FROM duckdb_databases()
     WHERE database_name = 'meta' AND type IN ('postgres', 'quack'))
 
-# on Quack a branch attach lists the branch rows again behind each file listing of a statement, the others do not
+# on Quack a branch attach lists the branch rows again behind each file listing, the other catalogs of a range do not
 statement ok
 CREATE MACRO rechecks_branch() AS (SELECT count(*) FROM duckdb_databases()
     WHERE database_name = 'meta' AND type = 'quack')
