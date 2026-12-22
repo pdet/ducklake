@@ -223,7 +223,7 @@ CALL disable_logging()
 statement ok
 ROLLBACK
 
-# through a branch attach two requests more, the branch rows twice and on Quack again behind each of sixteen listings
+# on a branch attach Postgres and Quack ask twice more, the branch rows come twice, on Quack behind sixteen listings too
 query IIIIITT
 SELECT statements - server_tables - branch_rows, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
     server_tables = 8 * asks_server(), branch_rows = 2 + 16 * rechecks_branch()
