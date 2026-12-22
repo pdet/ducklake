@@ -1,0 +1,158 @@
+# name: test/sql/branches/branch_rebase_across_rewrite_failed.test
+# description: a rebase across a rewrite whose attempts fail at their batch leaves no file and no row
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the data file 0 at snapshot 2, main deletes 200 of its rows at 3 and rewrites it into the data file 2 at 5
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1000)
+
+statement ok
+DELETE FROM dl.t WHERE i < 200
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0.1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# 4 and 5 of the branch, deletions from the old file
+statement ok
+DELETE FROM dev.t WHERE i = 500
+
+statement ok
+DELETE FROM dev.t WHERE i = 600
+
+statement ok
+DETACH dev
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+4	6	1
+5	7	0
+
+# the rows of the lake that a rebase writes, as they stand before it
+foreach kind branch snapshot snapshot_changes delete_file delete_file_visibility file_visibility id_counter
+
+statement ok
+CREATE TEMP TABLE before_{kind} AS SELECT * FROM meta.ducklake_{kind}
+
+endloop
+
+statement ok
+CREATE TEMP TABLE before_scheduled AS SELECT data_file_id, path FROM meta.ducklake_files_scheduled_for_deletion
+
+# the name of the delete file that a logged commit batch adds
+statement ok
+CREATE MACRO written_file(batch) AS
+    regexp_extract(batch, 'ducklake_delete_file VALUES \(\d+, \d+, \d+, ''+([^'']+)''', 1)
+
+# a record under the id the rebase takes for the branch and the first snapshot it moves fails every batch
+statement ok
+INSERT INTO meta.ducklake_snapshot_remap VALUES (2, 99, 99, 1, 6)
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+SET ducklake_max_retry_count = 2
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the call ends with the limit of the retries
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Exceeded the maximum retry count of 2 set by the ducklake_max_retry_count setting.
+
+statement ok
+CALL disable_logging()
+
+# each of the three attempts wrote a delete file of its own on the written file and sent its batch
+statement ok
+CREATE TEMP TABLE attempts AS SELECT written_file(query) AS name FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
+
+query II
+SELECT count(*), count(DISTINCT name) FROM attempts
+----
+3	3
+
+# none of them left a file
+query III
+SELECT (SELECT count(*) FROM attempts WHERE name IN (
+        SELECT regexp_extract(file, '[^/\\]+$') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))),
+    (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+0	0	0
+
+include test/template/branch_stored_files.test_template
+
+# none of them left a row: the branch, its delete file, its events and the id counter are the rows they were
+foreach kind branch snapshot snapshot_changes delete_file delete_file_visibility file_visibility id_counter
+
+statement ok
+CREATE TEMP TABLE behind_{kind} AS SELECT * FROM meta.ducklake_{kind}
+
+query I
+SELECT count(*) FROM ((SELECT * FROM behind_{kind} EXCEPT SELECT * FROM before_{kind})
+    UNION ALL (SELECT * FROM before_{kind} EXCEPT SELECT * FROM behind_{kind}))
+----
+0
+
+endloop
+
+statement ok
+CREATE TEMP TABLE behind_scheduled AS SELECT data_file_id, path FROM meta.ducklake_files_scheduled_for_deletion
+
+query I
+SELECT count(*) FROM ((SELECT * FROM behind_scheduled EXCEPT SELECT * FROM before_scheduled) UNION ALL
+    (SELECT * FROM before_scheduled EXCEPT SELECT * FROM behind_scheduled))
+----
+0
+
+# without the record the rebase lands
+statement ok
+DELETE FROM meta.ducklake_snapshot_remap
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
+----
+4	6	1
+5	7	0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query III
+SELECT (SELECT count(*) FROM dev.t AT (VERSION => 5)), (SELECT count(*) FROM dev.t AT (VERSION => 6)),
+       (SELECT count(*) FROM dev.t)
+----
+800	799	798

@@ -435,6 +435,7 @@
       "reason": "Quack shows concurrent commits, a merge commits at once where the test counts a second attempt",
       "paths": [
         "test/sql/branches/branch_merge_replay_data_files_retried.test",
+        "test/sql/branches/branch_rebase_across_rewrite_retried.test",
         "test/sql/branches/branch_merge_replay_delete_files_retried.test",
         "test/sql/branches/branch_merge_across_rewrite_retried.test",
         "test/sql/branches/branch_merge_resolve_both_commit.test",

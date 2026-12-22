@@ -1,0 +1,94 @@
+# name: test/sql/branches/branch_rebase_across_rewrite_inlined.test
+# description: a rebase leaves main's inlined deletions with a rewritten file, one of the branch keeps the conflict
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the data file 0 at snapshot 2, main deletes five of its rows inlined at 3, the creation of the branch is snapshot 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.t WHERE i < 5
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main writes the 95 rows it holds into the data file 1 at 5 and ends the old one
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch still reads the old file, its delete file names the five rows main deleted and its own two
+statement ok
+DELETE FROM dev.t WHERE i IN (5, 50)
+
+statement ok
+DETACH dev
+
+# an inlined deletion of the branch on the old file, a row written by hand, is moved by no statement: the conflict stays
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_1 (file_id, row_id, begin_snapshot, branch_id) VALUES (0, 60, 4, 1)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+4	6	snapshot 5 of main - attempting to delete from file with index "0" - but another transaction has compacted it
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+its snapshot 4 meets snapshot 5 of main - attempting to delete from file with index "0" - but another transaction has compacted it
+
+statement ok
+DELETE FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'dev')
+----
+4	6	1	NULL
+
+# the two deletions of the branch stand on the written file, the inlined deletions of main stay in their table
+query IIIII
+SELECT f.data_file_id, f.delete_count, f.partial_max, v.branch_id, v.snapshot_id
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE NOT v.is_delete ORDER BY ALL
+----
+1	2	NULL	2	6
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 0 AND file_id = 0 AND begin_snapshot = 3
+----
+5
+
+query III
+SELECT count(*), min(i), max(i) FROM dl.t
+----
+95	5	99
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query IIII
+SELECT (SELECT count(*) FROM dev.t AT (VERSION => 5)), count(*), min(i), max(i) FROM dev.t
+----
+95	93	6	99

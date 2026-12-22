@@ -1,0 +1,92 @@
+# name: test/sql/branches/branch_rebase_across_rewrite_conflict.test
+# description: a deletion of main from a data file it rewrote, or from the file it wrote, keeps the conflict of a rebase
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# three tables with a data file each, main deletes 200 rows of each before the branch
+foreach name before behind beside
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(1000)
+
+statement ok
+DELETE FROM dl.{name} WHERE i < 200
+
+endloop
+
+# a second data file of the third table, too large for the rewrite to take it for one deletion
+statement ok
+INSERT INTO dl.beside SELECT range FROM range(2000, 3000)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main deletes from the file of the first table before it rewrites, from the file the rewrite wrote for the second
+# table behind it, and from the other file of the third table before and behind it
+statement ok
+DELETE FROM dl.before WHERE i = 700
+
+statement ok
+DELETE FROM dl.beside WHERE i = 2500
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0.1)
+
+statement ok
+DELETE FROM dl.behind WHERE i = 700
+
+statement ok
+DELETE FROM dl.beside WHERE i = 2600
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name before behind beside
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 500
+
+endloop
+
+statement ok
+DETACH dev
+
+# the first two files meet a deletion of main, the third only the rewrite: main deleted from another file of its table
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+11	17	snapshot 12 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+12	18	snapshot 14 of main - attempting to delete from file with index "2" - but another transaction has deleted from it
+13	19	NULL
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+its snapshot 11 meets snapshot 12 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+# the refused call moved nothing
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	10
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1
+----
+3
