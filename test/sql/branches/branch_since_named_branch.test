@@ -468,7 +468,7 @@ A branch with the name "bare" does not exist
 statement ok
 ROLLBACK
 
-# a branch its transaction drops and creates again or resets is one it creates
+# a branch its transaction drops and creates again is one it creates
 statement ok
 BEGIN
 
@@ -486,6 +486,7 @@ Branch "bare" is created by this transaction and can be compared after its commi
 statement ok
 ROLLBACK
 
+# a branch its transaction resets is refused as reset
 statement ok
 BEGIN
 
@@ -495,7 +496,7 @@ CALL ducklake_reset_branch('dl', 'rst', version => 8)
 statement error
 SELECT snapshot_id FROM ducklake_snapshots_since('dl', 'main', branch => 'rst')
 ----
-Branch "rst" is created by this transaction and can be compared after its commit
+Branch "rst" is reset by this transaction and can be compared after its commit
 
 statement ok
 ROLLBACK

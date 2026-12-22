@@ -683,6 +683,12 @@ SELECT (SELECT list(snapshot_id) FROM ducklake_snapshots_since('dl', 'kid')),
 ----
 [3, 4, 5, 6, 7]	[2, 3]	0	[2, 3]
 
+# dev itself has no id before the commit of its reset, the refusal names the reset and ends the transaction
+statement error
+FROM ducklake_shared_snapshot('dl', 'dev')
+----
+Branch "dev" is reset by this transaction and can be compared after its commit
+
 statement ok
 ROLLBACK
 

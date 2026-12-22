@@ -209,7 +209,8 @@ DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &cont
 }
 
 //! The id of the committed branch a name stands for, main in any case is branch 0
-static idx_t BranchIdFromName(const vector<DuckLakeBranchInfo> &branches, const string &name) {
+static idx_t BranchIdFromName(DuckLakeTransaction &transaction, const vector<DuckLakeBranchInfo> &branches,
+                              const string &name) {
 	if (StringUtil::CIEquals(name, "main")) {
 		return 0;
 	}
@@ -218,8 +219,8 @@ static idx_t BranchIdFromName(const vector<DuckLakeBranchInfo> &branches, const 
 		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
 	}
 	if (branch->branch_id == DConstants::INVALID_INDEX) {
-		throw InvalidInputException("Branch \"%s\" is created by this transaction and can be compared after its commit",
-		                            name);
+		throw InvalidInputException("Branch \"%s\" is %s by this transaction and can be compared after its commit", name,
+		                            transaction.ResetsBranch(name) ? "reset" : "created");
 	}
 	return branch->branch_id;
 }
@@ -240,8 +241,9 @@ static DuckLakeBranchSide BranchSideFromNames(ClientContext &context, DuckLakeCa
 	// the side ends at the head the transaction reads
 	auto head = transaction.GetNewestVisibleSnapshotId();
 	auto branches = transaction.GetBranches();
-	auto base_id = BranchIdFromName(branches, name);
-	auto described_id = described.empty() ? catalog.AttachedBranchId() : BranchIdFromName(branches, described);
+	auto base_id = BranchIdFromName(transaction, branches, name);
+	auto described_id =
+	    described.empty() ? catalog.AttachedBranchId() : BranchIdFromName(transaction, branches, described);
 	// the base can continue from a branch this transaction resets, which the listing leaves out
 	auto dropped = transaction.GetDroppedBranches();
 	branches.insert(branches.end(), dropped.begin(), dropped.end());
