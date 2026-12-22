@@ -690,18 +690,15 @@ DuckLakeTransactionState::ContinuingBranches(const vector<DuckLakeBranchInfo> &b
 		}
 	};
 	for (auto &branch : branches) {
-		// a row this commit drops, resets or merges is no named branch behind it
-		if (!branch.name.empty() && !DuckLakeBranchChain::FindBranch(dropped_branches, branch.branch_id) &&
-		    !DuckLakeBranchChain::FindBranch(merged_branches, branch.branch_id)) {
-			walk(branch);
+		// a row this commit drops or resets is no named branch behind it
+		if (!branch.name.empty() && !DuckLakeBranchChain::FindBranch(dropped_branches, branch.branch_id)) {
+			// a merged branch is walked from the branch it lands on, no row below it stays for it
+			auto merged = DuckLakeBranchChain::FindBranch(merged_branches, branch.branch_id);
+			walk(merged ? *merged : branch);
 		}
 	}
 	for (auto &branch : new_branches) {
 		walk(branch);
-	}
-	for (auto &branch : merged_branches) {
-		// a merged branch continues from the branch it lands on up to the commit
-		continuing.emplace(branch.parent_id.GetIndex(), &branch);
 	}
 	return continuing;
 }
