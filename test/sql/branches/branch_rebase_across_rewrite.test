@@ -51,15 +51,20 @@ SET VARIABLE old_delete_file = (SELECT path FROM meta.ducklake_delete_file WHERE
 statement ok
 CREATE TEMP TABLE stats_before AS SELECT * FROM meta.ducklake_table_stats
 
+statement ok
+CREATE TEMP TABLE column_stats_before AS SELECT * FROM meta.ducklake_table_column_stats
+
 # main only rewrote the file: the rebase names no conflict and writes the delete file of the branch again
 query IIIT
 SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+ORDER BY source_snapshot
 ----
 4	6	1	NULL
 5	7	0	NULL
 
 query IIIT
 SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'dev')
+ORDER BY source_snapshot
 ----
 4	6	1	NULL
 5	7	0	NULL
@@ -80,6 +85,13 @@ WHERE NOT v.is_delete ORDER BY ALL
 0	200	NULL	0	3
 2	3	7	2	6
 
+# no event of a delete file is left without its file: two of main, one of the branch
+query II
+SELECT branch_id, count(*) FROM meta.ducklake_delete_file_visibility GROUP BY branch_id ORDER BY branch_id
+----
+0	2
+2	1
+
 # its delete file on the old file is scheduled, the stats of main count what they counted
 query I
 SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion WHERE ends_with(path, getvariable('old_delete_file'))
@@ -87,7 +99,14 @@ SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion WHERE ends_with(
 1
 
 query I
-SELECT count(*) FROM (SELECT * FROM meta.ducklake_table_stats EXCEPT SELECT * FROM stats_before)
+SELECT count(*) FROM ((SELECT * FROM meta.ducklake_table_stats EXCEPT SELECT * FROM stats_before)
+    UNION ALL (SELECT * FROM stats_before EXCEPT SELECT * FROM meta.ducklake_table_stats))
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT * FROM meta.ducklake_table_column_stats EXCEPT SELECT * FROM column_stats_before)
+    UNION ALL (SELECT * FROM column_stats_before EXCEPT SELECT * FROM meta.ducklake_table_column_stats))
 ----
 0
 
@@ -122,6 +141,7 @@ DETACH dev
 # the rebased branch merges as any branch
 query IIIT
 SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+ORDER BY source_snapshot
 ----
 6	7	1	NULL
 7	8	0	NULL

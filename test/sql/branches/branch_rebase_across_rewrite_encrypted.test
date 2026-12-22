@@ -54,6 +54,7 @@ DETACH dev
 
 query IIIT
 SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'dev')
+ORDER BY source_snapshot
 ----
 5	7	1	NULL
 6	8	0	NULL

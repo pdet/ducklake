@@ -34,9 +34,9 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# the branch deletes a row of the old file at 4 and every other row it reads at 5, which ends the file for it
+# the branch deletes the last row of the old file at 4 and every other row it reads at 5, which ends the file for it
 statement ok
-DELETE FROM dev.t WHERE i = 500
+DELETE FROM dev.t WHERE i = 999
 
 statement ok
 DELETE FROM dev.t
@@ -53,6 +53,7 @@ WHERE CAST(is_delete AS BOOLEAN) ORDER BY branch_id
 
 query IIIT
 SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'dev')
+ORDER BY source_snapshot
 ----
 4	6	1	NULL
 5	7	0	NULL
@@ -92,9 +93,9 @@ SELECT (SELECT count(*) FROM dev.t AT (VERSION => 5)), (SELECT count(*) FROM dev
 800	799	0	0
 
 query I
-SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6) WHERE i BETWEEN 499 AND 501
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6) WHERE i BETWEEN 997 AND 999
 ----
-[499, 501]
+[997, 998]
 
 statement ok
 DETACH dev
@@ -102,6 +103,7 @@ DETACH dev
 # the merge of the rebased branch ends the written file on main
 query IIIT
 SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+ORDER BY source_snapshot
 ----
 6	7	0	NULL
 7	8	0	NULL

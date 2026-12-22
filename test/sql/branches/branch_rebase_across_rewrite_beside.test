@@ -48,7 +48,16 @@ statement ok
 DETACH dev
 
 query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+ORDER BY source_snapshot
+----
+4	6	0	NULL
+5	7	2	NULL
+6	8	0	NULL
+
+query IIIT
 SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'dev')
+ORDER BY source_snapshot
 ----
 4	6	0	NULL
 5	7	2	NULL
@@ -99,6 +108,7 @@ DETACH dev
 
 query IIIT
 SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+ORDER BY source_snapshot
 ----
 6	7	0	NULL
 7	8	1	NULL
