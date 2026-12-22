@@ -125,8 +125,14 @@ DuckLakeBranchChain DuckLakeBranchChain::OwnSegment() const {
 	return OfBranch(BranchId());
 }
 
-DuckLakeBranchChain DuckLakeBranchChain::AboveRoot() const {
-	vector<DuckLakeBranchSegment> above(segments.begin() + 1, segments.end());
+DuckLakeBranchChain DuckLakeBranchChain::Above(idx_t branch_id) const {
+	vector<DuckLakeBranchSegment> above;
+	for (auto &segment : segments) {
+		above.push_back(segment);
+		if (segment.branch_id == branch_id) {
+			above.clear();
+		}
+	}
 	return DuckLakeBranchChain(std::move(above));
 }
 

@@ -58,8 +58,8 @@ public:
 	bool OnBranch() const;
 	//! The chain of the attached branch alone, one segment without a cap
 	DuckLakeBranchChain OwnSegment() const;
-	//! The chain above its root, the rows a merge into the root replays
-	DuckLakeBranchChain AboveRoot() const;
+	//! The chain above one of its branches, the rows a merge into that branch replays
+	DuckLakeBranchChain Above(idx_t branch_id) const;
 	//! The snapshot of its parent the attached branch forks at, unset for a chain of one segment
 	optional_idx ForkSnapshot() const;
 	//! The segments from the root to the attached branch

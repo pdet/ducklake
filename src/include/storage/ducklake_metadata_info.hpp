@@ -469,7 +469,7 @@ struct DuckLakeMergedDataFile {
 struct DuckLakeBranchMerge {
 	//! The branch, its parent fields name the target and the snapshot of it that the source continues from
 	DuckLakeBranchInfo branch;
-	//! The name of the branch it continues from, empty for main
+	//! The name of the target
 	string target_name;
 	//! The rows the merge replays, those of the branch and the commits a reset kept on a row without a name
 	DuckLakeBranchChain source = DuckLakeBranchChain::Main();

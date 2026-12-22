@@ -355,8 +355,8 @@ public:
 	static void ThrowMergeConflict(const DuckLakeBranchMerge &merge);
 	//! Fails for a merged or rebased branch that continues from a snapshot its target does not hold
 	[[noreturn]] static void ThrowMergeForkMissing(const DuckLakeBranchMerge &merge);
-	//! Whether the rows without a name under a branch hold commits a reset kept for it alone, down to main
-	static bool MergesKeptCommits(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
+	//! Whether the rows without a name under a branch hold commits a reset kept for it alone, down to a named branch
+	bool MergesKeptCommits(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch) const;
 	//! The snapshots this commit takes over from the branches it merges
 	idx_t MergedSnapshotCount() const;
 	//! The delete files a merged or rebased branch added, each with what the target holds on its data file

@@ -644,7 +644,7 @@ bool DuckLakeTransactionState::ResetsBranch(idx_t branch_id) const {
 }
 
 bool DuckLakeTransactionState::MergesKeptCommits(const vector<DuckLakeBranchInfo> &branches,
-                                                 const DuckLakeBranchInfo &branch) {
+                                                 const DuckLakeBranchInfo &branch) const {
 	auto below = branch.branch_id;
 	auto parent = DuckLakeBranchChain::FindBranch(branches, branch.parent_id.GetIndex());
 	for (idx_t step = 0; step < branches.size(); step++) {
@@ -661,7 +661,8 @@ bool DuckLakeTransactionState::MergesKeptCommits(const vector<DuckLakeBranchInfo
 		below = parent->branch_id;
 		parent = DuckLakeBranchChain::FindBranch(branches, parent->parent_id.GetIndex());
 	}
-	return parent && parent->branch_id == 0;
+	// a branch this transaction resets or drops holds no name behind its commit
+	return parent && !DuckLakeBranchChain::FindBranch(dropped_branches, parent->branch_id);
 }
 
 bool DuckLakeTransactionState::ResetsBranch(const string &name) const {
@@ -853,7 +854,6 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(
 		auto parent_id = merge.branch.parent_id.GetIndex();
 		if (parent_id != 0) {
 			// a merge into a branch other than main is planned at the head the attempt read of that branch
-			merge.target_name = DuckLakeBranchChain::FindBranch(branches, parent_id)->name;
 			auto parent_head = parent_heads.find(parent_id);
 			if (parent_head == parent_heads.end() || !parent_head->second) {
 				ThrowMergeForkMissing(merge);

@@ -2695,8 +2695,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 	// a row this transaction resets or drops holds no name behind its commit
 	bool nameless =
 	    parent && (parent->name.empty() || DuckLakeBranchChain::FindBranch(state->dropped_branches, parent->branch_id));
-	if (nameless && parent->branch_id != 0 &&
-	    (rebase || !DuckLakeTransactionState::MergesKeptCommits(branches, committed))) {
+	if (nameless && parent->branch_id != 0 && (rebase || !state->MergesKeptCommits(branches, committed))) {
 		// a rebase takes no row without a name, a merge one that nothing else reads
 		throw NotImplementedException("Cannot %s branch \"%s\" yet, it continues from the commits a reset kept "
 		                              "and not from main",
@@ -2736,7 +2735,6 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 			                           verb, committed.name, fork, target_head.snapshot_id);
 		}
 	} else {
-		merge.target_name = DuckLakeBranchChain::FindBranch(branches, target_id)->name;
 		// the snapshot of the transaction is one of main, the head of the target is read past it
 		auto result = GetMetadataManager().Query(DuckLakeMetadataManager::NewestOwnSnapshotRowQuery(target_id));
 		result->ThrowIfError("Failed to get the newest snapshot of a branch from DuckLake: ");
