@@ -494,6 +494,12 @@
       ]
     },
     {
+      "reason": "A call of a Quack client reads what is committed when it runs, so the commit of a rebase of a reset branch is refused for a delete of the branch behind its call in its one attempt and no attempt of it writes a file, test/sql/quack/branch_rebase_reset_kept_concurrent_delete.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_rebase_reset_kept_concurrent_delete.test"
+      ]
+    },
+    {
       "reason": "A statement of a Quack client reads what is committed when it runs, so a statement of a transaction of a branch attach that is open across a rebase is refused, a read and a write alike, test/sql/quack/branch_rebase_open_attach.test covers the catalog",
       "paths": [
         "test/sql/branches/branch_rebase_open_attach.test"

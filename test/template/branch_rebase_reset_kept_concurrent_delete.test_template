@@ -1,4 +1,10 @@
-# A rebase of a reset branch meets a second delete file of the branch at its commit, needs dl, meta and {writer_catalog}
+# The commit of a rebase of a reset branch meets a late delete of the branch, needs main_reads and {writer_catalog}
+
+# the including file says whether a transaction of main holds one snapshot or reads what is committed
+query T
+SELECT getvariable('main_reads') IN (['snapshot'], ['committed'])
+----
+true
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -7,9 +13,13 @@ statement ok
 CREATE TABLE dl.o (i INTEGER)
 
 statement ok
-INSERT INTO dl.t VALUES (1), (2), (3)
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
 
-# the kept commit holds a delete file on the file of main, the reset undoes snapshot 5
+# main deletes from its data file ahead of the fork
+statement ok
+DELETE FROM dl.t WHERE i = 4
+
+# the delete file of snapshot 5 of dev holds the deletion of main too, a reset to 5 keeps it and undoes snapshot 6
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
@@ -27,7 +37,7 @@ statement ok
 DETACH dev
 
 statement ok
-CALL ducklake_reset_branch('dl', 'dev', version => 4)
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -36,20 +46,31 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 statement ok
 INSERT INTO dl.o VALUES (1)
 
+# the name of the delete file that a logged commit batch adds
 statement ok
-CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+CREATE MACRO written_file(batch) AS
+    regexp_extract(batch, 'ducklake_delete_file VALUES \(\d+, \d+, \d+, ''+([^'']+)''', 1)
 
-# the call plans the kept commit, the branch deletes from the same file as its snapshot 5 before the commit
+# the call plans the kept commit and its delete file again, the branch deletes from the same file before the commit
 statement ok con1
 BEGIN
 
-query II con1
-SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev') ORDER BY source_snapshot
+query III con1
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
 ----
-4	7
+5	8	1
 
 statement ok con2
 DELETE FROM dev.t WHERE i = 1
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 # the commit plans again and meets a delete file before the reset and one behind it
 statement error con1
@@ -57,7 +78,42 @@ COMMIT
 ----
 Cannot rebase branch "dev" yet, it deleted from a data file before and behind the snapshot it was reset to
 
-# nothing of the rebase landed
+statement ok
+CALL disable_logging()
+
+statement ok
+CREATE TEMP TABLE attempts AS SELECT written_file(query) AS name FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
+
+foreach reads <variable:main_reads>
+
+# a transaction that holds one snapshot plans without the late delete first, that attempt wrote a file and sent a batch
+onlyif reads=snapshot
+query II
+SELECT count(*), count(DISTINCT name) FROM attempts
+----
+1	1
+
+# a commit that reads what is committed is refused in its one attempt, ahead of a file and of a batch
+onlyif reads=committed
+query II
+SELECT count(*), count(DISTINCT name) FROM attempts
+----
+0	0
+
+endloop
+
+# no file of an attempt is left and nothing of the rebase landed
+query III
+SELECT (SELECT count(*) FROM attempts WHERE name IN (
+        SELECT regexp_extract(file, '[^/\\]+$') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))),
+    (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+0	0	0
+
 query IIIII
 SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
 ORDER BY ALL
@@ -67,23 +123,14 @@ query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-1	(empty)	0	3
-2	dev	1	4
-
-# the delete file of the branch is the one new file under the data path
-query II
-SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
-        EXCEPT SELECT file FROM files_before)),
-    (SELECT count(*) FROM (SELECT file FROM files_before
-        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
-----
-1	0
+1	(empty)	0	4
+2	dev	1	5
 
 # the attach of the branch reads and writes on
 query ITT
 SELECT (SELECT id FROM dev.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
 ----
-5	[3]	[2]
+6	[3]	[2]
 
 statement ok
 INSERT INTO dev.t VALUES (30)

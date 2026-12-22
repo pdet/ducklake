@@ -707,6 +707,7 @@
         "test/sql/quack/branch_rebase_held_statement.test",
         "test/sql/quack/branch_rebase_open_attach.test",
         "test/sql/quack/branch_rebase_reset_kept_concurrent_rewrite.test",
+        "test/sql/quack/branch_rebase_reset_kept_concurrent_delete.test",
         "test/sql/quack/branch_rebase_stale_transaction.test",
         "test/sql/quack/branch_rebase_transaction_at_fork.test",
         "test/sql/quack/branch_rebase_unknown_publication_internal_error.test",
