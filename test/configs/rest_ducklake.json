@@ -894,6 +894,7 @@
         "test/sql/quack/branch_create_from_branch_beside_expiry.test",
         "test/sql/quack/branch_create_from_branch_held_listing.test",
         "test/sql/quack/branch_merge_into_parent_beside_writer.test",
+        "test/sql/quack/branch_merge_into_parent_held_read.test",
         "test/sql/quack/branch_merge_into_parent_open_attach.test",
         "test/sql/quack/branch_merge_open_attach.test",
         "test/sql/quack/branch_name_listed_mid_transaction.test",
