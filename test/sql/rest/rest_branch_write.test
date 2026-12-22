@@ -444,6 +444,60 @@ SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM __ducklake_metadata_r
 ----
 [9, 10, 11]	[3]	true
 
+# main inserts two rows, the attachment of the server at dev picks both commits beside a client that writes
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (6)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (7)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE main_rows = main_rows()
+
+# a pick that is open while the client commits lands behind the commit of the client
+statement ok rest_db:rest_server_con
+BEGIN
+
+query TTIII rest_db:rest_server_con
+CALL ducklake_cherry_pick('rest_lake_dev', 'main', 10)
+----
+main	t	1	0	0
+
+statement ok
+INSERT INTO dev.t VALUES (8)
+
+statement ok rest_db:rest_server_con
+COMMIT
+
+# an UPDATE of the client that is open while a pick lands meets its insert at the COMMIT
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET i = 80 WHERE i = 8
+
+query TTIII rest_db:rest_server_con
+CALL ducklake_cherry_pick('rest_lake_dev', 'main', 11)
+----
+main	t	1	0	0
+
+statement error
+COMMIT
+----
+attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# the client reads the rows of both picks, they and its commit are the new snapshots of dev and main is what it was
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 5, 6, 7, 8]
+
+query II rest_db:rest_server_con
+SELECT main_rows() = getvariable('main_rows'), (SELECT list(snapshot_id ORDER BY snapshot_id)
+    FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE branch_id = 1)
+----
+true	[2, 3, 4, 5, 6, 7]
+
 statement ok
 DETACH main_client
 
