@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_branch_write_queues.test
-# description: REST clients of main and of a branch commit at once and in groups, beside its drop, reset or merge
+# description: REST clients of main and a branch commit at once and in groups, beside its drop, reset, rebase or merge
 # group: [rest]
 
 require json
@@ -112,8 +112,8 @@ SELECT (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')),
 ----
 25	13
 
-# three more branches continue from main, each is served under a prefix of its own and has a client
-foreach branch gone back own
+# four more branches continue from main, each is served under a prefix of its own and has a client
+foreach branch gone back own moved
 
 statement ok rest_db:rest_server_con
 CALL ducklake_create_branch('rest_lake', '{branch}')
@@ -254,7 +254,29 @@ SELECT (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')),
 ----
 27	2
 
-# gone has no row, back continues from the snapshot 1 of main and own from the snapshot 16 of the branch that it was
+# the client of moved writes in a transaction, then moved is rebased onto the head of main
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO moved.t VALUES (503)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_rebase_branch('rest_lake', 'moved')
+
+statement error
+COMMIT
+----
+Failed to commit: The branch "moved" that DuckLake "rest_lake_moved" is attached at was reset: detach and attach it again
+
+# the commit is a snapshot of no branch, neither of the one that ended nor of the one that has its name
+query II rest_db:rest_server_con
+SELECT (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')),
+    (SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE branch_id > 4)
+----
+27	0
+
+# gone has no row, back and moved continue from snapshots 1 and 20 of main, own from snapshot 16 of the branch it was
 query III rest_db:rest_server_con
 SELECT branch_name, parent_id, parent_branch_snapshot FROM __ducklake_metadata_rest_lake.ducklake_branch
 WHERE branch_id > 1 ORDER BY branch_id
@@ -262,6 +284,7 @@ WHERE branch_id > 1 ORDER BY branch_id
 NULL	0	15
 back	0	1
 own	4	16
+moved	0	20
 
 # the client of dev writes in a transaction, dev is merged into main and the COMMIT is refused as at a dropped branch
 statement ok
@@ -285,7 +308,7 @@ SELECT (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')),
 ----
 27	25	0
 
-foreach client own back gone pin dev main_client
+foreach client moved own back gone pin dev main_client
 
 statement ok
 DETACH {client}
