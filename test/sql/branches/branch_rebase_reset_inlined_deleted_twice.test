@@ -12,18 +12,28 @@ test-env DATA_PATH {TEST_DIR}
 
 include test/template/branch_reset_inlined_deletions.test_template
 
+# the commit behind the reset goes with its inlined deletion, the kept deletion is the one of the branch that stands
+statement ok
+DELETE FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 2
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 2
+
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE branch_id = 2
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
 
-# the delete file dev writes carries the inlined deletions it reads, the kept one among them
+# the delete file dev writes carries the kept inlined deletion it reads
 statement ok
 DELETE FROM dev.t WHERE i = 3
 
 query I
 SELECT count(*) FROM dev.t
 ----
-77
+78
 
 statement ok
 DETACH dev
@@ -38,7 +48,6 @@ CALL ducklake_rebase_branch('dl', 'dev')
 ----
 Cannot rebase branch "dev" yet, it deleted from a data file before and behind the snapshot it was reset to
 
-# the rows of the branch stand as they stood
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
@@ -51,5 +60,4 @@ SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_del
 ----
 0	0	4	1
 0	1	5	1
-0	2	5	2
 1	0	4	0

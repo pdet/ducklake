@@ -54,7 +54,6 @@ CALL ducklake_reset_branch('dl', 'dev', version => 6)
 statement ok
 INSERT INTO dl.o VALUES (1)
 
-# the kept rewrite meets the refusal of a rebase of a branch that rewrote
 statement error
 SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
 ----
