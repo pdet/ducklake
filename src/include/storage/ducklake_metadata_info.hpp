@@ -446,6 +446,8 @@ struct DuckLakeMergedRewrite {
 	vector<DuckLakeDeleteFile> delete_files;
 	//! The written files the branch deleted every row of, each with the snapshot that ends it on the target
 	map<DataFileIndex, idx_t> ended_outputs;
+	//! Whether a rebase follows the rewrite, the texts of its refusals name the call
+	bool rebase = false;
 };
 
 //! The delete file of a merged branch on a data file, with what the target holds on that data file

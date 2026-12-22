@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_rebase_across_rewrite.test
-# description: a rebase of a branch that deleted from a data file main rewrote behind the fork keeps its conflict
+# description: a rebase follows a rewrite of main of a data file the branch deleted from
 # group: [branches]
 
 require ducklake
@@ -14,7 +14,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
-# a data file at snapshot 2, main deletes 200 of its rows at 3, the creation of the branch is snapshot 4
+# the data file 0 at snapshot 2, main deletes 200 of its rows at 3, the creation of the branch is snapshot 4
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
@@ -27,7 +27,7 @@ DELETE FROM dl.t WHERE i < 200
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
-# main writes the 800 rows it holds into a new file at 5 and ends the old one
+# main writes the 800 rows it holds into the data file 2 at 5 and ends the old one
 statement ok
 CALL ducklake_rewrite_data_files('dl', delete_threshold => 0.1)
 
@@ -45,29 +45,95 @@ UPDATE dev.t SET i = 5000 WHERE i = 900
 statement ok
 DETACH dev
 
-# a rebase follows no rewrite of main: the file the branch deleted from is ended there
-query IIT
-SELECT source_snapshot, snapshot, regexp_replace(conflict, 'index "\d+"', 'index "N"')
-FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
-----
-4	6	snapshot 5 of main - attempting to delete from file with index "N" - but another transaction has compacted it
-5	7	snapshot 5 of main - attempting to delete from file with index "N" - but another transaction has compacted it
+statement ok
+SET VARIABLE old_delete_file = (SELECT path FROM meta.ducklake_delete_file WHERE delete_count = 203)
 
-statement error
-CALL ducklake_rebase_branch('dl', 'dev')
-----
-Transaction conflict - attempting to rebase branch "dev" - but its snapshot 4 meets
+statement ok
+CREATE TEMP TABLE stats_before AS SELECT * FROM meta.ducklake_table_stats
 
-# the refused rebase wrote nothing, a merge of the branch follows the rewrite
+# main only rewrote the file: the rebase names no conflict and writes the delete file of the branch again
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+4	6	1	NULL
+5	7	0	NULL
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'dev')
+----
+4	6	1	NULL
+5	7	0	NULL
+
+# the branch continues from the head of main under a new row
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	dev	0	5
+
+# its deletions stand in one delete file on the written file, an event of the branch at its first moved snapshot
+query IIIII
+SELECT f.data_file_id, f.delete_count, f.partial_max, v.branch_id, v.snapshot_id
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE NOT v.is_delete ORDER BY ALL
+----
+0	200	NULL	0	3
+2	3	7	2	6
+
+# its delete file on the old file is scheduled, the stats of main count what they counted
 query I
-SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion WHERE ends_with(path, getvariable('old_delete_file'))
+----
+1
+
+query I
+SELECT count(*) FROM (SELECT * FROM meta.ducklake_table_stats EXCEPT SELECT * FROM stats_before)
 ----
 0
 
-statement ok
-CALL ducklake_merge_branch('dl', 'dev')
-
 query IIII
-SELECT count(*), min(i), max(i), count(*) FILTER (i IN (200, 500, 900)) FROM dl.t
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 3)), (SELECT count(*) FROM dl.t AT (VERSION => 5)),
+       (SELECT count(*) FROM dl.t AT (VERSION => 6)), (SELECT count(*) FROM dl.t)
 ----
-798	201	5000	0
+800	800	800	800
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch reads the written file: all of it at its new fork, each deletion from its moved snapshot on
+query IIIII
+SELECT (SELECT count(*) FROM dev.t AT (VERSION => 5)), (SELECT count(*) FROM dev.t AT (VERSION => 6)),
+       (SELECT count(*) FILTER (i < 5000) FROM dev.t AT (VERSION => 7)), (SELECT count(*) FROM dev.t AT (VERSION => 7)),
+       (SELECT count(*) FROM dev.t WHERE i IN (200, 500, 900))
+----
+800	798	797	798	0
+
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dev', 'main', 't', 6, 7) ORDER BY rowid
+----
+200	6	200
+500	6	500
+900	7	900
+
+statement ok
+DETACH dev
+
+# the rebased branch merges as any branch
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+6	7	1	NULL
+7	8	0	NULL
+
+query IIIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 6)), (SELECT count(*) FROM dl.t AT (VERSION => 7)),
+       (SELECT count(*) FILTER (i < 5000) FROM dl.t AT (VERSION => 8)), (SELECT count(*) FROM dl.t),
+       (SELECT count(*) FROM dl.t WHERE i IN (200, 500, 900))
+----
+800	798	797	798	0
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('dl', 't')
+----
+2	1

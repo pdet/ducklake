@@ -498,9 +498,10 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 	}
 	for (const auto &deleted : deleted_rows) {
 		if (found_rows.find(deleted.first) == found_rows.end()) {
-			throw InvalidInputException("Cannot merge a deletion from a data file of table %d that main rewrote, none "
+			throw InvalidInputException("Cannot %s a deletion from a data file of table %d that main rewrote, none "
 			                            "of the %d files of the rewrite holds a row with the row id %d",
-			                            rewrite.table_id.index, rewrite.outputs.size(), deleted.first);
+			                            rewrite.rebase ? "rebase" : "merge", rewrite.table_id.index,
+			                            rewrite.outputs.size(), deleted.first);
 		}
 	}
 }
