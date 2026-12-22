@@ -738,7 +738,7 @@ void DuckLakeTransactionState::CheckMergedBranchRow(const vector<DuckLakeBranchI
 		// the call of a rebase and the call of a merge that listed no named branch to land on leave that branch out
 		return;
 	}
-	auto parent_id = committed->parent_id.GetIndex();
+	auto parent_id = branch.parent_id.GetIndex();
 	auto parent = DuckLakeBranchChain::FindBranch(branches, parent_id);
 	if (parent_id != 0 && (!parent || parent->name.empty())) {
 		// the merge ends when the branch it lands on is gone or lost its name

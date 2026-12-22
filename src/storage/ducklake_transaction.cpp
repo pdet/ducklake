@@ -2701,15 +2701,10 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		                              "and not from main",
 		                              verb, committed.name);
 	}
-	auto parent_id = committed.parent_id.GetIndex();
-	if (rebase && parent_id != 0) {
+	if (rebase && committed.parent_id.GetIndex() != 0) {
 		throw NotImplementedException("Cannot %s branch \"%s\" yet, a branch is %s, on a DuckLake attached at main, "
 		                              "and it has to continue from main",
 		                              verb, committed.name, "rebased onto the head of main");
-	}
-	if (parent_id != 0) {
-		// a parent row that is gone and a row without its fork answer as a chain that does not resolve
-		DuckLakeBranchChain::Resolve(branches, committed.branch_id);
 	}
 	auto merge = GetMetadataManager().LoadBranchMerge(branches, committed);
 	merge.rebase = rebase;
@@ -2757,7 +2752,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		throw InvalidInputException("Cannot %s branch \"%s\", a branch is %sd in a transaction of its own", verb,
 		                            committed.name, verb);
 	}
-	replayed_branches.push_back(committed);
+	replayed_branches.push_back(merge.branch);
 	return snapshots;
 }
 
