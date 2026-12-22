@@ -200,7 +200,7 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 true	0
 
-# a merge and a rebase beside a rename of their transaction are refused ahead of their lookup and send no statement
+# a merge and a rebase beside a rename of their transaction are refused ahead of their lookup
 loop scene 0 2
 
 statement ok
