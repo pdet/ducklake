@@ -706,7 +706,7 @@ void DuckLakeTransactionState::CheckMergedBranchRow(const vector<DuckLakeBranchI
 		ThrowNameConflict(branch.name, action, "reset it already");
 	}
 	if (!parent_named) {
-		// a branch to land on that held no name at the listing of the call is what the call refused
+		// the call of a rebase and the call of a merge that listed no named branch to land on leave that branch out
 		return;
 	}
 	auto parent_id = committed->parent_id.GetIndex();
