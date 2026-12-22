@@ -62,7 +62,7 @@ onlyif threadid=0
 statement error
 COMMIT
 ----
-attempting to merge branch with name kid - but another transaction has dropped or merged it already
+attempting to merge branch with name kid - but another transaction has dropped, merged, rebased or reset it already
 
 loop wait 0 60
 

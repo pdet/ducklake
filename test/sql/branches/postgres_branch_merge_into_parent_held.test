@@ -90,7 +90,7 @@ onlyif threadid=0
 statement error
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'leaf')
 ----
-attempting to merge branch with name leaf - but another transaction has dropped or merged it already
+attempting to merge branch with name leaf - but another transaction has dropped, merged, rebased or reset it already
 
 onlyif threadid=1
 statement ok
