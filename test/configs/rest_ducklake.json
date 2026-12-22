@@ -1222,6 +1222,7 @@
       "paths": [
         "test/sql/branches/branch_cherry_pick_attach_replace.test",
         "test/sql/branches/branch_cherry_pick_beside_merge.test",
+        "test/sql/branches/branch_cherry_pick_beside_merge_into_parent.test",
         "test/sql/branches/branch_cherry_pick_beside_source.test",
         "test/sql/branches/branch_cherry_pick_branch_change.test",
         "test/sql/branches/branch_cherry_pick_concurrent.test",
