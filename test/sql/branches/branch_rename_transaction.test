@@ -192,6 +192,33 @@ ROLLBACK
 
 endloop
 
+# a rebase behind a rename of its transaction is refused ahead of its lookup, by the new name
+loop scene 0 2
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+onlyif scene=0
+statement error
+CALL ducklake_rebase_branch('dl', 'feature')
+----
+Cannot rebase branch "feature", a rename is the only branch change of its transaction
+
+# a dry run by the old name is refused as well
+onlyif scene=1
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+Cannot rebase branch "dev", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+endloop
+
 # a rename behind a creation of its transaction is refused, of the new branch or of another
 loop scene 0 2
 
@@ -265,6 +292,21 @@ BEGIN
 
 statement ok
 CALL ducklake_merge_branch('dl', 'dev')
+
+statement error
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+----
+Cannot rename branch "dev", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+# a rename behind a rebase of its transaction is refused
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
 
 statement error
 CALL ducklake_rename_branch('dl', 'dev', 'feature')
