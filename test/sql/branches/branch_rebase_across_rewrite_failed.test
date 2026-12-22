@@ -14,15 +14,20 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
-# the data file 0 at snapshot 2, main deletes 200 of its rows at 3 and rewrites it into the data file 2 at 5
-statement ok
-CREATE TABLE dl.t (i INTEGER)
+# two tables with a data file each, main deletes 200 rows of each, the branch is created at 7 and one rewrite
+# of main at 8 writes the data files 4 and 5
+foreach name t u
 
 statement ok
-INSERT INTO dl.t SELECT range FROM range(1000)
+CREATE TABLE dl.{name} (i INTEGER)
 
 statement ok
-DELETE FROM dl.t WHERE i < 200
+INSERT INTO dl.{name} SELECT range FROM range(1000)
+
+statement ok
+DELETE FROM dl.{name} WHERE i < 200
+
+endloop
 
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
@@ -34,12 +39,12 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# 4 and 5 of the branch, deletions from the old file
+# 7 and 8 of the branch, a deletion from the old file of each table
 statement ok
 DELETE FROM dev.t WHERE i = 500
 
 statement ok
-DELETE FROM dev.t WHERE i = 600
+DELETE FROM dev.u WHERE i = 600
 
 statement ok
 DETACH dev
@@ -48,8 +53,8 @@ query III
 SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
 ORDER BY source_snapshot
 ----
-4	6	1
-5	7	0
+7	9	1
+8	10	1
 
 # the rows of the lake that a rebase writes, as they stand before it
 foreach kind branch snapshot snapshot_changes delete_file delete_file_visibility file_visibility id_counter
@@ -62,14 +67,14 @@ endloop
 statement ok
 CREATE TEMP TABLE before_scheduled AS SELECT data_file_id, path FROM meta.ducklake_files_scheduled_for_deletion
 
-# the name of the delete file that a logged commit batch adds
+# the names of the delete files that a logged commit batch adds
 statement ok
-CREATE MACRO written_file(batch) AS
-    regexp_extract(batch, 'ducklake_delete_file VALUES \(\d+, \d+, \d+, ''+([^'']+)''', 1)
+CREATE MACRO written_files(batch) AS
+    regexp_extract_all(batch, '\(\d+, \d+, \d+, ''+([^'']+)''+, (?:true|false), ''+(?:parquet|puffin)''', 1)
 
 # a record under the id the rebase takes for the branch and the first snapshot it moves fails every batch
 statement ok
-INSERT INTO meta.ducklake_snapshot_remap VALUES (2, 99, 99, 1, 6)
+INSERT INTO meta.ducklake_snapshot_remap VALUES (2, 99, 99, 1, 9)
 
 statement ok
 CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
@@ -92,15 +97,16 @@ Exceeded the maximum retry count of 2 set by the ducklake_max_retry_count settin
 statement ok
 CALL disable_logging()
 
-# each of the three attempts wrote a delete file of its own on the written file and sent its batch
+# each of the three attempts wrote two delete files of its own, one on each written file, and sent its batch
 statement ok
-CREATE TEMP TABLE attempts AS SELECT written_file(query) AS name FROM duckdb_logs_parsed('DuckLakeMetadata')
+CREATE TEMP TABLE attempts AS SELECT unnest(written_files(query)) AS name
+FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
 
 query II
 SELECT count(*), count(DISTINCT name) FROM attempts
 ----
-3	3
+6	6
 
 # none of them left a file
 query III
@@ -145,20 +151,21 @@ DELETE FROM meta.ducklake_snapshot_remap
 query III
 SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_rebase_branch('dl', 'dev') ORDER BY source_snapshot
 ----
-4	6	1
-5	7	0
+7	9	1
+8	10	1
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-query III
-SELECT (SELECT count(*) FROM dev.t AT (VERSION => 5)), (SELECT count(*) FROM dev.t AT (VERSION => 6)),
-       (SELECT count(*) FROM dev.t)
+query IIII
+SELECT (SELECT count(*) FROM dev.t AT (VERSION => 8)), (SELECT count(*) FROM dev.t AT (VERSION => 9)),
+       (SELECT count(*) FROM dev.u AT (VERSION => 9)), (SELECT count(*) FROM dev.u AT (VERSION => 10))
 ----
-800	799	798
+800	799	800	799
 
-query I
-SELECT list(i ORDER BY i) FROM dev.t WHERE i BETWEEN 499 AND 501 OR i BETWEEN 599 AND 601
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t WHERE i BETWEEN 499 AND 501),
+       (SELECT list(i ORDER BY i) FROM dev.u WHERE i BETWEEN 599 AND 601)
 ----
-[499, 501, 599, 601]
+[499, 501]	[599, 601]

@@ -98,15 +98,21 @@ SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion WHERE ends_with(
 ----
 1
 
+statement ok
+CREATE TEMP TABLE stats_behind AS SELECT * FROM meta.ducklake_table_stats
+
 query I
-SELECT count(*) FROM ((SELECT * FROM meta.ducklake_table_stats EXCEPT SELECT * FROM stats_before)
-    UNION ALL (SELECT * FROM stats_before EXCEPT SELECT * FROM meta.ducklake_table_stats))
+SELECT count(*) FROM ((SELECT * FROM stats_behind EXCEPT SELECT * FROM stats_before)
+    UNION ALL (SELECT * FROM stats_before EXCEPT SELECT * FROM stats_behind))
 ----
 0
 
+statement ok
+CREATE TEMP TABLE column_stats_behind AS SELECT * FROM meta.ducklake_table_column_stats
+
 query I
-SELECT count(*) FROM ((SELECT * FROM meta.ducklake_table_column_stats EXCEPT SELECT * FROM column_stats_before)
-    UNION ALL (SELECT * FROM column_stats_before EXCEPT SELECT * FROM meta.ducklake_table_column_stats))
+SELECT count(*) FROM ((SELECT * FROM column_stats_behind EXCEPT SELECT * FROM column_stats_before)
+    UNION ALL (SELECT * FROM column_stats_before EXCEPT SELECT * FROM column_stats_behind))
 ----
 0
 

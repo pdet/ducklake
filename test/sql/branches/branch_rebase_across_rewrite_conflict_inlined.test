@@ -31,10 +31,13 @@ endloop
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
-# main deletes a row of the first table inlined at 8, rewrites both files at 9 and deletes a row of the file it
-# wrote for the second table inlined at 10
+# main deletes two rows of the first table inlined at 8 and 9, rewrites both files at 10 and deletes a row of the
+# file it wrote for the second table inlined at 11
 statement ok
 DELETE FROM dl.before WHERE i = 700
+
+statement ok
+DELETE FROM dl.before WHERE i = 701
 
 statement ok
 CALL ducklake_rewrite_data_files('dl', delete_threshold => 0.1)
@@ -42,14 +45,15 @@ CALL ducklake_rewrite_data_files('dl', delete_threshold => 0.1)
 statement ok
 DELETE FROM dl.behind WHERE i = 700
 
-foreach table 1 2
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 0
+----
+2
 
 query I
-SELECT count(*) FROM meta.ducklake_inlined_delete_{table} WHERE branch_id = 0
+SELECT count(*) FROM meta.ducklake_inlined_delete_2 WHERE branch_id = 0
 ----
 1
-
-endloop
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -70,15 +74,16 @@ query IIT
 SELECT source_snapshot, snapshot, regexp_replace(conflict, '^snapshot \d+ of main - ', '')
 FROM ducklake_rebase_branch('dl', 'dev', dry_run => true) ORDER BY source_snapshot
 ----
-7	11	attempting to delete from file with index "0" - but another transaction has deleted from it
-8	12	attempting to delete from file with index "2" - but another transaction has deleted from it
+7	12	attempting to delete from file with index "0" - but another transaction has deleted from it
+8	13	attempting to delete from file with index "2" - but another transaction has deleted from it
 
-# the inlined deletion of main from the old file is named with its snapshot
-query T
-SELECT conflict LIKE 'snapshot 8 of main - %' FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
-WHERE source_snapshot = 7
+# each names a snapshot of main, for the old file the first of its two inlined deletions
+query II
+SELECT source_snapshot, regexp_extract(conflict, '^snapshot (\d+) of main - ', 1)
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => true) ORDER BY source_snapshot
 ----
-true
+7	8
+8	10
 
 statement error
 CALL ducklake_rebase_branch('dl', 'dev')

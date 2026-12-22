@@ -14,7 +14,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
-# the data files 0 and 1 at the snapshots 2 and 3, main deletes 200 rows of each at 4, the branch is created at 5
+# the data files 0 and 1 at the snapshots 2 and 3, main deletes the first 200 rows of each at 4, the branch is created at 5
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
@@ -25,7 +25,7 @@ statement ok
 INSERT INTO dl.t SELECT range FROM range(1000, 2000)
 
 statement ok
-DELETE FROM dl.t WHERE i < 200 OR i >= 1800
+DELETE FROM dl.t WHERE i < 200 OR i BETWEEN 1000 AND 1199
 
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
@@ -40,9 +40,9 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# the branch deletes every row it reads of the first old file at 5, which ends that file for it
+# the branch deletes every row it reads of the second old file at 5, which ends that file for it
 statement ok
-DELETE FROM dev.t WHERE i < 1000
+DELETE FROM dev.t WHERE i >= 1000
 
 statement ok
 DETACH dev
@@ -53,7 +53,7 @@ WHERE CAST(is_delete AS BOOLEAN) ORDER BY ALL
 ----
 0	0	6
 0	1	6
-1	0	5
+1	1	5
 
 query IIIT
 SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'dev')
@@ -75,12 +75,18 @@ WHERE NOT v.is_delete AND v.branch_id <> 0
 ----
 4	800	NULL	2	7
 
+# it has the format of the delete files of main, a deletion vector where the catalog writes them
+query I
+SELECT count(DISTINCT format) FROM meta.ducklake_delete_file
+----
+1
+
 include test/template/branch_stored_files.test_template
 
 query IT
-SELECT count(*), list(i ORDER BY i) FILTER (i IN (199, 200, 999, 1000, 1799, 1800)) FROM dl.t
+SELECT count(*), list(i ORDER BY i) FILTER (i IN (199, 200, 999, 1199, 1200, 1999)) FROM dl.t
 ----
-1600	[200, 999, 1000, 1799]
+1600	[200, 999, 1200, 1999]
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -88,11 +94,11 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 
 query ITIT
 SELECT (SELECT count(*) FROM dev.t AT (VERSION => 6)),
-       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6) WHERE i IN (199, 200, 999, 1000, 1799, 1800)),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6) WHERE i IN (199, 200, 999, 1199, 1200, 1999)),
        (SELECT count(*) FROM dev.t),
-       (SELECT list(i ORDER BY i) FROM dev.t WHERE i IN (199, 200, 999, 1000, 1799, 1800))
+       (SELECT list(i ORDER BY i) FROM dev.t WHERE i IN (199, 200, 999, 1199, 1200, 1999))
 ----
-1600	[200, 999, 1000, 1799]	800	[1000, 1799]
+1600	[200, 999, 1200, 1999]	800	[200, 999]
 
 statement ok
 DETACH dev
@@ -103,6 +109,6 @@ SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_
 7	8	0	NULL
 
 query IT
-SELECT count(*), list(i ORDER BY i) FILTER (i IN (199, 200, 999, 1000, 1799, 1800)) FROM dl.t
+SELECT count(*), list(i ORDER BY i) FILTER (i IN (199, 200, 999, 1199, 1200, 1999)) FROM dl.t
 ----
-800	[1000, 1799]
+800	[200, 999]
