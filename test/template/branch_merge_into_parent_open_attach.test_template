@@ -183,7 +183,7 @@ The branch "kid" that DuckLake "at_kid" is attached at was dropped
 
 # a statement of another attach that reads every catalog ends with that text until the attach of kid is detached
 statement error
-SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl'
+SELECT count(*) FROM duckdb_tables()
 ----
 The branch "kid" that DuckLake "at_kid" is attached at was dropped
 
