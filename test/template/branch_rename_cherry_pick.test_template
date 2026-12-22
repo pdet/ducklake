@@ -1,0 +1,112 @@
+# A cherry pick beside a rename of its branch, needs dl, {DUCKLAKE_CONNECTION} and meta, leaves dev under the name later
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev has the id 1, continues from snapshot 2 and inserts 10, 20 and 30 as its snapshots 3, 4 and 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+foreach i 10 20 30
+
+statement ok
+INSERT INTO dev.t VALUES ({i})
+
+endloop
+
+statement ok
+DETACH dev
+
+# a pick behind a rename of its transaction is refused ahead of its lookup, under either name
+loop scene 0 2
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+onlyif scene=0
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 3)
+----
+Cannot cherry pick from branch "dev", a rename is the only branch change of its transaction
+
+onlyif scene=1
+statement error
+CALL ducklake_cherry_pick('dl', 'feature', 3)
+----
+Cannot cherry pick from branch "feature", a rename is the only branch change of its transaction
+
+statement ok
+ROLLBACK
+
+endloop
+
+# a rename behind a pick from its branch shares the transaction
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('dl', 'dev', 3)
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement ok
+COMMIT
+
+# behind the commit a pick finds the branch by its new name alone
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 4)
+----
+A branch with the name "dev" does not exist
+
+query TTIII
+CALL ducklake_cherry_pick('dl', 'feature', 4)
+----
+main	t	1	0	0
+
+# a pick whose branch was renamed between its call and its commit lands by the id of the branch
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_cherry_pick('dl', 'feature', 5)
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'feature', 'later')
+
+statement ok con1
+COMMIT
+
+# the pick and the rename of one transaction are one snapshot, the last pick landed above the rename beside it
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	{tables_inserted_into=[1], branches_renamed=[dev -> feature]}
+5	{tables_inserted_into=[1]}
+6	{branches_renamed=[feature -> later]}
+7	{tables_inserted_into=[1]}
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 10, 20, 30]
+
+# by hand a snapshot of the branch holds the record of a rename, which is no change a pick writes
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'renamed_branch:"dev"."feature"'
+    WHERE snapshot_id = 5 AND branch_id = 1
+
+statement error
+CALL ducklake_cherry_pick('dl', 'later', 5)
+----
+it holds the change renamed_branch:"dev"."feature", only inserts, updates and deletes of rows are picked

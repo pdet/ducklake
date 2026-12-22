@@ -1355,6 +1355,7 @@
         "test/sql/branches/branch_ref_names_other_connection.test",
         "test/sql/branches/branch_rename.test",
         "test/sql/branches/branch_rename_attach.test",
+        "test/sql/branches/branch_rename_cherry_pick.test",
         "test/sql/branches/branch_rename_conflict.test",
         "test/sql/branches/branch_rename_merge.test",
         "test/sql/branches/branch_rename_old_name.test",
