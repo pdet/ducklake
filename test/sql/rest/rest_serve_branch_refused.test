@@ -303,18 +303,19 @@ FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dev/snapshots/latest', '
 
 # a commit that names the id of the branch and carries the held snapshot with a file of a table
 statement ok
-CREATE MACRO held_commit(branch_id, table_id) AS TABLE FROM ducklake_rest_request('{dev_server}', 'POST',
-    '/v1/dev/transactions/commit', json_object('snapshot', getvariable('held')::JSON, 'branch_id', branch_id,
+CREATE MACRO held_commit(branch_id, table_id, prefix, held) AS TABLE FROM ducklake_rest_request('{dev_server}', 'POST',
+    '/v1/' || prefix || '/transactions/commit', json_object('snapshot', getvariable(held)::JSON, 'branch_id', branch_id,
     'requests', [json_object('insert_files', json_object('table_id', table_id, 'files', [json_object('path',
     '{TEST_DIR}/{BASE_TEST_NAME}_held.parquet', 'record_count', 1, 'file_size_bytes', 1)]))]))
 
 # three commits that name the id of the branch, a file of t, no changes and a file of a table that is not there
 statement ok
-CREATE MACRO held_commits(branch_id) AS TABLE SELECT status, response->>'$.error.message'
-FROM (FROM held_commit(branch_id, 1)
-    UNION ALL FROM ducklake_rest_request('{dev_server}', 'POST', '/v1/dev/transactions/commit',
+CREATE MACRO held_commits(branch_id, prefix := 'dev', held := 'held') AS TABLE
+SELECT status, response->>'$.error.message'
+FROM (FROM held_commit(branch_id, 1, prefix, held)
+    UNION ALL FROM ducklake_rest_request('{dev_server}', 'POST', '/v1/' || prefix || '/transactions/commit',
         json_object('branch_id', branch_id, 'requests', []))
-    UNION ALL FROM held_commit(branch_id, 99)) ORDER BY ALL
+    UNION ALL FROM held_commit(branch_id, 99, prefix, held)) ORDER BY ALL
 
 # dev writes three files and deletes a row of the first, a merge and a rewrite would take them
 statement ok rest_db:rest_server_con
@@ -514,12 +515,6 @@ FROM held_commits(3)
 400	The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
 404	Table with id 99 does not exist
 
-# no commit to a dropped or reset branch registered its file
-query I rest_db:rest_server_con
-SELECT count(*) FROM meta.ducklake_data_file WHERE path LIKE '%held.parquet'
-----
-0
-
 # a rebased branch fails the head read and the scan with a snapshot as a reset does, the read by its name with a 501
 statement ok rest_db:rest_server_con
 CALL ducklake_create_branch('dl', 'rebased', version => 2)
@@ -557,6 +552,20 @@ SELECT status, response->>'$.error.message'
 FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rebased/snapshots/at?unit=version&value=rebased', '')
 ----
 501	Reading branch "rebased" requires attaching it with the BRANCH option
+
+# the commits under its prefix fail as behind a reset
+query II
+FROM held_commits(5, prefix := 'rebased', held := 'held_rebased')
+----
+400	The branch "rebased" that DuckLake "rebased" is attached at was reset: detach and attach it again
+400	The branch "rebased" that DuckLake "rebased" is attached at was reset: detach and attach it again
+404	Table with id 99 does not exist
+
+# no commit to a dropped, reset or rebased branch registered its file
+query I rest_db:rest_server_con
+SELECT count(*) FROM meta.ducklake_data_file WHERE path LIKE '%held.parquet'
+----
+0
 
 # the alias dev is attached at main and served under a second prefix, its first prefix was served at the branch
 statement ok rest_db:rest_server_con
