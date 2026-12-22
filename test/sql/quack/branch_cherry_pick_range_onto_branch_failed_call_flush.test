@@ -177,12 +177,12 @@ SET VARIABLE head = (SELECT id FROM lake.current_snapshot())
 statement ok
 SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
 
-# the third read is the first of the two listings of b, it waits while another attach of main flushes b
+# the first eight reads list d, c, b and a twice, the fifth is the first of b, it waits while another attach flushes b
 statement ok
 FROM on_server(hold_reads('ducklake_inlined_data_tables'))
 
 statement ok
-FROM on_server(arm_read(3))
+FROM on_server(arm_read(5))
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -248,11 +248,11 @@ CALL disable_logging()
 statement ok
 RESET default_transaction_invalidation_policy
 
-# the listing that waited spans the flush, the two of a stand before it, the nine of the read in the transaction behind
+# the held listing spans the flush, the four of d and c stand before it, the nine of the read in the transaction behind
 query T
 SELECT listings_beside_flush()
 ----
-2 before 1 around 9 behind
+4 before 1 around 9 behind
 
 # main gained the flush alone, it holds the rows it held under their row ids and no row of w
 query III
