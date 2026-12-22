@@ -43,9 +43,6 @@ statement ok
 DETACH dl
 
 statement ok
-CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_parent_held_call_rr CASCADE')
-
-statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_parent_held_call_rc CASCADE')
 
 statement ok
@@ -65,9 +62,3 @@ include test/template/branch_merge_into_parent_held_call.test_template
 endloop
 
 include test/template/branch_write_invariants.test_template
-
-statement ok
-DETACH dl
-
-statement ok
-CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_parent_held_call_rc CASCADE')
