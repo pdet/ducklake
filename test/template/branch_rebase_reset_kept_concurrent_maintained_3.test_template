@@ -1,0 +1,15 @@
+# The merge of the rebased reset branch whose merged file was written again, needs dl
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev') ORDER BY source_snapshot
+----
+6	7
+7	8
+8	9
+9	10
+
+# main reads the row of the branch
+query ITT
+SELECT (SELECT id FROM dl.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+11	[11]	[1]

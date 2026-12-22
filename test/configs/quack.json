@@ -163,6 +163,7 @@
         "test/sql/branches/branch_rebase_reset_kept_concurrent_commit_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_reset_kept_concurrent_reset_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_reset_kept_concurrent_rewrite_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_reset_kept_concurrent_maintained_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_reset_kept_concurrent_merge_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_reset_held_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_stale_transaction_read_committed_postgres.test",
@@ -491,6 +492,12 @@
       "reason": "A call of a Quack client reads what is committed when it runs, so the one attempt of a rebase of a reset branch plans above a commit that landed behind its call and no attempt of it fails, test/sql/quack/branch_rebase_reset_kept_concurrent_rewrite.test covers the catalog",
       "paths": [
         "test/sql/branches/branch_rebase_reset_kept_concurrent_rewrite.test"
+      ]
+    },
+    {
+      "reason": "A call of a Quack client reads what is committed when it runs, so the one attempt of a rebase of a reset branch plans above a commit that landed behind its call and writes its merged file and its delete file once, test/sql/quack/branch_rebase_reset_kept_concurrent_maintained.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_rebase_reset_kept_concurrent_maintained.test"
       ]
     },
     {

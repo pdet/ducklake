@@ -1,0 +1,20 @@
+# The rebased reset branch behind the rebase that wrote a merged file again, needs dl and {writer_catalog}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query ITT
+SELECT (SELECT id FROM dev.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
+----
+9	[11]	[1]
+
+# the branch reads its rows and its deletion at the snapshots they have now
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 8)), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 9))
+----
+[10]	[10, 11]	[11]
+
+statement ok
+DETACH dev
