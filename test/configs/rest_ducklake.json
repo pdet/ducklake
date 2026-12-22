@@ -889,6 +889,7 @@
         "test/sql/quack/branch_merge_open_attach.test",
         "test/sql/quack/branch_name_listed_mid_transaction.test",
         "test/sql/quack/branch_name_renamed_mid_transaction.test",
+        "test/sql/quack/branch_rename_held_call.test",
         "test/sql/quack/branch_reset_drop_concurrent.test",
         "test/sql/quack/branch_reset_fence.test",
         "test/sql/quack/branch_reset_open_attach.test",
