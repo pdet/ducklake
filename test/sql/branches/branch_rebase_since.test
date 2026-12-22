@@ -78,6 +78,13 @@ SELECT snapshot_id, changes::VARCHAR, branch_id FROM ducklake_snapshots_since('d
 5	{branches_created=[dev]}	0
 6	{tables_inserted_into=[1]}	0
 
+query ITI
+SELECT snapshot_id, changes::VARCHAR, branch_id FROM ducklake_snapshots_since('dl', 'main', branch => 'dev')
+ORDER BY ALL
+----
+5	{tables_inserted_into=[1]}	1
+6	{tables_deleted_from=[2]}	1
+
 statement ok
 COMMIT
 
