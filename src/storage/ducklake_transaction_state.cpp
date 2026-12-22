@@ -699,6 +699,10 @@ DuckLakeTransactionState::ContinuingBranches(const vector<DuckLakeBranchInfo> &b
 	for (auto &branch : new_branches) {
 		walk(branch);
 	}
+	for (auto &branch : merged_branches) {
+		// a merged branch continues from the branch it lands on up to the commit
+		continuing.emplace(branch.parent_id.GetIndex(), &branch);
+	}
 	return continuing;
 }
 
