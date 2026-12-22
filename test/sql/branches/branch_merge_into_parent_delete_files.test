@@ -370,6 +370,37 @@ SELECT list(i ORDER BY i) FROM at_ended.t
 ----
 [1, 11, 12, 21, 22, 30, 31]
 
+# without the four a reset of dev to its 14 undoes the deletion the merge gave it at 15, its file still holds it from 6
+foreach name sib dated event ended
+
+statement ok
+DETACH at_{name}
+
+statement ok
+CALL ducklake_drop_branch('dl', '{name}')
+
+endloop
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 14)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 12, 21, 22, 30, 31, 40]
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+Cannot merge branch "dev" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
+
 include test/template/branch_merge_named_files.test_template
 
 include test/template/branch_named_files.test_template
