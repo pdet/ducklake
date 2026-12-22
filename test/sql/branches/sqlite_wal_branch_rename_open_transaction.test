@@ -99,3 +99,35 @@ SELECT b.branch_id, b.branch_name, s.snapshot_id, (SELECT count(*) FROM meta.duc
 
 statement ok
 DETACH at_later
+
+# an attach under the name of now picks snapshot 4 of main in a transaction that is open while the branch is renamed
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_last (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'last', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('at_last', 'main', 4)
+----
+main	t	1	0	0
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'last', 'final')
+
+# its commit meets the lock, lists the renamed row and ends as well
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "last" that DuckLake "at_last" is attached at was renamed to "final": detach and attach it again.*
+
+# the refused commit wrote no snapshot
+query III
+SELECT b.branch_id, b.branch_name, s.snapshot_id FROM meta.ducklake_branch b JOIN meta.ducklake_snapshot s
+    USING (branch_id) WHERE b.branch_id <> 0
+----
+1	final	3
+
+statement ok
+DETACH at_last

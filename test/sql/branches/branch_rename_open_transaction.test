@@ -80,3 +80,38 @@ SELECT b.branch_id, b.branch_name, t.tag_name, t.snapshot_id, t.begin_snapshot F
 
 statement ok
 DETACH at_later
+
+# an attach under the name of now picks snapshot 4 of main in a transaction that is open while the branch is renamed
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_last (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'last', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('at_last', 'main', 4)
+----
+main	t	1	0	0
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'last', 'final')
+
+# its commit checks for conflicts in the first attempt and lands by the id of the branch as well
+statement ok con1
+COMMIT
+
+statement ok
+DETACH at_last
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_final (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'final')
+
+query II
+SELECT (SELECT id FROM at_final.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_final.t)
+----
+5	[1, 2, 30]
+
+statement ok
+DETACH at_final
