@@ -408,6 +408,70 @@ The branch "gone" that DuckLake "at_gone" is attached at was dropped
 statement ok
 DETACH at_gone
 
+# wip has the id 5, continues from snapshot 20 of main and commits its snapshots 21 and 22
+statement ok
+CALL ducklake_create_branch('dl', 'wip')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_wip (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'wip', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_wip.t VALUES (20)
+
+statement ok
+INSERT INTO at_wip.t VALUES (21)
+
+# two writers of the branch are open while it is renamed and then reset to its snapshot 21
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO at_wip.t VALUES (22)
+
+statement ok con3
+BEGIN
+
+statement ok con3
+INSERT INTO at_wip.t VALUES (23)
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'wip', 'done')
+
+statement ok con2
+CALL ducklake_reset_branch('dl', 'done', version => 21)
+
+# the row of the id lost its name and no row holds the old one, the commit ends with the text of a drop
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "wip" that DuckLake "at_wip" is attached at was dropped.*
+
+# another branch takes the old name, the commit of the other writer ends with the text of a reset
+statement ok
+CALL ducklake_create_branch('dl', 'wip')
+
+statement error con3
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "wip" that DuckLake "at_wip" is attached at was reset: detach and attach it again.*
+
+# neither commit wrote a snapshot of the id
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 5
+----
+[21, 22]
+
+statement ok
+DETACH at_wip
+
+# the drops of both names leave no row of these branches
+statement ok
+CALL ducklake_drop_branch('dl', 'wip')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'done')
+
 # by hand the row of an attach loses its name, it is no renamed row and its attach ends with the text of a drop
 statement ok
 CALL ducklake_create_branch('dl', 'bare')
