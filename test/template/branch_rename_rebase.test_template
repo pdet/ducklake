@@ -1,0 +1,109 @@
+# A rename and a rebase of one branch that overlap, needs dl, {DUCKLAKE_CONNECTION} and its catalog meta, detaches dl
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev continues from snapshot 2, its creation is snapshot 3 of main and its insert its own snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+DETACH dev
+
+# snapshot 4 of main
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+SET immediate_transaction_mode=true
+
+# a rebase whose branch was renamed between its call and its commit ends
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rebase_branch('dl', 'dev')
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to rebase branch with name dev - but another transaction has renamed it
+
+# a change of case alone ends it too, the commit compares the stored spelling
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rebase_branch('dl', 'feature')
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'feature', 'Feature')
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to rebase branch with name feature - but another transaction has renamed it
+
+# a rename whose branch was rebased between its call and its commit ends, the row of its id is gone
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'Feature', 'later')
+
+statement ok con2
+CALL ducklake_rebase_branch('dl', 'Feature')
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to rename branch with name Feature - but another transaction has dropped it already
+
+# the rebase planned above the two renames of main and is snapshot 7, no refused commit wrote a snapshot
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 2 ORDER BY snapshot_id
+----
+3	{branches_created=[dev]}
+4	{tables_inserted_into=[1]}
+5	{branches_renamed=[dev -> feature]}
+6	{branches_renamed=[feature -> Feature]}
+7	{branches_created=[Feature], branches_dropped=[Feature]}
+
+# the name is on a new row that continues from the head of main the rebase read
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	Feature	0	6
+
+statement ok
+SET immediate_transaction_mode=false
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS feature (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'Feature')
+
+# the commit of the branch stands above both inserts of main
+query I
+SELECT list(i ORDER BY i) FROM feature.t
+----
+[1, 2, 10]
+
+statement ok
+DETACH feature
+
+statement ok
+DETACH dl
