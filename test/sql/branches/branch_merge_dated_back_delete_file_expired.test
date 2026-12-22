@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_dated_back_delete_file_expired.test
-# description: a dated back delete file whose writing snapshot expired is bounded by the next snapshot main keeps
+# description: a dated back delete file whose writing snapshot expired is read where the next snapshot lists a deletion
 # group: [branches]
 
 require ducklake
@@ -62,18 +62,18 @@ SELECT count(*) FROM meta.ducklake_snapshot WHERE snapshot_id = 6
 ----
 0
 
+# so the delete file is read, it holds no deletion behind the fork
 query IIT
-SELECT source_snapshot, snapshot, regexp_replace(conflict, 'index "\d+"', 'index "N"')
-FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-5	9	snapshot 7 of main - attempting to delete from file with index "N" - but another transaction has deleted from it
+5	9	NULL
 
-statement error
-CALL ducklake_merge_branch('dl', 'dev')
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
 ----
-<REGEX>:.*attempting to merge branch "dev" - but its snapshot 5 meets snapshot 7 of main - attempting to delete from file with index "\d+" - but another transaction has deleted from it.*
+5	9
 
 query II
 SELECT (SELECT count(*) FROM dl.t), (SELECT id FROM dl.current_snapshot())
 ----
-21	8
+20	10
