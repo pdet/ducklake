@@ -434,7 +434,7 @@ public:
 	shared_ptr<DuckLakePickedCommit> BindPickedCommit(const string &branch_name, idx_t snapshot_id);
 	//! Reads the bound commit and the snapshot before it over the chain of its branch, fails unless it is picked
 	void ReadPickedCommit(DuckLakePickedCommit &commit);
-	//! Fails with a conflict when the branch of the bound commit or a snapshot row that its read found is gone since
+	//! Fails with a conflict when the branch of the bound commit is gone or renamed or a snapshot row it read is gone
 	void CheckPickedSource(const DuckLakePickedCommit &commit);
 	//! Notes that the running query plans a cherry pick, fails if it plans a second or bound a function or a scan
 	void PlanPickAlone(ClientContext &context);
@@ -563,7 +563,7 @@ private:
 	void ForgetSnapshotName(const string &name);
 	//! Fails when the expiry of this transaction removes the snapshot, the action names what was to be done with it
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
-	//! Refuses a branch call beside a rename of its transaction, or a rename beside another branch change
+	//! Refuses a branch call or a pick behind a rename of its transaction, or a rename behind another branch change
 	void RefuseBesideBranchRename(const char *action, const string &name, bool other_branch_change = false) const;
 	//! Queues a branch that continues from the snapshot of its parent
 	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot);

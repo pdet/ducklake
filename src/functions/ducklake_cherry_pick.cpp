@@ -139,7 +139,7 @@ public:
 		}
 		auto &transaction = DuckLakeTransaction::Get(context, catalog);
 		if (changed_rows == 0) {
-			// the rows were listed behind the branches, a drop, a reset, a merge or an expiry since is told first
+			// the rows were listed behind the branches, a change of the branch or an expiry since is told first
 			transaction.CheckPickedSource(commit);
 			ThrowChangedNoRows(commit);
 		}
@@ -707,7 +707,7 @@ static unique_ptr<LogicalOperator> CherryPickBind(ClientContext &context, TableF
 	try {
 		child = PlanPickedCommit(context, *input.binder, transaction, commit);
 	} catch (InvalidInputException &) {
-		// a refusal rests on rows read behind the listing, a drop, a reset, a merge or an expiry since is told first
+		// a refusal rests on rows read behind the listing, a change of the branch or an expiry since is told first
 		transaction.CheckPickedSource(*commit);
 		throw;
 	}

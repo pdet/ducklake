@@ -573,6 +573,9 @@ void DuckLakeTransactionState::CheckPickedBranchRow(const vector<DuckLakeBranchI
                                                     const DuckLakePickedCommit &commit) {
 	// the row of a dropped or merged branch is gone, the row of a reset one holds its name no more
 	auto branch = DuckLakeBranchChain::FindBranch(branches, commit.chain.BranchId());
+	if (branch) {
+		CheckBranchNotRenamed(*branch, commit.branch_name, "cherry pick from branch");
+	}
 	if (!branch || !StringUtil::CIEquals(branch->name, commit.branch_name)) {
 		ThrowPickConflict(commit, "dropped, reset or merged the branch");
 	}

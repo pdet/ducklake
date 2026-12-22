@@ -2706,6 +2706,7 @@ static bool IsRunningQuery(ClientContext &context, idx_t query) {
 
 shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::BindPickedCommit(const string &branch_name, idx_t snapshot_id) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
+	RefuseBesideBranchRename("cherry pick from", branch_name);
 	auto pending = DuckLakeBranchChain::FindBranch(state->new_branches, branch_name);
 	if (pending) {
 		throw InvalidInputException("Branch \"%s\" is %s by this transaction and can be picked from after its commit",
