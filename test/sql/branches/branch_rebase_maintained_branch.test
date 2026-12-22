@@ -109,43 +109,36 @@ SELECT files_processed, files_created FROM ducklake_rewrite_data_files('rewritte
 ----
 1	1
 
-include test/template/branch_lake_state.test_template
+statement ok
+DETACH rewritten
 
-# the plan refuses the dry run and the call under the verb of the rebase
-statement error
-SELECT * FROM ducklake_rebase_branch('dl', 'rewritten', dry_run => true)
+# the rebase moves the rewrite with the delete it wrote out, no file is written again
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'rewritten')
 ----
-Not implemented Error: Cannot rebase branch "rewritten" yet, main has committed since snapshot 6, which the branch continues from, and snapshot 9 of the branch rewrote data files
+7	8	0	NULL
+8	9	0	NULL
+9	10	0	NULL
 
-statement error
-CALL ducklake_rebase_branch('dl', 'rewritten')
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rewritten (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'rewritten', DATA_INLINING_ROW_LIMIT 0)
+
+query III
+SELECT (SELECT count(*) FROM rewritten.t AT (VERSION => 8)),
+    (SELECT list(i ORDER BY i) FROM rewritten.t AT (VERSION => 9)), (SELECT list(i ORDER BY i) FROM rewritten.t)
 ----
-Not implemented Error: Cannot rebase branch "rewritten" yet, main has committed since snapshot 6, which the branch continues from, and snapshot 9 of the branch rewrote data files
+13	[26, 27, 28, 29]	[26, 27, 28, 29]
 
-include test/template/branch_lake_state.test_template
-
-# the refused rebase wrote nothing, the branch stands under its id and reads on
 query II
-SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+SELECT change_type, count(*) FROM rewritten.table_changes('t', 9, 10) GROUP BY ALL
 ----
-2	1
-
-query ITII
-SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
-----
-0	main	NULL	NULL
-2	compacted	0	5
-3	rewritten	0	6
-
-query I
-SELECT list(i ORDER BY i) FROM rewritten.t
-----
-[26, 27, 28, 29]
+delete	9
 
 statement ok
 DETACH rewritten
 
-# a branch expires its snapshots 8 and 9, the second held a row that the third deleted
+# a branch expires its snapshots 9 and 10, the second held a row that the third deleted
 statement ok
 CALL ducklake_create_branch('dl', 'expired')
 
@@ -166,10 +159,10 @@ statement ok
 INSERT INTO expired.t VALUES (42)
 
 query I
-SELECT snapshot_id FROM ducklake_expire_snapshots('expired', versions => [8, 9]) ORDER BY snapshot_id
+SELECT snapshot_id FROM ducklake_expire_snapshots('expired', versions => [9, 10]) ORDER BY snapshot_id
 ----
-8
 9
+10
 
 # main commits on another table behind the fork
 statement ok
@@ -182,37 +175,37 @@ DETACH expired
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'expired')
 ----
-8	10	NULL
 9	11	NULL
 10	12	NULL
 11	13	NULL
 12	14	NULL
+13	15	NULL
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
 2	compacted	0	5
-3	rewritten	0	6
-5	expired	0	9
+4	rewritten	0	7
+6	expired	0	10
 
 # the branch gets no snapshot for an expired one, and the record of the expiry names them under their new ids
 query I
-SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 5
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 6
 ----
-[12, 13, 14]
+[13, 14, 15]
 
 query T
-SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 5 AND snapshot_id = 14
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 6 AND snapshot_id = 15
 ----
-expired_snapshot:10,expired_snapshot:11
+expired_snapshot:11,expired_snapshot:12
 
 # the remap holds a row for each commit that stands and none for the two that expired
 query IITT
 SELECT merge_snapshot_id, old_branch_id, list(old_snapshot_id ORDER BY old_snapshot_id),
-    list(new_snapshot_id ORDER BY old_snapshot_id) FROM meta.ducklake_snapshot_remap WHERE branch_id = 5 GROUP BY ALL
+    list(new_snapshot_id ORDER BY old_snapshot_id) FROM meta.ducklake_snapshot_remap WHERE branch_id = 6 GROUP BY ALL
 ----
-10	4	[10, 11, 12]	[12, 13, 14]
+11	5	[11, 12, 13]	[13, 14, 15]
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS expired (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -220,15 +213,15 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS expired (DATA_PATH '{DATA_PATH}/{BASE
 
 # the branch reads the row main committed behind its old fork
 query III
-SELECT (SELECT list(i ORDER BY i) FROM expired.t AT (VERSION => 12)), (SELECT list(i ORDER BY i) FROM expired.t),
+SELECT (SELECT list(i ORDER BY i) FROM expired.t AT (VERSION => 13)), (SELECT list(i ORDER BY i) FROM expired.t),
     (SELECT list(i ORDER BY i) FROM expired.o)
 ----
 [1, 2, 3, 41]	[1, 2, 3, 41, 42]	[1]
 
 statement error
-SELECT * FROM expired.t AT (VERSION => 11)
+SELECT * FROM expired.t AT (VERSION => 12)
 ----
-No snapshot found at version 11
+No snapshot found at version 12
 
 statement ok
 DETACH expired

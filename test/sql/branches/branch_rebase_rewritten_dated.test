@@ -1,0 +1,181 @@
+# name: test/sql/branches/branch_rebase_rewritten_dated.test
+# description: a rebase of a branch that rewrote a merged file writes the file and its delete file again with their ends
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 with the data file 0 of main, o is table 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# the creation is snapshot 4, dev is branch 1 and continues from 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev merges the files of 4 and 5 at 6, deletes from the merged file at 7 and 8 and rewrites it at 9
+statement ok
+INSERT INTO dev.t SELECT range FROM range(50, 55)
+
+statement ok
+INSERT INTO dev.t SELECT range FROM range(60, 65)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+2	1
+
+statement ok
+DELETE FROM dev.t WHERE i IN (50, 51, 60)
+
+statement ok
+DELETE FROM dev.t WHERE i = 61
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dev', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+CREATE TEMP TABLE want (v BIGINT, t_rows VARCHAR)
+
+foreach v 4 5 6 7 8 9
+
+statement ok
+INSERT INTO want SELECT {v}, (SELECT list({'r': rowid, 'i': i} ORDER BY rowid)::VARCHAR FROM dev.t AT (VERSION => {v}))
+
+endloop
+
+statement ok
+CREATE TEMP TABLE want_changes AS SELECT snapshot_id AS v, rowid AS r, change_type, i
+FROM ducklake_table_changes('dev', 'main', 't', 4, 9)
+
+statement ok
+DETACH dev
+
+# the sources of the merge and the delete file of 7, which the one of 8 replaced, go ahead of the rebase
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+3
+
+# main commits its snapshot 5, so the rebase moves the six snapshots of dev by two
+statement ok
+INSERT INTO dl.o VALUES (3)
+
+# the merged file and the delete file on it hold snapshots, the rewritten file holds none
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'dev')
+----
+4	6	1	NULL
+5	7	0	NULL
+6	8	0	NULL
+7	9	1	NULL
+8	10	0	NULL
+9	11	0	NULL
+
+# both end at the moved snapshot of the rewrite
+query IITIT
+SELECT e.branch_id, e.snapshot_id, e.is_delete::BOOLEAN, f.partial_max, f.record_count
+FROM meta.ducklake_file_visibility e JOIN meta.ducklake_data_file f USING (data_file_id) WHERE e.branch_id <> 0
+ORDER BY ALL
+----
+2	6	false	7	10
+2	11	false	NULL	6
+2	11	true	7	10
+
+query IITII
+SELECT e.branch_id, e.snapshot_id, e.is_delete::BOOLEAN, f.partial_max, f.delete_count
+FROM meta.ducklake_delete_file_visibility e JOIN meta.ducklake_delete_file f USING (delete_file_id) ORDER BY ALL
+----
+2	9	false	10	4
+2	11	true	10	4
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+2
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+# the files the rebase replaced go, dev reads the ones it wrote
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach v 4 5 6 7 8 9
+
+query I
+SELECT (SELECT t_rows FROM want WHERE v = {v}) = (SELECT list({'r': rowid, 'i': i} ORDER BY rowid)::VARCHAR
+    FROM dev.t AT (VERSION => {v} + 2))
+----
+true
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM (FROM want_changes EXCEPT ALL SELECT snapshot_id - 2, rowid, change_type, i
+    FROM ducklake_table_changes('dev', 'main', 't', 6, 11))),
+    (SELECT count(*) FROM ducklake_table_changes('dev', 'main', 't', 6, 11))
+----
+0	14
+
+# an expiry of the moved snapshots up to the rewrite takes the merged file and its delete file
+statement ok
+INSERT INTO dev.t VALUES (70)
+
+statement ok
+CALL ducklake_expire_snapshots('dev', versions => [6, 7, 8, 9, 10, 11])
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+2
+
+query II
+SELECT list(i ORDER BY i), count(DISTINCT rowid) FROM dev.t
+----
+[1, 2, 52, 53, 54, 62, 63, 64, 70]	9
+
+statement ok
+DETACH dev
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_named_files.test_template
+
+statement ok
+DETACH dl

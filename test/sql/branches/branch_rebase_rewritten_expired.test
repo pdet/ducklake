@@ -1,0 +1,198 @@
+# name: test/sql/branches/branch_rebase_rewritten_expired.test
+# description: a rebase of a branch that expired snapshots below its rewrite, and of one that expired the rewrite too
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# t and o are the tables 1 and 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+# below is branch 1 and continues from 2, whole is branch 2 and continues from 3
+foreach branch below whole
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+endloop
+
+foreach branch below whole
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+# two files, their merge, a deletion from the merged file, its rewrite and an insert behind it
+statement ok
+INSERT INTO {branch}.t SELECT range FROM range(5)
+
+statement ok
+INSERT INTO {branch}.t SELECT range FROM range(10, 15)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('{branch}')
+----
+2	1
+
+statement ok
+DELETE FROM {branch}.t WHERE i IN (0, 10)
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('{branch}', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+INSERT INTO {branch}.t VALUES (20)
+
+endloop
+
+# below keeps its deletion 6, its rewrite 7 and its insert 8, whole keeps its insert 9 alone
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('below', versions => [3, 4, 5])
+----
+[3, 4, 5]
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('whole', versions => [4, 5, 6, 7, 8])
+----
+[4, 5, 6, 7, 8]
+
+statement ok
+CREATE TEMP TABLE want (branch VARCHAR, v BIGINT, t_rows VARCHAR)
+
+foreach v 6 7 8
+
+statement ok
+INSERT INTO want SELECT 'below', {v}, (SELECT list({'r': rowid, 'i': i} ORDER BY rowid)::VARCHAR
+    FROM below.t AT (VERSION => {v}))
+
+endloop
+
+statement ok
+INSERT INTO want SELECT 'whole', 9, (SELECT list({'r': rowid, 'i': i} ORDER BY rowid)::VARCHAR FROM whole.t)
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM below.table_changes('t', 6, 8) ORDER BY ALL
+----
+6	0	delete	0
+6	5	delete	10
+8	10	insert	20
+
+foreach branch below whole
+
+statement ok
+DETACH {branch}
+
+endloop
+
+# the expiry is a commit of its branch, the merged file and its delete file stand for the snapshot 6
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'below')
+----
+3	5	1	NULL
+4	6	0	NULL
+5	7	0	NULL
+6	8	1	NULL
+7	9	0	NULL
+8	10	0	NULL
+9	11	0	NULL
+
+# no snapshot of whole reads the files its rewrite replaced, they left with the expiry
+query III
+SELECT count(*), sum(rewritten_files), count(conflict) FROM ducklake_rebase_branch('dl', 'whole')
+----
+7	0	0
+
+# below is branch 3 and whole branch 4 now
+query IIIII
+SELECT branch_id, snapshot_id, is_delete::BOOLEAN::INTEGER, record_count, partial_max
+FROM meta.ducklake_data_file JOIN meta.ducklake_file_visibility USING (data_file_id) ORDER BY ALL
+----
+3	5	0	10	6
+3	9	0	8	NULL
+3	9	1	10	6
+3	10	0	1	NULL
+4	10	0	8	NULL
+4	11	0	1	NULL
+
+query IIIII
+SELECT branch_id, snapshot_id, is_delete::BOOLEAN::INTEGER, delete_count, partial_max
+FROM meta.ducklake_delete_file JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) ORDER BY ALL
+----
+3	8	0	2	NULL
+3	9	1	2	NULL
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+foreach branch below whole
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+foreach v 6 7 8
+
+query I
+SELECT (SELECT t_rows FROM want WHERE branch = 'below' AND v = {v}) = (
+    SELECT list({'r': rowid, 'i': i} ORDER BY rowid)::VARCHAR FROM below.t AT (VERSION => {v} + 2))
+----
+true
+
+endloop
+
+query I
+SELECT (SELECT t_rows FROM want WHERE branch = 'whole') = (
+    SELECT list({'r': rowid, 'i': i} ORDER BY rowid)::VARCHAR FROM whole.t AT (VERSION => 11))
+----
+true
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM below.table_changes('t', 8, 10) ORDER BY ALL
+----
+8	0	delete	0
+8	5	delete	10
+10	10	insert	20
+
+# the snapshots that expired stay expired
+statement error
+SELECT * FROM below.t AT (VERSION => 7)
+----
+No snapshot found at version 7
+
+statement error
+SELECT * FROM whole.t AT (VERSION => 10)
+----
+No snapshot found at version 10
+
+foreach branch below whole
+
+statement ok
+DETACH {branch}
+
+endloop
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+statement ok
+DETACH dl

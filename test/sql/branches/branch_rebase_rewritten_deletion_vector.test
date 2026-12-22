@@ -1,0 +1,153 @@
+# name: test/sql/branches/branch_rebase_rewritten_deletion_vector.test
+# description: a rebase moves the ends a rewrite of its branch gave deletion vectors of one snapshot and of two
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+SET ducklake_write_deletion_vectors = true
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# t, u and z are the tables 1 to 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.z (i INTEGER)
+
+# the creation is snapshot 4, dev is branch 1 and continues from 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev deletes once from the file of t at 6 and twice from the file of u at 7 and 8, at 9 and 10 it rewrites both
+statement ok
+INSERT INTO dev.t SELECT range FROM range(10)
+
+statement ok
+INSERT INTO dev.u SELECT range FROM range(10)
+
+statement ok
+DELETE FROM dev.t WHERE i < 6
+
+statement ok
+DELETE FROM dev.u WHERE i < 5
+
+statement ok
+DELETE FROM dev.u WHERE i = 5
+
+query I
+SELECT list(DISTINCT format) FROM meta.ducklake_delete_file
+----
+[puffin]
+
+foreach table_name t u
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dev', '{table_name}', delete_threshold => 0)
+----
+1	1
+
+endloop
+
+statement ok
+CREATE TEMP TABLE want (v BIGINT, t_rows VARCHAR, u_rows VARCHAR)
+
+foreach v 4 5 6 7 8 9 10
+
+statement ok
+INSERT INTO want SELECT {v}, (SELECT list({'r': rowid, 'i': i} ORDER BY rowid)::VARCHAR FROM dev.t AT (VERSION => {v})),
+    (SELECT list({'r': rowid, 'i': i} ORDER BY rowid)::VARCHAR FROM dev.u AT (VERSION => {v}))
+
+endloop
+
+statement ok
+CREATE TEMP TABLE want_changes AS SELECT snapshot_id AS v, rowid AS r, change_type, i
+FROM ducklake_table_changes('dev', 'main', 'u', 4, 10)
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.z VALUES (0)
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'dev')
+----
+4	6	0	NULL
+5	7	0	NULL
+6	8	0	NULL
+7	9	1	NULL
+8	10	0	NULL
+9	11	0	NULL
+10	12	0	NULL
+
+# each vector and its data file end where the rewrite stands now
+query IIIIT
+SELECT f.table_id, delete_count, branch_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file f
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) ORDER BY ALL
+----
+1	6	2	8	false
+1	6	2	11	true
+2	6	2	9	false
+2	6	2	12	true
+
+query III
+SELECT f.table_id, f.record_count, e.snapshot_id FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility e USING (data_file_id) WHERE e.is_delete::BOOLEAN ORDER BY ALL
+----
+1	10	11
+2	10	12
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach v 4 5 6 7 8 9 10
+
+query II
+SELECT (SELECT t_rows FROM want WHERE v = {v}) IS NOT DISTINCT FROM (SELECT list({'r': rowid, 'i': i}
+        ORDER BY rowid)::VARCHAR FROM dev.t AT (VERSION => {v} + 2)),
+    (SELECT u_rows FROM want WHERE v = {v}) IS NOT DISTINCT FROM (SELECT list({'r': rowid, 'i': i}
+        ORDER BY rowid)::VARCHAR FROM dev.u AT (VERSION => {v} + 2))
+----
+true	true
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM (FROM want_changes EXCEPT ALL SELECT snapshot_id - 2, rowid, change_type, i
+    FROM ducklake_table_changes('dev', 'main', 'u', 6, 12))),
+    (SELECT count(*) FROM ducklake_table_changes('dev', 'main', 'u', 6, 12))
+----
+0	16
+
+statement ok
+DETACH dev
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+statement ok
+DETACH dl
+
+statement ok
+RESET ducklake_write_deletion_vectors
