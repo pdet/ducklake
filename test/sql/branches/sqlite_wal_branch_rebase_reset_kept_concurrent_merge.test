@@ -24,3 +24,5 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 set variable writer_catalog meta
 
 include test/template/branch_rebase_reset_kept_concurrent_merge.test_template
+
+include test/template/branch_write_invariants.test_template

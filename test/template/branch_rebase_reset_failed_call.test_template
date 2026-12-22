@@ -1,0 +1,43 @@
+# The rebase of the reset branch dev fails at every batch and leaves no file, needs dl, meta and written_file
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+SET ducklake_max_retry_count = 2
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the call ends with the limit of the retries
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Exceeded the maximum retry count of 2 set by the ducklake_max_retry_count setting.
+
+statement ok
+CALL disable_logging()
+
+# each of the three attempts wrote a delete file of its own and sent its batch
+statement ok
+CREATE OR REPLACE TEMP TABLE attempts AS SELECT written_file(query) AS name FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
+
+query II
+SELECT count(*), count(DISTINCT name) FROM attempts
+----
+3	3
+
+# none of them left a file
+query III
+SELECT (SELECT count(*) FROM attempts WHERE name IN (
+        SELECT regexp_extract(file, '[^/\\]+$') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))),
+    (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+0	0	0

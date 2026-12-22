@@ -1,0 +1,13 @@
+# The merge of the rebased reset branch whose delete file was written again, needs dl
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev') ORDER BY source_snapshot
+----
+9	10
+10	11
+
+# the deletion of main keeps its date in the file written again
+query T
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)
+----
+[1, 2]

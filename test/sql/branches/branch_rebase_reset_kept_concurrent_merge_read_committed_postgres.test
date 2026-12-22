@@ -31,6 +31,8 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 include test/template/branch_rebase_reset_kept_concurrent_merge.test_template
 
+include test/template/branch_write_invariants.test_template
+
 # a commit that lost read what had landed and sent no batch, the two merges and two rebases sent one each
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')

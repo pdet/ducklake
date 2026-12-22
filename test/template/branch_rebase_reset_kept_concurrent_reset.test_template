@@ -262,5 +262,3 @@ SELECT (SELECT id FROM rst.current_snapshot()), list(i ORDER BY i), list(rowid O
 
 statement ok
 DETACH rst
-
-include test/template/branch_write_invariants.test_template

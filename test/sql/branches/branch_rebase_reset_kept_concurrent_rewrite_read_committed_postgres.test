@@ -29,4 +29,12 @@ SET VARIABLE main_reads = ['committed']
 
 set variable writer_catalog meta_writer
 
-include test/template/branch_rebase_reset_kept_concurrent_rewrite.test_template
+include test/template/branch_rebase_reset_kept_concurrent_rewrite_1.test_template
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_rebase_reset_kept_concurrent_rewrite_2.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_rebase_reset_kept_concurrent_rewrite_3.test_template

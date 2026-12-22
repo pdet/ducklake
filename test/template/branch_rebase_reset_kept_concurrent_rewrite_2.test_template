@@ -1,0 +1,26 @@
+# The rebased reset branch and main behind the rebase that wrote a delete file again, needs dl and {writer_catalog}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query ITT
+SELECT (SELECT id FROM dev.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
+----
+10	[1, 20]	[0, 4]
+
+# the branch reads each deletion at the snapshot it has now
+query IT
+SELECT snapshot_id, list(i ORDER BY i) FROM dev.table_changes('t', 4, 10) WHERE change_type = 'delete'
+GROUP BY ALL ORDER BY ALL
+----
+4	[3]
+9	[2]
+
+statement ok
+DETACH dev
+
+query IT
+SELECT (SELECT id FROM dl.current_snapshot()), list(i ORDER BY i) FROM dl.t
+----
+9	[1, 2]

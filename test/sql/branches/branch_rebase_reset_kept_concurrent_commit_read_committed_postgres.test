@@ -31,6 +31,8 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 include test/template/branch_rebase_reset_kept_concurrent_commit.test_template
 
+include test/template/branch_write_invariants.test_template
+
 # the commit of the rebase read the commit of main and sent one batch
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')

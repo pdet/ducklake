@@ -93,5 +93,3 @@ query II
 SELECT (SELECT id FROM dl.current_snapshot()), count(*) FROM dl.o
 ----
 8	2
-
-include test/template/branch_write_invariants.test_template
