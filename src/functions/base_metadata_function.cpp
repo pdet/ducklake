@@ -215,12 +215,16 @@ static idx_t BranchIdFromName(DuckLakeTransaction &transaction, const vector<Duc
 		return 0;
 	}
 	auto branch = DuckLakeBranchChain::FindBranch(branches, name);
-	if (!branch) {
-		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
-	}
-	if (branch->branch_id == DConstants::INVALID_INDEX) {
+	if (branch && branch->branch_id == DConstants::INVALID_INDEX) {
 		throw InvalidInputException("Branch \"%s\" is %s by this transaction and can be compared after its commit",
 		                            name, transaction.ResetsBranch(name) ? "reset" : "created");
+	}
+	if (transaction.GetMetadataManager().NamesAttachedBranch(name, branches)) {
+		// the name of the attach names its row while the row of its id stands
+		return transaction.GetCatalog().AttachedBranchId();
+	}
+	if (!branch) {
+		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
 	}
 	return branch->branch_id;
 }
