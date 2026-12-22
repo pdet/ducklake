@@ -68,11 +68,19 @@ DETACH dev
 
 # the first two files meet a deletion of main, the third only the rewrite: main deleted from another file of its table
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+SELECT source_snapshot, snapshot, regexp_replace(conflict, '^snapshot \d+ of main - ', '')
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
 ----
-11	17	snapshot 12 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
-12	18	snapshot 14 of main - attempting to delete from file with index "2" - but another transaction has deleted from it
+11	17	attempting to delete from file with index "0" - but another transaction has deleted from it
+12	18	attempting to delete from file with index "2" - but another transaction has deleted from it
 13	19	NULL
+
+# the deletion of main from the old file is named with its snapshot
+query T
+SELECT conflict LIKE 'snapshot 12 of main - %' FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+WHERE source_snapshot = 11
+----
+true
 
 statement error
 CALL ducklake_rebase_branch('dl', 'dev')

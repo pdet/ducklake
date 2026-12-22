@@ -56,6 +56,8 @@ SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase
 5	7	2	NULL
 6	8	0	NULL
 
+include test/template/branch_stored_files.test_template
+
 # the deletions of both delete files stand in one delete file of the branch on the written file
 query IIIII
 SELECT f.data_file_id, f.delete_count, f.partial_max, v.branch_id, v.snapshot_id

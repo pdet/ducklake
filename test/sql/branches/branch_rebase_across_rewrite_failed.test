@@ -156,3 +156,8 @@ SELECT (SELECT count(*) FROM dev.t AT (VERSION => 5)), (SELECT count(*) FROM dev
        (SELECT count(*) FROM dev.t)
 ----
 800	799	798
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t WHERE i BETWEEN 499 AND 501 OR i BETWEEN 599 AND 601
+----
+[499, 501, 599, 601]

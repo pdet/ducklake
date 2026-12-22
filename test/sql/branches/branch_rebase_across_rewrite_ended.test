@@ -57,6 +57,8 @@ SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase
 4	6	1	NULL
 5	7	0	NULL
 
+include test/template/branch_stored_files.test_template
+
 # the end of the branch stands on the written file at its moved snapshot, an event of the new row of the branch
 query III
 SELECT branch_id, data_file_id, snapshot_id FROM meta.ducklake_file_visibility
@@ -88,6 +90,11 @@ SELECT (SELECT count(*) FROM dev.t AT (VERSION => 5)), (SELECT count(*) FROM dev
        (SELECT count(*) FROM dev.t AT (VERSION => 7)), (SELECT count(*) FROM dev.t)
 ----
 800	799	0	0
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6) WHERE i BETWEEN 499 AND 501
+----
+[499, 501]
 
 statement ok
 DETACH dev

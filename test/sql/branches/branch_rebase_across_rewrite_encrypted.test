@@ -58,6 +58,8 @@ SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase
 5	7	1	NULL
 6	8	0	NULL
 
+include test/template/branch_stored_files.test_template
+
 # the written file keeps the rows of the first old file, so it gets one delete file with both dates and a key
 query IIIIT
 SELECT file.delete_count, file.partial_max, event.branch_id, event.snapshot_id, file.encryption_key IS NOT NULL
@@ -80,3 +82,8 @@ SELECT (SELECT count(*) FROM dev.t AT (VERSION => 6)), (SELECT count(*) FROM dev
        (SELECT count(*) FROM dev.t), (SELECT min(i) FROM dev.t), (SELECT max(i) FROM dev.t)
 ----
 1600	1599	799	200	999
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 7) WHERE i BETWEEN 499 AND 501
+----
+[499, 501]

@@ -61,6 +61,8 @@ SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase
 ----
 4	6	1	NULL
 
+include test/template/branch_stored_files.test_template
+
 # a written file the branch emptied ends at 6 for the branch alone, main ends none
 query ITII
 SELECT branch_id, count(*) > 0, min(snapshot_id), max(snapshot_id) FROM meta.ducklake_file_visibility

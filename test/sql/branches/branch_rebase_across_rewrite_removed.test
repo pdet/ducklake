@@ -1,0 +1,106 @@
+# name: test/sql/branches/branch_rebase_across_rewrite_removed.test
+# description: a rebase of a branch that removed a data file main rewrote ends the written file for the branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# six inlined rows at 2, main deletes one of them at 3, the creation of the branch is snapshot 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(6)
+
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the flush of main at 5 writes the six rows into the data file 1, main rewrites it into the data file 3 at 6
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+statement ok
+SET VARIABLE file_of_t = (SELECT data_file FROM ducklake_list_files('dl', 't'))
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the branch removes the file it reads at 4, which holds every row it continues from: an end without a delete file
+statement ok
+CALL ducklake_remove_data_files('dev', 't', [getvariable('file_of_t')])
+
+statement ok
+DETACH dev
+
+query III
+SELECT branch_id, data_file_id, snapshot_id FROM meta.ducklake_file_visibility
+WHERE CAST(is_delete AS BOOLEAN) ORDER BY branch_id
+----
+0	1	6
+1	1	4
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'dev')
+----
+4	7	0	NULL
+
+# the end stands on the written file under the new row of the branch, which holds no delete file
+query III
+SELECT branch_id, data_file_id, snapshot_id FROM meta.ducklake_file_visibility
+WHERE CAST(is_delete AS BOOLEAN) ORDER BY branch_id
+----
+0	1	6
+2	3	7
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id <> 0
+----
+0
+
+include test/template/branch_stored_files.test_template
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4, 5]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query TI
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)), (SELECT count(*) FROM dev.t)
+----
+[1, 2, 3, 4, 5]	0
+
+statement ok
+DETACH dev
+
+# the merge of the rebased branch ends the written file on main
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+7	8	0	NULL
+
+query II
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 7)), (SELECT count(*) FROM dl.t)
+----
+5	0

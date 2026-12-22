@@ -82,6 +82,8 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 0	main	NULL	NULL
 3	dev	0	7
 
+include test/template/branch_stored_files.test_template
+
 query IIIII
 SELECT f.data_file_id, f.delete_count, f.partial_max, v.branch_id, v.snapshot_id
 FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
