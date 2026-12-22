@@ -1,0 +1,35 @@
+# The name of an attach behind a rename another connection commits, needs dl and at_own, attached at the branch own
+
+statement ok con1
+BEGIN
+
+# the transaction reads its head, own holds no commit and shares all of it with main
+query II con1
+SELECT branch_id, snapshot_id = id FROM ducklake_shared_snapshot('at_own', 'main'), at_own.current_snapshot()
+----
+0	true
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'own', 'moved_on')
+
+# the name of the attach stands for the row of its id, which the new name finds as well
+query II con1
+SELECT (SELECT snapshot_id - id FROM ducklake_shared_snapshot('at_own', 'own'), at_own.current_snapshot()),
+    (SELECT snapshot_id - id FROM ducklake_shared_snapshot('at_own', 'moved_on'), at_own.current_snapshot())
+----
+0	0
+
+# another branch takes the name far below that head
+statement ok con2
+CALL ducklake_create_branch('dl', 'own', version => 2)
+
+# the transaction still reads its own row by the name, a side against it is empty and an AT clause reads the head
+query III con1
+SELECT (SELECT snapshot_id - id FROM ducklake_shared_snapshot('at_own', 'own'), at_own.current_snapshot()),
+    (SELECT count(*) FROM ducklake_snapshots_since('at_own', 'own')),
+    (SELECT count(*) FROM at_own.t AT (VERSION => 'own')) - (SELECT count(*) FROM at_own.t)
+----
+0	0	0
+
+statement ok con1
+COMMIT

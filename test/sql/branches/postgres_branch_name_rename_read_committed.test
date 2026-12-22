@@ -440,5 +440,18 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 3
 ----
 37	{branches_created=[taken]}
 
+# a transaction that only reads stays open while the branch of its attach is renamed
+statement ok
+CALL ducklake_create_branch('dl', 'own')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_own (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_name_rename_rc', META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'own')
+
+include test/template/branch_rename_attach_name.test_template
+
+statement ok
+DETACH at_own
+
 statement ok
 DETACH dl
