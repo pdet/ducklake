@@ -1,0 +1,150 @@
+# name: test/sql/branches/branch_rename_merge_refused.test
+# description: a merge or a rebase that is refused while its branch was renamed since its listing is told the rename
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev has the id 1 and inserts as its snapshot 3, near has the id 2 and inserts as its snapshot 4
+foreach name dev near
+
+statement ok
+CALL ducklake_create_branch('dl', '{name}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}')
+
+statement ok
+INSERT INTO {name}.t VALUES (20)
+
+statement ok
+DETACH {name}
+
+endloop
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'near')
+
+# main alters t as its snapshot 5 behind the call, the insert of near meets it
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+# a view in the place of the branch table counts its reads and shows near under another name from its second read on
+statement ok
+ALTER TABLE meta.ducklake_branch RENAME TO ducklake_branch_rows
+
+statement ok
+CREATE SEQUENCE meta.listings
+
+statement ok
+CREATE VIEW meta.ducklake_branch AS SELECT rows.branch_id,
+    CASE WHEN counter.n >= 2 AND rows.branch_id = 2 THEN 'kept' ELSE rows.branch_name END AS branch_name,
+    rows.parent_id, rows.parent_branch_snapshot
+FROM meta.ducklake_branch_rows rows, (SELECT nextval('meta.listings') AS n) counter
+
+# the commit lists near, meets the conflict of its plan and lists again, the rename is told first
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to merge branch with name near - but another transaction has renamed it
+
+# the view was read by the two listings of the attempt that met the conflict
+query I
+SELECT nextval('meta.listings')
+----
+3
+
+# by hand the one snapshot of dev has no changes row, which the plan of a merge and of a rebase of dev refuses
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 3
+
+# the view shows dev under another name from its second read on
+statement ok
+CREATE OR REPLACE VIEW meta.ducklake_branch AS SELECT rows.branch_id,
+    CASE WHEN counter.n >= 2 AND rows.branch_id = 1 THEN 'feature' ELSE rows.branch_name END AS branch_name,
+    rows.parent_id, rows.parent_branch_snapshot
+FROM meta.ducklake_branch_rows rows, (SELECT nextval('meta.listings') AS n) counter
+
+# a dry run and a call list dev, their plan is refused and they list again, the rename is told first
+foreach dry true false
+
+statement ok
+CREATE OR REPLACE SEQUENCE meta.listings
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => {dry})
+----
+Transaction conflict - attempting to merge branch with name dev - but another transaction has renamed it
+
+query I
+SELECT nextval('meta.listings')
+----
+3
+
+statement ok
+CREATE OR REPLACE SEQUENCE meta.listings
+
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => {dry})
+----
+Transaction conflict - attempting to rebase branch with name dev - but another transaction has renamed it
+
+query I
+SELECT nextval('meta.listings')
+----
+3
+
+endloop
+
+# a change of case alone is a rename too
+statement ok
+CREATE OR REPLACE VIEW meta.ducklake_branch AS SELECT rows.branch_id,
+    CASE WHEN counter.n >= 2 AND rows.branch_id = 1 THEN 'Dev' ELSE rows.branch_name END AS branch_name,
+    rows.parent_id, rows.parent_branch_snapshot
+FROM meta.ducklake_branch_rows rows, (SELECT nextval('meta.listings') AS n) counter
+
+statement ok
+CREATE OR REPLACE SEQUENCE meta.listings
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Transaction conflict - attempting to merge branch with name dev - but another transaction has renamed it
+
+statement ok
+DROP VIEW meta.ducklake_branch
+
+statement ok
+ALTER TABLE meta.ducklake_branch_rows RENAME TO ducklake_branch
+
+# with the table back the second listing shows dev under its name and the call is told the refusal of its plan
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", its changes do not begin at snapshot 3, the one behind the snapshot it continues from
+
+# no refused call or commit wrote a snapshot or changed a branch row
+query IT
+SELECT (SELECT max(snapshot_id) FROM ducklake_snapshots('dl')),
+    (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl'))
+----
+5	[main, dev, near]
