@@ -219,8 +219,8 @@ static idx_t BranchIdFromName(DuckLakeTransaction &transaction, const vector<Duc
 		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
 	}
 	if (branch->branch_id == DConstants::INVALID_INDEX) {
-		throw InvalidInputException("Branch \"%s\" is %s by this transaction and can be compared after its commit", name,
-		                            transaction.ResetsBranch(name) ? "reset" : "created");
+		throw InvalidInputException("Branch \"%s\" is %s by this transaction and can be compared after its commit",
+		                            name, transaction.ResetsBranch(name) ? "reset" : "created");
 	}
 	return branch->branch_id;
 }
