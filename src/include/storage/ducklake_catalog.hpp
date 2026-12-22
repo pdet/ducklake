@@ -433,7 +433,7 @@ public:
 	void SetAttachedChain(DuckLakeBranchChain chain) {
 		attached_chain = std::move(chain);
 	}
-	//! Fails for an attach whose branch was renamed, reset or dropped, allow_missing passes a branch whose row is gone
+	//! Fails for an attach whose branch was renamed, reset or dropped, allow_missing passes a dropped one without a row
 	void VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &branches, bool allow_missing = false) const;
 	//! Fails when the rows no longer give the attached branch its name and its chain
 	void VerifyAttachedChain(const vector<DuckLakeBranchInfo> &branches) const;
