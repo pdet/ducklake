@@ -295,7 +295,7 @@ CALL ducklake_cherry_pick('lake', 'nope', 5, end_snapshot => 6)
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6, end_snapshot => 6)
 ----
-Binder Error: Duplicate named argument "end_snapshot" for function ducklake_cherry_pick
+Binder Error: Duplicate named argument "end_snapshot" in 'ducklake_cherry_pick'
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 5, through => 6)
