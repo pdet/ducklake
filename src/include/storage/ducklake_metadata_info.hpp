@@ -389,6 +389,8 @@ struct DuckLakeBranchInfo {
 	//! The parent branch and the snapshot of it the branch continues from, unset on main
 	optional_idx parent_id;
 	optional_idx parent_branch_snapshot;
+	//! Whether the parent held a name when the branch was queued, false on a committed row
+	bool parent_named = false;
 };
 
 //! The inlined tables a commit clears for the branches it deletes, and the inlined data tables it drops
@@ -480,6 +482,8 @@ struct DuckLakeMergedInlinedTable {
 struct DuckLakeBranchMerge {
 	//! The branch, its parent fields name the target and the snapshot of it that the source continues from
 	DuckLakeBranchInfo branch;
+	//! The name of the target
+	string target_name;
 	//! The rows the merge replays, those of the branch and the commits a reset kept on a row without a name
 	DuckLakeBranchChain source = DuckLakeBranchChain::Main();
 	//! Whether the commit rebases the branch
@@ -504,6 +508,14 @@ struct DuckLakeBranchMerge {
 	//! The inlined data tables the branch registered
 	vector<DuckLakeMergedInlinedTable> inlined_tables;
 
+	//! Whether the rows land on the branch that commits, a merge and a rebase commit on main
+	bool LandsOnCommit() const {
+		return !rebase && branch.parent_id.GetIndex() == 0;
+	}
+	//! How a merge or a rebase prints its target, main or branch "dev"
+	string Target() const {
+		return branch.parent_id.GetIndex() == 0 ? "main" : "branch \"" + target_name + "\"";
+	}
 	//! The verb that names the operation in the texts of its refusals
 	static const char *Verb(bool rebase) {
 		return rebase ? "rebase" : "merge";
