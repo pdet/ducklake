@@ -1,0 +1,119 @@
+# name: test/sql/branches/branch_merge_dated_back_delete_file_oldest_deletion.test
+# description: a conflict names the oldest deletion of a dated back delete file where main ended the data file behind it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t and u are the tables 1 and 2, each with four inlined rows, main deletes one of each before the branch
+foreach name t u
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} VALUES (200), (201), (202), (203)
+
+statement ok
+DELETE FROM dl.{name} WHERE i = 200
+
+endloop
+
+# the creation is snapshot 7, main deletes two more rows of t at 8 and 10 and of u at 9 and 11 and flushes both at 12
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+DELETE FROM dl.t WHERE i = 202
+
+statement ok
+DELETE FROM dl.u WHERE i = 202
+
+statement ok
+DELETE FROM dl.t WHERE i = 201
+
+statement ok
+DELETE FROM dl.u WHERE i = 201
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 203
+
+statement ok
+DELETE FROM dev.u WHERE i = 203
+
+statement ok
+DETACH dev
+
+# the deletions of 8 and 9 are the oldest behind the fork
+query II
+SELECT table_id, main_snapshot FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	8
+2	9
+
+# at 13 main rewrites the data file of t, at 14 it deletes the row that is left of u, which ends the data file
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0)
+
+statement ok
+DELETE FROM dl.u
+
+query II
+SELECT table_id, snapshot_id FROM meta.ducklake_file_visibility WHERE is_delete::INTEGER = 1 ORDER BY ALL
+----
+1	13
+2	14
+
+# they stay the oldest where the data files ended since
+query II
+SELECT table_id, main_snapshot FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	8
+2	9
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*its snapshot 7 meets snapshot 8 of main - attempting to delete from file with index "\d+" - but another transaction has deleted from it.*
+
+# a table that takes main names no snapshot, so no delete file is read for one
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query IIT
+SELECT source_snapshot, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'main', 2: 'main'}) ORDER BY source_snapshot
+----
+7	NULL	{main=[1]}
+8	NULL	{main=[2]}
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'ducklake_delete_file file\s.*WHERE file\.delete_file_id = \d+;', 's')
+----
+0
