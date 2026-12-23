@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_resolve_both_merged_files_deletion_beside.test
-# description: a merge of files of main whose commit also names a deletion of the table keeps main alone
+# description: an end of a data file by a commit of main that also names a merge of files keeps main alone
 # group: [branches]
 
 require ducklake
@@ -27,12 +27,9 @@ INSERT INTO dl.t SELECT range FROM range(100, 200)
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
-# main merges the two files at 5 and deletes a row of the merged file at 6, dev deletes another row at 4
+# main deletes every row of data file 0 at 5, dev deletes one of them at 4
 statement ok
-CALL ducklake_merge_adjacent_files('dl', 't')
-
-statement ok
-DELETE FROM dl.t WHERE i = 150
+DELETE FROM dl.t WHERE i < 100
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -44,7 +41,12 @@ DELETE FROM dev.t WHERE i = 50
 statement ok
 DETACH dev
 
-# a catalog whose changes row of the merge of files names a deletion as well does not tell whether the rows live on
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+----
+data file	1	0	5	[main, both]
+
+# a changes row that names a merge of files as well does not tell whether the rows live on in another file
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:1,merge_adjacent:1'
 WHERE branch_id = 0 AND snapshot_id = 5
@@ -62,9 +64,9 @@ CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
-4	7	NULL
+4	6	NULL
 
 query II
-SELECT count(*), count(*) FILTER (i = 50) FROM dl.t
+SELECT count(*), min(i) FROM dl.t
 ----
-199	1
+100	100
