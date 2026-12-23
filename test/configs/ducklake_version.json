@@ -1038,7 +1038,8 @@
         "test/sql/branches/branch_born_rows_reset_writer.test",
         "test/sql/branches/sqlite_wal_branch_born_rows_reset_writer.test",
         "test/sql/branches/branch_drop_born_inlined.test",
-        "test/sql/branches/branch_snapshot_tags_inlined.test"
+        "test/sql/branches/branch_snapshot_tags_inlined.test",
+        "test/sql/branches/branch_merge_kept_born_rows.test"
       ]
     }
   ]
