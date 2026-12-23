@@ -293,6 +293,32 @@ back	0	1
 own	4	16
 moved	0	20
 
+# the client of dev writes in a transaction, then dev is renamed and the COMMIT is refused with the new name
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (504)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_rename_branch('rest_lake', 'dev', 'feature')
+
+statement error
+COMMIT
+----
+Failed to commit: The branch "dev" that DuckLake "rest_lake_dev" is attached at was renamed to "feature": detach and attach it again
+
+# the client removed the file that it wrote, dev holds the 11 snapshots that it had
+query II rest_db:rest_server_con
+SELECT (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')),
+    (SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE branch_id = 1)
+----
+27	11
+
+# under its old name again dev answers the client that stayed attached
+statement ok rest_db:rest_server_con
+CALL ducklake_rename_branch('rest_lake', 'feature', 'dev')
+
 # the client of dev writes in a transaction, dev is merged into main and the COMMIT is refused as at a dropped branch
 statement ok
 BEGIN
