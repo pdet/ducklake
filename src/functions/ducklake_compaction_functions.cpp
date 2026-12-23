@@ -307,7 +307,8 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		auto entry = version_changes.find(schema_version);
 		if (entry == version_changes.end()) {
 			SchemaVersionChanges changes;
-			auto version_table = catalog.GetTableAtSchemaVersion(transaction, table_id, schema_version);
+			auto version_table =
+			    catalog.GetTableAtSchemaVersion(transaction, table_id, schema_version, catalog.AttachedBranchId());
 			if (version_table) {
 				auto &field_ids = version_table->GetFieldData().GetFieldIds();
 				changes.fields_preserved = FieldsPreservedInLatest(field_ids, latest_field_data);
@@ -318,10 +319,6 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		return entry->second;
 	};
 	auto can_merge_into_latest = [&](idx_t schema_version) -> bool {
-		if (catalog.OnBranch()) {
-			// a branch changes no schema and compacts only files it wrote, so each of them has the latest table
-			return true;
-		}
 		if (type != CompactionType::MERGE_ADJACENT_TABLES) {
 			// REWRITE_DELETES assumes the source and target schemas match - never merge across schemas
 			return false;
@@ -551,8 +548,8 @@ DuckLakeCompactor::ResolvePartitionSpecTable(DuckLakeTableEntry &table, const Du
 	if (!source_file.partition_schema_version.IsValid()) {
 		return nullptr;
 	}
-	auto partition_table =
-	    catalog.GetTableAtSchemaVersion(transaction, table_id, source_file.partition_schema_version.GetIndex());
+	auto partition_table = catalog.GetTableAtSchemaVersion(
+	    transaction, table_id, source_file.partition_schema_version.GetIndex(), catalog.AttachedBranchId());
 	if (!partition_table) {
 		throw InternalException("DuckLakeCompactor: failed to find table entry for partition schema");
 	}
@@ -631,7 +628,8 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 			entry = &latest_entry->Cast<DuckLakeTableEntry>();
 		}
 	} else {
-		entry = catalog.GetTableAtSchemaVersion(transaction, table_id, source_files[0].schema_version);
+		entry = catalog.GetTableAtSchemaVersion(transaction, table_id, source_files[0].schema_version,
+		                                        catalog.AttachedBranchId());
 	}
 	if (!entry) {
 		throw InternalException("DuckLakeCompactor: failed to find table entry for given snapshot id");

@@ -6402,7 +6402,7 @@ WITH snapshot_ranges AS (
 	SELECT
 		begin_snapshot,
 		COALESCE(
-			LEAD(begin_snapshot) OVER (ORDER BY begin_snapshot ASC),
+			LEAD(begin_snapshot) OVER (ORDER BY begin_snapshot ASC%s),
 			9223372036854775807
 		) AS end_snapshot,
 		schema_version
@@ -6419,8 +6419,9 @@ JOIN snapshot_ranges partition_sr
 	AND COALESCE(partition_spec.end_snapshot - 1, data.begin_snapshot) < partition_sr.end_snapshot
 WHERE data.data_file_id IN (%s)
 )",
-	                                       table.GetTableId().index, SchemaVersionsLineageFilter(""),
-	                                       DataFiles(table.GetTableId()), partition_specs, GenerateIDList(file_ids)));
+	                                       catalog.OnBranch() ? ", schema_version ASC" : "", table.GetTableId().index,
+	                                       SchemaVersionsLineageFilter(""), DataFiles(table.GetTableId()),
+	                                       partition_specs, GenerateIDList(file_ids)));
 	result->ThrowIfError("Failed to get the partition schema versions of compaction files from DuckLake: ");
 	for (auto &row : *result) {
 		auto entry = file_indexes.find(row.GetValue<idx_t>(0));
@@ -6513,12 +6514,13 @@ vector<DuckLakeCompactionFileEntry> DuckLakeMetadataManager::GetFilesForCompacti
 		partition_value_filter = "\n\tWHERE data_file_id IN (SELECT data_file_id FROM candidate_files)";
 	}
 
-	auto query = StringUtil::Format(R"(
+	auto query = StringUtil::Format(
+	    R"(
 WITH %ssnapshot_ranges AS (
 	SELECT
 		begin_snapshot,
 		COALESCE(
-			LEAD(begin_snapshot) OVER (ORDER BY begin_snapshot ASC),
+			LEAD(begin_snapshot) OVER (ORDER BY begin_snapshot ASC%s),
 			9223372036854775807
 		) AS end_snapshot,
 		schema_version
@@ -6544,9 +6546,9 @@ LEFT JOIN (
 WHERE data.table_id=%d %s
 ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, del.begin_snapshot ASC
 	)",
-	                                candidate_files_cte, table_id.index, SchemaVersionsLineageFilter(""), select_list,
-	                                data_file_source, DeleteFiles(table_id), table_id.index, delete_file_filter,
-	                                partition_value_filter, table_id.index, file_filter_clause);
+	    candidate_files_cte, transaction.GetCatalog().OnBranch() ? ", schema_version ASC" : "", table_id.index,
+	    SchemaVersionsLineageFilter(""), select_list, data_file_source, DeleteFiles(table_id), table_id.index,
+	    delete_file_filter, partition_value_filter, table_id.index, file_filter_clause);
 	auto result = Query(query);
 	result->ThrowIfError("Failed to get compaction file list from DuckLake: ");
 	vector<DuckLakeCompactionFileEntry> files;
