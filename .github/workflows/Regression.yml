@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+      - ci_regression_check
   workflow_dispatch:
 
 concurrency:
@@ -85,12 +86,14 @@ jobs:
             [.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure")][0].head_sha // empty
         run: |
           echo "sha=$(gh api "$RUNS" --jq "$LATEST")" >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+          gh api "${RUNS/pdet/duckdb}" --jq "$LATEST"
 
       - name: Checkout base
         uses: actions/checkout@v4
         with:
           path: base
-          ref: ${{ github.event.pull_request.base.sha || steps.base.outputs.sha || github.event.before || 'main' }}
+          ref: 24ab9c0022ef096100db8fa5ca6cf7f8d1b3d829
           fetch-depth: 0
           submodules: 'true'
           persist-credentials: false
