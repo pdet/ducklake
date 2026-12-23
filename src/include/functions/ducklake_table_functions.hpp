@@ -44,9 +44,15 @@ public:
 	static BoundAtClause AtClauseFromValue(const Value &input);
 	//! A string is the name of a snapshot tag or a branch, any other value a snapshot id
 	static BoundAtClause VersionAtClauseFromValue(const Value &input);
+	static void VerifyTransactionWritable(ClientContext &context, DuckLakeCatalog &catalog);
+	//! Maintenance may share a transaction with writes on another attach
+	static void VerifyMaintenanceWrite(ClientContext &context, DuckLakeCatalog &catalog);
 	//! Refuses a read only catalog and registers the modification of the statement
 	static void RegisterCatalogWrite(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,
 	                                 DatabaseModificationType modification);
+	//! The catalog a branch function writes, refuses a REST client, a catalog before 2.0 and a read only attach
+	static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
+	                                         DatabaseModificationType modification);
 	//! The name of a tag or a branch, the kind names it in the error
 	static string NameFromInput(const Value &input, const char *kind);
 	//! Refuses a name that reads as a snapshot id
@@ -59,7 +65,7 @@ public:
 	//! The snapshot of the version or timestamp option, or else the snapshot the transaction reads
 	static idx_t SnapshotFromOptions(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,
 	                                 const string &function_name);
-	//! Refuses a REST client, where branches are managed on the server
+	//! Refuses a REST client for a branch function that its requests do not carry
 	static void RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog);
 	//! The catalog of a branch function, no REST client and no catalog before 2.0
 	static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input);
@@ -239,9 +245,19 @@ public:
 	DuckLakeMergeBranchFunction();
 };
 
+class DuckLakeRebaseBranchFunction : public TableFunction {
+public:
+	DuckLakeRebaseBranchFunction();
+};
+
 class DuckLakeBranchesFunction : public DuckLakeBaseMetadataFunction {
 public:
 	DuckLakeBranchesFunction();
+};
+
+class DuckLakeCherryPickFunction : public TableFunction {
+public:
+	DuckLakeCherryPickFunction();
 };
 
 class DuckLakeSharedSnapshotFunction : public DuckLakeBaseMetadataFunction {
