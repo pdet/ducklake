@@ -302,7 +302,7 @@ void DuckLakeDeleteFilter::Initialize(const DuckLakeInlinedDataDeletes &inlined_
 	delete_data->snapshot_ids = std::move(merged_snapshot_ids);
 }
 
-//! The rows an undated delete file copied from the earlier files keep their dates, the range then applies to every row
+//! The rows a delete file copied from the earlier files keep their dates, the range then applies to every row
 static void DateCopiedDeletes(ClientContext &context, const DuckLakeDeleteScanEntry &delete_scan,
                               const DeleteFileScanResult &current_deletes, unsafe_unique_array<bool> &rows_to_scan,
                               unordered_map<idx_t, idx_t> &position_to_snapshot) {
@@ -404,7 +404,7 @@ void DuckLakeDeleteFilter::Initialize(ClientContext &context, const DuckLakeDele
 		}
 	}
 
-	// a dated file and the earlier files of an undated one name the rows deleted before the range themselves
+	// a dated file and the earlier files of the view name the rows deleted before the range themselves
 	bool rows_dated = has_embedded_snapshots || !delete_scan.earlier_delete_files.empty();
 	if (!delete_scan.previous_delete_file.path.empty() && !rows_dated) {
 		// the previous file names rows deleted before the range, its dates past its writer's cap never applied here

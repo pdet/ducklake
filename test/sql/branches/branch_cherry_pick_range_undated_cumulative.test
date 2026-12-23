@@ -105,17 +105,35 @@ SELECT list(k ORDER BY k) FROM one.u
 statement ok
 UPDATE lake.t SET v = 'C' WHERE i = 3
 
+# dev continues from snapshot 10 of main and its own 11 does the same, three continues from 4 as the other targets do
+foreach branch_name,snapshot dev,10 three,4
+
+statement ok
+CALL ducklake_create_branch('lake', '{branch_name}', version => {snapshot})
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch_name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch_name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+statement ok
+UPDATE dev.t SET v = 'C' WHERE i = 3
+
+foreach source,target main,two dev,three
+
+# a range from 8 on leaves the row alone that 7 updated
 statement ok
 BEGIN
 
 query TTIII
-SELECT * FROM ducklake_cherry_pick('two', 'main', 8, end_snapshot => 11) ORDER BY table_name
+SELECT * FROM ducklake_cherry_pick('{target}', '{source}', 8, end_snapshot => 11) ORDER BY table_name
 ----
 main	t	0	2	0
 main	u	0	0	2
 
 query IIT
-SELECT rowid, i, v FROM two.t ORDER BY i
+SELECT rowid, i, v FROM {target}.t ORDER BY i
 ----
 0	1	a
 1	2	B
@@ -126,15 +144,17 @@ statement ok
 ROLLBACK
 
 query TTIII
-SELECT * FROM ducklake_cherry_pick('two', 'main', 7, end_snapshot => 11) ORDER BY table_name
+SELECT * FROM ducklake_cherry_pick('{target}', '{source}', 7, end_snapshot => 11) ORDER BY table_name
 ----
 main	t	0	3	0
 main	u	0	0	2
 
 query IIT
-SELECT rowid, i, v FROM two.t ORDER BY i
+SELECT rowid, i, v FROM {target}.t ORDER BY i
 ----
 0	1	A
 1	2	B
 2	3	C
 3	4	d
+
+endloop

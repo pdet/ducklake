@@ -5573,11 +5573,12 @@ FROM main_results
 	auto result = Query(end_snapshot, query);
 	result->ThrowIfError("Failed to get table deletion file list from DuckLake: ");
 
-	// a range of main can meet delete files an older release filled with the rows of those before them
-	bool dates_copied_rows = read_chain && !on_branch && start_snapshot.snapshot_id < end_snapshot.snapshot_id;
+	// a range that starts on main can meet delete files an older release filled with the rows of those before them
+	bool dates_copied_rows = read_chain && start_snapshot.snapshot_id < end_snapshot.snapshot_id &&
+	                         chain.OwnerOf(start_snapshot.snapshot_id) == 0;
 	// Build entries from the unified query result
 	vector<DuckLakeDeleteScanEntry> files;
-	vector<idx_t> undated_entries;
+	vector<idx_t> copied_entries;
 	for (auto &row : *result) {
 		DuckLakeDeleteScanEntry entry;
 		idx_t col_idx = 0;
@@ -5610,10 +5611,10 @@ FROM main_results
 			    chain.SegmentCap(data_segment.GetIndex()).IsValid()) {
 				entry.row_snapshot_max = chain.SnapshotBound(data_segment, end_snapshot.snapshot_id);
 			}
-			// an undated chosen file that begins in the range copied rows the earlier files of the view date
-			if (!entry.delete_file.path.empty() && !partial_max.IsValid() &&
+			// a chosen file that begins in the range can hold copied rows, which the earlier files of the view date
+			if (!entry.delete_file.path.empty() && (dates_copied_rows || !partial_max.IsValid()) &&
 			    entry.snapshot_id.GetIndex() > start_snapshot.snapshot_id) {
-				undated_entries.push_back(files.size());
+				copied_entries.push_back(files.size());
 			}
 		}
 
@@ -5631,10 +5632,10 @@ FROM main_results
 
 		files.push_back(std::move(entry));
 	}
-	if (!undated_entries.empty()) {
-		ReadEarlierDeleteFiles(table, end_snapshot, files, undated_entries, chain);
+	if (!copied_entries.empty()) {
+		ReadEarlierDeleteFiles(table, end_snapshot, files, copied_entries, chain);
 	}
-	if (dates_copied_rows) {
+	if (dates_copied_rows && !on_branch) {
 		SetPreviousDeleteFiles(files);
 	}
 	if (!has_inlined_table) {
@@ -5683,12 +5684,12 @@ WHERE %sbegin_snapshot < %d AND file_id IN (%s)
 
 void DuckLakeMetadataManager::ReadEarlierDeleteFiles(DuckLakeTableEntry &table, DuckLakeSnapshot end_snapshot,
                                                      vector<DuckLakeDeleteScanEntry> &files,
-                                                     const vector<idx_t> &undated_entries,
+                                                     const vector<idx_t> &copied_entries,
                                                      const DuckLakeBranchChain &chain) {
 	auto table_id = table.GetTableId();
 	unordered_map<idx_t, reference<DuckLakeDeleteScanEntry>> entries;
 	vector<string> file_filters;
-	for (auto position : undated_entries) {
+	for (auto position : copied_entries) {
 		auto &entry = files[position];
 		entries.emplace(entry.file_id.index, entry);
 		file_filters.push_back(StringUtil::Format("(data_file_id = %d AND begin_snapshot < %d)", entry.file_id.index,
