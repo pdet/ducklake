@@ -1,0 +1,81 @@
+# name: test/sql/branches/branch_merge_across_rewrite_no_row_ids.test
+# description: a merge across a rewrite names an old file that stores no row ids and has no first row id
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a data file is written at snapshot 2 and one without row ids is added at 3, main deletes a row of the first and five
+# of the second at 4, the creation of the branch is 5
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+COPY (SELECT range::INTEGER AS i FROM range(100)) TO '{DATA_PATH}/{BASE_TEST_NAME}_old.parquet' (FORMAT PARQUET)
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}_old.parquet')
+
+statement ok
+DELETE FROM dl.t WHERE i < 5 OR i = 199
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main rewrites both files into one at 6
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i IN (50, 150)
+
+statement ok
+DETACH dev
+
+# by hand the added file has no first row id either
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = NULL WHERE mapping_id IS NOT NULL
+
+# the merge needs the row ids of the file
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*Cannot read the row ids of the data file .*_old\.parquet, it stores none.*
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 100 WHERE mapping_id IS NOT NULL
+
+# with the row as it was the merge lands
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+5	7	2
+
+query II
+SELECT count(*), count(*) FILTER (i IN (50, 150)) FROM dl.t
+----
+192	0
+
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 't', 7, 8) ORDER BY ALL
+----
+50	7	150
+150	7	50
