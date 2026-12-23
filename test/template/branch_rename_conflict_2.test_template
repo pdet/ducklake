@@ -303,7 +303,7 @@ FROM meta.ducklake_branch b JOIN meta.ducklake_snapshot s USING (branch_id) WHER
 ----
 9	Mine	0	32	33
 
-# a drop is pending while its branch is renamed and a branch by hand continues from it, the drop is told of that branch
+# a drop is pending while its branch is renamed and a branch is created from it, the drop is told of that branch
 statement ok con2
 BEGIN
 
@@ -313,9 +313,9 @@ CALL ducklake_drop_branch('dl', 'Mine')
 statement ok con1
 CALL ducklake_rename_branch('dl', 'Mine', 'theirs')
 
-# no function creates a branch on a branch yet, kid continues from snapshot 33 of the renamed row
-statement ok
-INSERT INTO meta.ducklake_branch VALUES (20, 'kid', 9, 33)
+# kid continues from snapshot 33 of the renamed row
+statement ok con1
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'theirs')
 
 statement error con2
 COMMIT
@@ -327,7 +327,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 ORDER BY branch_id
 ----
 9	theirs	0	32
-20	kid	9	33
+10	kid	9	33
 
 statement ok
 SET immediate_transaction_mode=false
