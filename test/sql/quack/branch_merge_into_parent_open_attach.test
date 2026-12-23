@@ -72,17 +72,14 @@ set variable reader_sib at_sib
 
 include test/template/branch_merge_into_parent_open_readers.test_template
 
-# a delete of the row kid inserted matches nothing and stages nothing
-query I con_kid
+# a delete of the row kid inserted is refused before it scans, its commit rolls back
+statement error con_kid
 DELETE FROM at_kid.t WHERE i = 20
 ----
-0
+The branch "kid" that DuckLake "at_kid" is attached at was dropped
 
-# the transaction staged nothing, its commit is refused with the text of the chain check alone
-statement error con_kid
+statement ok con_kid
 COMMIT
-----
-<REGEX>:.*Failed to commit: The branch "kid" that DuckLake "at_kid" is attached at was dropped\s*
 
 include test/template/branch_merge_into_parent_open_readers_end.test_template
 
