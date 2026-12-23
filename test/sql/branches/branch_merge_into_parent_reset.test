@@ -239,6 +239,18 @@ DETACH at_low
 statement ok
 CALL ducklake_reset_branch('dl', 'low', version => 16)
 
+# by hand side holds no snapshot row, the snapshot low continues from is none side holds
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 99 WHERE branch_id = 5
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'low')
+----
+Corrupt DuckLake - branch "low" continues from snapshot 15, which branch "side" does not hold
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 5 WHERE branch_id = 99
+
 query II
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'low')
 ----
