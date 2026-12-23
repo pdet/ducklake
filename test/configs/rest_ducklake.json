@@ -1619,7 +1619,13 @@
         "test/sql/branches/branch_merge_reset_variant.test",
         "test/sql/branches/branch_merge_reset_version_texts.test",
         "test/sql/branches/branch_drop_born_rows.test",
-        "test/sql/branches/branch_merge_kept_born_rows.test"
+        "test/sql/branches/branch_merge_kept_born_rows.test",
+        "test/sql/branches/branch_ddl_schemas.test",
+        "test/sql/branches/branch_ddl_views_macros.test",
+        "test/sql/branches/branch_ddl_comments.test",
+        "test/sql/branches/branch_ddl_ids_by_kind.test",
+        "test/sql/branches/branch_ddl_change_words.test",
+        "test/sql/branches/branch_ddl_statements.test"
       ]
     }
   ]

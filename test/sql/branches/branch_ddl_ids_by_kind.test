@@ -1,0 +1,224 @@
+# name: test/sql/branches/branch_ddl_ids_by_kind.test
+# description: which schema, view and macro commits of a branch take a catalog id, and what each snapshot of it stores
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# main bears the schema 1 with the view 2, the view 3 and the macros 4 and 5
+statement ok
+CREATE SCHEMA dl.s
+
+statement ok
+CREATE VIEW dl.s.v AS SELECT 1 AS x
+
+statement ok
+CREATE VIEW dl.v AS SELECT 1 AS x
+
+statement ok
+CREATE MACRO dl.f(x) AS x
+
+statement ok
+CREATE MACRO dl.g(x) AS TABLE SELECT x AS x
+
+# dev forks from main at 5 and sib at 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'sib')
+
+foreach branch dev sib
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# main, dev and sib create the same names in turns, four ids each
+loop round 1 3
+
+foreach attach dl dev sib
+
+statement ok
+CREATE SCHEMA {attach}.n{round}
+
+statement ok
+CREATE VIEW {attach}.n{round}.v AS SELECT 1 AS x
+
+statement ok
+CREATE MACRO {attach}.n{round}.m(x) AS x
+
+statement ok
+CREATE MACRO {attach}.n{round}.t(x) AS TABLE SELECT x AS x
+
+endloop
+
+endloop
+
+# a replacement takes one id, and so does a schema inside a schema
+statement ok
+CREATE OR REPLACE VIEW dev.v AS SELECT 2 AS x
+
+statement ok
+CREATE OR REPLACE MACRO dev.f(x) AS x + 1
+
+statement ok
+CREATE OR REPLACE MACRO dev.g(x) AS TABLE SELECT x + 1 AS x
+
+statement ok
+CREATE SCHEMA dev.n1.c
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+34	0
+
+# main takes the id 34, the counter stands above the record of dev from here on
+statement ok
+CREATE SCHEMA dl.z
+
+# a rename, a comment and a drop take no id
+statement ok
+ALTER VIEW dev.v RENAME TO v2
+
+statement ok
+COMMENT ON VIEW dev.v2 IS 'c'
+
+statement ok
+COMMENT ON COLUMN dev.v2.x IS 'c'
+
+statement ok
+COMMENT ON VIEW dev.v2 IS NULL
+
+statement ok
+DROP VIEW dev.v2
+
+statement ok
+DROP MACRO dev.f
+
+statement ok
+DROP MACRO TABLE dev.g
+
+statement ok
+DROP SCHEMA dev.n1.c
+
+statement ok
+DROP SCHEMA dev.s CASCADE
+
+# a statement that finds nothing to change commits nothing
+statement ok
+CREATE SCHEMA IF NOT EXISTS dev.n1
+
+statement ok
+CREATE VIEW IF NOT EXISTS dev.n1.v AS SELECT 9 AS x
+
+statement ok
+CREATE OR REPLACE VIEW dev.n1.v AS SELECT 1 AS x
+
+statement ok
+DROP SCHEMA IF EXISTS dev.nothing
+
+statement ok
+DROP VIEW IF EXISTS dev.nothing
+
+statement ok
+DROP MACRO IF EXISTS dev.nothing
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+35	0
+
+# one transaction takes an id for each of its three births and raises the schema version once
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA dev.p
+
+statement ok
+CREATE VIEW dev.p.v AS SELECT 1 AS x
+
+statement ok
+CREATE MACRO dev.p.m(x) AS x
+
+statement ok
+DROP VIEW dev.n2.v
+
+statement ok
+COMMIT
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+38	0
+
+# a commit with an id stores the counter it moved, one without an id the record of the snapshot it continues
+query IIIIT
+SELECT s.snapshot_id, s.schema_version, s.next_catalog_id, s.next_file_id, c.changes_made
+FROM meta.ducklake_snapshot s JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE branch_id = 1 ORDER BY s.snapshot_id
+----
+6	6	11	0	created_schema:"n1"
+7	7	12	0	created_view:"n1"."v"
+8	8	13	0	created_scalar_macro:"n1"."m"
+9	9	14	0	created_table_macro:"n1"."t"
+10	10	23	0	created_schema:"n2"
+11	11	24	0	created_view:"n2"."v"
+12	12	25	0	created_scalar_macro:"n2"."m"
+13	13	26	0	created_table_macro:"n2"."t"
+14	14	31	0	dropped_view:3,created_view:"main"."v"
+15	15	32	0	created_scalar_macro:"main"."f",dropped_scalar_macro:4
+16	16	33	0	created_table_macro:"main"."g",dropped_table_macro:5
+17	17	34	0	created_schema:"n1"."c"
+18	18	34	0	created_view:"main"."v2"
+19	19	34	0	altered_view:30
+20	20	34	0	altered_view:30
+21	21	34	0	altered_view:30
+22	22	34	0	dropped_view:30
+23	23	34	0	dropped_scalar_macro:31
+24	24	34	0	dropped_table_macro:32
+25	25	34	0	dropped_schema:33
+26	26	34	0	dropped_schema:1,dropped_view:2
+27	27	38	0	dropped_view:23,created_schema:"p",created_view:"p"."v",created_scalar_macro:"p"."m"
+
+# no id was given out twice over the three lineages
+query II
+SELECT branch_id, list(DISTINCT id ORDER BY id) FROM (
+    SELECT branch_id, schema_id AS id FROM meta.ducklake_schema
+    UNION ALL SELECT branch_id, view_id FROM meta.ducklake_view
+    UNION ALL SELECT branch_id, macro_id FROM meta.ducklake_macro) GROUP BY branch_id ORDER BY branch_id
+----
+0	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 18, 19, 20, 21, 34]
+1	[10, 11, 12, 13, 22, 23, 24, 25, 30, 31, 32, 33, 35, 36, 37]
+2	[14, 15, 16, 17, 26, 27, 28, 29]
+
+# every snapshot of every lineage has its changes row
+query II
+SELECT count(*), count(c.snapshot_id) FROM meta.ducklake_snapshot s
+LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+----
+47	47
+
+# the same names stand in each lineage
+query IIII
+SELECT database_name, count(*) FILTER (WHERE view_name = 'v' AND schema_name IN ('n1', 'n2')),
+       count(*) FILTER (WHERE view_name = 'v' AND schema_name = 'main'), count(*) FILTER (WHERE schema_name = 'p')
+FROM duckdb_views() WHERE database_name IN ('dl', 'dev', 'sib') GROUP BY database_name ORDER BY database_name
+----
+dev	1	0	1
+dl	2	1	0
+sib	2	1	0
+
+include test/template/branch_write_invariants.test_template

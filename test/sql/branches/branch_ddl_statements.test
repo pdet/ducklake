@@ -1,0 +1,377 @@
+# name: test/sql/branches/branch_ddl_statements.test
+# description: the statements of a commit of schemas, views and macros on a branch, and those of the drop of that branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+statement ok
+CREATE SCHEMA dl.s
+
+statement ok
+CREATE VIEW dl.s.v AS SELECT 1 AS x
+
+statement ok
+CREATE VIEW dl.r AS SELECT 1 AS x
+
+statement ok
+COMMENT ON VIEW dl.r IS 'main'
+
+statement ok
+COMMENT ON COLUMN dl.r.x IS 'main x'
+
+statement ok
+CREATE MACRO dl.f(x) AS x + 1
+
+statement ok
+CREATE MACRO dl.g(x) AS TABLE SELECT x AS x
+
+# dev forks from main at 7
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the log holds the commit of each statement and not the statement itself, dev commits 8 to 19
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA dev.a
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+statement ok
+BEGIN
+
+statement ok
+CREATE VIEW dev.a.w AS SELECT 3 AS x
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+statement ok
+BEGIN
+
+statement ok
+CREATE OR REPLACE VIEW dev.r AS SELECT 2 AS x
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+statement ok
+BEGIN
+
+statement ok
+COMMENT ON VIEW dev.r IS 'dev'
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+statement ok
+BEGIN
+
+statement ok
+COMMENT ON COLUMN dev.r.x IS 'dev x'
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+statement ok
+BEGIN
+
+statement ok
+ALTER VIEW dev.r RENAME TO r2
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+statement ok
+BEGIN
+
+statement ok
+DROP VIEW dev.r2
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+statement ok
+BEGIN
+
+statement ok
+CREATE OR REPLACE MACRO dev.f(x) AS x + 2
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+statement ok
+BEGIN
+
+statement ok
+DROP MACRO TABLE dev.g
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+statement ok
+BEGIN
+
+statement ok
+CREATE MACRO dev.h(x) AS TABLE SELECT x AS x
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+statement ok
+BEGIN
+
+statement ok
+DROP SCHEMA dev.s CASCADE
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the last one holds a schema, a view and its comment beside a dropped schema with a view
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA dev.b
+
+statement ok
+CREATE VIEW dev.b.u AS SELECT 4 AS x
+
+statement ok
+COMMENT ON VIEW dev.b.u IS 'dev'
+
+statement ok
+DROP SCHEMA dev.a CASCADE
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the logged statements with quotes undoubled, a segment of the chain of dev that is capped at its fork is a token
+statement ok
+CREATE TEMP TABLE logged AS
+SELECT position, query, query LIKE '%INSERT INTO %ducklake_snapshot_changes %' AS batch,
+       8 + count(*) FILTER (WHERE batch) OVER (ORDER BY position ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
+           AS snapshot
+FROM (SELECT row_number() OVER (ORDER BY timestamp) AS position,
+             regexp_replace(regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g'),
+                 '\(([a-z_]+\.)?"?_?[a-z_]*branch_id"? = 0 AND ([a-z_]+\.)?"?[a-z_]*snapshot[a-z_]*"? <= 7\)',
+                 'CAPPED', 'g') AS query
+      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev')
+
+# each statement of a commit that names a table of the catalog, those of its batch one by one
+statement ok
+CREATE TEMP TABLE statements AS
+SELECT snapshot, row_number() OVER (ORDER BY position, place) AS place, statement
+FROM (SELECT snapshot, position, trim(unnest(string_split(query, ';'))) AS statement,
+             generate_subscripts(string_split(query, ';'), 1) AS place
+      FROM logged)
+WHERE statement LIKE '%ducklake_%'
+
+# a commit reads the branches and where it takes an id the id counter, its batch goes from the snapshot to the changes
+query IT
+SELECT snapshot,
+       string_agg(regexp_extract(statement, '\b(SELECT|INSERT|UPDATE|DELETE|CREATE|DROP|ALTER)\b', 1) || ' ' ||
+                  regexp_extract(statement, 'ducklake_(\w+)', 1), ', ' ORDER BY place)
+FROM statements GROUP BY snapshot ORDER BY snapshot
+----
+8	SELECT branch, SELECT id_counter, INSERT snapshot, UPDATE id_counter, INSERT schema, INSERT snapshot_changes
+9	SELECT branch, SELECT id_counter, INSERT snapshot, UPDATE id_counter, INSERT view, INSERT snapshot_changes
+10	SELECT branch, SELECT id_counter, INSERT snapshot, UPDATE id_counter, INSERT view_visibility, INSERT tag_visibility, INSERT view_column_tag_visibility, INSERT view, INSERT snapshot_changes
+11	SELECT branch, INSERT snapshot, INSERT tag_visibility, INSERT tag, INSERT snapshot_changes
+12	SELECT branch, INSERT snapshot, INSERT view_column_tag_visibility, INSERT view_column_tag, INSERT snapshot_changes
+13	SELECT branch, INSERT snapshot, INSERT view_visibility, INSERT view, INSERT view_column_tag_visibility, INSERT view_column_tag, INSERT snapshot_changes
+14	SELECT branch, INSERT snapshot, INSERT view_visibility, INSERT tag_visibility, INSERT view_column_tag_visibility, INSERT snapshot_changes
+15	SELECT branch, SELECT id_counter, INSERT snapshot, UPDATE id_counter, INSERT macro_visibility, INSERT macro, INSERT macro_impl, INSERT macro_parameters, INSERT snapshot_changes
+16	SELECT branch, INSERT snapshot, INSERT macro_visibility, INSERT snapshot_changes
+17	SELECT branch, SELECT id_counter, INSERT snapshot, UPDATE id_counter, INSERT macro, INSERT macro_impl, INSERT macro_parameters, INSERT snapshot_changes
+18	SELECT branch, INSERT snapshot, INSERT view_visibility, INSERT tag_visibility, INSERT view_column_tag_visibility, INSERT schema_visibility, INSERT snapshot_changes
+19	SELECT branch, SELECT id_counter, INSERT snapshot, UPDATE id_counter, INSERT view_visibility, INSERT tag_visibility, INSERT view_column_tag_visibility, INSERT schema_visibility, INSERT schema, INSERT view, INSERT tag_visibility, INSERT tag, INSERT snapshot_changes
+
+# every row is a row of branch 1, every end an end of branch 1 over the chain of dev, no text names branch 0 elsewhere
+query IIIIIII
+SELECT count(*) FILTER (WHERE regexp_matches(statement, 'INTO \S*ducklake_snapshot(_changes)? \(')),
+       count(*) FILTER (WHERE regexp_matches(statement, 'INTO \S*ducklake_snapshot(_changes)? \(.*, 1\)$')),
+       count(*) FILTER (WHERE regexp_matches(statement, 'INTO \S*ducklake_(schema|view|macro|\w*tag) \(')),
+       count(*) FILTER (WHERE regexp_matches(statement, 'INTO \S*ducklake_(schema|view|macro|\w*tag) \(.*, 1\)$')),
+       count(*) FILTER (WHERE regexp_matches(statement, 'INTO \S*ducklake_\w+_visibility ')),
+       count(*) FILTER (WHERE regexp_matches(statement, 'INTO \S*ducklake_\w+_visibility \(branch_id, [^)]*\) ' ||
+           'SELECT 1, .* AND \(CAPPED OR t\.branch_id = 1\) AND .* AND \(CAPPED OR vis\.branch_id = 1\) AND ')),
+       count(*) FILTER (WHERE statement LIKE '%branch_id = 0%')
+FROM statements
+----
+24	24	12	12	21	21	0
+
+# a snapshot row holds the next schema version and the ids behind the move, or those of the snapshot it continues
+query ITT
+SELECT snapshot, max(regexp_extract(statement, 'ducklake_snapshot \(.* VALUES \(\d+, .*, (\d+, \d+, \d+, 1)\)$', 1)),
+       max(regexp_extract(statement, 'CASE WHEN next_catalog_id = (\d+ AND next_file_id = \d+ THEN ''\d+'') ELSE', 1))
+FROM statements GROUP BY snapshot ORDER BY snapshot
+----
+8	8, 7, 0, 1	6 AND next_file_id = 0 THEN '7'
+9	9, 8, 0, 1	7 AND next_file_id = 0 THEN '8'
+10	10, 9, 0, 1	8 AND next_file_id = 0 THEN '9'
+11	11, 9, 0, 1	(empty)
+12	12, 9, 0, 1	(empty)
+13	13, 9, 0, 1	(empty)
+14	14, 9, 0, 1	(empty)
+15	15, 10, 0, 1	9 AND next_file_id = 0 THEN '10'
+16	16, 10, 0, 1	(empty)
+17	17, 11, 0, 1	10 AND next_file_id = 0 THEN '11'
+18	18, 11, 0, 1	(empty)
+19	19, 13, 0, 1	11 AND next_file_id = 0 THEN '13'
+
+foreach catalog <variable:catalog_type>
+
+# through Quack the client commits them, one call from the begin to the commit of the batch
+onlyif catalog=quack
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, '^CALL \S*quack_query_by_name\(''meta'', ''BEGIN TRANSACTION; ' ||
+           'INSERT INTO \S*ducklake_snapshot \(.* COMMIT;''\)$')),
+       count(*) FILTER (WHERE query LIKE '%ducklake_commit(%')
+FROM logged
+----
+12	0
+
+# the batch of a Postgres catalog stands behind the setting of the float digits
+onlyif catalog=postgres
+query I
+SELECT count(*) FROM logged
+WHERE regexp_matches(query, '^CALL postgres_execute\(''meta'', ''SET LOCAL extra_float_digits = 3;INSERT INTO ' ||
+          '\S*ducklake_snapshot \(')
+----
+12
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+CALL disable_logging()
+
+# the drop lists the ids that only dev names, of these kinds a macro alone has rows without a branch under its id
+query T
+SELECT list(regexp_extract(query, 'SELECT DISTINCT r\.(\w+)_id FROM', 1) ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'SELECT DISTINCT r\.\w+ FROM \S+ducklake_\w+ r WHERE r\.branch_id IN')
+----
+[table, partition, sort, macro]
+
+# its batch deletes the bodies and the parameters of the macros f and h of dev ahead of the key of the branch
+query TTT
+SELECT regexp_extract_all(query, 'DELETE FROM \S+ducklake_(\w+) WHERE macro_id IN \([0-9, ]*\);', 1),
+       regexp_extract_all(query, 'DELETE FROM \S+ducklake_\w+ WHERE macro_id IN \(([0-9, ]*)\);', 1),
+       regexp_extract_all(query, '(?:INSERT INTO|DELETE FROM|UPDATE) \S+ducklake_(\w+)', 1)[-6:]
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+[macro_impl, macro_parameters]	['9, 10', '9, 10']	[branch, snapshot_tag_visibility, macro_impl, macro_parameters, snapshot_changes, snapshot_changes]
+
+query TT
+SELECT (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_impl),
+       (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_parameters)
+----
+[4, 5]	[4, 5]
+
+include test/template/branch_write_invariants.test_template
