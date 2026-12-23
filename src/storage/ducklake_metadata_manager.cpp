@@ -2024,8 +2024,12 @@ string DuckLakeMetadataManager::MergedInlinedFileChangesQuery(const Identifier &
 	                          deletion_table, branch_id, after_snapshot);
 }
 
-//! The text as a literal, NULL for an empty one
-static string SQLStringOrNull(const string &str);
+static string SQLStringOrNull(const string &str) {
+	if (str.empty()) {
+		return "NULL";
+	}
+	return SQLString::ToString(str);
+}
 
 //! The assignment that moves a snapshot column of a merged branch, a snapshot the two branches share stays
 static string MovedSnapshotColumn(const string &column, const DuckLakeBranchMerge &merge) {
@@ -2119,7 +2123,7 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 		if (changes_made == snapshot.changes_made && snapshot.tags_left_out.empty()) {
 			continue;
 		}
-		// a list without an entry is NULL, an empty text breaks the list a commit reads of several snapshots
+		// a list without an entry is NULL, as a commit writes it
 		result += StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_snapshot_changes SET changes_made = %s WHERE "
 		                             "branch_id = %llu AND snapshot_id = %llu;\n",
 		                             SQLStringOrNull(changes_made), merge.moved_to, snapshot.snapshot);
@@ -9074,13 +9078,6 @@ string DuckLakeMetadataManager::InsertSnapshotSql(bool write_branch_id) {
 	return "INSERT INTO {METADATA_CATALOG}.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, "
 	       "next_catalog_id, next_file_id, branch_id) VALUES ({SNAPSHOT_ID}, {SNAPSHOT_TIME}, {SCHEMA_VERSION}, "
 	       "{NEXT_CATALOG_ID}, {NEXT_FILE_ID}, {BRANCH_ID});";
-}
-
-static string SQLStringOrNull(const string &str) {
-	if (str.empty()) {
-		return "NULL";
-	}
-	return SQLString::ToString(str);
 }
 
 string DuckLakeMetadataManager::WriteSnapshotChangesSql(const SnapshotChangeInfo &change_info,

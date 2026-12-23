@@ -1022,6 +1022,7 @@ void DuckLakeTransaction::Rollback() {
 	state->reset_branch_heads.clear();
 	state->merged_branches.clear();
 	state->rebased_branches.clear();
+	state->listed_tags_left_out.clear();
 	state->picked_commits.clear();
 	state->picks_in_flight = 0;
 	pending_name_map_cache_invalidations.clear();

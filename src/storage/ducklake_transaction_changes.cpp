@@ -103,6 +103,9 @@ void AddCreatedEntry(case_insensitive_map_t<identifier_map_t<string>> &created, 
 struct ParsedChange {
 	ChangeType change_type;
 	string change_value;
+	//! The part of the list the entry takes
+	idx_t start;
+	idx_t size;
 };
 
 ChangeType ParseChangeType(const string &changes_made, idx_t &pos) {
@@ -140,12 +143,14 @@ string ParseChangeValue(const string &changes_made, idx_t &pos) {
 
 ParsedChange ParseChangeEntry(const string &changes_made, idx_t &pos) {
 	ParsedChange info;
+	info.start = pos;
 	info.change_type = ParseChangeType(changes_made, pos);
 	if (pos >= changes_made.size() || changes_made[pos] != ':') {
 		throw InvalidInputException("Expected a colon after the change type");
 	}
 	pos++;
 	info.change_value = ParseChangeValue(changes_made, pos);
+	info.size = pos - info.start;
 	return info;
 }
 
@@ -184,30 +189,20 @@ bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, 
 
 string SnapshotChangeInformation::WithoutTags(const string &changes_made, const case_insensitive_set_t &names,
                                               set<string> &left_out) {
-	string result;
-	idx_t pos = 0;
-	while (pos < changes_made.size()) {
-		auto start = pos;
-		auto entry = ParseChangeEntry(changes_made, pos);
-		// empty for every other change, no tag has an empty name
-		string name;
+	vector<string> kept;
+	for (auto &entry : ParseChangesList(changes_made)) {
 		if (entry.change_type == ChangeType::CREATED_SNAPSHOT_TAG ||
 		    entry.change_type == ChangeType::DROPPED_SNAPSHOT_TAG) {
-			idx_t name_pos = 0;
-			name = DuckLakeUtil::ParseQuotedValue(entry.change_value, name_pos);
-		}
-		if (names.find(name) != names.end()) {
-			left_out.insert(name);
-		} else {
-			if (!result.empty()) {
-				result += ",";
+			idx_t pos = 0;
+			auto name = DuckLakeUtil::ParseQuotedValue(entry.change_value, pos);
+			if (names.find(name) != names.end()) {
+				left_out.insert(name);
+				continue;
 			}
-			result += changes_made.substr(start, pos - start);
 		}
-		// the separator of the next entry
-		pos++;
+		kept.push_back(changes_made.substr(entry.start, entry.size));
 	}
-	return result;
+	return StringUtil::Join(kept, ",");
 }
 
 SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const string &changes_made) {

@@ -1124,17 +1124,12 @@ string MergeSideKey(const MergeSideSnapshot &snapshot) {
 }
 
 //! Leaves out what the branch did under every tag name that main changed too and that the branch no longer holds
-void LeaveTagsOut(DuckLakeBranchMerge &merge, vector<MergeSideSnapshot> &own, const vector<MergeSideSnapshot> &others) {
-	case_insensitive_set_t main_names;
-	for (auto &snapshot : others) {
-		auto &changes = snapshot.changes;
-		main_names.insert(changes.created_snapshot_tags.begin(), changes.created_snapshot_tags.end());
-		main_names.insert(changes.dropped_snapshot_tags.begin(), changes.dropped_snapshot_tags.end());
-	}
+void LeaveTagsOut(DuckLakeBranchMerge &merge, vector<MergeSideSnapshot> &own,
+                  const SnapshotChangeInformation &all_others) {
 	case_insensitive_set_t left_out;
 	for (auto &snapshot : own) {
 		for (auto &name : snapshot.changes.dropped_snapshot_tags) {
-			if (main_names.find(name) != main_names.end()) {
+			if (all_others.created_snapshot_tags.count(name) || all_others.dropped_snapshot_tags.count(name)) {
 				left_out.insert(name);
 			}
 		}
@@ -1394,7 +1389,7 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 		    (version.front() != '$' && (version.size() < 2 || version.front() != '\'' || version.back() != '\''))) {
 			return true;
 		}
-		// a string that is no number names a tag or a branch, a tag moves with its snapshot
+		// a string that is no number names a tag or a branch, a tag that lands moves with its snapshot
 		auto snapshot_id = DuckLakeUtil::TryParseSnapshotId(Value(StringConstantContent(version)));
 		if (snapshot_id && !snapshot_id->IsNull() && snapshot_id->GetValue<int64_t>() > fork_snapshot) {
 			return true;
@@ -1606,10 +1601,13 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		                                        changes.tables_merge_adjacent.end());
 		all_others.tables_rewrite_delete.insert(changes.tables_rewrite_delete.begin(),
 		                                        changes.tables_rewrite_delete.end());
+		all_others.created_snapshot_tags.insert(changes.created_snapshot_tags.begin(),
+		                                        changes.created_snapshot_tags.end());
+		all_others.dropped_snapshot_tags.insert(changes.dropped_snapshot_tags.begin(),
+		                                        changes.dropped_snapshot_tags.end());
 		schemas_dropped = schemas_dropped || !changes.dropped_schemas.empty();
 	}
-	// a tag name main changed too stops the branch only while the branch holds a tag of it
-	LeaveTagsOut(merge, own, others);
+	LeaveTagsOut(merge, own, all_others);
 	auto own_file_rows = read(DuckLakeMetadataManager::MergedFileChangesQuery(source, fork, 0),
 	                          "the data files the branch deleted from");
 	for (auto &row : *own_file_rows) {
