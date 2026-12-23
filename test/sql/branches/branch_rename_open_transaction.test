@@ -115,3 +115,65 @@ SELECT (SELECT id FROM at_final.current_snapshot()), (SELECT list(i ORDER BY i) 
 
 statement ok
 DETACH at_final
+
+# an attach under the name of now inlines a row in a transaction that is open while the branch is renamed
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_final (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'final', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO at_final.t VALUES (40)
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'final', 'inlined')
+
+# its commit lands by the id of the branch as well
+statement ok con1
+COMMIT
+
+statement ok
+DETACH at_final
+
+# an attach under the name of now flushes that row in a transaction that is open while the branch is renamed
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_inlined (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'inlined')
+
+statement ok con1
+BEGIN
+
+query TTI con1
+CALL ducklake_flush_inlined_data('at_inlined')
+----
+main	t	1
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'inlined', 'flushed')
+
+# its commit lands by the id of the branch as well
+statement ok con1
+COMMIT
+
+statement ok
+DETACH at_inlined
+
+query I
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 2
+----
+inline_flush:1
+inlined_insert:1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_flushed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'flushed')
+
+query I
+SELECT list(i ORDER BY i) FROM at_flushed.t WHERE i > 20
+----
+[30, 40]
+
+statement ok
+DETACH at_flushed
