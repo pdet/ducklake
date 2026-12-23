@@ -90,9 +90,6 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 1	dev	0	2
 4	kid	1	8
 
-# the delete file of the attempt that was lost is gone
-include test/template/branch_stored_files.test_template
-
 # dev drops its tag, a commit that takes no file id, and expires the head the open rebase read
 statement ok con_rebase
 BEGIN
@@ -147,13 +144,22 @@ COMMIT
 ----
 Transaction conflict - attempting to compact table with index "1" - but another transaction has created a branch
 
-# without a retry the rebase ends beside a commit of dev
+# without a retry the rebase ends beside a commit of dev, a first attempt that reads current rows takes it along
+statement ok
+SET VARIABLE first_attempt = (SELECT [if(catalog_type = 'quack' OR '{branch_catalog}' <> 'meta', 'current', 'held')]
+    FROM ducklake_settings('dl'))
+
+foreach first_attempt <variable:first_attempt>
+
+skipif first_attempt=current
 statement ok con_rebase
 SET SESSION ducklake_max_retry_count = 0
 
+skipif first_attempt=current
 statement ok con_rebase
 BEGIN
 
+skipif first_attempt=current
 query I con_rebase
 SELECT max(snapshot) FROM ducklake_rebase_branch('dl', 'kid')
 ----
@@ -162,20 +168,26 @@ SELECT max(snapshot) FROM ducklake_rebase_branch('dl', 'kid')
 statement ok
 INSERT INTO at_dev.t VALUES (15)
 
+skipif first_attempt=current
 statement error con_rebase
 COMMIT
 ----
 Exceeded the maximum retry count of 0 set by the ducklake_max_retry_count setting
 
+skipif first_attempt=current
 statement ok con_rebase
 RESET SESSION ducklake_max_retry_count
+
+endloop
 
 query II
 SELECT branch_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'kid'
 ----
 6	14
 
-include test/template/branch_stored_files.test_template
+# kid moves above the insert of dev, which its delete would meet
+statement ok
+CALL ducklake_rebase_branch('dl', 'kid')
 
 # dev deletes from the data file that kid deleted from while a rebase is open, the plan of the commit meets it
 statement ok
@@ -202,7 +214,7 @@ DELETE FROM at_dev.t WHERE i = 10
 statement error con_rebase
 COMMIT
 ----
-<REGEX>:.*Transaction conflict - attempting to rebase branch "kid" - but its snapshot 18 meets snapshot 17 of branch "dev" - attempting to delete from file with index "\d+" - but another transaction has deleted from it.*
+<REGEX>:.*Transaction conflict - attempting to rebase branch "kid" - but its snapshot 20 meets snapshot 18 of branch "dev" - attempting to delete from file with index "\d+" - but another transaction has deleted from it.*
 
 # each rebase that landed is one snapshot of dev
 query IT
@@ -222,7 +234,8 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 14	inserted_into_table:1
 15	created_branch:"kid"
 16	inserted_into_table:1
-17	deleted_from_table:1
+17	created_branch:"kid"
+18	deleted_from_table:1
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -232,7 +245,7 @@ query TTTT
 SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM at_dev.t),
     (SELECT list(i ORDER BY i) FROM at_kid.t), (SELECT list(i ORDER BY i) FROM at_kid.p)
 ----
-[1]	[1, 11, 12, 13, 14, 15]	[1, 11, 12, 13, 14]	[22]
+[1]	[1, 11, 12, 13, 14, 15]	[1, 11, 12, 13, 14, 15]	[22]
 
 statement ok
 DETACH at_kid
