@@ -127,7 +127,8 @@ CREATE MACRO kind_of(query) AS CASE
     WHEN query LIKE '%FROM %ducklake_id_counter;%' THEN 'id counter'
     WHEN contains(query, 'SELECT table_id, next_row_id') THEN 'row ids'
     WHEN regexp_matches(query, 'SELECT\s+snapshot_id,\s+schema_version,') THEN 'head'
-    WHEN contains(query, '''ROLLBACK;''') THEN 'rollback' END
+    WHEN contains(query, '''ROLLBACK;''') THEN 'rollback'
+    WHEN contains(query, 'FROM duckdb_tables()') THEN 'table names' ELSE 'unknown' END
 
 # the statements of the log, each is logged when it returns, its span begins where the one before of its attach ends
 statement ok
@@ -383,7 +384,8 @@ id counter 1	[row ids, batch, rollback, head, snapshot rows]
 # the reads that belong to a listing are left out in round 6
 onlyif round=6
 query TT
-SELECT around, list_filter(behind, lambda kind: kind NOT IN ('rewrites', 'branch rows')) FROM beside_rebase('r6')
+SELECT around, list_filter(behind, lambda kind: kind NOT IN ('rewrites', 'branch rows', 'table names'))
+FROM beside_rebase('r6')
 ----
 listing 11	[listing, listing, file list, file list, file list, head, snapshot rows]
 
