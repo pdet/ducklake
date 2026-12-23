@@ -261,12 +261,18 @@ SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t)
 ----
 4	5
 
-# a call is taken in the FROM clause beside a scan of the table it writes, the scan reads the table as it stood
+# a scan of a table of the lake beside the call is refused, a scan at a snapshot shares the statement with it
+statement error
+SELECT table_name, rows_deleted, (SELECT list(i ORDER BY i) FROM lake.t) FROM ducklake_revert('lake', 2)
+----
+Binder Error: ducklake_revert: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
 statement ok
 BEGIN
 
 query TIT
-SELECT table_name, rows_deleted, (SELECT list(i ORDER BY i) FROM lake.t) FROM ducklake_revert('lake', 2)
+SELECT table_name, rows_deleted, (SELECT list(i ORDER BY i) FROM lake.t AT (VERSION => 4))
+FROM ducklake_revert('lake', 2)
 ----
 t	1	[1, 2, 3, 10, 11]
 
