@@ -1441,6 +1441,7 @@
         "test/sql/branches/branch_merge_replay_delete_files_retried.test",
         "test/sql/branches/branch_merge_replay_delete_files_without_ids.test",
         "test/sql/branches/branch_merge_across_rewrite_retried.test",
+        "test/sql/branches/branch_merge_across_rewrite_reset.test",
         "test/sql/branches/branch_merge_replay_folded_deletions.test",
         "test/sql/branches/branch_merge_replay_inlined_deletions.test",
         "test/sql/branches/branch_merge_replay_refusals.test",
