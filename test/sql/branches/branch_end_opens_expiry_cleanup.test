@@ -41,11 +41,11 @@ CALL ducklake_expire_snapshots('dl', versions => [1])
 statement ok
 CALL disable_logging()
 
-# the probe reads the ends of every branch, so the view kind runs its cleanup and no other kind does
+# the probe reads the ends of every branch, so the view kind runs its cleanup and no other kind deletes
 query III
 SELECT count(*) FILTER (WHERE query LIKE '%DELETE FROM%ducklake_view AS r WHERE%'),
     count(*) FILTER (WHERE query LIKE '%DELETE FROM%ducklake_view_visibility AS e%'),
-    count(*) FILTER (WHERE query LIKE '%AS r WHERE%' OR query LIKE '%_visibility AS e%')
+    count(*) FILTER (WHERE query LIKE '%AS r WHERE%' OR query LIKE '%DELETE FROM%_visibility AS e%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	1	2

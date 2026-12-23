@@ -58,11 +58,12 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	1
 
-# no other kind, no table and no file has an end, so nothing else of the row cleanup runs
+# no other kind, no table and no file has an end, so no other row or end is deleted and no payload is listed
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%AS r WHERE%' OR query LIKE '%_visibility AS e%' OR query LIKE '%SELECT DISTINCT t.table_id%'
-    OR query LIKE '%ASOF LEFT JOIN%' OR query LIKE '%SELECT table_id, table_name FROM%ducklake_inlined_data_tables%'
+WHERE query LIKE '%AS r WHERE%' OR query LIKE '%DELETE FROM%_visibility AS e%'
+    OR query LIKE '%SELECT DISTINCT t.table_id%' OR query LIKE '%ASOF LEFT JOIN%'
+    OR query LIKE '%SELECT table_id, table_name FROM%ducklake_inlined_data_tables%'
 ----
 2
 
