@@ -1740,20 +1740,6 @@ string DuckLakeMetadataManager::MergedInlinedAggregatesQuery(const Identifier &t
 	                          col_names.branch_id, branch_id);
 }
 
-bool DuckLakeMetadataManager::BranchHoldsInlinedRows(const DuckLakeInlinedTables &inlined_tables,
-                                                     const DuckLakeBranchSegment &rows) {
-	for (const auto &query : BranchInlinedRowsQueries(inlined_tables.payloads, rows)) {
-		auto result = Query(string(query));
-		result->ThrowIfError("Failed to read the inlined rows of a branch from DuckLake: ");
-		for (auto &row : *result) {
-			if (row.GetValue<bool>(0)) {
-				return true;
-			}
-		}
-	}
-	return false;
-}
-
 string DuckLakeMetadataManager::LiveDataFileCountQuery(TableIndex table_id) {
 	return StringUtil::Format("SELECT COUNT(*) FROM %s data WHERE data.table_id = %d AND data.end_snapshot IS NULL;",
 	                          DataFileSource(true, "{METADATA_CATALOG}", table_id.index), table_id.index);

@@ -1129,11 +1129,9 @@ public:
 	                              const vector<DuckLakePath> &delete_file_paths);
 	//! The statement that reads the newest snapshot a branch holds itself and the highest schema version it recorded
 	static string BranchHeadQuery(const DuckLakeBranchChain &rows);
-	//! The statements that tell whether an inlined data table of main holds a row of the segment, one per group
+	//! The statements that tell whether an inlined data table holds a row of the segment, one per group of tables
 	static vector<string> BranchInlinedRowsQueries(const vector<Identifier> &payloads,
 	                                               const DuckLakeBranchSegment &rows);
-	//! Whether an inlined data table of main holds a row of the segment
-	bool BranchHoldsInlinedRows(const DuckLakeInlinedTables &inlined_tables, const DuckLakeBranchSegment &rows);
 	//! The statement that tells whether a table of a branch holds a row, and one that is no row of it above its fork
 	static string MergedInlinedTableProbe(const Identifier &table_name, idx_t branch_id, idx_t fork);
 	//! The statement that reads aggregates over the rows a branch holds in an inlined data table it registered

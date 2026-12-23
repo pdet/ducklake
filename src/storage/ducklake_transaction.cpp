@@ -2687,20 +2687,8 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 	for (auto &rows : merge.source.Segments()) {
 		branch_rows.push_back(rows.branch_id);
 	}
-	auto inlined_tables = GetMetadataManager().ListInlinedTables(branch_rows);
-	for (auto &rows : merge.source.Segments()) {
-		if (!GetMetadataManager().BranchHoldsInlinedRows(inlined_tables, rows)) {
-			continue;
-		}
-		if (rebase) {
-			throw NotImplementedException("Cannot rebase branch \"%s\" yet, it holds inlined rows", committed.name);
-		}
-		throw NotImplementedException("Cannot merge branch \"%s\" yet, an inlined data table of main holds rows of "
-		                              "the branch",
-		                              committed.name);
-	}
 	DuckLakeTransactionState::ReadMergedInlinedTables(
-	    merge, inlined_tables,
+	    merge, GetMetadataManager().ListInlinedTables(branch_rows),
 	    [&](const Identifier &table_name) { return GetMetadataManager().RegisteredInlinedTableExists(table_name); },
 	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
 	if (target_head.snapshot_id != newest_snapshot_id) {

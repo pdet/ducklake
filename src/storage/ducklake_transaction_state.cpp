@@ -1838,6 +1838,21 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	}
 }
 
+//! Whether one of the inlined data tables holds a row of the segment
+static bool HoldsInlinedRows(const vector<Identifier> &payloads, const DuckLakeBranchSegment &rows,
+                             const std::function<unique_ptr<QueryResult>(string)> &executor) {
+	for (auto &query : DuckLakeMetadataManager::BranchInlinedRowsQueries(payloads, rows)) {
+		auto held = executor(query);
+		held->ThrowIfError("Failed to read the inlined rows of a merged branch from DuckLake: ");
+		for (auto &row : *held) {
+			if (row.GetValue<bool>(0)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 void DuckLakeTransactionState::ReadMergedInlinedTables(DuckLakeBranchMerge &merge,
                                                        const DuckLakeInlinedTables &inlined_tables,
                                                        const std::function<bool(const Identifier &)> &table_exists,
@@ -1846,12 +1861,20 @@ void DuckLakeTransactionState::ReadMergedInlinedTables(DuckLakeBranchMerge &merg
 	auto fork = merge.branch.parent_branch_snapshot.GetIndex();
 	auto &name = merge.branch.name;
 	merge.inlined_tables.clear();
-	for (auto &kept : merge.source.Segments()) {
-		if (kept.branch_id != source && !inlined_tables.branch_payloads.at(kept.branch_id).empty()) {
-			// the rows of one row of the branch move, the row that holds its name
-			throw NotImplementedException("Cannot merge branch \"%s\" yet, the commits its reset kept hold an "
-			                              "inlined data table",
+	for (auto &rows : merge.source.Segments()) {
+		if (HoldsInlinedRows(inlined_tables.payloads, rows, executor)) {
+			if (merge.rebase) {
+				throw NotImplementedException("Cannot rebase branch \"%s\" yet, it holds inlined rows", name);
+			}
+			throw NotImplementedException("Cannot merge branch \"%s\" yet, an inlined data table of main holds rows "
+			                              "of the branch",
 			                              name);
+		}
+		if (rows.branch_id != source &&
+		    HoldsInlinedRows(inlined_tables.branch_payloads.at(rows.branch_id), rows, executor)) {
+			// the rows of one row of the branch move, the row that holds its name
+			throw NotImplementedException(
+			    "Cannot merge branch \"%s\" yet, the commits its reset kept hold inlined rows", name);
 		}
 	}
 	// a registration that stands twice names its table once
@@ -3528,28 +3551,6 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
                                                   const DuckLakeCommitContext &context,
                                                   const DuckLakeInlinedTables &inlined_tables,
                                                   DuckLakeCommitState &commit_state) {
-	for (auto &rows : merge.source.Segments()) {
-		for (const auto &query : DuckLakeMetadataManager::BranchInlinedRowsQueries(inlined_tables.payloads, rows)) {
-			auto inlined_rows = context.conflict_query_executor(query);
-			inlined_rows->ThrowIfError("Failed to read the inlined rows of a merged branch from DuckLake: ");
-			for (auto &row : *inlined_rows) {
-				if (!row.GetValue<bool>(0)) {
-					continue;
-				}
-				// the text holds the name of the branch
-				merge_refused = true;
-				// the rows are read behind the listing, a drop or a reset of the branch since then is told first
-				RecheckBranchConflicts(context);
-				if (merge.rebase) {
-					throw NotImplementedException("Cannot rebase branch \"%s\" yet, it holds inlined rows",
-					                              merge.branch.name);
-				}
-				throw NotImplementedException("Cannot merge branch \"%s\" yet, an inlined data table of main "
-				                              "holds rows of the branch",
-				                              merge.branch.name);
-			}
-		}
-	}
 	auto result = DuckLakeMetadataManager::FoldKeptInlinedDeletionsSql(merge, inlined_tables);
 	result += MergedDataFilesSql(merge, context, commit_state);
 	// the delete files and the stats name the branch, so they come before its other rows move
