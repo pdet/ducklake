@@ -99,11 +99,12 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 2	dev	1	4
 
 # the commit the reset kept conflicts and takes an answer as one of the branch itself
-query IITT
-SELECT first_source_snapshot, main_snapshot, regexp_extract(rule, 'has (.*)', 1), answers
+query IITIIIT
+SELECT first_source_snapshot, main_snapshot, regexp_extract(rule, 'has (.*)', 1), left_out_snapshots,
+    left_out_data_files, left_out_delete_files, answers
 FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-4	5	inserted into it	[main, both]
+4	5	inserted into it	1	0	1	[main, both]
 
 query ITT
 SELECT source_snapshot, changes, resolved

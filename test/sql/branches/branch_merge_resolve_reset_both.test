@@ -70,11 +70,12 @@ DETACH dev
 statement ok
 INSERT INTO dl.t VALUES (4)
 
-query IITT
-SELECT first_source_snapshot, main_snapshot, regexp_extract(rule, 'has (.*)', 1), answers
+query IITIIIT
+SELECT first_source_snapshot, main_snapshot, regexp_extract(rule, 'has (.*)', 1), left_out_snapshots,
+    left_out_data_files, left_out_delete_files, answers
 FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-3	5	inserted into it	[both]
+3	5	inserted into it	6	2	1	[both]
 
 query IIT
 SELECT source_snapshot, snapshot, resolved
@@ -109,3 +110,44 @@ query T
 SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)
 ----
 [1, 2, 4, 10]
+
+# the end the branch made behind the reset stands on the merged file, at the snapshot of its commit
+query I
+SELECT snapshot_id FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND table_id = 1 AND CAST(is_delete AS BOOLEAN)
+----
+10
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0 AND snapshot_id BETWEEN 6 AND 11 ORDER BY snapshot_id
+----
+6	deleted_from_table:1
+7	inserted_into_table:1
+8	inserted_into_table:1
+9	merge_adjacent:1
+10	deleted_from_table:1
+11	inserted_into_table:1
+
+query IIT
+SELECT merge_snapshot_id, old_branch_id, list(new_snapshot_id ORDER BY old_snapshot_id)
+FROM meta.ducklake_snapshot_remap GROUP BY merge_snapshot_id, old_branch_id
+----
+12	2	[6, 7, 8, 9, 10, 11]
+
+# the live data files hold five rows, one of which the delete file of the kept commit takes
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+5	8
+
+# the two files the branch merged, the file the reset undid and the merged file before its new snapshot ids
+query II
+SELECT count(*), count(DISTINCT path) FROM meta.ducklake_files_scheduled_for_deletion
+----
+4	4
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_branch)
+----
+4	1
