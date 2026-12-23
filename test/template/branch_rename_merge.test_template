@@ -110,6 +110,61 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 9 
 10	{branches_created=[dev]}
 11	{branches_merged=[dev]}
 
+# dev deletes from the table that main then inserts into, a conflict that a merge takes with an answer
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# a merge with answers whose branch was renamed between its call and its commit ends too
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+
+statement ok con2
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to merge branch with name dev - but another transaction has renamed it
+
+# a call by the new name takes the same answers, a rename that is open across it ends
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'feature', 'dev')
+
+statement ok con2
+CALL ducklake_merge_branch('dl', 'feature', resolve_tables => MAP {1: 'main'})
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to rename branch with name feature - but another transaction has dropped it already
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 12 ORDER BY snapshot_id
+----
+13	{tables_inserted_into=[1]}
+14	{branches_renamed=[dev -> feature]}
+15	{}
+16	{branches_merged=[feature], tables_resolved_main=[1]}
+
 statement ok
 SET immediate_transaction_mode=false
 
