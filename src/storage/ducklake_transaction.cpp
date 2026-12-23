@@ -2521,7 +2521,7 @@ void DuckLakeTransaction::CreateBranch(const string &name, const string &from_br
 	// the branches are listed again behind the lookups, a row found now was there when they ran
 	auto rows_now = GetMetadataManager().LoadBranches();
 	check_source_row(rows_now);
-	// the commit ends the creation once its parent lost the name it holds now
+	// the commit ends the creation once a parent that holds a name now holds none
 	QueueNewBranch(name, fork->branch_id, fork->snapshot_id, rows_now);
 }
 

@@ -568,7 +568,7 @@ private:
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTagsInternal(bool with_snapshot_time = true);
 	//! The snapshot of a name under which this transaction changed a tag or a branch, unset when it changed neither
 	optional_idx ResolveChangedSnapshotName(const string &name);
-	//! The branch rows, refuses a new branch name that is main or taken
+	//! The branch rows, refuses a creation behind a rename of its transaction and a name that is main or taken
 	vector<DuckLakeBranchInfo> LoadBranchesForNewBranch(const string &name);
 	//! The version as the catalog looks it up, where a string can be the name of a tag or a branch
 	Value GetLookupVersion(const Value &version) const;

@@ -808,7 +808,7 @@ void DuckLakeTransactionState::CheckBranchConflicts(
 		if (parent_id == 0 || ResetsBranch(branch.name)) {
 			continue;
 		}
-		// the creation ends when its parent is gone or lost the name it held at the call
+		// the creation ends when its parent is gone or holds a name no more, under a renamed parent it lands
 		auto parent = DuckLakeBranchChain::FindBranch(branches, parent_id);
 		if (!parent || (parent->name.empty() && branch.parent_named)) {
 			ThrowNameConflict(branch.name, "create branch", "removed the branch it continues from");
