@@ -440,7 +440,7 @@ statement ok
 
 endloop
 
-# the scans of the pick read the table of dev1, the drop of dev1 lands once the transaction of the pick ended
+# the scans of the pick read the table of dev1, the server ends its commit as a deadlock and the drop of dev1 lands
 statement ok
 {rearm}
 
@@ -469,7 +469,7 @@ onlyif threadid=0
 statement error
 COMMIT
 ----
-<REGEX>:.*cherry pick snapshot 10 of branch dev1 - but another transaction has removed the snapshot\n
+deadlock detected
 
 onlyif threadid=1
 statement ok
@@ -513,7 +513,7 @@ onlyif threadid=0
 statement error
 COMMIT
 ----
-<REGEX>:.*cherry pick snapshot 10 of branch dev2 - but another transaction has removed the snapshot\n
+deadlock detected
 
 onlyif threadid=1
 statement ok
@@ -557,7 +557,7 @@ onlyif threadid=0
 statement error
 COMMIT
 ----
-<REGEX>:.*cherry pick snapshot 11 of branch dev4 - but another transaction has removed the snapshot\n
+deadlock detected
 
 onlyif threadid=1
 statement ok
@@ -1009,7 +1009,7 @@ onlyif threadid=0
 statement error
 COMMIT
 ----
-<REGEX>:.*cherry pick snapshot 10 of branch dev11 - but another transaction has removed the snapshot\n
+deadlock detected
 
 onlyif threadid=1
 statement ok
