@@ -1202,6 +1202,7 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 	vector<DuckLakePath> successor_paths;
 	vector<DuckLakeOverwrittenDeleteFile> rewritten_files;
 	vector<DuckLakePath> rewritten_paths;
+	string moved_ends;
 	for (auto &file : files) {
 		auto &table_path = table_paths[file.table_id.index];
 		if (file.replaced_begin_snapshot.IsValid()) {
@@ -1242,6 +1243,11 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 		predecessor.path = DuckLakeMetadataManager::FromRelativePath(DuckLakePath {file.path, file.path_is_relative},
 		                                                             table_path, separator);
 		rewritten_paths.push_back(DuckLakeMetadataManager::GetRelativePath(predecessor.path, data_path, separator));
+		if (file.end_snapshot.IsValid()) {
+			// the end the branch gave the file is the end of its successor and moves with the events of the branch
+			moved_ends += DuckLakeMetadataManager::MoveDeleteFileEndSql(merge.branch.branch_id,
+			                                                            predecessor.delete_file_id, successor.id);
+		}
 		rewritten_files.push_back(std::move(predecessor));
 		// the statements below name the successor, whose event stands where it belongs
 		file.delete_file_id = successor.id;
@@ -1260,7 +1266,8 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 			successors.push_back(std::move(successor));
 		}
 	}
-	auto result = DuckLakeMetadataManager::DeleteOverwrittenDeleteFiles(rewritten_files, rewritten_paths, true);
+	auto result =
+	    moved_ends + DuckLakeMetadataManager::DeleteOverwrittenDeleteFiles(rewritten_files, rewritten_paths, true);
 	// the successors of a rebase are files of the branch, those of a merge files of the branch it merges into
 	const auto &chain = merge.rebase ? merged_chains.at(merge.branch.branch_id) : context.commit_chain;
 	result += DuckLakeMetadataManager::WriteNewDeleteFiles(successors, successor_paths, context.SupportsV1_1Metadata(),
@@ -2616,12 +2623,19 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	}
 	for (auto &snapshot : own) {
 		auto &changes = snapshot.changes;
-		if (!changes.tables_flushed_inlined.empty() || !changes.tables_compacted.empty() ||
-		    !changes.tables_rewrite_delete.empty()) {
-			// the files such a commit writes hold rows whose ids and snapshots no merge reads yet
+		// a rewrite begins a file without snapshot ids, a flush writes files that hold its snapshots
+		string obstacle;
+		if (!changes.tables_flushed_inlined.empty()) {
+			obstacle = "flushed inlined data";
+		} else if (!changes.tables_compacted.empty()) {
+			obstacle = "lists a compaction of an older version";
+		} else if (merge.rebase && !changes.tables_rewrite_delete.empty()) {
+			// a rebase moves no file of a rewrite yet
+			obstacle = "rewrote data files";
+		}
+		if (!obstacle.empty()) {
 			throw NotImplementedException(
-			    refusal + StringUtil::Format("snapshot %d of the branch flushed inlined data or rewrote data files",
-			                                 snapshot.snapshot_id));
+			    refusal + StringUtil::Format("snapshot %d of the branch %s", snapshot.snapshot_id, obstacle));
 		}
 	}
 	// the data files of main the branch ended that hold a row main added behind the fork, with the snapshot of the end
@@ -3635,8 +3649,12 @@ bool DuckLakeTransactionState::TryMergeInlinedStats(TableIndex table_id,
 			string nan_expr =
 			    is_float ? StringUtil::Format("COALESCE(BOOL_OR(isnan(%s)), false)", col_expr) : string("false");
 			// text bounds are in binary order, whatever the default collation of the session that runs the query
-			auto bound_expr =
-			    source_type.id() == LogicalTypeId::VARCHAR ? DuckLakeUtil::WithBinaryCollation(col_expr) : col_expr;
+			auto bound_expr = col_expr;
+			if (source_type.id() == LogicalTypeId::VARCHAR) {
+				// COLLATE takes VARCHAR itself, a type over it like JSON is cast first
+				bound_expr =
+				    DuckLakeUtil::WithBinaryCollation(source_type.HasAlias() ? col_expr + "::VARCHAR" : col_expr);
+			}
 			select_list += StringUtil::Format(", MIN(%s)::VARCHAR, MAX(%s)::VARCHAR, COUNT(%s), %s", bound_expr,
 			                                  bound_expr, col_expr, nan_expr);
 		}
@@ -5098,7 +5116,7 @@ void DuckLakeTransactionState::GetNewViewInfo(DuckLakeCommitState &commit_state,
 		auto lc = view.get().GetLocalChange();
 		if (lc.type == LocalChangeType::SET_COMMENT) {
 			view_comment_remaining++;
-		} else if (lc.type == LocalChangeType::SET_COLUMN_COMMENT && !lc.view_column_comment_name.empty()) {
+		} else if (lc.type == LocalChangeType::SET_COLUMN_COMMENT && lc.view_column_comment_name.IsSet()) {
 			view_column_comment_remaining[lc.view_column_comment_name]++;
 		}
 	}
@@ -5118,7 +5136,7 @@ void DuckLakeTransactionState::GetNewViewInfo(DuckLakeCommitState &commit_state,
 		}
 		case LocalChangeType::SET_COLUMN_COMMENT: {
 			auto local_change = view.GetLocalChange();
-			if (local_change.view_column_comment_name.empty()) {
+			if (!local_change.view_column_comment_name.IsSet()) {
 				throw InternalException("SET_COLUMN_COMMENT on view without view_column_comment_name");
 			}
 			auto &rem = view_column_comment_remaining[local_change.view_column_comment_name];
@@ -6263,10 +6281,9 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			RollbackKeepingError(context);
 			retryable_metadata_error =
 			    retryable_metadata_error || context.is_retryable_metadata_error(error.RawMessage());
-			auto error_without_query = context.commit_error_without_query(error.RawMessage());
 			// a refusal of a merge or a rebase is final, a name or a path in its text can hold a word of a conflict
 			bool retryable = !merge_refused && (retryable_metadata_error ||
-			                                    (can_retry && DuckLakeTransaction::RetryOnError(error_without_query)));
+			                                    (can_retry && DuckLakeTransaction::RetryOnError(error.RawMessage())));
 			// a rejection is an answer of the catalog: it rolled back, so nothing was published
 			bool rejected = retryable || context.is_catalog_rejection(error.RawMessage());
 			bool publication_unknown = commit_sent && (!rejected || CommitMayHaveBeenPublished(error));
@@ -6275,7 +6292,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
 			} else if (batch_failed && error.Type() != ExceptionType::INTERNAL) {
 				// the failed cast of a guarded counter carries its conflict text, which replaces the error of the cast
-				auto counter_conflict = DuckLakeMetadataManager::EmbeddedCounterConflict(error_without_query);
+				auto counter_conflict = DuckLakeMetadataManager::EmbeddedCounterConflict(error.RawMessage());
 				if (!counter_conflict.empty()) {
 					error = ErrorData(ExceptionType::TRANSACTION, counter_conflict);
 				}
