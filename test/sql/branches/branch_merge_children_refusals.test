@@ -161,14 +161,14 @@ Cannot rebase branch "top", this transaction reset it
 statement ok
 ROLLBACK
 
-# a snapshot of top that flushed inlined rows, by a changes row by hand
+# a snapshot of top that lists a compaction of an older version, by a changes row by hand
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inline_flush:2' WHERE branch_id = 4 AND snapshot_id = 10
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'compacted_table:2' WHERE branch_id = 4 AND snapshot_id = 10
 
 statement error
 CALL ducklake_merge_branch('dl', 'up')
 ----
-Cannot rebase branch "top" yet, main has committed since snapshot 7, which branch "up" continues from, and snapshot 10 of the branch flushed inlined data
+Cannot rebase branch "top" yet, main has committed since snapshot 7, which branch "up" continues from, and snapshot 10 of the branch lists a compaction of an older version
 
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:2'
