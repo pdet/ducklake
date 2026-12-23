@@ -237,7 +237,7 @@ main	t	0	1	0
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 11
 ----
-12	inserted_into_table:1,deleted_from_table:1
+12	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:0.9,deleted_from_table:1:0.9
 
 query II
 SELECT rowid, a FROM dev.t WHERE id = 1

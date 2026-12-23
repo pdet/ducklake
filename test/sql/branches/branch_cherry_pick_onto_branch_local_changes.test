@@ -158,7 +158,7 @@ SELECT snapshot_id, rowid, change_type, id, a, s FROM dev.table_changes('t', 4, 
 query IIT
 SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
 ----
-1	4	inserted_into_table:1,deleted_from_table:1
+1	4	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:0.6,deleted_from_table:1:0.6,deleted_from_table:1:0.7,deleted_from_table:1:0.9
 
 # snapshot 10 of main inserts, its pick lands in a transaction that inserted a row and deleted it again
 statement ok
@@ -197,8 +197,8 @@ query IIT
 SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
 ORDER BY snapshot_id
 ----
-1	4	inserted_into_table:1,deleted_from_table:1
-1	5	inserted_into_table:1,delete_attempted_on_table:1
+1	4	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:0.6,deleted_from_table:1:0.6,deleted_from_table:1:0.7,deleted_from_table:1:0.9
+1	5	inserted_into_table:1,delete_attempted_on_table:1,inserted_into_table:1:0.10
 
 # a new attach of dev reads the same rows
 statement ok
@@ -239,7 +239,7 @@ SELECT list(id ORDER BY id) FROM lake.t
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 11
 ----
-inserted_into_table:1
+inserted_into_table:1,inserted_into_table:1:1.5,inserted_into_table:1:0.10
 
 # kid continues from snapshot 11 of main, its pick of snapshot 5 of dev lands as a commit of kid without the entry
 statement ok
@@ -262,7 +262,7 @@ SELECT list(id ORDER BY id) FROM kid.t
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2
 ----
-12	inserted_into_table:1
+12	inserted_into_table:1,inserted_into_table:1:1.5,inserted_into_table:1:0.10
 
 include test/template/branch_write_invariants.test_template
 

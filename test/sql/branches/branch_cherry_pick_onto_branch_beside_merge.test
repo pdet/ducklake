@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_onto_branch_beside_merge.test
-# description: a merge of a branch that picked from main replays a picked insert and meets a picked delete or update
+# description: a merge of a branch that picked an insert, a delete or an update from main meets the commit it picked
 # group: [branches]
 
 require ducklake
@@ -40,14 +40,23 @@ main	t	1	0	0
 statement ok
 DETACH ins
 
-# no record names the snapshot as picked, the merge replays it and main holds the row of its snapshot 4 twice
+# the merge would replay the row that main holds since its snapshot 4
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'ins', dry_run => true)
 ----
-3	5	NULL
+3	5	snapshot 4 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked
+
+statement error
+CALL ducklake_merge_branch('lake', 'ins')
+----
+Transaction conflict - attempting to merge branch "ins" - but its snapshot 3 meets snapshot 4 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked
+
+# main inserts such a row itself as its snapshot 5 and drops ins as its 6
+statement ok
+INSERT INTO lake.t VALUES (4)
 
 statement ok
-CALL ducklake_merge_branch('lake', 'ins')
+CALL ducklake_drop_branch('lake', 'ins')
 
 query II
 SELECT rowid, i FROM lake.t ORDER BY rowid
@@ -56,7 +65,7 @@ SELECT rowid, i FROM lake.t ORDER BY rowid
 1	2
 2	3
 3	4
-4	4
+5	4
 
 # del continues from snapshot 6 of main, whose snapshot 8 deletes, the pick is snapshot 7 of del
 statement ok
@@ -74,16 +83,16 @@ CALL ducklake_cherry_pick('del', 'main', 8)
 ----
 main	t	0	0	1
 
-# main and the branch deleted from one data file, the dry run lists that conflict and the merge is refused
+# the picked delete names the table and not the data file that main and the branch deleted from
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'del', dry_run => true)
 ----
-7	9	snapshot 8 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+7	9	snapshot 8 of main - attempting to delete from table with index "1" - but another transaction has made this change, which the branch cherry picked
 
 statement error
 CALL ducklake_merge_branch('lake', 'del')
 ----
-Transaction conflict - attempting to merge branch "del" - but its snapshot 7 meets snapshot 8 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+Transaction conflict - attempting to merge branch "del" - but its snapshot 7 meets snapshot 8 of main - attempting to delete from table with index "1" - but another transaction has made this change, which the branch cherry picked
 
 # main and the branch stay as they were
 query IT
@@ -112,16 +121,16 @@ CALL ducklake_cherry_pick('upd', 'main', 10)
 ----
 main	t	0	1	0
 
-# the picked update inserts into the table main deleted from, the rule of an insert beside a delete refuses the merge
+# the picked update is named by the rows it inserts, ahead of the rule of an insert beside a delete
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'upd', dry_run => true)
 ----
-9	11	snapshot 10 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
+9	11	snapshot 10 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked
 
 statement error
 CALL ducklake_merge_branch('lake', 'upd')
 ----
-Transaction conflict - attempting to merge branch "upd" - but its snapshot 9 meets snapshot 10 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
+Transaction conflict - attempting to merge branch "upd" - but its snapshot 9 meets snapshot 10 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked
 
 include test/template/branch_write_invariants.test_template
 

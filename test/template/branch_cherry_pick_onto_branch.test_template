@@ -238,7 +238,7 @@ SELECT rowid, id, a, s FROM dev.t ORDER BY rowid
 query IIT
 SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
 ----
-1	5	inserted_into_table:1
+1	5	inserted_into_table:1,inserted_into_table:1:0.7
 
 # the commit that inserts, updates and deletes, the updated row keeps its row id
 query TTIII
@@ -326,12 +326,12 @@ query IITTTT
 SELECT branch_id, snapshot_id, changes_made, author, commit_message, commit_extra_info
 FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
 ----
-1	5	inserted_into_table:1	NULL	NULL	NULL
-1	6	inserted_into_table:1,deleted_from_table:1	ann	mixed commit	{"ticket": 7}
-1	7	deleted_from_table:1	NULL	NULL	NULL
-1	8	inserted_into_table:1	NULL	NULL	NULL
-1	9	inserted_into_table:1,deleted_from_table:1	NULL	NULL	NULL
-1	10	inserted_into_table:2,deleted_from_table:2	NULL	NULL	NULL
+1	5	inserted_into_table:1,inserted_into_table:1:0.7	NULL	NULL	NULL
+1	6	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:0.8,deleted_from_table:1:0.8	ann	mixed commit	{"ticket": 7}
+1	7	deleted_from_table:1,deleted_from_table:1:0.9	NULL	NULL	NULL
+1	8	inserted_into_table:1,inserted_into_table:1:2.6	NULL	NULL	NULL
+1	9	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:2.7,deleted_from_table:1:2.7	NULL	NULL	NULL
+1	10	inserted_into_table:2,deleted_from_table:2,deleted_from_table:2:2.8,inserted_into_table:2:0.10,deleted_from_table:2:0.10	NULL	NULL	NULL
 
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
@@ -932,17 +932,17 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 ----
 23	inserted_into_table:1
 24	inserted_into_table:2
-25	deleted_from_table:1
+25	deleted_from_table:1,deleted_from_table:1:0.24
 26	inserted_into_table:1
-27	inserted_into_table:1,deleted_from_table:1
+27	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:0.25,deleted_from_table:1:0.25
 28	deleted_from_table:1
-29	deleted_from_table:1
+29	deleted_from_table:1,deleted_from_table:1:0.27
 30	deleted_from_table:1
-31	inserted_into_table:1
+31	inserted_into_table:1,inserted_into_table:1:0.26
 32	deleted_from_table:1
-33	inserted_into_table:1,deleted_from_table:1
+33	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:0.28,deleted_from_table:1:0.28
 34	deleted_from_table:1
-35	deleted_from_table:1
+35	deleted_from_table:1,deleted_from_table:1:0.29
 
 # main took its own nine commits, no pick onto late wrote a snapshot of main
 query IT
@@ -1122,7 +1122,7 @@ SELECT (SELECT count(*) FROM dev.snapshots() WHERE snapshot_id = 5), (SELECT cou
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1
 ----
-inserted_into_table:1,expired_snapshot:5
+inserted_into_table:1,inserted_into_table:1:0.30,expired_snapshot:5
 
 # that snapshot is 16 of dev, 17 where the pick behind the drop landed, and late is refused a pick of it by its kind
 statement ok

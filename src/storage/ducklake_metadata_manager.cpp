@@ -1848,6 +1848,12 @@ vector<DuckLakeMergedSnapshot> DuckLakeMetadataManager::ReadMergedSnapshots(Quer
 	return snapshots;
 }
 
+string DuckLakeMetadataManager::MovedSnapshotsQuery(const set<idx_t> &old_branch_ids) {
+	return StringUtil::Format("SELECT old_branch_id, old_snapshot_id, branch_id, new_snapshot_id FROM "
+	                          "{METADATA_CATALOG}.ducklake_snapshot_remap WHERE old_branch_id IN (%s);",
+	                          GenerateIDList(old_branch_ids));
+}
+
 string DuckLakeMetadataManager::MergedDeleteFilesQuery(const DuckLakeBranchChain &rows) {
 	// a reset branch can end a file of a commit its reset kept, the end then lies on a newer row of the chain
 	auto own_end = rows.Segments().size() > 1 ? ChainConjunct(rows, "own_end", "snapshot_id")

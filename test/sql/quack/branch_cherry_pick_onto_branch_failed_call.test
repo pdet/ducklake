@@ -179,7 +179,7 @@ query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
 ----
 6	inserted_into_table:1
-7	inserted_into_table:1
+7	inserted_into_table:1,inserted_into_table:1:0.8
 
 query IIII
 FROM dev_state()

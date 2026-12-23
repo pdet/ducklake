@@ -1111,9 +1111,16 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 
 namespace {
 
+//! The name a cherry pick records for a snapshot of a branch
+string PickedSnapshotName(idx_t branch_id, idx_t snapshot_id) {
+	return StringUtil::Format("%d.%d", branch_id, snapshot_id);
+}
+
 //! What a snapshot of one side of a merge changed
 struct MergeSideSnapshot {
 	idx_t snapshot_id = 0;
+	//! The name a cherry pick of the snapshot records
+	string name;
 	//! The change list as the catalog holds it
 	string changes_made;
 	SnapshotChangeInformation changes;
@@ -1173,6 +1180,36 @@ TransactionChangeInformation MergedSnapshotChanges(const MergeSideSnapshot &snap
 	result.created_snapshot_tags = changes.created_snapshot_tags;
 	result.dropped_snapshot_tags = changes.dropped_snapshot_tags;
 	return result;
+}
+
+//! Fails when both snapshots hold the changes of one commit, which a cherry pick of either side made again
+void CheckPickedConflicts(const MergeSideSnapshot &snapshot, const MergeSideSnapshot &other) {
+	auto &changes = snapshot.changes;
+	auto check = [&](const set<TableIndex> &tables, const char *conflict_action) {
+		ConflictCheck(changes.inserted_tables, "insert into table", {{tables, conflict_action}});
+		ConflictCheck(changes.tables_deleted_from, "delete from table", {{tables, conflict_action}});
+	};
+	for (auto &picked : other.changes.picked_snapshots) {
+		if (picked.first == snapshot.name ||
+		    changes.picked_snapshots.find(picked.first) != changes.picked_snapshots.end()) {
+			check(picked.second, "cherry picked this change already");
+		}
+	}
+	auto picked = changes.picked_snapshots.find(other.name);
+	if (picked != changes.picked_snapshots.end()) {
+		check(picked->second, "made this change, which the branch cherry picked");
+	}
+}
+
+//! Adds the new name of a moved snapshot to the cherry picks of a side that name it
+void AddMovedSnapshotName(vector<MergeSideSnapshot> &side, const string &old_name, const string &new_name) {
+	for (auto &snapshot : side) {
+		auto &picked_snapshots = snapshot.changes.picked_snapshots;
+		auto picked = picked_snapshots.find(old_name);
+		if (picked != picked_snapshots.end()) {
+			picked_snapshots[new_name].insert(picked->second.begin(), picked->second.end());
+		}
+	}
 }
 
 //! The path key of every schema of the catalog by its id
@@ -1520,6 +1557,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	for (auto &snapshot : merge.snapshots) {
 		MergeSideSnapshot side;
 		side.snapshot_id = snapshot.source_snapshot;
+		side.name = PickedSnapshotName(source.OwnerOf(side.snapshot_id), side.snapshot_id);
 		side.changes = SnapshotChangeInformation::ParseChangesMade(snapshot.changes_made);
 		own.push_back(std::move(side));
 	}
@@ -1593,6 +1631,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	for (auto &snapshot : DuckLakeMetadataManager::ReadMergedSnapshots(*other_rows, 0)) {
 		MergeSideSnapshot side;
 		side.snapshot_id = snapshot.source_snapshot;
+		side.name = PickedSnapshotName(target, side.snapshot_id);
 		side.changes_made = snapshot.changes_made;
 		side.changes = SnapshotChangeInformation::ParseChangesMade(snapshot.changes_made);
 		others.push_back(std::move(side));
@@ -1604,6 +1643,28 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		                            "since snapshot %d, which the branch continues from, so what they changed cannot "
 		                            "be compared with the branch",
 		                            merge.Verb(), name, committed - others.size(), committed, fork);
+	}
+	// a snapshot that was cherry picked from a third branch has a new name behind a merge or a rebase of that branch
+	set<idx_t> picked_branches;
+	for (auto side : {&own, &others}) {
+		for (auto &snapshot : *side) {
+			for (auto &picked : snapshot.changes.picked_snapshots) {
+				picked_branches.insert(StringUtil::ToUnsigned(picked.first));
+			}
+		}
+	}
+	picked_branches.erase(target);
+	for (auto &segment : source.Segments()) {
+		picked_branches.erase(segment.branch_id);
+	}
+	if (!picked_branches.empty()) {
+		auto moved_rows = read(DuckLakeMetadataManager::MovedSnapshotsQuery(picked_branches), "the moved snapshots");
+		for (auto &row : *moved_rows) {
+			auto old_name = PickedSnapshotName(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1));
+			auto new_name = PickedSnapshotName(row.GetValue<idx_t>(2), row.GetValue<idx_t>(3));
+			AddMovedSnapshotName(own, old_name, new_name);
+			AddMovedSnapshotName(others, old_name, new_name);
+		}
 	}
 	// a row counts for the snapshot of its side that wrote it, neither side is empty here
 	auto side_snapshot = [&](idx_t branch_id, idx_t snapshot_id) -> MergeSideSnapshot & {
@@ -1746,18 +1807,10 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		auto &conflict = merge.snapshots[i].conflict;
 		idx_t conflict_snapshot = DConstants::INVALID_INDEX;
 		auto changes = MergedSnapshotChanges(snapshot);
-		// a commit of main that cherry picked the snapshot holds its changes already, it is named ahead of any other
-		auto snapshot_key = StringUtil::Format("%d.%d", source.OwnerOf(snapshot.snapshot_id), snapshot.snapshot_id);
-		for (const MergeSideSnapshot &other : distinct_others) {
-			auto picked = other.changes.picked_snapshots.find(snapshot_key);
-			if (picked == other.changes.picked_snapshots.end()) {
-				continue;
-			}
+		// a commit of main that holds the changes of the snapshot by a cherry pick is named ahead of any other
+		for (const auto &other : others) {
 			try {
-				ConflictCheck(changes.tables_inserted_into, "insert into table",
-				              {{picked->second, "cherry picked this change already"}});
-				ConflictCheck(changes.tables_deleted_from, "delete from table",
-				              {{picked->second, "cherry picked this change already"}});
+				CheckPickedConflicts(snapshot, other);
 			} catch (TransactionException &ex) {
 				conflict = describe(other.snapshot_id, ErrorData(ex));
 				break;
@@ -1995,13 +2048,20 @@ void AddChangeInfo(DuckLakeCommitState &commit_state, vector<string> &changes_ma
 void AddPickedChangeInfo(vector<string> &changes_made, const DuckLakePickedCommit &commit,
                          const TransactionChangeInformation &changes) {
 	auto picked = SnapshotChangeInformation::ParseChangesMade(commit.changes_made);
+	auto name = PickedSnapshotName(commit.snapshot.branch_id, commit.snapshot.snapshot_id);
 	auto add_tables = [&](const set<TableIndex> &picked_tables, const set<TableIndex> &tables,
 	                      const char *change_type) {
 		for (auto &table_id : picked_tables) {
 			// a table in which the commit keeps none of the changes is not in its list
-			if (tables.find(table_id) != tables.end()) {
-				changes_made.push_back(StringUtil::Format("%s:%d:%d.%d", change_type, table_id.index,
-				                                          commit.snapshot.branch_id, commit.snapshot.snapshot_id));
+			if (tables.find(table_id) == tables.end()) {
+				continue;
+			}
+			changes_made.push_back(StringUtil::Format("%s:%d:%s", change_type, table_id.index, name));
+			// the picked snapshot can hold changes of a cherry pick itself, which stay named
+			for (auto &earlier : picked.picked_snapshots) {
+				if (earlier.second.find(table_id) != earlier.second.end()) {
+					changes_made.push_back(StringUtil::Format("%s:%d:%s", change_type, table_id.index, earlier.first));
+				}
 			}
 		}
 	};

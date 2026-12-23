@@ -1120,6 +1120,8 @@ public:
 	static string BranchChangesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot, idx_t head);
 	//! The snapshots in the rows of BranchChangesQuery, each with the snapshot it becomes when it moves by the offset
 	static vector<DuckLakeMergedSnapshot> ReadMergedSnapshots(QueryResult &result, idx_t offset);
+	//! The statement that reads which snapshots of the branches moved, each with the branch and the id it has now
+	static string MovedSnapshotsQuery(const set<idx_t> &old_branch_ids);
 	//! The statement that reads the schema version and the next file id a snapshot recorded
 	static string SnapshotRecordQuery(idx_t branch_id, idx_t snapshot_id);
 	//! The statement that reads the data files a branch added that hold the snapshot of each of their rows

@@ -76,3 +76,33 @@ ORDER BY snapshot_id
 5	inserted_into_table:1,inserted_into_table:1:2.2
 6	inserted_into_table:1
 7	inserted_into_table:1,inserted_into_table:1:2.2
+
+# side is branch 3, it picks snapshot 6 of main behind the call of its merge, whose commit ends
+statement ok
+CALL ducklake_create_branch('lake', 'side', version => 1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'side', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO side.t VALUES (30, 30)
+
+statement ok con1
+BEGIN
+
+query IIT con1
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('{other}', 'side')
+----
+2	9	NULL
+
+statement ok
+CALL ducklake_cherry_pick('side', 'main', 6)
+
+statement ok
+DETACH side
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to merge branch "side" - but its snapshot 3 meets snapshot 6 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked\n
