@@ -325,7 +325,7 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 18	{flushed_inlined=[3]}
 19	{flushed_inlined=[4]}
 
-# the server holds no inlined row of b, c or d and every file under the data path is one that a row of the catalog names
+# the server holds no inlined row of b, c or d
 foreach inlined 2_6 3_7 4_8
 
 query I
@@ -335,19 +335,7 @@ SELECT rows FROM on_server('SELECT count(*) AS rows FROM main.ducklake_inlined_d
 
 endloop
 
-statement ok
-SET VARIABLE file_rows = (SELECT count(*) FROM meta.ducklake_data_file)
-
-statement ok
-SET VARIABLE file_rows = getvariable('file_rows') + (SELECT count(*) FROM meta.ducklake_delete_file)
-
-statement ok
-SET VARIABLE file_rows = getvariable('file_rows') + (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
-
-query I
-SELECT count(*) - getvariable('file_rows') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
-----
-0
+include test/template/branch_stored_files.test_template
 
 # the same range again reads no superseded table and lands whole
 query TTIII
@@ -372,6 +360,8 @@ a	21	7	27	true
 b	1	7	7	true
 c	1	8	8	true
 d	1	8	8	true
+
+include test/template/branch_stored_files.test_template
 
 include test/template/branch_write_invariants.test_template
 

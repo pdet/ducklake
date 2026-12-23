@@ -72,16 +72,13 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 11	inserted_into_table:1
 12	inserted_into_table:1
 
-# every file under the data path is one that a row of the catalog names, also as scheduled for its removal
+include test/template/branch_stored_files.test_template
+
+# the file rows of the catalog, also those scheduled for their removal
 statement ok
 CREATE MACRO file_rows() AS ((SELECT count(*) FROM meta.ducklake_data_file)
     + (SELECT count(*) FROM meta.ducklake_delete_file)
     + (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion))
-
-query I
-SELECT count(*) - file_rows() FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
-----
-0
 
 # the rows of t, the file rows and the files of the schema main in front of the calls
 statement ok

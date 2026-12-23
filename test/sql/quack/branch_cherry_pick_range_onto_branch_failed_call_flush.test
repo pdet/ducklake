@@ -278,20 +278,7 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('tgt') WHERE snapshot_id > 1
 ----
 16	{tables_inserted_into=[5]}
 
-# every file under the data path is one that a row of the catalog names
-statement ok
-SET VARIABLE file_rows = (SELECT count(*) FROM meta.ducklake_data_file)
-
-statement ok
-SET VARIABLE file_rows = getvariable('file_rows') + (SELECT count(*) FROM meta.ducklake_delete_file)
-
-statement ok
-SET VARIABLE file_rows = getvariable('file_rows') + (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
-
-query I
-SELECT count(*) - getvariable('file_rows') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
-----
-0
+include test/template/branch_stored_files.test_template
 
 # the same range in a new transaction reads no superseded table of b and lands whole
 statement ok
