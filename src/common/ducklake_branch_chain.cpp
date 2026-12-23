@@ -47,6 +47,19 @@ optional_ptr<const DuckLakeBranchInfo> DuckLakeBranchChain::FindBranch(const vec
 	return result;
 }
 
+optional_ptr<const DuckLakeBranchInfo> DuckLakeBranchChain::FindNamedParent(const vector<DuckLakeBranchInfo> &branches,
+                                                                            const DuckLakeBranchInfo &branch) {
+	auto parent_id = branch.parent_id;
+	for (idx_t step = 0; step < branches.size() && parent_id.IsValid(); step++) {
+		auto parent = FindBranch(branches, parent_id.GetIndex());
+		if (!parent || parent->branch_id == 0 || !parent->name.empty()) {
+			return parent;
+		}
+		parent_id = parent->parent_id;
+	}
+	return nullptr;
+}
+
 DuckLakeBranchChain DuckLakeBranchChain::Resolve(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id) {
 	vector<DuckLakeBranchSegment> segments;
 	// the cap of a parent is the fork snapshot of its child, clamped by the caps below it
@@ -78,24 +91,11 @@ DuckLakeBranchChain DuckLakeBranchChain::Resolve(const vector<DuckLakeBranchInfo
 	return DuckLakeBranchChain(std::move(segments));
 }
 
-optional_ptr<const DuckLakeBranchInfo> DuckLakeBranchChain::NamedParent(const vector<DuckLakeBranchInfo> &branches,
-                                                                        const DuckLakeBranchInfo &branch) {
-	auto parent_id = branch.parent_id;
-	for (idx_t step = 0; step < branches.size() && parent_id.IsValid(); step++) {
-		auto parent = FindBranch(branches, parent_id.GetIndex());
-		if (!parent || parent->branch_id == 0 || !parent->name.empty()) {
-			return parent;
-		}
-		parent_id = parent->parent_id;
-	}
-	return nullptr;
-}
-
 vector<DuckLakeBranchInfo> DuckLakeBranchChain::BranchesBelow(const vector<DuckLakeBranchInfo> &branches,
                                                               idx_t branch_id) {
 	multimap<idx_t, reference<const DuckLakeBranchInfo>> children;
 	for (auto &branch : branches) {
-		auto parent = NamedParent(branches, branch);
+		auto parent = FindNamedParent(branches, branch);
 		if (parent && !branch.name.empty()) {
 			children.emplace(parent->branch_id, branch);
 		}

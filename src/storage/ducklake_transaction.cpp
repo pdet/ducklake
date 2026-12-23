@@ -2653,12 +2653,13 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &n
 			};
 			if (DuckLakeTransactionState::TryListBranches(executor, rows)) {
 				// the branch the call lands on is checked where the first listing held it with a name
-				bool parent_named = false;
-				if (committed.parent_id.IsValid()) {
-					auto parent = DuckLakeBranchChain::FindBranch(branches, committed.parent_id.GetIndex());
-					parent_named = parent && !parent->name.empty();
+				auto listed = committed;
+				auto target = DuckLakeBranchChain::FindNamedParent(branches, committed);
+				bool parent_named = target;
+				if (parent_named) {
+					listed.parent_id = target->branch_id;
 				}
-				DuckLakeTransactionState::CheckMergedBranchRow(rows, committed, rebase, parent_named);
+				DuckLakeTransactionState::CheckMergedBranchRow(rows, listed, rebase, parent_named);
 			}
 		}
 		throw;
