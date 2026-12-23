@@ -338,7 +338,7 @@ SELECT count(*) FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
 ----
 3
 
-# a reset of dev leaves its row without a name, a branch that continues from that row is not planned
+# a reset of dev leaves its row without a name, kid is not planned while other branches continue from that row
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 2)
 

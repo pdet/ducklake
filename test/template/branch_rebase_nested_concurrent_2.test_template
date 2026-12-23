@@ -69,7 +69,7 @@ SELECT count(*) FROM ducklake_rebase_branch('dl', 'side')
 statement error con_writer
 COMMIT
 ----
-The branch "side" that DuckLake "at_side" is attached at was dropped
+The branch "side" that DuckLake "at_side" is attached at was reset: detach and attach it again
 
 statement ok
 DETACH at_side

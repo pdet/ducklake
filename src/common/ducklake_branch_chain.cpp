@@ -10,8 +10,12 @@ DuckLakeBranchChain::DuckLakeBranchChain(vector<DuckLakeBranchSegment> segments_
 }
 
 DuckLakeBranchChain DuckLakeBranchChain::Main() {
+	return OfBranch(0);
+}
+
+DuckLakeBranchChain DuckLakeBranchChain::OfBranch(idx_t branch_id) {
 	vector<DuckLakeBranchSegment> segments;
-	segments.push_back({0, optional_idx()});
+	segments.push_back({branch_id, optional_idx()});
 	return DuckLakeBranchChain(std::move(segments));
 }
 
@@ -118,9 +122,18 @@ bool DuckLakeBranchChain::OnBranch() const {
 }
 
 DuckLakeBranchChain DuckLakeBranchChain::OwnSegment() const {
-	vector<DuckLakeBranchSegment> own;
-	own.push_back({BranchId(), optional_idx()});
-	return DuckLakeBranchChain(std::move(own));
+	return OfBranch(BranchId());
+}
+
+DuckLakeBranchChain DuckLakeBranchChain::Above(idx_t branch_id) const {
+	vector<DuckLakeBranchSegment> above;
+	for (auto &segment : segments) {
+		above.push_back(segment);
+		if (segment.branch_id == branch_id) {
+			above.clear();
+		}
+	}
+	return DuckLakeBranchChain(std::move(above));
 }
 
 optional_idx DuckLakeBranchChain::ForkSnapshot() const {
