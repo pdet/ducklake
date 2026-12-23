@@ -1623,26 +1623,38 @@ void DuckLakeCatalog::ThrowUnsupportedOnBranch(const string &what, const string 
 	throw NotImplementedException(message);
 }
 
-const DuckLakeBranchInfo &DuckLakeCatalog::AttachedBranch(const vector<DuckLakeBranchInfo> &branches) const {
-	auto branch = DuckLakeBranchChain::FindBranch(branches, AttachedBranchId());
-	if (!branch) {
-		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was dropped",
-		                            AttachedBranchName(), GetName().GetIdentifierName());
+void DuckLakeCatalog::VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &branches, bool allow_missing) const {
+	if (!OnBranch()) {
+		return;
 	}
-	if (!branch->name.empty() && !StringUtil::CIEquals(branch->name, AttachedBranchName())) {
-		// a reset leaves the row without a name, a change of case alone ends no attach
+	auto &branch_name = AttachedBranchName();
+	auto branch = DuckLakeBranchChain::FindBranch(branches, AttachedBranchId());
+	if (branch && StringUtil::CIEquals(branch->name, branch_name)) {
+		return;
+	}
+	if (branch && !branch->name.empty()) {
+		// a rename gives the row another name, a reset leaves it without one
 		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was renamed to \"%s\": "
 		                            "detach and attach it again",
-		                            AttachedBranchName(), GetName().GetIdentifierName(), branch->name);
+		                            branch_name, GetName().GetIdentifierName(), branch->name);
 	}
-	return *branch;
+	// a reset leaves the name under another id, a drop leaves no row of the name
+	if (DuckLakeBranchChain::FindBranch(branches, branch_name)) {
+		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was reset: detach "
+		                            "and attach it again",
+		                            branch_name, GetName().GetIdentifierName());
+	}
+	// a branch whose row is gone holds no snapshot, the listing of an expiry passes it
+	if (branch || !allow_missing) {
+		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was dropped", branch_name,
+		                            GetName().GetIdentifierName());
+	}
 }
 
 void DuckLakeCatalog::VerifyAttachedChain(const vector<DuckLakeBranchInfo> &branches) const {
-	auto &branch = AttachedBranch(branches);
+	VerifyAttachedBranch(branches);
 	// a chain that no longer resolves fails as it does at an attach
-	bool unchanged = StringUtil::CIEquals(branch.name, options.branch_name) &&
-	                 DuckLakeBranchChain::Resolve(branches, branch.branch_id).Segments() == attached_chain.Segments();
+	bool unchanged = DuckLakeBranchChain::Resolve(branches, AttachedBranchId()).Segments() == attached_chain.Segments();
 	if (!unchanged) {
 		throw InvalidInputException(
 		    "Branch \"%s\" was dropped or changed since it was attached: detach and attach it again",
