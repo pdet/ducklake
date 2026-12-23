@@ -41,7 +41,7 @@ CALL ducklake_create_branch('dl', 'written')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_written (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'written')
+    METADATA_CATALOG 'meta', BRANCH 'written', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO at_written.t VALUES (10)
@@ -172,7 +172,7 @@ mine
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_mine (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'mine')
+    METADATA_CATALOG 'meta', BRANCH 'mine', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO at_mine.t VALUES (20)
