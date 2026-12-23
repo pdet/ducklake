@@ -694,19 +694,6 @@ FROM meta.ducklake_branch WHERE branch_name = 'work'
 ----
 11	9	10	10
 
-# a commit of a branch that flushed inlined data, by a changes row by hand as the attach of the branch inlines nothing
-statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inline_flush:1' WHERE branch_id = 11 AND snapshot_id = 10
-
-statement error
-CALL ducklake_rebase_branch('dl', 'work')
-----
-<REGEX>:.*Not implemented Error: Cannot rebase branch "work" yet, main has committed since snapshot 9, which the branch continues from, and snapshot 10 of the branch flushed inlined data\s*
-
-statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1'
-WHERE branch_id = 11 AND snapshot_id = 10
-
 # main deletes from the table the branch inserted into, the plan names the commit of main the branch meets
 statement ok
 DELETE FROM dl.t WHERE i = 1

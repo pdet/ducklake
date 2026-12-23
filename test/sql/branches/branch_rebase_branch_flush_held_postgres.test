@@ -1,0 +1,116 @@
+# name: test/sql/branches/branch_rebase_branch_flush_held_postgres.test
+# description: on Postgres a rebase that gives up at a held inlined table leaves the branch and no file it wrote
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_rebase_branch_flush_held CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_rebase_branch_flush_held', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# dev flushes rows of two snapshots into a file of flushed and inlines a row of first and one of last
+foreach table flushed first last
+
+statement ok
+CREATE TABLE dl.{table} (i INTEGER)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_rebase_branch_flush_held', METADATA_CATALOG 'meta_dev', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 10)
+
+foreach i 1 2
+
+statement ok
+INSERT INTO dev.flushed VALUES ({i})
+
+endloop
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+foreach table first last
+
+statement ok
+INSERT INTO dev.{table} VALUES (3)
+
+endloop
+
+# main commits, a rebase moves the snapshots of dev and writes the file again
+statement ok
+CREATE TABLE dl.beside (i INTEGER)
+
+statement ok
+CREATE MACRO branch_state() AS TABLE
+SELECT (SELECT list(file ORDER BY file) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) AS files,
+    (SELECT list(s ORDER BY s) FROM meta.branch_rebase_branch_flush_held.ducklake_snapshot s)::VARCHAR AS snapshots,
+    (SELECT list(b ORDER BY b) FROM meta.branch_rebase_branch_flush_held.ducklake_branch b)::VARCHAR AS branches,
+    (SELECT list(t ORDER BY t) FROM meta.branch_rebase_branch_flush_held.ducklake_branch_inlined_data_tables t)::VARCHAR
+        AS inlined_tables,
+    (SELECT list(c) FROM meta.branch_rebase_branch_flush_held.ducklake_id_counter c)::VARCHAR AS counter
+
+statement ok
+CREATE TEMP TABLE state_before AS FROM branch_state()
+
+# a transaction has read last, whose table is renamed behind the one of first
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM dev.last
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+<REGEX>:.*transaction\.\nAnother transaction holds a lock that this commit needs.*canceling statement due to lock timeout.*
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM (FROM branch_state() EXCEPT FROM state_before)
+----
+0
+
+# the call sent again lands, the file counts for the snapshot of its first row
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
+----
+4	6	1
+5	7	0
+6	8	0
+7	9	0
+8	10	0
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_rebase_branch_flush_held', METADATA_CATALOG 'meta_dev', BRANCH 'dev')
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.flushed), (SELECT list(i) FROM dev.first), (SELECT list(i) FROM dev.last)
+----
+[1, 2]	[3]	[3]

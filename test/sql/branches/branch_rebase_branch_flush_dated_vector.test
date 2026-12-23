@@ -1,0 +1,118 @@
+# name: test/sql/branches/branch_rebase_branch_flush_dated_vector.test
+# description: a rebase keeps a deletion vector of one snapshot its branch flushed and moves the snapshot in its row
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+SET ducklake_write_deletion_vectors = true
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# t, u and z are the tables 1 to 3, the data files of t and u are written at 4 and 5
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.z (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(20)
+
+# the creation is snapshot 6, dev is branch 1 and continues from 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+# dev deletes a row of t inlined at 6 and two rows of u at 7 and 8, and flushes the deletion rows at 9
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+statement ok
+DELETE FROM dev.u WHERE i = 4
+
+statement ok
+DELETE FROM dev.u WHERE i = 5
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+SET VARIABLE t_file = (SELECT delete_file_id FROM meta.ducklake_delete_file WHERE table_id = 1)
+
+statement ok
+DETACH dev
+
+# main commits 7 and 8, so the rebase moves the four snapshots of the branch by three
+statement ok
+INSERT INTO dl.z VALUES (0)
+
+statement ok
+INSERT INTO dl.z VALUES (1)
+
+# the vector of one snapshot holds nothing to move and is no file the rebase writes
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
+----
+6	9	0
+7	10	1
+8	11	0
+9	12	0
+
+# the file of t is the file it was, its row names the snapshot of its event, the file of u is written again
+query IIIII
+SELECT d.table_id, (d.delete_file_id = getvariable('t_file'))::INTEGER, delete_count, partial_max, snapshot_id
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) ORDER BY ALL
+----
+1	1	1	NULL	9
+2	0	2	11	10
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+query IIIII
+SELECT (SELECT count(*) FROM dev.t AT (VERSION => 8)), (SELECT count(*) FROM dev.t AT (VERSION => 9)),
+    (SELECT count(*) FROM dev.u AT (VERSION => 9)), (SELECT count(*) FROM dev.u AT (VERSION => 10)),
+    (SELECT count(*) FROM dev.u AT (VERSION => 11))
+----
+20	19	20	19	18
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_changes('dev', 'main', 't', 9, 12) ORDER BY ALL
+----
+9	3
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_changes('dev', 'main', 'u', 9, 12) ORDER BY ALL
+----
+10	4
+11	5
+
+statement ok
+DETACH dev
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.u)
+----
+20	20
+
+statement ok
+DETACH dl
