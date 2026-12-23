@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_into_parent_beside_maintenance.test
-# description: a merge of a branch beside an expiry, a merge of files and a rewrite of the branch it continues from
+# description: a merge of a branch beside its own rewrite, and beside an expiry, a file merge and rewrites of its parent
 # group: [branches]
 
 require ducklake
