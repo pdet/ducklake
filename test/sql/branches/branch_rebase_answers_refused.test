@@ -1,0 +1,172 @@
+# name: test/sql/branches/branch_rebase_answers_refused.test
+# description: a rebase refuses an answer that does not fit its conflicts, ahead of every write
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables t, u, v and w have the ids 1 to 4
+foreach name t u v w
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name t u v w
+
+statement ok
+INSERT INTO dl.{name} VALUES (1), (2), (3)
+
+endloop
+
+# the branch continues from snapshot 8
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# snapshot 9 of the branch changes t and u, 10 deletes from v, 11 writes w
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.u VALUES (10)
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM dev.v WHERE i = 1
+
+statement ok
+INSERT INTO dev.w VALUES (10)
+
+# an answer where main has not moved behind the fork but for the creation of the branch
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+----
+Cannot rebase branch "dev", resolve_tables names table 1, which has no conflict in this rebase
+
+# main deletes from t and from the data file of v the branch deleted from
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+statement ok
+DELETE FROM dl.v WHERE i = 2
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+9	12	snapshot 10 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
+10	13	snapshot 11 of main - attempting to delete from file with index "2" - but another transaction has deleted from it
+11	14	NULL
+
+# an answer is one of two words
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'branch'})
+----
+The resolve_tables option must map table ids to 'main' or 'both', each table once
+
+# a table without a conflict takes no answer
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 4: 'main'})
+----
+Cannot rebase branch "dev", resolve_tables names table 4, which has no conflict in this rebase
+
+# main for one table of a commit leaves out half of it
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 3: 'main'})
+----
+Cannot rebase branch "dev", table 1 cannot take main alone: snapshot 9 of the branch also changed table 2, which has no answer 'main'
+
+# both sides deleted from the data file of v
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 3: 'both'})
+----
+Cannot rebase branch "dev" yet, table 3 cannot take both: main holds a delete file added since snapshot 8 on data file 2, which snapshot 10 of the branch deleted from
+
+# every table with a conflict needs its answer
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+attempting to rebase branch "dev" - but its snapshot 10 meets snapshot 11 of main - attempting to delete from file with index "2" - but another transaction has deleted from it
+
+# a table the branch did more to than change rows takes no main, its change list is written by hand
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:3,altered_table:3'
+WHERE branch_id = 1 AND snapshot_id = 10
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 3: 'main'})
+----
+Cannot rebase branch "dev" yet, table 3 cannot take main: snapshot 10 of the branch altered it
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:3'
+WHERE branch_id = 1 AND snapshot_id = 10
+
+# nothing was written: the branch keeps its row and its commits, no file is scheduled
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 0
+----
+1	dev	0	8
+
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+11	0
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.u),
+    (SELECT list(i ORDER BY i) FROM dev.v), (SELECT list(i ORDER BY i) FROM dev.w)
+----
+[1, 2, 3, 10]	[1, 2, 3, 10]	[2, 3]	[1, 2, 3, 10]
+
+# an attach of the branch rebases nothing
+statement error
+SELECT * FROM ducklake_rebase_branch('dev', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+----
+A DuckLake attached at a branch does not support rebasing branches yet: rebase branches on an attach of main
+
+statement ok
+DETACH dev
+
+# with an answer each it lands: t and its companion u take both, v takes main
+query IITTIT
+SELECT * FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 3: 'main'})
+----
+9	12	{tables_inserted_into=[1, 2]}	NULL	0	{both=[1]}
+10	13	{}	NULL	0	{main=[3]}
+11	14	{tables_inserted_into=[4]}	NULL	0	{}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.u),
+    (SELECT list(i ORDER BY i) FROM dev.v), (SELECT list(i ORDER BY i) FROM dev.w)
+----
+[1, 3, 10]	[1, 2, 3, 10]	[1, 3]	[1, 2, 3, 10]
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl

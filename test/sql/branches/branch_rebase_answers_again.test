@@ -1,0 +1,179 @@
+# name: test/sql/branches/branch_rebase_answers_again.test
+# description: a branch is rebased with an answer, rebased again with another and merged, beside another branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables t and o have the ids 1 and 2, dev continues from snapshot 3 and side from 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'side')
+
+foreach name dev side
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}')
+
+statement ok
+DELETE FROM {name}.t WHERE i = 1
+
+statement ok
+INSERT INTO {name}.o VALUES (7)
+
+statement ok
+DETACH {name}
+
+endloop
+
+# main inserts into t
+statement ok
+INSERT INTO dl.t VALUES (9)
+
+query IIT
+SELECT source_snapshot, snapshot, resolved FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+4	7	{both=[1]}
+5	8	{}
+
+# the other branch meets the snapshot of the rebase as a commit of main that changed no table
+query IIIIT
+SELECT table_id, first_source_snapshot, main_snapshot, snapshots, answers FROM ducklake_merge_conflicts('dl', 'side')
+----
+1	5	6	1	[main, both]
+
+query IIT
+SELECT source_snapshot, snapshot, resolved FROM ducklake_rebase_branch('dl', 'side', resolve_tables => MAP {1: 'main'})
+----
+5	8	{main=[1]}
+6	9	{}
+
+# main deletes from the data file the branch deleted from, so the second rebase of dev takes main alone
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+query IIIIT
+SELECT table_id, first_source_snapshot, main_snapshot, snapshots, answers FROM ducklake_merge_conflicts('dl', 'dev')
+----
+1	7	9	1	[main]
+
+query IIT
+SELECT source_snapshot, snapshot, resolved FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+7	10	{main=[1]}
+8	11	{}
+
+# a rebase whose branch meets nothing takes no answer, a third one lands without
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+Cannot rebase branch "dev", resolve_tables names table 1, which has no conflict in this rebase
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_rebase_branch('dl', 'dev')
+----
+10	11	{}	NULL
+11	12	{tables_inserted_into=[2]}	NULL
+
+# the record of each branch holds its last renumbering alone, the row of side is 4 and the rows of dev were 1, 3, 5 and 6
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id
+FROM meta.ducklake_snapshot_remap ORDER BY ALL
+----
+4	8	2	5	8
+4	8	2	6	9
+6	11	5	10	11
+6	11	5	11	12
+
+# the branch and main change t again, a merge takes the answer the rebase before it took
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i) FROM dev.o)
+----
+[1, 3, 9]	[7]
+
+statement ok
+INSERT INTO dev.t VALUES (30)
+
+statement ok
+DETACH dev
+
+statement ok
+DELETE FROM dl.t WHERE i = 9
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+11	13	{}	NULL	{}
+12	14	{tables_inserted_into=[2]}	NULL	{}
+13	15	{tables_inserted_into=[1]}	NULL	{both=[1]}
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i) FROM dl.o)
+----
+[1, 3, 30]	[7]
+
+# the log of main names every answer
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE changes::VARCHAR LIKE '%resolved%' ORDER BY snapshot_id
+----
+7	{branches_created=[dev], branches_dropped=[dev], tables_resolved_both=[1]}
+8	{branches_created=[side], branches_dropped=[side], tables_resolved_main=[1]}
+10	{branches_created=[dev], branches_dropped=[dev], tables_resolved_main=[1]}
+16	{branches_merged=[dev], tables_resolved_both=[1]}
+
+# the branch beside it stands on its own rebase
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'side')
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM side.t), (SELECT list(i) FROM side.o)
+----
+[1, 2, 3, 9]	[7]
+
+statement ok
+DETACH side
+
+query I
+SELECT count(*) > 0 FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+true
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 3, 30]
+
+statement ok
+DETACH dl

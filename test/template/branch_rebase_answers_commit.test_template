@@ -1,0 +1,168 @@
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t, u and o have the ids 1 to 3, the branch continues from snapshot 5
+foreach name t u o
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+statement ok
+INSERT INTO dl.t SELECT * FROM range(1, 6)
+
+statement ok
+INSERT INTO dl.u VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+INSERT INTO dev.u VALUES (20)
+
+# main inserts into t as its snapshot 7
+statement ok
+INSERT INTO dl.t VALUES (9)
+
+# the branch commits behind the call
+statement ok con1
+BEGIN
+
+query IIT con1
+SELECT source_snapshot, snapshot, resolved FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+6	8	{both=[1]}
+7	9	{}
+
+statement ok con2
+INSERT INTO dev.u VALUES (21)
+
+statement error con1
+COMMIT
+----
+attempting to rebase branch "dev" with answers - but the branch has committed since the call, its newest snapshot was 7 and is 8. Run the dry run again, in a new transaction
+
+# main deletes from u behind the call, a table without an answer
+statement ok con1
+BEGIN
+
+query IIT con1
+SELECT source_snapshot, snapshot, resolved FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+6	8	{both=[1]}
+7	9	{}
+8	10	{}
+
+statement ok con2
+DELETE FROM dl.u WHERE i = 1
+
+statement error con1
+COMMIT
+----
+attempting to rebase branch "dev" - but its snapshot 7 meets snapshot 8 of main - attempting to insert into table with index "2" - but another transaction has deleted from it. Table 2 had no conflict at the call. Run the dry run again, in a new transaction
+
+# main deletes behind the call from the data file of t the branch deleted from, which takes both away
+statement ok con1
+BEGIN
+
+query IIT con1
+SELECT source_snapshot, snapshot, resolved
+FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+6	9	{both=[1]}
+7	10	{both=[2]}
+8	11	{both=[2]}
+
+statement ok con2
+DELETE FROM dl.t WHERE i = 2
+
+statement error con1
+COMMIT
+----
+attempting to rebase branch "dev" with answers - but table 1 cannot take both any more: main holds a delete file added since snapshot 5 on data file 0, which snapshot 6 of the branch deleted from. Run the dry run again, in a new transaction
+
+# no refused commit left a snapshot, a scheduled file or a branch row
+query III
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion), (SELECT max(branch_id) FROM meta.ducklake_branch)
+----
+9	0	1
+
+# main takes the conflict of t, and a commit of main to t and to o behind the call
+statement ok con1
+BEGIN
+
+query IIT con1
+SELECT source_snapshot, snapshot, resolved
+FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both'})
+----
+6	10	{main=[1]}
+7	11	{both=[2]}
+8	12	{both=[2]}
+
+statement ok con2
+BEGIN
+
+statement ok con2
+DELETE FROM dl.t WHERE i = 3
+
+statement ok con2
+INSERT INTO dl.o VALUES (8)
+
+statement ok con2
+COMMIT
+
+statement ok con1
+COMMIT
+
+# the commit planned again: every snapshot of the branch stands one higher than its call returned
+query III
+SELECT branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap ORDER BY ALL
+----
+2	6	11
+2	7	12
+2	8	13
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 9
+ORDER BY snapshot_id
+----
+10	inserted_into_table:3,deleted_from_table:1
+11	created_branch:"dev",dropped_branch:"dev",resolved_main:1,resolved_both:2
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.u), (SELECT list(i) FROM dev.o)
+----
+[1, 4, 5, 9]	[2, 20, 21]	[8]
+
+statement ok
+DETACH dev
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u), (SELECT list(i) FROM dl.o)
+----
+[1, 4, 5, 9]	[2]	[8]
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+statement ok
+DETACH dl
