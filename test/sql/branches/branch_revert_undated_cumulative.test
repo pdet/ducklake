@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_revert_undated_cumulative.test
-# description: a revert dates a removed row by the first of the undated cumulative delete files that hold it
+# description: a revert brings back the rows of its commit alone, each once, over undated cumulative delete files
 # group: [branches]
 
 require ducklake
@@ -164,3 +164,43 @@ query II
 SELECT list(k ORDER BY k), list(rowid ORDER BY rowid) FROM lake.u
 ----
 [1, 2, 3, 4, 5, 6, 7]	[3, 6, 7, 8, 9, 10, 11]
+
+# 17 deletes a row of each data file inlined, each of them has two delete files
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+DELETE FROM lake.u WHERE k IN (4, 7)
+
+query III
+SELECT snapshot_id, rowid, k FROM ducklake_table_deletions('lake', 'main', 'u', 17, 17) ORDER BY ALL
+----
+17	3	4
+17	6	7
+
+query TTIII
+CALL ducklake_revert('lake', 17)
+----
+main	u	2	0	0
+
+query II
+SELECT list(k ORDER BY k), list(rowid ORDER BY rowid) FROM lake.u
+----
+[1, 2, 3, 4, 5, 6, 7]	[7, 8, 9, 10, 11, 12, 13]
+
+# 19 updates the row that is left in data file 1, it has two delete files as well
+statement ok
+UPDATE lake.t SET v = 'D' WHERE i = 4
+
+query TTIII
+CALL ducklake_revert('lake', 19)
+----
+main	t	0	1	0
+
+query IIT
+SELECT rowid, i, v FROM lake.t ORDER BY i
+----
+0	1	a
+1	2	b
+2	3	c
+3	4	d
