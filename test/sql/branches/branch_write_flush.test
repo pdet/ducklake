@@ -6,6 +6,9 @@ require ducklake
 
 require parquet
 
+# its batch of tests exceeds the 300-second extension CI timeout with the musl allocator
+require notmusl
+
 test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 
 test-env DATA_PATH {TEST_DIR}
@@ -402,6 +405,12 @@ query II
 SELECT pos, _ducklake_internal_snapshot_id FROM read_parquet(getvariable('delete_file')) ORDER BY ALL
 ----
 1	12
+
+# its row names the data file by the path a scan reads
+query I
+SELECT file_path IN (SELECT filename FROM dev.t) FROM read_parquet(getvariable('delete_file'))
+----
+true
 
 # the table of dev is empty and registered, no end and no deletion row of dev is left
 query I
