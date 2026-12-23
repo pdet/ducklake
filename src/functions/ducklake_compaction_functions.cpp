@@ -86,9 +86,6 @@ PhysicalOperator &DuckLakeLogicalCompaction::CreatePlan(ClientContext &context, 
 		}
 		transaction.ReleaseMetadataTransaction();
 	}
-	if (ordered_input) {
-		DuckLakeInsert::PreserveSortedOrder(child.Cast<PhysicalCopyToFile>());
-	}
 	return planner.Make<DuckLakeCompaction>(types, table, std::move(source_files), std::move(encryption_key),
 	                                        partition_id, std::move(partition_values), row_id_start, child, type);
 }
@@ -744,7 +741,9 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 	bool merge_in_order = type == CompactionType::MERGE_ADJACENT_TABLES && files_are_adjacent;
 	copy->table_index = binder.GenerateTableIndex();
 	if (!merge_in_order) {
-		copy->preserve_order = PreserveOrderType::DONT_PRESERVE_ORDER;
+		// a sorted rewrite keeps its order across the files it rotates
+		copy->preserve_order =
+		    sort_applied ? PreserveOrderType::PRESERVE_ORDER : PreserveOrderType::DONT_PRESERVE_ORDER;
 	} else {
 		auto &fs = FileSystem::GetFileSystem(context);
 		copy->file_path = copy->filename_pattern.CreateFilename(fs, copy->file_path, "parquet", 0);
@@ -764,7 +763,6 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 	auto compaction = make_uniq<DuckLakeLogicalCompaction>(
 	    binder.GenerateTableIndex(), table, std::move(actionable_source_files), std::move(copy_input.encryption_key),
 	    partition_id, std::move(partition_values), target_row_id_start, type);
-	compaction->ordered_input = sort_applied && !merge_in_order;
 	compaction->children.push_back(std::move(copy));
 	return std::move(compaction);
 }
@@ -921,7 +919,7 @@ static unique_ptr<LogicalOperator> BindCompaction(ClientContext &context, TableF
 	auto &ducklake_catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	DuckLakeTableFunctionUtil::VerifyMaintenanceWrite(context, ducklake_catalog);
 	auto &transaction = DuckLakeTransaction::Get(context, ducklake_catalog);
-	// a compaction shares no statement with a cherry pick or a revert, also where the compaction finds no file
+	// a compaction shares no statement with a planned cherry pick or revert, also where the compaction finds no file
 	transaction.BindWithoutPick(context, type == CompactionType::MERGE_ADJACENT_TABLES ? "ducklake_merge_adjacent_files"
 	                                                                                   : "ducklake_rewrite_data_files");
 	if (ducklake_catalog.IsREST()) {
@@ -985,6 +983,7 @@ static unique_ptr<LogicalOperator> BindCompaction(ClientContext &context, TableF
 		                            max_files, merge_options, delete_threshold);
 		compactor.GenerateCompactions(cur_table, compactions);
 	}
+	transaction.VerifyAttachedBranchRow();
 	return GenerateCompactionOperator(input, bind_index, compactions);
 }
 

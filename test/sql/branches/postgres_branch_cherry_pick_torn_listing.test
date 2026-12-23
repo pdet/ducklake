@@ -14,6 +14,10 @@ require-env DUCKLAKE_CONNECTION
 
 test-env DATA_PATH {TEST_DIR}
 
+# the scanner reads a listing table by table, each scan of the delete files is a statement of its own
+statement ok
+SET pg_enable_remote_pushdown = false
+
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS pg
 
@@ -38,6 +42,11 @@ read committed	repeatable read
 set variable schema pick_torn_e
 
 set variable read 9
+
+# the listing template picks through dl, the attach at READ COMMITTED reads what the pick wrote on main
+set variable target dl
+
+set variable reader rc
 
 include test/template/branch_cherry_pick_torn_listing_hold.test_template
 

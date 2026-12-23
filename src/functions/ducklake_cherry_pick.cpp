@@ -221,16 +221,14 @@ public:
 	}
 
 	DuckLakeCatalog &catalog;
-	//! Shared with the transaction, which refuses another pick while this plan holds it
+	//! Shared with the checks among the steps of the call
 	shared_ptr<DuckLakePickedCommit> commit;
 
 public:
 	PhysicalOperator &CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) override {
-		auto &transaction = DuckLakeTransaction::Get(context, catalog);
-		// the delete among the steps of the pick is the one delete, update or merge that its statement plans
-		transaction.SetPickQuery(MAXIMUM_QUERY_ID);
+		// a statement is refused where it plans the call, a view that is bound for its columns plans none
+		DuckLakeTransaction::Get(context, catalog).PlanPickAlone(context, commit->FunctionName());
 		auto &child = planner.CreatePlan(*children[0]);
-		transaction.SetPickQuery(context.transaction.GetActiveQuery());
 		return planner.Make<DuckLakeCherryPick>(types, catalog, *commit, child);
 	}
 
@@ -729,7 +727,7 @@ static unique_ptr<LogicalOperator> BindPick(ClientContext &context, TableFunctio
 	DuckLakeTableFunctionUtil::VerifySnapshotIdentifier(snapshot);
 	auto snapshot_id = snapshot.DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
-	auto commit = transaction.BindPickedCommit(context, branch_name, snapshot_id, revert);
+	auto commit = transaction.BindPickedCommit(branch_name, snapshot_id, revert);
 	unique_ptr<LogicalOperator> child;
 	try {
 		child = PlanPickedCommit(context, *input.binder, transaction, commit);
@@ -761,10 +759,6 @@ static unique_ptr<LogicalOperator> CherryPickBind(ClientContext &context, TableF
                                                   TableIndex bind_index, vector<Identifier> &return_names) {
 	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(
 	    context, input, DatabaseModificationType::INSERT_DATA | DatabaseModificationType::DELETE_DATA);
-	if (catalog.OnBranch()) {
-		// a pick is a commit of main
-		catalog.ThrowUnsupportedOnBranch("cherry picking", "cherry pick on an attach of main");
-	}
 	RefuseReadCommitted(context, catalog, "cherry picking", "cherry pick");
 	auto branch_name = DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch");
 	return BindPick(context, input, bind_index, return_names, catalog, branch_name, input.inputs[2], false);
