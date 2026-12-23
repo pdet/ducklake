@@ -167,43 +167,49 @@ SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t)
 ----
 4	5
 
-# a statement holds one call, a second call it binds is refused at its bind and the first writes nothing
+# a statement holds one call, a second call is refused where it is planned and the first writes nothing
 statement error
 SELECT * FROM ducklake_revert('lake', 2) UNION ALL SELECT * FROM ducklake_revert('lake', 3)
 ----
 Binder Error: ducklake_revert: one call per statement, call it again for the next commit
 
-# beside a cherry pick the text names the function that is bound second, ahead of the checks of its arguments
+# beside a cherry pick the text names the function that is planned second
 statement error
-SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4) UNION ALL SELECT * FROM ducklake_revert('lake', 99)
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4) UNION ALL SELECT * FROM ducklake_revert('lake', 2)
 ----
 Binder Error: ducklake_revert: one call per statement, call it again for the next commit
 
 statement error
-SELECT * FROM ducklake_revert('lake', 2) UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'nope', 99)
+SELECT * FROM ducklake_revert('lake', 2) UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4)
 ----
 Binder Error: ducklake_cherry_pick: one call per statement, call it again for the next commit
 
-# a statement that deletes, updates or merges rows of the lake holds no revert
+# the check of the snapshot of a second call stands at its bind and answers first
+statement error
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4) UNION ALL SELECT * FROM ducklake_revert('lake', 99)
+----
+Invalid Input Error: No snapshot found at version 99 of branch "main"
+
+# a statement that deletes, updates or merges rows of the lake scans its target, so it holds no revert
 statement error
 DELETE FROM lake.t USING ducklake_revert('lake', 2) r WHERE lake.t.i = 1
 ----
-Binder Error: ducklake_revert: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+Binder Error: ducklake_revert: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 UPDATE lake.t SET v = 'x' FROM ducklake_revert('lake', 2) r WHERE lake.t.i = 1
 ----
-ducklake_revert: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_revert: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 MERGE INTO lake.t USING ducklake_revert('lake', 2) r ON lake.t.i = 9 WHEN NOT MATCHED THEN INSERT VALUES (9, 'm')
 ----
-ducklake_revert: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_revert: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 WITH d AS (DELETE FROM lake.t WHERE i = 1) SELECT * FROM ducklake_revert('lake', 2)
 ----
-Binder Error: ducklake_revert: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+Binder Error: ducklake_revert: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 # a flush, a compaction and a removal of files share no statement with a revert, in either order
 statement error
@@ -213,12 +219,14 @@ UNION ALL SELECT table_name, rows_deleted FROM ducklake_revert('lake', 2)
 Binder Error: ducklake_revert: not beside ducklake_flush_inlined_data, call it in a statement of its own
 
 statement error
-SELECT r.table_name FROM ducklake_revert('lake', 2) r, ducklake_rewrite_data_files('lake', 't') w
+SELECT table_name FROM ducklake_revert('lake', 2)
+UNION ALL SELECT table_name FROM ducklake_rewrite_data_files('lake', 't')
 ----
 Binder Error: ducklake_revert: not beside ducklake_rewrite_data_files, call it in a statement of its own
 
 statement error
-SELECT r.table_name FROM ducklake_merge_adjacent_files('lake') m, ducklake_revert('lake', 2) r
+SELECT table_name FROM ducklake_merge_adjacent_files('lake')
+UNION ALL SELECT table_name FROM ducklake_revert('lake', 2)
 ----
 Binder Error: ducklake_revert: not beside ducklake_merge_adjacent_files, call it in a statement of its own
 
@@ -231,6 +239,15 @@ UNION ALL SELECT table_name FROM ducklake_revert('lake', 2)
 ----
 Binder Error: ducklake_revert: not beside ducklake_remove_data_files, call it in a statement of its own
 
+# a join with a compaction that finds no file to write has no row, its plan holds neither call and nothing is reverted
+query T
+SELECT r.table_name FROM ducklake_revert('lake', 2) r, ducklake_rewrite_data_files('lake', 't') w
+----
+
+query T
+SELECT r.table_name FROM ducklake_merge_adjacent_files('lake') m, ducklake_revert('lake', 2) r
+----
+
 # a statement runs the call once, below the recursive term of a recursive CTE the call ends the statement as it starts
 statement error
 WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r, ducklake_revert('lake', 2) WHERE n < 3)
@@ -238,7 +255,7 @@ SELECT * FROM r
 ----
 Invalid Input Error: ducklake_revert: a statement runs the call once, call it in a statement of its own
 
-# the refused statements wrote nothing
+# none of these statements wrote to the lake
 query II
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t)
 ----
