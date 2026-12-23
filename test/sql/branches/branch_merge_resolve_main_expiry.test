@@ -116,14 +116,18 @@ SELECT old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap ORDER 
 statement ok
 DELETE FROM dl.t WHERE i = 1
 
-statement ok
-CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+1	1
 
 statement ok
 INSERT INTO dl.t VALUES (10)
 
-statement ok
-CALL ducklake_merge_adjacent_files('dl')
+query I
+SELECT count(*) > 0 FROM ducklake_merge_adjacent_files('dl')
+----
+true
 
 query TT
 SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
@@ -140,8 +144,15 @@ SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 8)), (SELECT list(i O
 statement ok
 CALL ducklake_expire_snapshots('dl', older_than => now())
 
-statement ok
-CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+query I
+SELECT count(*) > 0 FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+true
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
 
 query I
 SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
