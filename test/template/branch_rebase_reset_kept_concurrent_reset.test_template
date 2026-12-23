@@ -157,7 +157,7 @@ CALL ducklake_reset_branch('dl', 'near', version => 9)
 statement error con1
 COMMIT
 ----
-<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name near - but another transaction has dropped, merged or rebased it already\n
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name near - but another transaction has dropped, merged, rebased or reset it already\n
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id

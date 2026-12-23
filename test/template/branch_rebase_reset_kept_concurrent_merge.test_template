@@ -66,7 +66,7 @@ SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev') ORDER B
 statement error con1
 COMMIT
 ----
-<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name dev - but another transaction has dropped, merged or rebased it already\n
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name dev - but another transaction has dropped, merged, rebased or reset it already\n
 
 query ITT
 SELECT (SELECT id FROM dl.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
@@ -127,7 +127,7 @@ SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'mrg') ORDER 
 statement error con1
 COMMIT
 ----
-<REGEX>:.*transaction\.\nTransaction conflict - attempting to merge branch with name mrg - but another transaction has dropped or merged it already\n
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to merge branch with name mrg - but another transaction has dropped, merged, rebased or reset it already\n
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
@@ -202,7 +202,7 @@ SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'two') ORDER 
 statement error con1
 COMMIT
 ----
-<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name two - but another transaction has dropped, merged or rebased it already\n
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name two - but another transaction has dropped, merged, rebased or reset it already\n
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
