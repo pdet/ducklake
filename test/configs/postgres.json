@@ -143,7 +143,8 @@
         "test/sql/concurrent/id_counter_concurrent_sqlite.test",
         "test/sql/branches/branch_revert_open_transaction_sqlite.test",
         "test/sql/branches/branch_revert_expiry_of_main_sqlite.test",
-        "test/sql/branches/branch_revert_concurrent_sqlite.test"
+        "test/sql/branches/branch_revert_concurrent_sqlite.test",
+        "test/sql/branches/branch_revert_concurrent_open_sqlite.test"
       ]
     },
     {

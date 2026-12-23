@@ -284,7 +284,8 @@
         "test/sql/retry/retry_conflict_read_branch_events.test",
         "test/sql/branches/branch_revert_open_transaction.test",
         "test/sql/branches/branch_revert_expiry_of_main.test",
-        "test/sql/branches/branch_revert_concurrent.test"
+        "test/sql/branches/branch_revert_concurrent.test",
+        "test/sql/branches/branch_revert_concurrent_open.test"
       ]
     },
     {
