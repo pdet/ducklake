@@ -533,6 +533,62 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake/transactions/
 ----
 200
 
+# dev deletes a row of a file of its own at its 23, kid continues from there and is served under a prefix of its own
+statement ok
+DELETE FROM dev.r WHERE i = 7
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'kid', from_branch => 'dev')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_kid (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'kid')
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_kid',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}_kid' AS kid (BRANCH 'kid')
+
+# a client at kid deletes a second row of the file and inserts one, the delete file of dev stays
+statement ok
+DELETE FROM kid.r WHERE i = 8
+
+statement ok
+INSERT INTO kid.r VALUES (10)
+
+query IIII rest_db:rest_server_con
+FROM delete_files('r') WHERE snapshot_id > 19
+----
+1	23	1	NULL
+3	24	2	24
+
+# the client reads the delete of dev at its snapshot ahead of its own, dev and main keep their rows
+query III
+SELECT snapshot_id, change_type, i FROM kid.table_changes('r', 23, 25) ORDER BY ALL
+----
+23	delete	7
+24	delete	8
+25	insert	10
+
+query III rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_kid.r), (SELECT list(i ORDER BY i) FROM rest_lake_dev.r),
+    (SELECT list(i ORDER BY i) FROM rest_lake.r)
+----
+[9, 10]	[8, 9]	[3, 4]
+
+# a commit to kid that starts from a snapshot of dev below the fork is refused
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_kid/transactions/commit',
+    '{"branch_id": 3, "snapshot_id": 22, "requests": []}')
+----
+400	This commit starts from snapshot 22, which is older than the fork of the branch "kid" at snapshot 23
+
+statement ok
+DETACH kid
+
 statement ok
 DETACH dev
 
