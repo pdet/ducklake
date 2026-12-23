@@ -266,6 +266,61 @@ SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 5 AN
 ----
 1
 
+# kept rewrites at its snapshot 21 the file it inserted at 18 and deleted from at 19 and 20, a reset keeps this
+statement ok
+CALL ducklake_create_branch('dl', 'kept', from_branch => 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kept (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kept')
+
+statement ok
+INSERT INTO at_kept.t VALUES (40), (41), (42)
+
+statement ok
+DELETE FROM at_kept.t WHERE i = 40
+
+statement ok
+DELETE FROM at_kept.t WHERE i = 41
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('at_kept', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+INSERT INTO at_kept.t VALUES (43)
+
+statement ok
+DETACH at_kept
+
+statement ok
+CALL ducklake_reset_branch('dl', 'kept', version => 21)
+
+# the delete file holds deletions of two snapshots, so the merge writes it again
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'kept')
+----
+18	19	0
+19	20	1
+20	21	0
+21	22	0
+
+# the file written in its place ends where the rewrite lands on side
+query II
+SELECT snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file_visibility
+WHERE branch_id = 5 AND snapshot_id > 17 ORDER BY snapshot_id
+----
+20	false
+22	true
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM at_side.t AT (VERSION => 19) WHERE i > 30),
+    (SELECT list(i ORDER BY i) FROM at_side.t AT (VERSION => 20) WHERE i > 30),
+    (SELECT list(i ORDER BY i) FROM at_side.t WHERE i > 30)
+----
+[40, 41, 42]	[41, 42]	[42]
+
 include test/template/branch_merge_named_files.test_template
 
 include test/template/branch_write_invariants.test_template
