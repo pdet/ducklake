@@ -1394,10 +1394,6 @@ void DuckLakeRESTCommit::RemapNameMap(DuckLakeDataFile &file) {
 	if (!file.mapping_id.IsValid()) {
 		return;
 	}
-	if (catalog.OnBranch()) {
-		// a file with a name map was added with ducklake_add_data_files, which an attach at a branch refuses
-		catalog.ThrowUnsupportedOnBranch("adding data files");
-	}
 	auto entry = name_map_ids.find(file.mapping_id.index);
 	if (entry != name_map_ids.end()) {
 		file.mapping_id = entry->second;
