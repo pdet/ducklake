@@ -64,6 +64,9 @@ DETACH ins
 statement ok
 DETACH del
 
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
 # a pick is a change also once its row is deleted again, a merge into a parent behind it is refused
 statement ok
 BEGIN
@@ -173,6 +176,15 @@ WHERE branch_id = 0 AND snapshot_id > 7 ORDER BY snapshot_id
 14	NULL
 15	inserted_into_table:1
 16	merged_branch:"of_ins"
+
+# the new files are those of the three picks and the delete file the merge of del wrote again, no older file is gone
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+4	0
 
 include test/template/branch_merge_named_files.test_template
 
