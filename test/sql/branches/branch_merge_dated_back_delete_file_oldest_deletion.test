@@ -95,7 +95,7 @@ CALL ducklake_merge_branch('dl', 'dev')
 ----
 <REGEX>:.*its snapshot 7 meets snapshot 8 of main - attempting to delete from file with index "\d+" - but another transaction has deleted from it.*
 
-# a table that takes main names no snapshot, so no delete file is read for one
+# a table that takes main names no snapshot, only the delete file under the rewrite is read
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
@@ -112,8 +112,13 @@ SELECT source_snapshot, conflict, resolved FROM ducklake_merge_branch('dl', 'dev
 statement ok
 CALL disable_logging()
 
+# the delete file of the flush of t holds three deletions, that of dev two
+statement ok
+SET VARIABLE t_file = (SELECT delete_file_id FROM meta.ducklake_delete_file WHERE table_id = 1 AND delete_count = 3)
+
 query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+SELECT regexp_extract(query, 'WHERE file\.delete_file_id = (\d+);', 1)::BIGINT = getvariable('t_file')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE regexp_matches(query, 'ducklake_delete_file file\s.*WHERE file\.delete_file_id = \d+;', 's')
 ----
-0
+true

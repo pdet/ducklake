@@ -2300,6 +2300,10 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		if (end == other_ends.end() || own_inlined_files.find(file) != own_inlined_files.end()) {
 			return followed;
 		}
+		const auto &changes = FindSideSnapshot(others, end->second)->changes;
+		if (changes.tables_rewrite_delete.find(table_id) == changes.tables_rewrite_delete.end()) {
+			return followed;
+		}
 		optional_idx own_end_snapshot;
 		auto own_end = own_ended_files.find(file);
 		if (own_end != own_ended_files.end()) {
@@ -2343,10 +2347,6 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			    (merged.find(table_id) != merged.end() || compacted.find(table_id) != compacted.end())) {
 				return followed;
 			}
-		}
-		const auto &changes = FindSideSnapshot(others, end->second)->changes;
-		if (changes.tables_rewrite_delete.find(table_id) == changes.tables_rewrite_delete.end()) {
-			return followed;
 		}
 		auto key = make_pair(table_id, end->second);
 		auto files = rewrite_files.find(key);
