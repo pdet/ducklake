@@ -237,5 +237,50 @@ SELECT change_type, id, a FROM lake.table_changes('e', 17, 17)
 ----
 insert	22	220
 
+# dev continues from snapshot 14 of main, its snapshots 15 and 16 insert a row each
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 14)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+loop k 15 17
+
+statement ok
+INSERT INTO dev.e VALUES ({k}, 0)
+
+endloop
+
+statement ok
+DETACH dev
+
+# a pick of snapshot 16 of dev keeps no snapshot of main, an expiry behind it removes the snapshots 15 and 16 of main
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 16)
+----
+main	e	1	0	0
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [15, 16]) ORDER BY snapshot_id
+----
+15
+16
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 17
+ORDER BY snapshot_id
+----
+18	created_branch:"dev"
+19	inserted_into_table:1,expired_snapshot:15,expired_snapshot:16
+
+include test/template/branch_write_invariants.test_template
+
 statement ok
 DETACH lake
