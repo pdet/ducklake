@@ -22,15 +22,16 @@
       ]
     },
     {
-      "reason": "The pinned batches of a merge name parquet delete files, with deletion vectors seven of their statements name a puffin file",
+      "reason": "Reads the delete file directly as parquet (DESCRIBE/SELECT of *-delete.parquet) to inspect its columns/contents",
       "paths": [
-        "test/sql/branches/branch_merge_into_main_pinned.test"
+        "test/sql/branches/branch_rebase_delete_file_dates.test",
+        "test/sql/delete/parquet_deletion_describe.test"
       ]
     },
     {
-      "reason": "Reads the delete file directly as parquet (DESCRIBE/SELECT of *-delete.parquet) to inspect its columns/contents",
+      "reason": "The pinned batches of a merge name parquet delete files, with deletion vectors seven of their statements name a puffin file",
       "paths": [
-        "test/sql/delete/parquet_deletion_describe.test"
+        "test/sql/branches/branch_merge_batch_pinned.test"
       ]
     }
   ]
