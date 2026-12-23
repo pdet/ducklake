@@ -1565,30 +1565,6 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::QueryBranchSteps(const DuckLake
 	return result;
 }
 
-void DuckLakeMetadataManager::VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &branches,
-                                                   bool allow_missing) const {
-	auto &catalog = transaction.GetCatalog();
-	if (!catalog.OnBranch()) {
-		return;
-	}
-	auto &branch_name = catalog.AttachedBranchName();
-	auto branch = DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId());
-	if (branch && StringUtil::CIEquals(branch->name, branch_name)) {
-		return;
-	}
-	// a reset leaves the name under another id, a drop leaves no row of the name
-	if (DuckLakeBranchChain::FindBranch(branches, branch_name)) {
-		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was reset: detach "
-		                            "and attach it again",
-		                            branch_name, catalog.GetName().GetIdentifierName());
-	}
-	// a branch whose row is gone holds no snapshot, the listing of an expiry passes it
-	if (branch || !allow_missing) {
-		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was dropped", branch_name,
-		                            catalog.GetName().GetIdentifierName());
-	}
-}
-
 string DuckLakeMetadataManager::NewestOwnSnapshotQuery(idx_t branch_id) {
 	return StringUtil::Format(
 	    "SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu;", branch_id);
@@ -2244,7 +2220,7 @@ vector<DuckLakeBranchChain> DuckLakeMetadataManager::LoadBranchChains() {
 	if (!transaction.HasLatestSnapshot() ||
 	    !DuckLakeBranchChain::FindBranch(branches, transaction.GetCatalog().AttachedBranchId())) {
 		// a transaction that has read its head goes on while its row stands, one that lists first is checked here
-		VerifyAttachedBranch(branches, true);
+		transaction.GetCatalog().VerifyAttachedBranch(branches, true);
 	}
 	vector<DuckLakeBranchChain> chains;
 	for (auto &branch : branches) {
@@ -2336,6 +2312,7 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 		// a writer of the previous layout may have inlined rows before the renames fenced it
 		VerifyV2_0InlinedStep(layout, from_version);
 	}
+	rebuilds_snapshots = !HasMetadataColumn("ducklake_snapshot", "snapshot_id");
 	auto migrate_query = V2_0SnapshotAdditionsSql(layout.additions) + V2_0FileEventsSql(layout.ranges) +
 	                     V2_0RowCompanionsSql(layout.rows) + V2_0InlinedCompanionSql(layout.inlined);
 	migrate_query += V2_0SnapshotRemapSql(layout.remap);
@@ -9386,12 +9363,12 @@ string DuckLakeMetadataManager::SchemaVersionsLineageFilter(const string &prefix
 	return " AND " + ChainConjunct(catalog.AttachedChain(), prefix, "begin_snapshot");
 }
 
-string DuckLakeMetadataManager::GetLatestSnapshotQuery() const {
+string DuckLakeMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const {
 	auto &catalog = transaction.GetCatalog();
 	if (!catalog.SupportsBranching()) {
 		return LatestSnapshotQuery();
 	}
-	return HeadSnapshotQuery(catalog.AttachedChain().Predicate(""));
+	return HeadSnapshotQuery(chain.Predicate(""));
 }
 
 string DuckLakeMetadataManager::MainSnapshotFilter() const {
@@ -9414,7 +9391,7 @@ string DuckLakeMetadataManager::OwnSegmentFilter(const string &begin_segment) co
 }
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetHeadSnapshot(const DuckLakeBranchChain &chain) {
-	auto result = Query(HeadSnapshotQuery(chain.Predicate("")));
+	auto result = Query(GetLatestSnapshotQuery(chain));
 	result->ThrowIfError("Failed to query the head snapshot of a branch for DuckLake: ");
 	return ParseSnapshot(*result);
 }
@@ -9470,14 +9447,14 @@ map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableI
 }
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
-	auto result = Query(GetLatestSnapshotQuery());
+	auto result = Query(GetLatestSnapshotQuery(transaction.GetCatalog().AttachedChain()));
 	result->ThrowIfError("Failed to query most recent snapshot for DuckLake: ");
 	string catalog_version;
 	auto snapshot = ParseSnapshot(*result, &catalog_version);
 	auto &catalog = transaction.GetCatalog();
 	if (catalog.OnBranch()) {
 		// the branches are listed behind the head read, a row found now was there when the head was read
-		VerifyAttachedBranch(LoadBranches());
+		catalog.VerifyAttachedBranch(LoadBranches());
 	}
 	if (!snapshot) {
 		throw InvalidInputException("No snapshot found in DuckLake");
@@ -10216,11 +10193,23 @@ FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
 		info.time = row.GetBaseValue(3).CastAs(context, LogicalType::TIMESTAMP_TZ).GetValue<timestamp_tz_t>();
 		result.push_back(std::move(info));
 	}
-	return result;
+	if (result.empty()) {
+		return result;
+	}
+	// a file that was added more than once stays while another row names it
+	unordered_map<string, string> directories;
+	auto known_files = GetKnownFiles(CleanupType::OLD_FILES, older_than, directories);
+	vector<DuckLakeFileForCleanup> unused_files;
+	for (auto &file : result) {
+		if (!known_files.count(CanonicalFilePath(file.path, directories))) {
+			unused_files.push_back(std::move(file));
+		}
+	}
+	return unused_files;
 }
 
-string DuckLakeMetadataManager::GetKnownFilesForCleanupQuery() const {
-	return R"(SELECT REPLACE(
+string DuckLakeMetadataManager::GetKnownFilesForCleanupQuery(CleanupType type, const string &older_than) const {
+	string query = R"(SELECT REPLACE(
            CASE
                WHEN NOT file_relative THEN file_path
                ELSE CASE
@@ -10246,6 +10235,11 @@ FROM
   ) AS f
    JOIN {METADATA_CATALOG}.ducklake_table t ON f.table_id = t.table_id
    JOIN {METADATA_CATALOG}.ducklake_schema s ON t.schema_id = s.schema_id) AS r
+)";
+	if (type == CleanupType::OLD_FILES && older_than.empty()) {
+		return query;
+	}
+	query += R"(
 UNION ALL
 SELECT REPLACE(
     CASE
@@ -10257,6 +10251,10 @@ SELECT REPLACE(
 ) AS full_path
 FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion f
 )";
+	if (type == CleanupType::OLD_FILES) {
+		query += StringUtil::Format("WHERE f.schedule_start::TIMESTAMPTZ >= %s", SQLString::ToString(older_than));
+	}
+	return query;
 }
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::QueryAtHead(string query) {
@@ -10268,8 +10266,35 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::QueryAtHead(string query) {
 	return transaction.ExecuteRawAtHead(std::move(query));
 }
 
-vector<string> DuckLakeMetadataManager::GetKnownFilePaths() {
-	auto query = GetKnownFilesForCleanupQuery();
+void DuckLakeMetadataManager::VerifyNoCommitBesideMigration() {
+	if (rebuilds_snapshots) {
+		return;
+	}
+	// a commit raises the newest snapshot of its own branch alone
+	auto query = StringUtil::Format("SELECT %s, MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot GROUP BY 1",
+	                                transaction.GetCatalog().SupportsBranching() ? "branch_id" : "0");
+	auto last_snapshots = [](QueryResult &result) {
+		result.ThrowIfError("Failed to get the last snapshots from DuckLake: ");
+		map<idx_t, idx_t> snapshots;
+		for (auto &row : result) {
+			snapshots.emplace(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1));
+		}
+		return snapshots;
+	};
+	auto head = QueryAtHead(query);
+	if (head->HasError() && IsRetryableCommitError(head->GetError())) {
+		// a SQLite writer locked its own second connection out, no other transaction commits beside such a lock
+		return;
+	}
+	if (last_snapshots(*head) != last_snapshots(*Query(query))) {
+		throw InvalidInputException("ducklake_cleanup_old_files cannot run in the transaction that migrated the "
+		                            "DuckLake, since another transaction committed beside it. Commit the migration "
+		                            "first");
+	}
+}
+
+vector<string> DuckLakeMetadataManager::GetKnownFilePaths(CleanupType type, const string &older_than) {
+	auto query = GetKnownFilesForCleanupQuery(type, older_than);
 	vector<string> result;
 	auto read_paths = [&](unique_ptr<QueryResult> known_files_res) {
 		known_files_res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
@@ -10282,6 +10307,13 @@ vector<string> DuckLakeMetadataManager::GetKnownFilePaths() {
 	auto &metadata_catalog = transaction.GetMetadataCatalog();
 	if (metadata_catalog.InMemory() && !metadata_catalog.IsDuckCatalog()) {
 		// the only transaction a SQLite catalog in memory takes sees its head
+		read_view = true;
+	} else if (type == CleanupType::OLD_FILES && transaction.ExpiredSnapshotsInMetadataTransaction()) {
+		// the head still names the files that this transaction expired, which its dry run lists
+		read_view = true;
+	} else if (type == CleanupType::OLD_FILES && transaction.MigratedCatalog()) {
+		// a second connection cannot read the tables that the migration changed
+		VerifyNoCommitBesideMigration();
 		read_view = true;
 	} else if (!transaction.CreatedCatalog()) {
 		// the head names what other transactions committed
@@ -10321,26 +10353,51 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadMetadataTable(const string 
 	return result;
 }
 
+string DuckLakeMetadataManager::CanonicalFilePath(const string &path,
+                                                  optional_ptr<unordered_map<string, string>> directories) {
+	auto normalized = StringUtil::Replace(path, "\\", "/");
+	auto parsed = Path::FromString(normalized);
+	auto separator = normalized.rfind('/');
+	if (parsed.IsLocal() && directories && separator != string::npos) {
+		auto directory = normalized.substr(0, separator + 1);
+		auto entry = directories->find(directory);
+		if (entry == directories->end()) {
+			entry = directories->emplace(directory, GetFileSystem().CanonicalizePath(directory)).first;
+		}
+		// a case insensitive file system can spell one file name in two ways
+		return StringUtil::Lower(entry->second + normalized.substr(separator));
+	}
+	if (parsed.IsLocal()) {
+		return GetFileSystem().CanonicalizePath(normalized);
+	}
+	// key remote paths by authority and path so scheme aliases and query strings match
+	auto path_start = parsed.GetScheme().size();
+	auto query_start = normalized.find('?', path_start);
+	auto path_end = query_start == string::npos ? normalized.size() : query_start;
+	return normalized.substr(path_start, path_end - path_start);
+}
+
+unordered_set<string> DuckLakeMetadataManager::GetKnownFiles(CleanupType type, const string &older_than,
+                                                             optional_ptr<unordered_map<string, string>> directories) {
+	vector<string> written_files;
+	transaction.manager.Cast<DuckLakeTransactionManager>().GetWrittenFiles(written_files);
+	// collected first, a writer that commits meanwhile is found at the head of the catalog
+	unordered_set<string> known_files;
+	for (auto &path : GetKnownFilePaths(type, older_than)) {
+		known_files.insert(CanonicalFilePath(path, directories));
+	}
+	for (auto &path : written_files) {
+		known_files.insert(CanonicalFilePath(path, directories));
+	}
+	return known_files;
+}
+
 vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup(const string &older_than) {
 	string filter;
 	if (!older_than.empty()) {
 		filter = StringUtil::Format(" AND last_modified::TIMESTAMPTZ < %s", SQLString::ToString(older_than));
 	}
 
-	// compare canonical paths so differently spelled paths to the same file match
-	auto &fs = GetFileSystem();
-	auto canonical_path = [&](const string &path) {
-		auto normalized = StringUtil::Replace(path, "\\", "/");
-		auto parsed = Path::FromString(normalized);
-		if (parsed.IsLocal()) {
-			return fs.CanonicalizePath(normalized);
-		}
-		// key remote paths by authority and path so scheme aliases and query strings match
-		auto path_start = parsed.GetScheme().size();
-		auto query_start = normalized.find('?', path_start);
-		auto path_end = query_start == string::npos ? normalized.size() : query_start;
-		return normalized.substr(path_start, path_end - path_start);
-	};
 	// files of the open transactions of every DuckLake, collected before the listing and again behind it
 	auto &transaction_manager = transaction.manager.Cast<DuckLakeTransactionManager>();
 	vector<string> written_files;
@@ -10354,20 +10411,15 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 	SubstituteCatalogPlaceholders(query);
 	auto res = transaction.ExecuteRaw(query);
 	res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
-	transaction_manager.GetWrittenFiles(written_files);
-	// a head read here includes writers that committed before the second collection
-	unordered_set<string> known_files;
-	for (auto &path : GetKnownFilePaths()) {
-		known_files.insert(canonical_path(path));
-	}
+	auto known_files = GetKnownFiles(CleanupType::ORPHANED_FILES, older_than);
 	for (auto &path : written_files) {
-		known_files.insert(canonical_path(path));
+		known_files.insert(CanonicalFilePath(path));
 	}
 
 	vector<DuckLakeFileForCleanup> result;
 	for (auto &row : *res) {
 		auto path = row.GetValue<string>(0);
-		if (known_files.count(canonical_path(path))) {
+		if (known_files.count(CanonicalFilePath(path))) {
 			continue;
 		}
 		DuckLakeFileForCleanup info;

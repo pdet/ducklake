@@ -1666,10 +1666,9 @@ void DuckLakeTransaction::FlushChanges(ClientContext &context) {
 	auto retry_config = DuckLakeRetryConfig::FromContext(context);
 	auto transaction_changes = GetTransactionChanges();
 	if (ducklake_catalog.OnBranch()) {
-		// a commit on a branch writes files, their events and snapshot tags, compacts or expires, and nothing else
+		// a commit on a branch writes files with their name maps, events and tags, compacts or expires, nothing else
 		bool writes_files_alone = transaction_changes.OnlyWritesFiles() && GetFlushedInlinedTables().empty() &&
-		                          GetFlushedInlinedFileDeletions().empty() && !HasNewNameMaps() &&
-		                          ConfigOptionLockSql().empty();
+		                          GetFlushedInlinedFileDeletions().empty() && ConfigOptionLockSql().empty();
 		if (!writes_files_alone) {
 			// LCOV_EXCL_START
 			CleanupFiles();
@@ -3229,7 +3228,7 @@ void DuckLakeTransaction::VerifyAttachedBranchRow(bool allow_missing) {
 	// a read that shows the commits of others follows its chain to main at the fork once its row is gone
 	auto branches = metadata_manager->LoadBranches();
 	if (!DuckLakeBranchChain::FindBranch(branches, ducklake_catalog.AttachedBranchId())) {
-		metadata_manager->VerifyAttachedBranch(branches, allow_missing);
+		ducklake_catalog.VerifyAttachedBranch(branches, allow_missing);
 	}
 }
 
