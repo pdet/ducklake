@@ -487,12 +487,12 @@ query T
 SELECT listing_kind(query) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%' OR query LIKE '%SELECT DISTINCT r.%' ORDER BY timestamp
 ----
-data files of 1, 9
-delete files of 1, 9
-table_id of 1, 9
-partition_id of 1, 9
-sort_id of 1, 9
-macro_id of 1, 9
+data files of 9, 1
+delete files of 9, 1
+table_id of 9, 1
+partition_id of 9, 1
+sort_id of 9, 1
+macro_id of 9, 1
 
 # the batch removes the files of the swept row and what hangs under the ids it bore
 query T

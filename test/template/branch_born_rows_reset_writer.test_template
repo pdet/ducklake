@@ -196,7 +196,7 @@ SELECT list(i ORDER BY i) FROM dev.t
 statement error con_w
 COMMIT
 ----
-<REGEX>:.*transaction\.\nBranch "dev" was dropped or changed since it was attached: detach and attach it again.*
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
 
 # nothing of the writer landed, the old row holds its three snapshots and the key of the reset, the new row holds none
 query TTIT
@@ -269,17 +269,17 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 ----
 0	main	NULL	NULL
 
-# the listings name the swept row and the dropped row
+# the listings name the dropped row and the swept row
 query T
 SELECT listing_kind(query) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%' OR query LIKE '%SELECT DISTINCT r.%' ORDER BY timestamp
 ----
-data files of 1, 2
-delete files of 1, 2
-table_id of 1, 2
-partition_id of 1, 2
-sort_id of 1, 2
-macro_id of 1, 2
+data files of 2, 1
+delete files of 2, 1
+table_id of 2, 1
+partition_id of 2, 1
+sort_id of 2, 1
+macro_id of 2, 1
 
 # the batch removes the files of both rows and what hangs under the ids the swept row bore
 query T
@@ -438,11 +438,11 @@ SELECT list(i ORDER BY i) FROM fk.t
 
 endloop
 
-# the commit of the writer ends with the text of a branch whose row is gone
+# the commit of the writer ends with the text of a branch that was reset
 statement error con_w
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "fk" that DuckLake "fk" is attached at was dropped.*
+<REGEX>:.*transaction\.\nThe branch "fk" that DuckLake "fk" is attached at was reset: detach and attach it again.*
 
 statement error
 SELECT count(*) FROM fk.t

@@ -501,19 +501,19 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 # the registrations of both rows are read ahead of the file listings, the listings of ids behind them, by the same ids
 query T
 SELECT unnest(CASE WHEN counted() THEN commit_kinds() ELSE ['head 4', 'tables of main', 'registrations 1',
-           'registrations 4', 'data files of 1, 4', 'delete files of 1, 4', 'table ids of 1, 4',
-           'partition ids of 1, 4', 'sort ids of 1, 4', 'macro ids of 1, 4', 'batch'] END)
+           'registrations 4', 'data files of 4, 1', 'delete files of 4, 1', 'table ids of 4, 1',
+           'partition ids of 4, 1', 'sort ids of 4, 1', 'macro ids of 4, 1', 'batch'] END)
 ----
 head 4
 tables of main
 registrations 1
 registrations 4
-data files of 1, 4
-delete files of 1, 4
-table ids of 1, 4
-partition ids of 1, 4
-sort ids of 1, 4
-macro ids of 1, 4
+data files of 4, 1
+delete files of 4, 1
+table ids of 4, 1
+partition ids of 4, 1
+sort ids of 4, 1
+macro ids of 4, 1
 batch
 
 # the tables of a row lead its block, the sweep of tag ends follows the last block, then the files and the keys
@@ -545,9 +545,9 @@ macro_impl (5)
 macro_parameters (5)
 metadata (2)
 
-# the child rows follow the schedule of the files, the one key is that of the dropped row and stands behind them
+# the child rows follow the deletes of the file rows, the one key is that of the dropped row and stands behind them
 query TTII
-SELECT CASE WHEN counted() THEN batch_words()[-8:-3] ELSE ['INSERT INTO files_scheduled_for_deletion',
+SELECT CASE WHEN counted() THEN batch_words()[-8:-3] ELSE ['DELETE FROM file_partition_value',
            'DELETE FROM partition_column', 'DELETE FROM sort_expression', 'DELETE FROM macro_impl',
            'DELETE FROM macro_parameters', 'DELETE FROM metadata'] END,
        CASE WHEN counted() THEN batch_words()[-2:]
@@ -556,7 +556,7 @@ SELECT CASE WHEN counted() THEN batch_words()[-8:-3] ELSE ['INSERT INTO files_sc
        CASE WHEN counted() THEN len(list_filter(batch_words(), lambda s: s = 'DELETE FROM branch_inlined_data_tables'))
             ELSE 2 END
 ----
-[INSERT INTO files_scheduled_for_deletion, DELETE FROM partition_column, DELETE FROM sort_expression, DELETE FROM macro_impl, DELETE FROM macro_parameters, DELETE FROM metadata]	[INSERT INTO snapshot_changes, INSERT INTO snapshot_changes]	72	2
+[DELETE FROM file_partition_value, DELETE FROM partition_column, DELETE FROM sort_expression, DELETE FROM macro_impl, DELETE FROM macro_parameters, DELETE FROM metadata]	[INSERT INTO snapshot_changes, INSERT INTO snapshot_changes]	72	2
 
 query TI
 SELECT CASE WHEN counted() THEN regexp_matches(query,
@@ -662,16 +662,16 @@ sort ids of 2
 macro ids of 2
 batch
 
-# the tables lead the block of the row, the new row stands between the sweep of tag ends and the file deletes
+# the tables lead the block of the row, the new row stands between the sweep of tag ends and the schedule of the files
 query T
 SELECT CASE WHEN counted() THEN list_filter(batch_words(), lambda s: s LIKE 'DROP TABLE%' OR s LIKE '%INTO branch'
            OR s IN ('DELETE FROM branch', 'DELETE FROM snapshot_tag_visibility', 'DELETE FROM data_file',
                     'INSERT INTO files_scheduled_for_deletion'))
        ELSE ['DROP TABLE IF EXISTS inlined_data_1_2_2', 'DROP TABLE IF EXISTS inlined_data_6_4_2',
            'DELETE FROM snapshot_tag_visibility', 'DELETE FROM branch', 'DELETE FROM snapshot_tag_visibility',
-           'INSERT INTO branch', 'DELETE FROM data_file', 'INSERT INTO files_scheduled_for_deletion'] END
+           'INSERT INTO branch', 'INSERT INTO files_scheduled_for_deletion', 'DELETE FROM data_file'] END
 ----
-[DROP TABLE IF EXISTS inlined_data_1_2_2, DROP TABLE IF EXISTS inlined_data_6_4_2, DELETE FROM snapshot_tag_visibility, DELETE FROM branch, DELETE FROM snapshot_tag_visibility, INSERT INTO branch, DELETE FROM data_file, INSERT INTO files_scheduled_for_deletion]
+[DROP TABLE IF EXISTS inlined_data_1_2_2, DROP TABLE IF EXISTS inlined_data_6_4_2, DELETE FROM snapshot_tag_visibility, DELETE FROM branch, DELETE FROM snapshot_tag_visibility, INSERT INTO branch, INSERT INTO files_scheduled_for_deletion, DELETE FROM data_file]
 
 query T
 SELECT unnest(CASE WHEN counted() THEN listed_deletes() ELSE ['data_file (8)', 'file_column_stats (8)',

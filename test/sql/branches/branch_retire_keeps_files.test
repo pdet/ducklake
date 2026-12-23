@@ -78,15 +78,15 @@ COMMIT
 statement ok
 CALL disable_logging()
 
-# both file listings name the ids of the deleted rows in ascending order
+# both file listings name the deleted rows in the order of the calls
 query T
 SELECT CASE WHEN query LIKE '%f.data_file_id, f.table_id%' THEN 'data files' ELSE 'delete files' END || ' of ' ||
     regexp_extract(query, 'v\.branch_id IN \(([0-9, ]*)\)', 1)
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'
 ORDER BY timestamp
 ----
-data files of 1, 2
-delete files of 1, 2
+data files of 2, 1
+delete files of 2, 1
 
 # the file rows of both branches are gone and their files are scheduled, no event and no file row stands alone
 query TIIT
@@ -209,8 +209,8 @@ SELECT CASE WHEN query LIKE '%f.data_file_id, f.table_id%' THEN 'data files' ELS
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'
 ORDER BY timestamp
 ----
-data files of 3, 4
-delete files of 3, 4
+data files of 4, 3
+delete files of 4, 3
 
 # the files of the swept row leave with its rows as the file of the dropped row does
 query TIIT
@@ -289,15 +289,11 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 5	NULL	0	8
 7	keep	5	9
 
-# the file listings name the deleted row alone, the retired row is no row of the list
-query T
-SELECT CASE WHEN query LIKE '%f.data_file_id, f.table_id%' THEN 'data files' ELSE 'delete files' END || ' of ' ||
-    regexp_extract(query, 'v\.branch_id IN \(([0-9, ]*)\)', 1)
-FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'
-ORDER BY timestamp
+# gone never committed and the retired row keeps its files, no file is listed
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'
 ----
-data files of 6
-delete files of 6
+0
 
 # the retired row keeps its files, every event has its file row and no file is scheduled
 query TIIT

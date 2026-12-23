@@ -431,17 +431,17 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 ----
 0	main	NULL	NULL
 
-# the file listings and the listings of ids name the deleted rows in ascending order
+# the file listings and the listings of ids name the deleted rows in the order of the calls
 query T
 SELECT listing_kind(query) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%' OR query LIKE '%SELECT DISTINCT r.%' ORDER BY timestamp
 ----
-data files of 2, 21
-delete files of 2, 21
-table_id of 2, 21
-partition_id of 2, 21
-sort_id of 2, 21
-macro_id of 2, 21
+data files of 21, 2
+delete files of 21, 2
+table_id of 21, 2
+partition_id of 21, 2
+sort_id of 21, 2
+macro_id of 21, 2
 
 # the batch removes the file of each row and nothing under an id, neither row bore one
 query T
