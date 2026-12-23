@@ -40,7 +40,7 @@ DETACH dev
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 3)
 
-# by hand the kept commit holds an inlined row in the table of main, then the new row holds it
+# by hand a table of main holds an inlined row of the kept commit, then one of the new row
 foreach row 1 2
 
 statement ok
@@ -50,7 +50,7 @@ VALUES (100, 3, 100, {row})
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-Cannot merge branch "dev" yet, it holds inlined rows
+Cannot merge branch "dev" yet, an inlined data table of main holds rows of the branch
 
 statement ok
 DELETE FROM meta.ducklake_inlined_data_1_1 WHERE _ducklake_branch_id = {row}
