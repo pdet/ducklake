@@ -51,7 +51,7 @@ struct TransactionChangeInformation {
 	case_insensitive_set_t created_branches;
 	case_insensitive_set_t dropped_branches;
 	case_insensitive_set_t merged_branches;
-	//! The tables a merge of the commit leaves out by the answer main, and those whose conflicts it passes by both
+	//! The tables a merge or a rebase of the commit leaves out by main, and those whose conflicts it passes by both
 	set<TableIndex> tables_resolved_main;
 	set<TableIndex> tables_resolved_both;
 	//! The snapshots the commit expires, read in each commit attempt
@@ -124,7 +124,7 @@ struct SnapshotChangeInformation {
 	case_insensitive_set_t created_branches;
 	case_insensitive_set_t dropped_branches;
 	case_insensitive_set_t merged_branches;
-	//! The tables a merge left out by the answer main or passed by the answer both, no rule of a commit reads them
+	//! The tables a merge or a rebase left out by main or passed by both, no rule of a commit reads them
 	set<TableIndex> tables_resolved_main;
 	set<TableIndex> tables_resolved_both;
 	set<idx_t> expired_snapshots;

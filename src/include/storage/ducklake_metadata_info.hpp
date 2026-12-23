@@ -513,10 +513,10 @@ struct DuckLakeMergedDataFile {
 	DuckLakeDataFile rewritten {};
 };
 
-//! How a call of a merge answers the conflicts of a table: main leaves out what the branch did to it, both keeps it
+//! How a merge or a rebase answers the conflicts of a table: main leaves out what the branch did to it, both keeps it
 enum class DuckLakeMergeAnswer : uint8_t { MAIN, BOTH };
 
-//! What a merge with answers keeps from its call for the attempts of its commit
+//! What a merge or a rebase with answers keeps from its call for the attempts of its commit
 struct DuckLakeMergeCall {
 	//! The answers the call applied, by table
 	map<TableIndex, DuckLakeMergeAnswer> answers;
