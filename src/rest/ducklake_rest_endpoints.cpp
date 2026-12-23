@@ -1514,8 +1514,7 @@ RESTCommitTransactionResponse DuckLakeRESTCommit::Run(const RESTCommitTransactio
 RESTCommitTransactionResponse DuckLakeRESTCommit::Commit() {
 	if (catalog.OnBranch()) {
 		// a commit ends the transaction of its request, so it checks its branch here as the head read does
-		auto &metadata_manager = request.GetMetadataManager();
-		metadata_manager.VerifyAttachedBranch(metadata_manager.LoadBranches());
+		catalog.VerifyAttachedBranch(request.GetMetadataManager().LoadBranches());
 	}
 	auto transaction_ref = transaction.shared_from_this();
 	try {
