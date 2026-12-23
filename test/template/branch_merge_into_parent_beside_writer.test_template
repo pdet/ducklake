@@ -13,6 +13,9 @@ SET ducklake_retry_wait_ms = 0
 statement ok con2
 SET ducklake_retry_wait_ms = 0
 
+statement ok con3
+SET ducklake_retry_wait_ms = 0
+
 statement ok
 SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
 
@@ -375,7 +378,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_
 statement ok
 INSERT INTO at_kid.t VALUES (24)
 
-# an insert and a tag of kid are open across the merge of kid, both end with the branch gone
+# an insert and a tag of kid and a pick of its commit are open across the merge of kid, all end with the branch gone
 statement ok con1
 BEGIN
 
@@ -387,6 +390,14 @@ BEGIN
 
 statement ok con2
 CALL ducklake_create_tag('at_kid', 'k3')
+
+statement ok con3
+BEGIN
+
+query TTIII con3
+CALL ducklake_cherry_pick('dl', 'kid', 24)
+----
+main	t	1	0	0
 
 query II
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
@@ -402,6 +413,11 @@ statement error con2
 COMMIT
 ----
 The branch "kid" that DuckLake "at_kid" is attached at was dropped
+
+statement error con3
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 24 of branch kid - but another transaction has removed the snapshot\n
 
 statement ok
 DETACH at_kid

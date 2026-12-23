@@ -15,9 +15,6 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TE
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
-SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('lake'))
-
-statement ok
 CREATE TABLE lake.t (i INTEGER)
 
 statement ok
@@ -123,19 +120,6 @@ FROM ducklake_merge_branch('lake', 'del', dry_run => true) m, ducklake_cherry_pi
 u	1	5	6	NULL
 u	1	6	7	NULL
 
-foreach catalog <variable:catalog_type>
-
-# a pick of snapshot 6 of del is open across the merges, a SQLite catalog takes no commit beside it
-skipif catalog=sqlite
-statement ok con1
-BEGIN
-
-skipif catalog=sqlite
-query TTIII con1
-CALL ducklake_cherry_pick('lake', 'del', 6)
-----
-main	u	0	0	1
-
 # the picks moved neither parent, both branches land on the snapshots of the dry runs
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'ins')
@@ -148,16 +132,7 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'd
 5	6	NULL
 6	7	NULL
 
-# the merge gave the snapshot of the open pick to of_del, the pick ends at its commit
-skipif catalog=sqlite
-statement error con1
-COMMIT
-----
-<REGEX>:.*attempting to cherry pick snapshot 6 of branch del - but another transaction has removed the snapshot\n
-
-endloop
-
-# the same commit is snapshot 7 of of_del, main picks it and deletes its one row
+# snapshot 6 of del is snapshot 7 of of_del now, main picks it there and deletes its one row
 query TTIII
 CALL ducklake_cherry_pick('lake', 'of_del', 7)
 ----
@@ -184,7 +159,7 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'o
 ----
 <REGEX>:.*merge branch "of_del" - but its snapshot 6 meets snapshot 9 of main - attempting to delete from file with index "0" - but another transaction has deleted from it.*
 
-# main holds three picks, two merges into a parent and the merge of of_ins, what was refused or ended left no snapshot
+# main holds three picks, two merges into a parent and the merge of of_ins, what was refused left no snapshot
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
 WHERE branch_id = 0 AND snapshot_id > 7 ORDER BY snapshot_id
