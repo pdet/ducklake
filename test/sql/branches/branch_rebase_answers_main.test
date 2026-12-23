@@ -198,6 +198,17 @@ SELECT count(*) FROM dev.table_changes('t', 6, 9)
 ----
 0
 
+# a pick finds no row in an emptied commit, and the snapshot of the rebase is no commit of rows
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 6)
+----
+Cannot cherry pick snapshot 6 of branch "dev": it changed no rows
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 6)
+----
+Cannot cherry pick snapshot 6 of branch "main": it holds the change created_branch:"dev"
+
 # the branch writes the table again from the rows of main, with row ids above those it gave before
 statement ok
 DELETE FROM dev.t WHERE i = 9
