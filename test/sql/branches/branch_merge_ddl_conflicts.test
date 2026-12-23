@@ -1,0 +1,260 @@
+# name: test/sql/branches/branch_merge_ddl_conflicts.test
+# description: a view, macro or schema that a branch and main both changed is a named conflict of a merge and a rebase
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the schemas take the ids 1 to 3, the views 4 to 14 and the macro 15, four views and a column hold a comment
+foreach name sc kept lost
+
+statement ok
+CREATE SCHEMA dl.{name}
+
+endloop
+
+foreach name second first on_col replaced sc.inside both gone renamed twice away free
+
+statement ok
+CREATE VIEW dl.{name} AS SELECT 1 AS x
+
+endloop
+
+foreach kind,object VIEW,second VIEW,replaced VIEW,both VIEW,gone COLUMN,on_col.x
+
+statement ok
+COMMENT ON {kind} dl.{object} IS 'fork'
+
+endloop
+
+statement ok
+CREATE MACRO dl.m(x) AS x
+
+# dev and one fork from main at 20
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one', version => 20)
+
+foreach branch dev one
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# the branch one drops a view at 21 that main comments on for the first time
+statement ok
+DROP VIEW one.first
+
+# the commits of dev at 21 to 34, the drop of free meets nothing
+foreach name second first on_col
+
+statement ok
+DROP VIEW dev.{name}
+
+endloop
+
+statement ok
+CREATE OR REPLACE VIEW dev.replaced AS SELECT 2 AS x
+
+statement ok
+DROP SCHEMA dev.sc CASCADE
+
+statement ok
+COMMENT ON VIEW dev.both IS 'dev'
+
+statement ok
+COMMENT ON VIEW dev.gone IS 'dev'
+
+statement ok
+ALTER VIEW dev.renamed RENAME TO renamed_dev
+
+statement ok
+ALTER VIEW dev.twice RENAME TO twice_dev
+
+statement ok
+DROP VIEW dev.away
+
+statement ok
+DROP VIEW dev.free
+
+statement ok
+DROP MACRO dev.m
+
+statement ok
+DROP SCHEMA dev.kept
+
+statement ok
+CREATE VIEW dev.lost.v AS SELECT 1 AS x
+
+# main commits the other half of each pair but one at 23 to 35
+foreach kind,object VIEW,second VIEW,first COLUMN,on_col.x VIEW,replaced VIEW,sc.inside VIEW,both
+
+statement ok
+COMMENT ON {kind} dl.{object} IS 'main'
+
+endloop
+
+statement ok
+DROP VIEW dl.gone
+
+statement ok
+COMMENT ON VIEW dl.renamed IS 'main'
+
+statement ok
+ALTER VIEW dl.twice RENAME TO twice_main
+
+statement ok
+ALTER VIEW dl.away RENAME TO away_main
+
+statement ok
+DROP MACRO dl.m
+
+statement ok
+CREATE VIEW dl.kept.v AS SELECT 1 AS x
+
+statement ok
+DROP SCHEMA dl.lost
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH one
+
+include test/template/branch_lake_state.test_template
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+21	36	snapshot 23 of main - attempting to drop view with index "4" - but another transaction has altered it
+22	37	snapshot 24 of main - attempting to drop view with index "5" - but another transaction has altered it
+23	38	snapshot 25 of main - attempting to drop view with index "6" - but another transaction has altered it
+24	39	snapshot 26 of main - attempting to drop view with index "7" - but another transaction has altered it
+25	40	snapshot 27 of main - attempting to drop view with index "8" - but another transaction has altered it
+26	41	snapshot 28 of main - attempting to alter view with index "9" - but another transaction has altered it
+27	42	snapshot 29 of main - attempting to alter view with index "10" - but another transaction has dropped it
+28	43	snapshot 30 of main - attempting to rename view with index "11" - but another transaction has altered it
+29	44	snapshot 31 of main - attempting to rename view with index "12" - but another transaction has renamed it
+30	45	snapshot 32 of main - attempting to drop view with index "13" - but another transaction has renamed it
+31	46	NULL
+32	47	snapshot 33 of main - attempting to drop macro with index "15" - but another transaction has dropped it already
+33	48	snapshot 34 of main - attempting to drop schema with name "kept" - but another transaction has created an entry in this schema
+34	49	snapshot 35 of main - attempting to create view "v" in schema "lost" with index "3" - but another transaction has dropped this schema
+
+# a rebase meets the same commits of main
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+EXCEPT SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'one', dry_run => true)
+----
+21	36	snapshot 24 of main - attempting to drop view with index "5" - but another transaction has altered it
+
+# the calls end with the first conflict and write nothing
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Transaction conflict - attempting to merge branch "dev" - but its snapshot 21 meets snapshot 23 of main - attempting to drop view with index "4" - but another transaction has altered it
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Transaction conflict - attempting to rebase branch "dev" - but its snapshot 21 meets snapshot 23 of main - attempting to drop view with index "4" - but another transaction has altered it
+
+statement error
+CALL ducklake_merge_branch('dl', 'one')
+----
+Transaction conflict - attempting to merge branch "one" - but its snapshot 21 meets snapshot 24 of main - attempting to drop view with index "5" - but another transaction has altered it
+
+statement error
+CALL ducklake_rebase_branch('dl', 'one')
+----
+Transaction conflict - attempting to rebase branch "one" - but its snapshot 21 meets snapshot 24 of main - attempting to drop view with index "5" - but another transaction has altered it
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT meta) FROM lake_state
+----
+2	1
+
+# the way out, dev gives its commits up, takes over the head of main and drops the view again
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 20)
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DROP VIEW dev.second
+
+# main comments on another view meanwhile
+statement ok
+COMMENT ON VIEW dl.both IS 'again'
+
+statement ok
+DROP VIEW dev.free
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+query I
+SELECT conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+NULL
+NULL
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 35
+ORDER BY snapshot_id
+----
+36	created_branch:"dev",dropped_branch:"dev"
+37	created_branch:"dev",dropped_branch:"dev"
+38	altered_view:9
+39	dropped_view:4
+40	dropped_view:14
+41	merged_branch:"dev"
+
+# both comments of the dropped view have ended, the comment main wrote meanwhile stays
+include test/template/branch_catalog_row_ends.test_template
+
+query TIIIIII
+SELECT kind, id, name, branch_id, begin_snapshot, ended_by, end_snapshot FROM catalog_row_ends
+WHERE branch_id = 0 AND id IN (4, 9, 14) ORDER BY kind, id, begin_snapshot, ended_by
+----
+comment	4	fork	0	15	0	23
+comment	4	main	0	23	0	39
+comment	9	fork	0	17	0	28
+comment	9	main	0	28	0	38
+comment	9	again	0	38	NULL	NULL
+view	4	second	0	4	0	39
+view	9	both	0	9	NULL	NULL
+view	14	free	0	14	0	40
+
+include test/template/branch_write_invariants.test_template

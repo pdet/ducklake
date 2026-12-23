@@ -1626,7 +1626,12 @@
         "test/sql/branches/branch_ddl_ids_by_kind.test",
         "test/sql/branches/branch_ddl_change_words.test",
         "test/sql/branches/branch_ddl_statements.test",
-        "test/sql/branches/branch_ddl_conflict.test"
+        "test/sql/branches/branch_ddl_conflict.test",
+        "test/sql/branches/branch_drop_ddl_writes.test",
+        "test/sql/branches/branch_merge_ddl.test",
+        "test/sql/branches/branch_merge_ddl_conflicts.test",
+        "test/sql/branches/branch_merge_ddl_kept.test",
+        "test/sql/branches/branch_rebase_ddl.test"
       ]
     }
   ]
