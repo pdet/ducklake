@@ -1,0 +1,160 @@
+# name: test/sql/cleanup/expire_probe_own_deletes.test
+# description: an expiry in a transaction that deletes inlined rows itself cleans what was unreachable before it alone
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# t, u, v and w are the tables 1 to 4 with their rows at 5 to 8, and 9 deletes a row of v
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+CREATE TABLE dl.w (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.u VALUES (4), (5)
+
+statement ok
+INSERT INTO dl.v VALUES (6), (7)
+
+statement ok
+INSERT INTO dl.w VALUES (8), (9)
+
+statement ok
+DELETE FROM dl.v WHERE i = 6
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the transaction deletes a row ahead of its expiry and one behind it, both ends are written at its commit, snapshot 10
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [5, 6, 7, 8])
+
+statement ok
+DELETE FROM dl.u WHERE i = 4
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the commit lists the tables with an end no snapshot spans: the payload of v alone is visited
+query IIIII
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT e.table_id%ducklake_inlined_data_visibility AS e%'),
+    count(*) FILTER (WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_1_1%AS r WHERE%'),
+    count(*) FILTER (WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_2_2%AS r WHERE%'),
+    count(*) FILTER (WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_3_3%AS r WHERE%'),
+    count(*) FILTER (WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_4_4%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0	0	1	0
+
+# the row of v that no snapshot reads is gone with its end, the rows the transaction deleted stay for snapshot 9
+query IIIII
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_inlined_data_2_2),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_3_3), (SELECT count(*) FROM meta.ducklake_inlined_data_4_4),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_visibility)
+----
+3	2	1	2	2
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u),
+    (SELECT list(i ORDER BY i) FROM dl.v), (SELECT list(i ORDER BY i) FROM dl.w)
+----
+[2, 3]	[5]	[7]	[8, 9]
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 9)), (SELECT list(i ORDER BY i) FROM dl.u AT (VERSION => 9)),
+    (SELECT list(i ORDER BY i) FROM dl.v AT (VERSION => 9)), (SELECT list(i ORDER BY i) FROM dl.w AT (VERSION => 9))
+----
+[1, 2, 3]	[4, 5]	[7]	[8, 9]
+
+# with snapshot 9 gone the next expiry cleans the two rows and their ends
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [9])
+
+query IIIII
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_inlined_data_2_2),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_3_3), (SELECT count(*) FROM meta.ducklake_inlined_data_4_4),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_visibility)
+----
+2	1	1	2	0
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u),
+    (SELECT list(i ORDER BY i) FROM dl.v), (SELECT list(i ORDER BY i) FROM dl.w)
+----
+[2, 3]	[5]	[7]	[8, 9]
+
+# a transaction whose own end is the only one left lists no table at its commit and reads no payload
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.w WHERE i = 8
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [10])
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT e.table_id%ducklake_inlined_data_visibility AS e%'),
+    count(*) FILTER (WHERE query LIKE '%SELECT table_id, table_name FROM%ducklake_inlined_data_tables%'),
+    count(*) FILTER (WHERE query LIKE '%AS r WHERE%'
+        OR query LIKE '%DELETE FROM%ducklake_inlined_data_visibility AS e%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0	0
+
+query I
+SELECT list(i ORDER BY i) FROM dl.w
+----
+[9]
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_visibility
+----
+1
+
+statement ok
+DETACH dl

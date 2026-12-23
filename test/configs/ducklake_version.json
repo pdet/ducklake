@@ -444,6 +444,8 @@
         "test/sql/cleanup/expire_skips_empty_companions.test",
         "test/sql/cleanup/expire_probe_dropped_view.test",
         "test/sql/cleanup/expire_probe_inlined_table.test",
+        "test/sql/cleanup/expire_probe_inlined_at_commit.test",
+        "test/sql/cleanup/expire_probe_own_deletes.test",
         "test/sql/cleanup/expire_probe_deleted_file.test"
       ]
     },
