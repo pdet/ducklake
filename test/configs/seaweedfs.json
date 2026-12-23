@@ -79,13 +79,6 @@
       "paths": [
         "test/sql/branches/branch_cherry_pick_orphan_cleanup.test"
       ]
-    },
-    {
-      "reason": "Pins the text of the local file system for the open of a delete file that a cleanup removed (IO Error: Cannot open file), which an object store does not give.",
-      "paths": [
-        "test/sql/branches/branch_cherry_pick_range_removed_file.test",
-        "test/sql/branches/branch_cherry_pick_range_removed_file_sqlite.test"
-      ]
     }
   ]
 }

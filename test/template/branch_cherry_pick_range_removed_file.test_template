@@ -1,5 +1,9 @@
 # Ranges behind a cleanup of a delete file they list on lake and meta, needs {DUCKLAKE_CONNECTION}, {branch_meta}
 
+# a cached file is read without being opened, so the cache is off and the open of a removed file fails
+statement ok
+SET enable_external_file_cache = false
+
 # the setting is global, a commit of any connection is sent again without a wait
 statement ok
 SET ducklake_retry_wait_ms = 0
@@ -69,7 +73,7 @@ SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
 statement maybe con1
 CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 4)
 ----
-<REGEX>:IO Error: Cannot open file ".*-delete\.\w+": .*
+<REGEX>:(IO Error: Cannot open file|HTTP Error: HTTP GET error reading) .*-delete\.\w+.*
 
 statement ok con1
 COMMIT
@@ -132,7 +136,7 @@ SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
 statement maybe con1
 CALL ducklake_cherry_pick('tgt', 'dev', 5, end_snapshot => 6)
 ----
-<REGEX>:IO Error: Cannot open file ".*-delete\.\w+": .*
+<REGEX>:(IO Error: Cannot open file|HTTP Error: HTTP GET error reading) .*-delete\.\w+.*
 
 statement ok con1
 COMMIT
