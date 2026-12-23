@@ -1937,9 +1937,6 @@ void DuckLakeTransactionState::ReadMergedInlinedTables(DuckLakeBranchMerge &merg
 			}
 			table.holds_rows = row.GetValue<bool>(0);
 		}
-		if (table.holds_rows && !merge.rebase && !merge.LandsOnCommit()) {
-			throw NotImplementedException("Cannot merge branch \"%s\" yet, it holds inlined rows", name);
-		}
 		merge.inlined_tables.push_back(std::move(table));
 	}
 }
@@ -3677,12 +3674,12 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 	result += MergedDataFilesSql(merge, context, commit_state);
 	// the delete files and the stats name the branch, so they come before its other rows move
 	result += MergedDeleteFilesSql(merge, context, commit_state);
-	if (merge.rebase) {
-		result += context.move_inlined_tables(merge);
-	} else if (merge.LandsOnCommit()) {
+	if (merge.LandsOnCommit()) {
 		// a branch keeps no table stats, its merge into main counts what it holds by then
 		result += MergedStatsSql(merge, stats, context, inlined_tables, commit_state);
 		result += MergedInlinedRowsSql(merge, context, commit_state);
+	} else {
+		result += context.move_inlined_tables(merge);
 	}
 	result += DuckLakeMetadataManager::MoveBranchRowsSql(merge, inlined_tables);
 	return result;
@@ -4723,7 +4720,9 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			auto rebased = merge.branch;
 			rebased.parent_branch_snapshot = merge.branch.parent_branch_snapshot.GetIndex() + merge.snapshot_offset;
 			created_branches.push_back(std::move(rebased));
-			// its inlined data tables move with it, the end of the old branch drops none of them
+		}
+		if (!merge.LandsOnCommit()) {
+			// its inlined data tables moved with it, the end of the branch drops none of them
 			inlined_tables.branch_payloads.erase(merge.branch.branch_id);
 		}
 	}

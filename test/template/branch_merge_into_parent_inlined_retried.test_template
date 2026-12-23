@@ -1,0 +1,111 @@
+# A merge into a branch that registers a table of the same version, or commits above it, between the call and the commit
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok con1
+SET ducklake_retry_wait_ms = 0
+
+# t and u are the tables 1 and 2, main changed t at the schema version 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+# dev is branch 1 and continues from snapshot 3, kid is branch 2 and continues from there as well
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# a file of dev, so that kid continues from a snapshot of dev
+statement ok
+INSERT INTO at_dev.u SELECT r FROM range(20) q(r)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_kid.t VALUES (20, 2)
+
+statement ok
+INSERT INTO at_kid.u VALUES (30)
+
+statement ok
+DETACH at_kid
+
+query IIT
+SELECT branch_id, begin_snapshot, table_name FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+----
+2	5	ducklake_inlined_data_1_3_2
+2	6	ducklake_inlined_data_2_5_2
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+----
+5	6
+6	7
+
+# dev registers a table of t at the version of the table of kid, and one of u
+statement ok
+INSERT INTO at_dev.t VALUES (10, 1)
+
+statement ok
+INSERT INTO at_dev.u VALUES (31)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the first attempt sends a rename of the table of t, on a Quack catalog it reads the commits of dev already
+# the last one alone drops a table, the one of t that it copied
+query III
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'ducklake_inlined_data_1_3_2\S* RENAME TO')) =
+    (SELECT (type <> 'quack')::INTEGER FROM duckdb_databases() WHERE database_name = 'meta'),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_inlined_data_1_3_1\S* SELECT')),
+    count(*) FILTER (WHERE regexp_matches(query, 'DROP TABLE'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	1	1
+
+# the attempt that landed found both, the row of t went to the table of dev and the table of u moved above them
+query IIT
+SELECT branch_id, begin_snapshot, table_name FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+----
+1	6	ducklake_inlined_data_1_3_1
+1	7	ducklake_inlined_data_2_5_1
+1	9	ducklake_inlined_data_2_7_1
+
+query IIIII
+SELECT _ducklake_begin_snapshot, _ducklake_row_id, i, j, _ducklake_branch_id
+FROM meta.ducklake_inlined_data_1_3_1 ORDER BY ALL
+----
+6	1	10	1	1
+8	0	20	2	1
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT list(i ORDER BY i) FROM at_dev.u WHERE i >= 20)
+----
+[10, 20]	[30, 31]

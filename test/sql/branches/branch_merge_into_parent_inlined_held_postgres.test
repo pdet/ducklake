@@ -1,0 +1,122 @@
+# name: test/sql/branches/branch_merge_into_parent_inlined_held_postgres.test
+# description: on Postgres a merge into a branch fails at once where a transaction holds an inlined table of its source
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_parent_held CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_merge_parent_held', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t and u are the tables 1 and 2, main changed t at the schema version 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_merge_parent_held', METADATA_CATALOG 'meta_dev', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (10, 1)
+
+# the table of t in adds goes to the table dev holds, the one of u in moves becomes a table of dev
+foreach kid adds moves
+
+statement ok
+CALL ducklake_create_branch('dl', '{kid}', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {kid} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_merge_parent_held', METADATA_CATALOG 'meta_{kid}', BRANCH '{kid}',
+    DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+statement ok
+INSERT INTO adds.t VALUES (20, 2)
+
+statement ok
+INSERT INTO moves.u VALUES (30)
+
+statement ok reader
+BEGIN
+
+query II reader
+SELECT (SELECT count(*) FROM adds.t), (SELECT count(*) FROM moves.u)
+----
+2	1
+
+foreach kid adds moves
+
+statement error
+CALL ducklake_merge_branch('dl', '{kid}')
+----
+<REGEX>:.*transaction\.\nAnother transaction holds a lock that this commit needs.*canceling statement due to lock timeout.*
+
+endloop
+
+# dev holds no row of the two and commits beside the reader
+statement ok
+INSERT INTO dev.t VALUES (11, 1)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT count(*) FROM dev.u)
+----
+[10, 11]	0
+
+statement ok reader
+COMMIT
+
+foreach kid adds moves
+
+statement ok
+CALL ducklake_merge_branch('dl', '{kid}')
+
+statement ok
+DETACH {kid}
+
+endloop
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.u)
+----
+[10, 11, 20]	[30]
+
+query I
+SELECT list(table_name ORDER BY table_name) FROM meta.branch_merge_parent_held.ducklake_branch_inlined_data_tables
+----
+[ducklake_inlined_data_1_3_1, ducklake_inlined_data_2_6_1]
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_parent_held CASCADE')

@@ -7170,6 +7170,7 @@ string DuckLakeMetadataManager::MoveInlinedTablesSql(const DuckLakeBranchMerge &
 	auto registrations = InlinedTableRegistrationTable(merge.moved_to);
 	string renames;
 	string updates;
+	string drops;
 	for (auto &table : merge.inlined_tables) {
 		auto schema_version = table.schema_version;
 		if (schema_version > merge.fork_schema_version) {
@@ -7177,20 +7178,30 @@ string DuckLakeMetadataManager::MoveInlinedTablesSql(const DuckLakeBranchMerge &
 			schema_version += merge.schema_version_offset;
 		}
 		auto table_name = InlinedTableNameFor(table.table_id.index, schema_version, merge.moved_to);
-		renames +=
-		    StringUtil::Format("ALTER TABLE {METADATA_CATALOG}.%s RENAME TO %s;\n", table.table_name, table_name);
-		updates += StringUtil::Format("UPDATE {METADATA_CATALOG}.%s SET %s = %llu%s;\n", table_name,
+		if (!merge.rebase && RegisteredInlinedTableExists(table_name)) {
+			// both branches registered a table at a version they share, so the two have the same columns
+			updates += StringUtil::Format("INSERT INTO {METADATA_CATALOG}.%s SELECT * FROM {METADATA_CATALOG}.%s;\n",
+			                              table_name, table.table_name);
+			drops += StringUtil::Format("DROP TABLE {METADATA_CATALOG}.%s;\n", table.table_name);
+		} else {
+			renames +=
+			    StringUtil::Format("ALTER TABLE {METADATA_CATALOG}.%s RENAME TO %s;\n", table.table_name, table_name);
+			updates += StringUtil::Format(
+			    "UPDATE {METADATA_CATALOG}.%s SET branch_id = %llu, table_name = %s, schema_version = %llu%s WHERE "
+			    "branch_id = %llu AND table_name = %s;\n",
+			    registrations, merge.moved_to, SQLString(table_name.GetIdentifierName()), schema_version,
+			    MovedSnapshotColumn("begin_snapshot", merge), merge.branch.branch_id,
+			    SQLString(table.table_name.GetIdentifierName()));
+		}
+		updates += StringUtil::Format("UPDATE {METADATA_CATALOG}.%s SET %s = %llu%s WHERE %s = %llu;\n", table_name,
 		                              col_names.branch_id, merge.moved_to,
-		                              MovedSnapshotColumn(col_names.begin_snapshot.GetIdentifierName(), merge));
-		updates += StringUtil::Format(
-		    "UPDATE {METADATA_CATALOG}.%s SET branch_id = %llu, table_name = %s, schema_version = %llu%s WHERE "
-		    "branch_id = %llu AND table_name = %s;\n",
-		    registrations, merge.moved_to, SQLString(table_name.GetIdentifierName()), schema_version,
-		    MovedSnapshotColumn("begin_snapshot", merge), merge.branch.branch_id,
-		    SQLString(table.table_name.GetIdentifierName()));
+		                              MovedSnapshotColumn(col_names.begin_snapshot.GetIdentifierName(), merge),
+		                              col_names.branch_id, merge.branch.branch_id);
 	}
 	MarkPendingCacheClear();
-	return BoundedLockWaitSql(renames) + updates;
+	auto result = renames.empty() ? string() : BoundedLockWaitSql(renames);
+	result += updates;
+	return drops.empty() ? result : result + BoundedLockWaitSql(drops);
 }
 
 string DuckLakeMetadataManager::LatestInlinedTableQuery(idx_t table_id, idx_t branch_id) {

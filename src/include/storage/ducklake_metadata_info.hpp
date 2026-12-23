@@ -474,7 +474,6 @@ struct DuckLakeMergedInlinedTable {
 	Identifier table_name;
 	TableIndex table_id;
 	idx_t schema_version = 0;
-	//! Whether the table holds a row, a table without one goes with the branch
 	bool holds_rows = false;
 };
 

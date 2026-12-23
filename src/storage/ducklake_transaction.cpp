@@ -2801,7 +2801,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 	for (const auto &snapshot : snapshots) {
 		conflicts = conflicts || !snapshot.conflict.empty();
 	}
-	if (!conflicts && !rebase) {
+	if (!conflicts && merge.LandsOnCommit()) {
 		// behind the conflicts of the plan, which show a change of the columns by main as a conflict
 		DuckLakeTransactionState::CheckMergedInlinedColumns(
 		    merge, DuckLakeBranchChain::Resolve(branches, committed.branch_id), target_head,

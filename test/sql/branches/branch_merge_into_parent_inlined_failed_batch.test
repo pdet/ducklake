@@ -1,0 +1,112 @@
+# name: test/sql/branches/branch_merge_into_parent_inlined_failed_batch.test
+# description: a merge into a branch whose batch fails behind the move of its inlined data tables leaves every table in place
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# t and u are the tables 1 and 2, main changed t at the schema version 3
+statement ok
+CREATE TABLE dl.t (i INTEGER, s STRUCT(a INTEGER, b VARCHAR), l INTEGER[])
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN d DECIMAL(9, 2)
+
+# dev is branch 1, its table of t holds no row since its flush
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10, {'a': 1, 'b': 'x'}, [1, 2], 1.5)
+
+statement ok
+CALL ducklake_flush_inlined_data('at_dev')
+
+# kid is branch 2, its table of t has the version of the table of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_kid.t VALUES (20, {'a': 2, 'b': NULL}, [3, NULL], 2.5), (21, NULL, [], NULL)
+
+statement ok
+INSERT INTO at_kid.u VALUES (30)
+
+statement ok
+DETACH at_kid
+
+# by hand the changes row of the snapshot the merge takes on main stands, the last statement of its batch fails
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (6, NULL, NULL, NULL, NULL, 0)
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid')
+----
+Failed to commit DuckLake transaction
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 6 AND branch_id = 0
+
+query IIT
+SELECT branch_id, begin_snapshot, table_name FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+----
+1	4	ducklake_inlined_data_1_3_1
+2	6	ducklake_inlined_data_1_3_2
+2	7	ducklake_inlined_data_2_6_2
+
+query IIIII
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_3_1),
+    (SELECT list(i ORDER BY i) FROM meta.ducklake_inlined_data_1_3_2 WHERE _ducklake_begin_snapshot = 6),
+    (SELECT list(i) FROM meta.ducklake_inlined_data_2_6_2 WHERE _ducklake_branch_id = 2),
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+    (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch)
+----
+0	[20, 21]	[30]	6	[0, 1, 2]
+
+# without it the merge lands, the rows of t go to the table of dev and the table of u moves
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+----
+6	7
+7	8
+
+query IIT
+SELECT branch_id, begin_snapshot, table_name FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+----
+1	4	ducklake_inlined_data_1_3_1
+1	8	ducklake_inlined_data_2_6_1
+
+query IIII
+SELECT * FROM at_dev.t ORDER BY i
+----
+10	{'a': 1, 'b': x}	[1, 2]	1.50
+20	{'a': 2, 'b': NULL}	[3, NULL]	2.50
+21	NULL	[]	NULL
+
+query I
+SELECT i FROM at_dev.u
+----
+30
