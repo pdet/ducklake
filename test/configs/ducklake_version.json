@@ -1050,7 +1050,9 @@
         "test/sql/branches/branch_ddl_comments.test",
         "test/sql/branches/branch_ddl_ids_by_kind.test",
         "test/sql/branches/branch_ddl_change_words.test",
-        "test/sql/branches/branch_ddl_statements.test"
+        "test/sql/branches/branch_ddl_statements.test",
+        "test/sql/branches/branch_ddl_conflict.test",
+        "test/sql/branches/sqlite_wal_branch_ddl_conflict.test"
       ]
     }
   ]
