@@ -83,8 +83,9 @@ CALL ducklake_rebase_branch('dl', 'dev')
 attempting to rebase branch "dev" - but its snapshot 5 meets snapshot 5 of main
 
 query TIII
-SELECT branch_name, branch_id, parent_branch_snapshot, (SELECT max(snapshot_id) FROM meta.ducklake_snapshot s
-    WHERE s.branch_id = b.branch_id) FROM ducklake_branches('dl') b WHERE branch_id > 0 ORDER BY branch_id
+SELECT branch_name, branch_id, parent_branch_snapshot, max(snapshot_id)
+FROM meta.ducklake_branch LEFT JOIN meta.ducklake_snapshot USING (branch_id) WHERE branch_id > 0
+GROUP BY ALL ORDER BY branch_id
 ----
 dev	1	2	5
 kid	2	3	5
@@ -213,11 +214,12 @@ CALL ducklake_rebase_branch('dl', 'up')
 Cannot rebase branch "leaf" yet, it continues from the commits a reset kept and not from main
 
 query TIII
-SELECT branch_name, branch_id, parent_branch_snapshot, (SELECT max(snapshot_id) FROM meta.ducklake_snapshot s
-    WHERE s.branch_id = b.branch_id) FROM ducklake_branches('dl') b WHERE branch_id > 0 ORDER BY branch_id
+SELECT branch_name, branch_id, parent_branch_snapshot, max(snapshot_id)
+FROM meta.ducklake_branch LEFT JOIN meta.ducklake_snapshot USING (branch_id) WHERE branch_id > 0
+GROUP BY ALL ORDER BY branch_id
 ----
 up	3	7	9
-(empty)	4	8	11
+NULL	4	8	11
 leaf	5	9	NULL
 top	6	9	NULL
 

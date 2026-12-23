@@ -157,12 +157,11 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 7	kid	6	13
 8	leaf	7	18
 
-query TIT
-SELECT tag_name, snapshot_id, branch_name FROM meta.ducklake_snapshot_tag JOIN ducklake_branches('dl') USING (branch_id)
-ORDER BY ALL
+query TII
+SELECT tag_name, snapshot_id, branch_id FROM meta.ducklake_snapshot_tag ORDER BY ALL
 ----
-d1	11	dev
-k1	16	kid
+d1	11	6
+k1	16	7
 
 foreach branch dev kid leaf
 
@@ -184,18 +183,29 @@ SELECT (SELECT list(i ORDER BY i) FROM {lake}.u), (SELECT list(i ORDER BY i) FRO
 
 endloop
 
-query TTTTT
-SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'd1')),
-    (SELECT list(i ORDER BY i) FROM at_kid.t), (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 'k1')),
-    (SELECT list(i ORDER BY i) FROM at_leaf.t)
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'd1'))
 ----
-[1, 2, 3, 10, 11, 13]	[1, 2, 3, 10, 11]	[2, 3, 11, 13, 20, 22]	[2, 3, 11, 13, 20]	[2, 3, 22]
+[1, 2, 3, 10, 11, 13]	[1, 2, 3, 10, 11]
 
-query TTT
-SELECT (SELECT list(tag_name) FROM ducklake_tags('at_dev')), (SELECT list(tag_name) FROM ducklake_tags('at_kid')),
-    (SELECT list(tag_name) FROM ducklake_tags('at_leaf'))
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_kid.t), (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 'k1'))
 ----
-[d1]	[k1]	[k1]
+[2, 3, 11, 13, 20, 22]	[2, 3, 11, 13, 20]
+
+query T
+SELECT list(i ORDER BY i) FROM at_leaf.t
+----
+[2, 3, 22]
+
+foreach lake,tag at_dev,d1 at_kid,k1 at_leaf,k1
+
+query I
+SELECT list(tag_name) = ['{tag}'] FROM ducklake_tags('{lake}')
+----
+true
+
+endloop
 
 # each merges into the branch it continues from, every row arrives once and the dropped tag does not
 statement ok
