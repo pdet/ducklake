@@ -2253,13 +2253,14 @@ static string TagViewSegments(const vector<DuckLakeBranchChain> &chains, idx_t b
 	vector<string> rows;
 	idx_t view_id = 0;
 	auto add_view = [&](const DuckLakeBranchChain &chain, optional_idx read_snapshot) {
-		for (auto &segment : chain.Segments()) {
-			auto cap = segment.last_snapshot;
-			if (read_snapshot.IsValid() && (!cap.IsValid() || cap.GetIndex() > read_snapshot.GetIndex())) {
-				cap = read_snapshot;
+		auto &segments = chain.Segments();
+		for (idx_t i = 0; i < segments.size(); i++) {
+			optional_idx cap = segments[i].last_snapshot;
+			if (read_snapshot.IsValid()) {
+				cap = chain.SnapshotBound(i, read_snapshot.GetIndex());
 			}
-			auto cap_value = cap.IsValid() ? to_string(cap.GetIndex()) : "NULL::BIGINT";
-			rows.push_back(StringUtil::Format("(%llu, %llu, %s)", view_id, segment.branch_id, cap_value));
+			rows.push_back(StringUtil::Format("(%llu, %llu, %s::BIGINT)", view_id, segments[i].branch_id,
+			                                  DuckLakeUtil::OptionalIdxOrNull(cap)));
 		}
 		view_id++;
 	};
