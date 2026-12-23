@@ -1,0 +1,52 @@
+# name: test/sql/branches/branch_rebase_reset_kept_concurrent_rewrite_read_committed_postgres.test
+# description: under READ COMMITTED a rebase of a reset branch writes a kept delete file again above main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+# the test reads a delete file as parquet
+statement ok
+SET ducklake_write_deletion_vectors = false
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')
+----
+read committed
+
+# a statement of main reads what is committed, a branch attach writes through a catalog of its own
+statement ok
+SET VARIABLE main_reads = ['committed']
+
+set variable writer_catalog meta_writer
+
+include test/template/branch_rebase_reset_kept_concurrent_rewrite_1.test_template
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_merge_scheduled_live.test_template
+
+include test/template/branch_rebase_reset_kept_concurrent_rewrite_2.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_rebase_reset_kept_concurrent_rewrite_3.test_template
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template

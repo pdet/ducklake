@@ -1,0 +1,231 @@
+# A rebase of a reset branch beside a merge or a rebase of it that lands first, needs dl, meta and {writer_catalog}
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev commits its snapshots 4, 5 and 6, a reset to 5 keeps two of them, then it commits 6 again
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+# a merge of the branch lands while its rebase is open
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev') ORDER BY source_snapshot
+----
+4	7
+5	8
+6	9
+
+query II con2
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev') ORDER BY source_snapshot
+----
+4	7
+5	8
+6	9
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name dev - but another transaction has dropped, merged, rebased or reset it already\n
+
+query ITT
+SELECT (SELECT id FROM dl.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+10	[1, 2, 3, 10, 11, 20]	[0, 1, 2, 3, 4, 6]
+
+# mrg commits its snapshots 11, 12 and 13, a reset to 12 keeps two of them, then it commits 13 again
+statement ok
+CALL ducklake_create_branch('dl', 'mrg')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS mrg (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'mrg', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO mrg.t VALUES (30)
+
+statement ok
+INSERT INTO mrg.t VALUES (31)
+
+statement ok
+INSERT INTO mrg.t VALUES (32)
+
+statement ok
+DETACH mrg
+
+statement ok
+CALL ducklake_reset_branch('dl', 'mrg', version => 12)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS mrg (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'mrg', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO mrg.t VALUES (40)
+
+statement ok
+DETACH mrg
+
+# a rebase of the branch lands while its merge is open
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'mrg') ORDER BY source_snapshot
+----
+11	13
+12	14
+13	15
+
+query II con2
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'mrg') ORDER BY source_snapshot
+----
+11	13
+12	14
+13	15
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to merge branch with name mrg - but another transaction has dropped, merged, rebased or reset it already\n
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+5	mrg	0	12
+
+# the merge of the rebased branch lands
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'mrg') ORDER BY source_snapshot
+----
+13	14
+14	15
+15	16
+
+query ITT
+SELECT (SELECT id FROM dl.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+17	[1, 2, 3, 10, 11, 20, 30, 31, 40]	[0, 1, 2, 3, 4, 6, 7, 8, 10]
+
+# two commits its snapshots 18, 19 and 20, a reset to 19 keeps two of them, then it commits 20 again
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO two.t VALUES (50)
+
+statement ok
+INSERT INTO two.t VALUES (51)
+
+statement ok
+INSERT INTO two.t VALUES (52)
+
+statement ok
+DETACH two
+
+statement ok
+CALL ducklake_reset_branch('dl', 'two', version => 19)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO two.t VALUES (60)
+
+statement ok
+DETACH two
+
+# a second rebase of the branch lands while the first is open
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'two') ORDER BY source_snapshot
+----
+18	20
+19	21
+20	22
+
+query II con2
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'two') ORDER BY source_snapshot
+----
+18	20
+19	21
+20	22
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name two - but another transaction has dropped, merged, rebased or reset it already\n
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+8	two	0	19
+
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+WHERE branch_id = 8 ORDER BY ALL
+----
+8	20	7	18	20
+8	20	7	19	21
+8	20	7	20	22
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+query ITT
+SELECT (SELECT id FROM two.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM two.t
+----
+22	[1, 2, 3, 10, 11, 20, 30, 31, 40, 50, 51, 60]	[0, 1, 2, 3, 4, 6, 7, 8, 10, 11, 12, 14]
+
+statement ok
+DETACH two

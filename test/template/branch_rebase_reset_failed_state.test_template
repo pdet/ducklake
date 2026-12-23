@@ -1,0 +1,32 @@
+# The catalog and the reset branch dev behind a rebase that failed, needs dl, meta and two rows of lake_state
+
+# none of them left a row in any table of the catalog
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	4
+2	dev	1	5
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch reads what it read
+query ITT
+SELECT (SELECT id FROM dev.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
+----
+6	[1, 20]	[0, 4]
+
+statement ok
+DETACH dev

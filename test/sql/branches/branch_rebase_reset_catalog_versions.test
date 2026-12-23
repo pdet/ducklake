@@ -1,0 +1,180 @@
+# name: test/sql/branches/branch_rebase_reset_catalog_versions.test
+# description: a rebase of a reset branch moves the versions of a view the reset kept and their ends, the undone ones go
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE VIEW dl.v AS SELECT 0 AS i
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+# the snapshots 3 to 5 become the commits of a branch that forks at 2, each a version of the view
+statement ok
+CREATE OR REPLACE VIEW dl.v AS SELECT 10 AS i
+
+statement ok
+CREATE OR REPLACE VIEW dl.v AS SELECT 20 AS i
+
+statement ok
+CREATE OR REPLACE VIEW dl.v AS SELECT 30 AS i
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 2
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 2
+
+foreach kind view schema_versions
+
+statement ok
+UPDATE meta.ducklake_{kind} SET branch_id = 1 WHERE begin_snapshot > 2
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_view_visibility SET branch_id = 1 WHERE end_snapshot > 2
+
+statement ok
+UPDATE meta.ducklake_view_visibility SET row_branch_id = 1 WHERE row_snapshot > 2
+
+# main numbers its next entries above those of the branch, as one counter for the catalog does
+statement ok
+UPDATE meta.ducklake_snapshot SET next_catalog_id = (SELECT max(next_catalog_id) FROM meta.ducklake_snapshot),
+    next_file_id = (SELECT max(next_file_id) FROM meta.ducklake_snapshot) WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a reset to 4 keeps the first two versions of the branch and undoes the third with the end it gave the second
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT i FROM dev.v
+----
+20
+
+statement ok
+DETACH dev
+
+# main changes its schema behind the fork
+statement ok
+ALTER TABLE dl.o ADD COLUMN j INTEGER
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+ORDER BY source_snapshot
+----
+3	5	NULL
+4	6	NULL
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev') ORDER BY source_snapshot
+----
+3	5
+4	6
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	dev	0	4
+
+# the two kept versions stand under the new row at the moved snapshots, the undone one went with the rows that ended
+query IIT
+SELECT branch_id, begin_snapshot, sql FROM meta.ducklake_view ORDER BY begin_snapshot
+----
+0	1	SELECT 0 AS i
+3	5	SELECT 10 AS i
+3	6	SELECT 20 AS i
+
+# the end of the version of main names its row of main, the end of the first kept version its row of the branch
+query IIII
+SELECT branch_id, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_view_visibility ORDER BY ALL
+----
+3	0	1	5
+3	3	5	6
+
+# the moved snapshots stand one schema version above the ones they held, as main moved by one
+query II
+SELECT snapshot_id, schema_version FROM meta.ducklake_snapshot WHERE branch_id = 3 ORDER BY snapshot_id
+----
+5	4
+6	5
+
+query I
+SELECT i FROM dl.v
+----
+0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT i FROM dev.v
+----
+20
+
+# the branch reads the column main added behind the old fork
+query I
+SELECT count(j) FROM dev.o
+----
+0
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS first (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', SNAPSHOT_VERSION 5)
+
+query I
+SELECT i FROM first.v
+----
+10
+
+statement ok
+DETACH first
+
+include test/template/branch_write_invariants.test_template
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev') ORDER BY source_snapshot
+----
+5	6
+6	7
+
+query I
+SELECT i FROM dl.v
+----
+20

@@ -1,0 +1,124 @@
+# name: test/sql/branches/branch_rebase_reset_twice_ended.test
+# description: a rebase of a branch reset twice moves a tag of its first row with the end its second row gave it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev inserts at 4 and tags that snapshot at 5, a first reset to 5 undoes 6
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_tag('dev', 'k')
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the second row drops the tag at 6, a second reset to 6 undoes 7
+statement ok
+CALL ducklake_drop_tag('dev', 'k')
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+query IIT
+SELECT source_snapshot, snapshot, changes FROM ducklake_rebase_branch('dl', 'dev') ORDER BY source_snapshot
+----
+4	8	{tables_inserted_into=[1]}
+5	9	{tags_created=[k]}
+6	10	{tags_dropped=[k]}
+7	11	{tables_inserted_into=[1]}
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	dev	0	7
+
+# the tag of the first row and the end the second row wrote stand under the new row at the moved snapshots
+query IIIIIIII
+SELECT t.branch_id, t.begin_snapshot, t.snapshot_branch_id, t.snapshot_id, v.branch_id, v.row_branch_id, v.row_snapshot,
+    v.end_snapshot
+FROM meta.ducklake_snapshot_tag t JOIN meta.ducklake_snapshot_tag_visibility v USING (tag_name) WHERE t.tag_name = 'k'
+----
+4	9	4	8	4	4	9	10
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query ITT
+SELECT (SELECT id FROM dev.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
+----
+11	[1, 2, 3, 10, 20]	[0, 1, 2, 3, 6]
+
+query I
+SELECT count(*) FROM ducklake_tags('dev')
+----
+0
+
+# the name of the ended tag is free again on the branch
+statement ok
+CALL ducklake_create_tag('dev', 'k')
+
+statement ok
+DETACH dev
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template

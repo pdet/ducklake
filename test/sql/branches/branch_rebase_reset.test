@@ -104,15 +104,11 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 4	(empty)	0	6
 5	dev	4	7
 
-statement error
-SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+# the dry run of its rebase lists the commit the reset kept behind the head of main
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
 ----
-Cannot rebase branch "dev" yet, it continues from the commits a reset kept and not from main
-
-statement error
-CALL ducklake_rebase_branch('dl', 'dev')
-----
-Cannot rebase branch "dev" yet, it continues from the commits a reset kept and not from main
+7	9	{tables_inserted_into=[1]}	NULL
 
 # a reset to the fork leaves no row without a name, the branch continues from main and is rebased
 statement ok
@@ -183,10 +179,10 @@ WHERE branch_id IN (6, 7, 8) GROUP BY ALL ORDER BY ALL
 6	[7, 8, 9]	2
 7	[11, 12, 13]	2
 
-statement error
-CALL ducklake_rebase_branch('dl', 'dev')
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
 ----
-Cannot rebase branch "dev" yet, it continues from the commits a reset kept and not from main
+11	13	{tables_inserted_into=[1]}	NULL
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -399,10 +395,11 @@ CALL ducklake_rebase_branch('dl', 'other')
 ----
 Cannot rebase branch "other" yet, branch "kid" continues from it
 
-statement error
-CALL ducklake_rebase_branch('dl', 'kid')
+# kid itself has a way to the head of other
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'kid', dry_run => true)
 ----
-Cannot rebase branch "kid" yet, it continues from the commits a reset kept and not from main
+18	18
 
 # a rebase of another branch leaves the row without a name and the branch that continues from it as they are
 query II

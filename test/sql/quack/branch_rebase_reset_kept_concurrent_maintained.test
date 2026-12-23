@@ -1,0 +1,48 @@
+# name: test/sql/quack/branch_rebase_reset_kept_concurrent_maintained.test
+# description: on Quack a rebase of a reset branch writes a kept merged file again above main
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+# the test reads a delete file as parquet
+statement ok
+SET ducklake_write_deletion_vectors = false
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# a call of a Quack client reads what is committed when it runs, a branch attach writes through the same catalog
+statement ok
+SET VARIABLE main_reads = ['committed']
+
+set variable writer_catalog meta
+
+include test/template/branch_rebase_reset_kept_concurrent_maintained_1.test_template
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_merge_scheduled_live.test_template
+
+include test/template/branch_rebase_reset_kept_concurrent_maintained_2.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_rebase_reset_kept_concurrent_maintained_3.test_template
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

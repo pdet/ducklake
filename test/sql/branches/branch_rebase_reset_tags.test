@@ -1,0 +1,125 @@
+# name: test/sql/branches/branch_rebase_reset_tags.test
+# description: a tag of a commit a reset kept moves with the rebase of the branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev commits 4, tags it as its snapshot 5, commits 6 and 7 and tags 7 as its snapshot 8
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_tag('dev', 'a', version => 4)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+CALL ducklake_create_tag('dev', 'b')
+
+statement ok
+DETACH dev
+
+# a reset to 6 keeps the first tag and undoes the second
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+query TI
+SELECT tag_name, snapshot_id FROM ducklake_tags('dev')
+----
+a	4
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+# the creation of the tag is one of the kept commits
+query IIT
+SELECT source_snapshot, snapshot, changes FROM ducklake_rebase_branch('dl', 'dev') ORDER BY source_snapshot
+----
+4	7	{tables_inserted_into=[1]}
+5	8	{tags_created=[a]}
+6	9	{tables_inserted_into=[1]}
+7	10	{tables_inserted_into=[1]}
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	dev	0	6
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the tag names the snapshot its commit moved to
+query TI
+SELECT tag_name, snapshot_id FROM ducklake_tags('dev')
+----
+a	7
+
+query T
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 7)
+----
+[1, 2, 3, 10]
+
+query ITT
+SELECT (SELECT id FROM dev.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
+----
+10	[1, 2, 3, 10, 11, 20]	[0, 1, 2, 3, 4, 6]
+
+statement ok
+DETACH dev
+
+include test/template/branch_write_invariants.test_template
+
+query IIT
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'dev') ORDER BY source_snapshot
+----
+7	8	{tables_inserted_into=[1]}
+8	9	{tags_created=[a]}
+9	10	{tables_inserted_into=[1]}
+10	11	{tables_inserted_into=[1]}
+
+query TI
+SELECT tag_name, snapshot_id FROM ducklake_tags('dl')
+----
+a	8

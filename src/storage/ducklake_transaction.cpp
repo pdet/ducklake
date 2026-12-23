@@ -2695,8 +2695,8 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 	// a row this transaction resets or drops holds no name behind its commit
 	bool nameless =
 	    parent && (parent->name.empty() || DuckLakeBranchChain::FindBranch(state->dropped_branches, parent->branch_id));
-	if (nameless && parent->branch_id != 0 && (rebase || !state->MergesKeptCommits(branches, committed))) {
-		// a rebase takes no row without a name, a merge one that nothing else reads
+	if (nameless && parent->branch_id != 0 && !state->MergesKeptCommits(branches, committed)) {
+		// a row without a name that another branch reads is not replayed
 		throw NotImplementedException("Cannot %s branch \"%s\" yet, it continues from the commits a reset kept "
 		                              "and not from main",
 		                              verb, committed.name);
