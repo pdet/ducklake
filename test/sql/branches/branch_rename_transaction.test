@@ -573,6 +573,12 @@ SELECT snapshot_id, changes FROM ducklake_snapshots_since('dl', 'topic') WHERE s
 ----
 7	{branches_renamed=[dev -> feature]}
 
+# the rename counts for no table, the one snapshot of main that changed t is its insert
+query III
+SELECT table_name, inserted_into, snapshots FROM ducklake_tables_changed_since('dl', 'topic')
+----
+t	1	1
+
 # the old name is no base there
 statement error
 FROM ducklake_shared_snapshot('dl', 'feature')
