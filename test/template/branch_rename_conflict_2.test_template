@@ -1,4 +1,4 @@
-# Renames beside a merge, resets, drops and commits of the branch, needs part 1, dev2 renamed to dev, snapshot 5 expired
+# Renames beside a merge, resets, drops, commits and creations, needs part 1, dev2 renamed to dev, snapshot 5 expired
 
 # so does a merge of the two files main wrote behind the last fork, no rule of a merge reads the record of a rename
 statement ok
@@ -313,7 +313,12 @@ CALL ducklake_drop_branch('dl', 'Mine')
 statement ok con1
 CALL ducklake_rename_branch('dl', 'Mine', 'theirs')
 
-# kid continues from snapshot 33 of the renamed row
+# the old name is no source of a creation, by the new one kid continues from snapshot 33 of the renamed row
+statement error con1
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'Mine')
+----
+A branch with the name "Mine" does not exist
+
 statement ok con1
 CALL ducklake_create_branch('dl', 'kid', from_branch => 'theirs')
 
@@ -322,12 +327,49 @@ COMMIT
 ----
 attempting to drop branch with name Mine - but another transaction has created a branch that continues from it
 
+# a creation from the branch is pending while a rename commits, it lands under the id of the branch
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'sib', from_branch => 'theirs')
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'theirs', 'ours')
+
+statement ok con2
+COMMIT
+
+# a rename is pending while a creation from the branch commits, it lands and the new branch keeps its parent
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rename_branch('dl', 'ours', 'mine')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'late', from_branch => 'ours')
+
+statement ok con1
+COMMIT
+
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id >= 9
 ORDER BY branch_id
 ----
-9	theirs	0	32
+9	mine	0	32
 10	kid	9	33
+11	sib	9	34
+12	late	9	35
+
+# the renamed branch holds the record of every creation, that of sib was open across the rename
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 9 ORDER BY snapshot_id
+----
+33	inserted_into_table:1
+34	created_branch:"kid"
+35	created_branch:"sib"
+36	created_branch:"late"
 
 statement ok
 SET immediate_transaction_mode=false
