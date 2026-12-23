@@ -42,6 +42,11 @@ SELECT record_count FROM meta.ducklake_table_stats
 ----
 3
 
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_1_1 WHERE c = 100
+----
+0
+
 query II
 SELECT min_value, max_value FROM meta.ducklake_table_column_stats
 ----
