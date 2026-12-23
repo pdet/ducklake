@@ -84,7 +84,7 @@ SELECT list(i ORDER BY i), count(DISTINCT rowid) FROM dl.t
 ----
 [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 101, 900]	12
 
-# a branch that rewrote a file is refused ahead of every answer, by the list too
+# a rewrite of the branch takes the answer main from its table as a compaction does, both stays
 statement ok
 CALL ducklake_create_branch('dl', 'rewritten')
 
@@ -109,21 +109,30 @@ DETACH rewritten
 statement ok
 DELETE FROM dl.t WHERE i = 3
 
-statement error
-SELECT * FROM ducklake_merge_conflicts('dl', 'rewritten')
+query ITTIIIT
+SELECT table_id, branch_change, main_change, first_source_snapshot, main_snapshot, snapshots, answers
+FROM ducklake_merge_conflicts('dl', 'rewritten')
 ----
-main has committed since snapshot 9, which the branch continues from, and snapshot 12 of the branch flushed
+1	inserted_into_table	deleted_from_table	10	11	1	[both]
 
 statement error
-CALL ducklake_merge_branch('dl', 'rewritten', resolve_tables => MAP {1: 'both'})
+CALL ducklake_merge_branch('dl', 'rewritten', resolve_tables => MAP {1: 'main'})
 ----
-snapshot 12 of the branch flushed inlined data or rewrote data files
+table 1 cannot take main: snapshot 12 of the branch changed more than the rows of it
 
-# a key without a conflict gets the same refusal
+query ITT
+SELECT source_snapshot, changes, resolved
+FROM ducklake_merge_branch('dl', 'rewritten', dry_run => true, resolve_tables => MAP {1: 'both'})
+----
+10	{tables_inserted_into=[1]}	{both=[1]}
+11	{tables_deleted_from=[1]}	{both=[1]}
+12	{rewrite_delete=[1]}	{both=[1]}
+
+# a key without a conflict is refused by its own rule
 statement error
 CALL ducklake_merge_branch('dl', 'rewritten', resolve_tables => MAP {7: 'both'})
 ----
-snapshot 12 of the branch flushed inlined data or rewrote data files
+resolve_tables names table 7, which has no conflict in this merge
 
 # without answers the conflict of its insert comes first
 statement error
@@ -213,6 +222,20 @@ query I
 SELECT count(*) = count(DISTINCT rowid) FROM dl.t
 ----
 true
+
+# both lands the rewritten branch behind the other blocks, the file its rewrite wrote beside what main did since
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved
+FROM ducklake_merge_branch('dl', 'rewritten', resolve_tables => MAP {1: 'both'})
+----
+10	20	NULL	{both=[1]}
+11	21	NULL	{both=[1]}
+12	22	NULL	{both=[1]}
+
+query TII
+SELECT list(i ORDER BY i), count(*), count(DISTINCT rowid) FROM dl.t
+----
+[0, 1, 2, 4, 6, 7, 8, 9, 26, 27, 28, 29, 41, 42, 101, 900]	16	16
 
 statement ok
 DETACH dl

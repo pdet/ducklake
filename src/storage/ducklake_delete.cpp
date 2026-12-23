@@ -207,21 +207,12 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::Write(WriteDeleteFileWithSnapshotsI
 		// DuckLake 1.0 reads one deletion vector per file, so the snapshots go into a parquet delete file
 		return WriteParquetDeleteFile(input);
 	}
-	// one cumulative deletion vector per snapshot
-	vector<set<idx_t>> cumulative;
-	cumulative.reserve(deltas.size());
-	set<idx_t> running;
-	for (auto &entry : deltas) {
-		running.insert(entry.second.begin(), entry.second.end());
-		cumulative.push_back(running);
-	}
-	// snapshot ids are pre-commit values, matching the parquet writer
+	// one deletion vector per snapshot, snapshot ids are pre-commit values, matching the parquet writer
 	vector<DuckLakePuffinWriter::BlobInput> blobs;
-	idx_t blob_idx = 0;
 	for (auto &entry : deltas) {
 		DuckLakePuffinWriter::BlobInput blob;
 		blob.snapshot_id = entry.first;
-		blob.positions = &cumulative[blob_idx++];
+		blob.positions = &entry.second;
 		blobs.push_back(blob);
 	}
 	auto delete_file = WritePuffinDeleteFile(input, blobs);
@@ -466,7 +457,10 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 		// the file goes where the delete files of the branch on the table stand, beside the data file without one
 		auto &written_like = delete_files.empty() ? output.path : delete_files[0].path;
 		auto &encryption_key = delete_files.empty() ? output.encryption_key : delete_files[0].encryption_key;
-		bool use_deletion_vectors = !delete_files.empty() && delete_files[0].format == DeleteFileFormat::PUFFIN;
+		// and has their format, without one the format the catalog writes for the table
+		DuckLakeOptionScope table_scope(rewrite.schema_id, rewrite.table_id);
+		bool use_deletion_vectors = delete_files.empty() ? transaction.GetCatalog().WriteDeletionVectors(table_scope)
+		                                                 : delete_files[0].format == DeleteFileFormat::PUFFIN;
 		auto first_snapshot = positions.begin()->snapshot_id;
 		bool dated = false;
 		for (const auto &position : positions) {

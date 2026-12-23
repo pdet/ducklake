@@ -239,6 +239,12 @@ SELECT count(*) FROM (SELECT * FROM meta.ducklake_table_column_stats WHERE table
 ----
 0
 
+query I
+SELECT count(*) FROM (SELECT * FROM column_stats_before
+    EXCEPT SELECT * FROM meta.ducklake_table_column_stats WHERE table_id = 2)
+----
+0
+
 query III
 SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id IN (2, 3) ORDER BY table_id
 ----
