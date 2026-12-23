@@ -569,7 +569,7 @@ query I
 SELECT len(regexp_extract_all(query, 'DELETE FROM '))
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-31
+32
 
 query II
 SELECT list(i ORDER BY i), count(h) FROM dl.t

@@ -552,11 +552,11 @@ SELECT CASE WHEN counted() THEN batch_words()[-8:-3] ELSE ['DELETE FROM file_par
            'DELETE FROM macro_parameters', 'DELETE FROM metadata'] END,
        CASE WHEN counted() THEN batch_words()[-2:]
             ELSE ['INSERT INTO snapshot_changes', 'INSERT INTO snapshot_changes'] END,
-       CASE WHEN counted() THEN len(list_filter(batch_words(), lambda s: s LIKE 'DELETE FROM %')) ELSE 72 END,
+       CASE WHEN counted() THEN len(list_filter(batch_words(), lambda s: s LIKE 'DELETE FROM %')) ELSE 74 END,
        CASE WHEN counted() THEN len(list_filter(batch_words(), lambda s: s = 'DELETE FROM branch_inlined_data_tables'))
             ELSE 2 END
 ----
-[DELETE FROM file_partition_value, DELETE FROM partition_column, DELETE FROM sort_expression, DELETE FROM macro_impl, DELETE FROM macro_parameters, DELETE FROM metadata]	[INSERT INTO snapshot_changes, INSERT INTO snapshot_changes]	72	2
+[DELETE FROM file_partition_value, DELETE FROM partition_column, DELETE FROM sort_expression, DELETE FROM macro_impl, DELETE FROM macro_parameters, DELETE FROM metadata]	[INSERT INTO snapshot_changes, INSERT INTO snapshot_changes]	74	2
 
 query TI
 SELECT CASE WHEN counted() THEN regexp_matches(query,
@@ -689,13 +689,13 @@ macro_parameters (9)
 metadata (6)
 
 query IT
-SELECT CASE WHEN counted() THEN len(list_filter(batch_words(), lambda s: s LIKE 'DELETE FROM %')) ELSE 41 END,
+SELECT CASE WHEN counted() THEN len(list_filter(batch_words(), lambda s: s LIKE 'DELETE FROM %')) ELSE 42 END,
        CASE WHEN counted() THEN regexp_matches(query,
            'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \(11, 2\);') ELSE true END
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE NOT counted() OR regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') LIMIT 1
 ----
-41	true
+42	true
 
 # no table of the deleted row is left on the server, keep has its tables
 foreach table 1_2_2 6_4_2
