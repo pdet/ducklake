@@ -1,0 +1,121 @@
+# name: test/sql/branches/branch_merge_resolve_both_two_reads.test
+# description: both is refused for a data file where a later read of the plan misses what an earlier one saw of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t and u are the tables 1 and 2 with the data files 0 and 1 of 100 rows, snapshots 1 to 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(100)
+
+# the creation is snapshot 5, dev continues from 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# each side deletes a row of t inlined and eleven rows of u with a delete file, dev at 5 and 6, main at 6 and 7
+statement ok
+DELETE FROM dev.t WHERE i = 50
+
+statement ok
+DELETE FROM dev.u WHERE i < 11
+
+statement ok
+DETACH dev
+
+statement ok
+DELETE FROM dl.t WHERE i = 60
+
+statement ok
+DELETE FROM dl.u WHERE i > 88
+
+query IIT
+SELECT table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	0	[main, both]
+2	1	[main, both]
+
+# by hand the read of the deleted rows misses those of main, as where main flushes them between two reads
+statement ok
+ALTER TABLE meta.ducklake_inlined_delete_1 RENAME TO deletion_rows
+
+statement ok
+CREATE VIEW meta.ducklake_inlined_delete_1 AS SELECT * FROM meta.deletion_rows
+WHERE branch_id <> 0 OR NOT contains(current_query(), 'ORDER BY file_id, row_id, begin_snapshot')
+
+query IIT
+SELECT table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	0	[main]
+2	1	[main, both]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+Cannot merge branch "dev" yet, table 1 cannot take both: main holds an inlined deletion made since snapshot 4 on data file 0, which snapshot 5 of the branch deleted from
+
+statement ok
+DROP VIEW meta.ducklake_inlined_delete_1
+
+statement ok
+ALTER TABLE meta.deletion_rows RENAME TO ducklake_inlined_delete_1
+
+# by hand the read of the delete files of the branch misses the one of main beside its file, which a later read finds
+statement ok
+ALTER TABLE meta.ducklake_delete_file_visibility RENAME TO delete_file_events
+
+statement ok
+CREATE VIEW meta.ducklake_delete_file_visibility AS SELECT * FROM meta.delete_file_events
+WHERE branch_id <> 0 OR NOT contains(current_query(), 'their_event')
+
+query IIT
+SELECT table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	0	[main, both]
+2	1	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+Cannot merge branch "dev" yet, table 2 cannot take both: main holds a delete file added since snapshot 4 on data file 1, which snapshot 6 of the branch deleted from
+
+statement ok
+DROP VIEW meta.ducklake_delete_file_visibility
+
+statement ok
+ALTER TABLE meta.delete_file_events RENAME TO ducklake_delete_file_visibility
+
+# where every read sees the same rows the merge lands
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, resolved::VARCHAR
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+5	8	0	{both=[1]}
+6	9	1	{both=[2]}
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.u)
+----
+98	78

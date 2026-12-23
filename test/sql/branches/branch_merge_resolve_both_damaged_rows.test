@@ -1,0 +1,137 @@
+# name: test/sql/branches/branch_merge_resolve_both_damaged_rows.test
+# description: a deletion without its commit, a data file without its row and an end above the head keep both out
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t, u and v are the tables 1 to 3 with the data files 0 to 2 of 40 rows, snapshots 1 to 6
+foreach name t u v
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(40)
+
+endloop
+
+# main deletes a row of u inlined at 7, the creation is snapshot 8 and dev continues from 7
+statement ok
+DELETE FROM dl.u WHERE i = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev deletes inlined two rows of t at 8, one of u at 9 and one of v at 10
+statement ok
+DELETE FROM dev.t WHERE i IN (1, 2)
+
+statement ok
+DELETE FROM dev.u WHERE i = 20
+
+statement ok
+DELETE FROM dev.v WHERE i = 20
+
+statement ok
+DETACH dev
+
+# main deletes one of the rows of t at 9, flushes its deletion from u at 10 and inserts into u at 11, on v it writes a
+# delete file at 12 and ends the data file at 13
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'u')
+
+statement ok
+INSERT INTO dl.u VALUES (100)
+
+statement ok
+DELETE FROM dl.v WHERE i < 11
+
+statement ok
+DELETE FROM dl.v
+
+query IIIT
+SELECT table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	0	9	[main, both]
+2	NULL	11	[main, both]
+3	2	12	[main, both]
+
+# by hand: a deletion of dev has the date of the snapshot dev continues from, the data file of u has no row any more,
+# and the end of main on v lies above its head, as one that lands behind the read of the head
+statement ok
+UPDATE meta.ducklake_inlined_delete_1 SET begin_snapshot = 7 WHERE branch_id = 1 AND row_id = 1
+
+statement ok
+UPDATE meta.ducklake_data_file SET data_file_id = 1001 WHERE data_file_id = 1
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET snapshot_id = 99 WHERE data_file_id = 2 AND is_delete::INTEGER = 1
+
+query IIIT
+SELECT table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	0	9	[main]
+2	NULL	11	[main]
+3	2	12	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both'})
+----
+Cannot merge branch "dev", table 1 cannot take both: snapshot 7 of the branch and snapshot 9 of main both deleted position 1 of data file 0, and the branch holds no change list of snapshot 7
+
+statement ok
+UPDATE meta.ducklake_inlined_delete_1 SET begin_snapshot = 8 WHERE branch_id = 1 AND row_id = 1
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both'})
+----
+Cannot merge branch "dev" yet, table 2 cannot take both: main holds no row of data file 1 any more, which snapshot 9 of the branch deleted from
+
+statement ok
+UPDATE meta.ducklake_data_file SET data_file_id = 1 WHERE data_file_id = 1001
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both'})
+----
+Cannot merge branch "dev" yet, table 3 cannot take both: main holds the end of data file 2 since snapshot 7, which snapshot 10 of the branch deleted from
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET snapshot_id = 13 WHERE data_file_id = 2 AND is_delete::INTEGER = 1
+
+# with the rows as they were the merge lands
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both'})
+----
+8	14	0	{both=[1]}
+9	15	0	{both=[2]}
+10	16	0	{both=[3]}
+
+query TIII
+SELECT 't', snapshot_id, count(*), min(i) FROM ducklake_table_deletions('dl', 'main', 't', 8, 17) GROUP BY ALL
+UNION ALL SELECT 'u', snapshot_id, count(*), min(i) FROM ducklake_table_deletions('dl', 'main', 'u', 8, 17) GROUP BY ALL
+UNION ALL SELECT 'v', snapshot_id, count(*), min(i) FROM ducklake_table_deletions('dl', 'main', 'v', 8, 17) GROUP BY ALL
+ORDER BY ALL
+----
+t	9	1	1
+t	14	1	2
+u	15	1	20
+v	12	11	0
+v	13	29	11

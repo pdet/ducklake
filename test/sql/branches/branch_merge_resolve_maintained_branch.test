@@ -232,5 +232,19 @@ SELECT count(*) = count(DISTINCT rowid) FROM dl.t
 ----
 true
 
+# both lands the rewritten branch behind the other blocks, the file its rewrite wrote beside what main did since
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved
+FROM ducklake_merge_branch('dl', 'rewritten', resolve_tables => MAP {1: 'both'})
+----
+10	20	NULL	{both=[1]}
+11	21	NULL	{both=[1]}
+12	22	NULL	{both=[1]}
+
+query TII
+SELECT list(i ORDER BY i), count(*), count(DISTINCT rowid) FROM dl.t
+----
+[0, 1, 2, 4, 6, 7, 8, 9, 26, 27, 28, 29, 41, 42, 101, 900]	16	16
+
 statement ok
 DETACH dl

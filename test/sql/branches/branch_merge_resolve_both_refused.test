@@ -233,7 +233,7 @@ CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'bo
 Cannot merge branch "dev" yet, table 2 cannot take both: snapshot 24 of main altered it
 
 # the test reads the rows of main and none of its lists: the lists of its delete, its rewrite and its inlined delete
-# are emptied by hand: no data file has a conflict of its own, no list names the rewrite, both is still no answer
+# are emptied by hand: no data file has a conflict of its own, both is still no answer for the rewritten table 4
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = NULL WHERE branch_id = 0 AND snapshot_id IN (30, 31, 32)
 

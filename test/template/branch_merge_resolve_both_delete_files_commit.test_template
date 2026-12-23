@@ -139,11 +139,16 @@ SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME
 0	0
 
 # main and the branch stay as they were
-query IIII
+query III
 SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl')),
-    (SELECT count(*) FROM dl.t), (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id <> 0)
+    (SELECT count(*) FROM dl.t)
 ----
-10	2	19	1
+10	2	19
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id <> 0
+----
+1
 
 statement ok
 DETACH dl

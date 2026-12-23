@@ -154,11 +154,15 @@ SELECT snapshot_id, changes FROM ducklake_expire_snapshots('dl', versions => [33
 ----
 33	{branches_merged=[dev], tables_resolved_main=[9, 10, 11], tables_resolved_both=[2, 12]}
 
-query IT
-SELECT (SELECT count(*) FROM ducklake_snapshots('dl') WHERE snapshot_id = 33), changes_made
-FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 33
+query I
+SELECT count(*) FROM ducklake_snapshots('dl') WHERE snapshot_id = 33
 ----
-0	merged_branch:"dev",resolved_main:9,resolved_main:10,resolved_main:11,resolved_both:2,resolved_both:12
+0
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 33
+----
+merged_branch:"dev",resolved_main:9,resolved_main:10,resolved_main:11,resolved_both:2,resolved_both:12
 
 statement ok
 DETACH dl

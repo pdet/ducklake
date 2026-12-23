@@ -1,0 +1,101 @@
+# name: test/sql/branches/branch_merge_dated_back_delete_file_dates.test
+# description: a merge takes the oldest deletion behind the fork that a dated back delete file holds
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a data file of 20 rows at snapshot 2, four inlined rows at 3, main deletes the first of them at 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.t VALUES (200), (201), (202), (203)
+
+statement ok
+DELETE FROM dl.t WHERE i = 200
+
+# main deletes from the first file at 5, the third inlined row at 6 and the second at 7
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+DELETE FROM dl.t WHERE i = 202
+
+statement ok
+DELETE FROM dl.t WHERE i = 201
+
+# early forks at 4 and late at 5, their creations are 8 and 9, the flush at 10 dates its delete file to 4
+statement ok
+CALL ducklake_create_branch('dl', 'early', version => 4)
+
+statement ok
+CALL ducklake_create_branch('dl', 'late', version => 5)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+# the delete file of the flushed rows names no newest deletion in its row
+query II
+SELECT delete_count, partial_max FROM meta.ducklake_delete_file ORDER BY delete_count
+----
+1	5
+3	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS early (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'early', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM early.t WHERE i = 203
+
+statement ok
+DETACH early
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM late.t WHERE i = 203
+
+statement ok
+DETACH late
+
+# the file holds the deletions of 7 and 6 in the order of its rows, main lists one of another file at 5
+query IIT
+SELECT source_snapshot, snapshot, regexp_replace(conflict, 'index "\d+"', 'index "N"')
+FROM ducklake_merge_branch('dl', 'early', dry_run => true)
+----
+5	11	snapshot 6 of main - attempting to delete from file with index "N" - but another transaction has deleted from it
+
+# the deletion at 6 is one snapshot above the fork of late
+query IIT
+SELECT source_snapshot, snapshot, regexp_replace(conflict, 'index "\d+"', 'index "N"')
+FROM ducklake_merge_branch('dl', 'late', dry_run => true)
+----
+6	11	snapshot 6 of main - attempting to delete from file with index "N" - but another transaction has deleted from it
+
+# the answer both takes the deletion of the branch beside those the file holds behind the fork
+query IIT
+SELECT source_snapshot, snapshot, resolved
+FROM ducklake_merge_branch('dl', 'early', resolve_tables => MAP {1: 'both'})
+----
+5	11	{both=[1]}
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT id FROM dl.current_snapshot())
+----
+19	12
