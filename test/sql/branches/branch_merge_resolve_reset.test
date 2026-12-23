@@ -98,6 +98,35 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 1	(empty)	0	3
 2	dev	1	4
 
+# the commit the reset kept conflicts and takes an answer as one of the branch itself
+query IITT
+SELECT first_source_snapshot, main_snapshot, regexp_extract(rule, 'has (.*)', 1), answers
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+4	5	inserted into it	[main, both]
+
+query ITT
+SELECT source_snapshot, changes, resolved
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+----
+4	{}	{main=[1]}
+
+statement ok
+BEGIN
+
+query ITT
+SELECT source_snapshot, changes, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+4	{tables_deleted_from=[1]}	{both=[1]}
+
+statement ok
+ROLLBACK
+
+# a branch that reads the retired row too, written by hand, refuses all three
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (9, 'kid', 1, 4)
+
 statement error
 SELECT * FROM ducklake_merge_conflicts('dl', 'dev')
 ----
@@ -112,6 +141,9 @@ statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
 ----
 Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 9
 
 # a reset to the fork leaves no row without a name and schedules the two files the rows held
 statement ok
