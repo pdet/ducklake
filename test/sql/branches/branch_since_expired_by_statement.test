@@ -1,0 +1,81 @@
+# name: test/sql/branches/branch_since_expired_by_statement.test
+# description: A statement that expires a snapshot of a branch side before it lists the files of the side fails
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.n (i INTEGER) WITH (data_inlining_row_limit = 1)
+
+# old continues from snapshot 2, the side of main against it begins with snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'old')
+
+foreach i 1 2
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+statement ok
+INSERT INTO dl.n VALUES ({i})
+
+statement ok
+COMMIT
+
+endloop
+
+# snapshot 5 alone sees the row that snapshot 6 deletes
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+statement ok
+DELETE FROM dl.n WHERE i = 2
+
+statement ok
+COMMIT
+
+# a join reads its right side first, here the expiry
+statement ok
+SET disabled_optimizers = 'join_order,build_side_probe_side'
+
+# the steps of the side are read when the statement is bound, its files and rows are listed behind the expiry
+foreach feed,tbl insertions,t deletions,t changes,t changes,n
+
+statement error
+WITH e AS MATERIALIZED (SELECT count(*) AS n FROM ducklake_expire_snapshots('dl', versions => [5]))
+SELECT i FROM ducklake_table_{feed}_since('dl', 'main', '{tbl}', 'old') WHERE i >= (SELECT n FROM e)
+----
+Snapshot 5 of the DuckLake catalog has been expired by this transaction
+
+endloop
+
+# the expiry went with the statement
+foreach tbl t n
+
+query IITI
+FROM ducklake_table_changes_since('dl', 'main', '{tbl}', 'old') ORDER BY ALL
+----
+4	0	insert	1
+5	1	insert	2
+6	1	delete	2
+
+endloop

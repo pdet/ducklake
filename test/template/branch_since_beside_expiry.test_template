@@ -1,0 +1,183 @@
+# another connection expires snapshots while calls of the since functions are held, each metadata statement of dl shows
+# the latest commits, at_branch holds options for the attach of a branch
+
+# held counts the calls that wait, released lets them go on
+foreach sequence held released
+
+statement ok
+CREATE SEQUENCE {sequence} MINVALUE 0
+
+statement ok
+SELECT nextval('{sequence}')
+
+endloop
+
+# evaluates first, then waits a minute at most until a sequence has the value n
+statement ok
+CREATE MACRO wait_for(sequence, n, first) AS list_reduce([first] || range(2400), lambda x, y:
+    CASE WHEN currval(sequence) >= n THEN x WHEN sleep_ms(25) IS NULL THEN x + 1 END)
+
+# counts one more call and waits for the release
+statement ok
+CREATE MACRO hold() AS wait_for('released', 1, nextval('held'))
+
+# a join reads its right side first and a scan opens its next file behind the rows of the one before
+statement ok
+SET disabled_optimizers = 'join_order,build_side_probe_side'
+
+statement ok
+SET threads = 1
+
+statement ok
+SET read_ahead_depth = 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.n (i INTEGER)
+
+# old continues from snapshot 2 of main
+statement ok
+CALL ducklake_create_branch('dl', 'old')
+
+# n holds the value 1 in a file and the value 2 inlined
+foreach i 1 2
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+statement ok
+INSERT INTO dl.n VALUES ({i})
+
+statement ok
+COMMIT
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 1, table_name => 'n')
+
+endloop
+
+# snapshot 5 alone sees the value 2
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+statement ok
+DELETE FROM dl.n WHERE i = 2
+
+statement ok
+COMMIT
+
+# dev continues from snapshot 6, main and dev have a snapshot 7 each
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.n VALUES (3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev ({at_branch}, BRANCH 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'gone', version => 5)
+
+# three calls are held between their bind and their file lists, the first one is bound once and read twice
+statement ok
+CREATE VIEW call_0 AS WITH s AS NOT MATERIALIZED (FROM ducklake_table_insertions_since('dl', 'main', 't', 'old'))
+SELECT s.i, h FROM s, s AS again, (SELECT hold() AS h)
+
+statement ok
+CREATE VIEW call_1 AS SELECT i, h
+FROM ducklake_table_deletions_since('dl', 'main', 't', 'old'), (SELECT hold() AS h)
+
+statement ok
+CREATE VIEW call_2 AS SELECT i, h
+FROM ducklake_table_changes_since('dl', 'main', 't', 'old'), (SELECT hold() AS h)
+
+# this one is held between its file and its inlined rows
+statement ok
+CREATE VIEW call_3 AS SELECT i, hold() AS h
+FROM ducklake_table_insertions_since('dl', 'main', 'n', 'old')
+
+# and this one ahead of its inlined rows, an attach of a branch lists the files in the plan
+statement ok
+CREATE VIEW call_4 AS SELECT i, h
+FROM ducklake_table_deletions_since('at_dev', 'main', 'n', 'gone'), (SELECT hold() AS h)
+
+concurrentloop call 0 6
+
+# the refusal names the newest snapshot that is gone
+onlyif call<4
+statement error
+FROM call_{call}
+----
+Snapshot 7 of the DuckLake catalog has been expired by another connection
+
+# the row that the first snapshot of this side deletes is seen by the snapshot below the side alone
+onlyif call=4
+statement error
+FROM call_{call}
+----
+Snapshot 5 of the DuckLake catalog has been expired by another connection
+
+onlyif call=5
+statement ok
+SELECT wait_for('held', 5, 0)
+
+onlyif call=5
+statement ok
+CALL ducklake_drop_branch('dl', 'gone')
+
+onlyif call=5
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [5, 7])
+
+onlyif call=5
+statement ok
+SELECT nextval('released')
+
+endloop
+
+# the next call is refused when it is bound
+statement error
+FROM ducklake_table_changes_since('dl', 'main', 't', 'old')
+----
+Cannot read the row changes since snapshot 2: 2 snapshots from 5 to 7 were expired
+
+# neither of the two belongs to the side of dev against main
+query II
+SELECT snapshot_id, i FROM ducklake_table_insertions_since('at_dev', 'main', 'n', 'main')
+----
+7	3
+
+# an empty side has no change to lose when the snapshot of its transaction goes
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_table_insertions_since('dl', 'main', 'n', 'main')
+----
+0
+
+statement ok
+INSERT INTO dl.n VALUES (4)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I con1
+SELECT count(*) FROM ducklake_table_insertions_since('dl', 'main', 'n', 'main')
+----
+0
+
+statement ok con1
+ROLLBACK
