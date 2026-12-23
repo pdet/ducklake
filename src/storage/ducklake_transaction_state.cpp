@@ -1758,6 +1758,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				                     other.changes.dropped_tables, other.changes.altered_tables, other.renamed_tables);
 				CheckRenameConflicts("view", snapshot.renamed_views, changes.dropped_views, other.changes.dropped_views,
 				                     other.changes.altered_views, other.renamed_views);
+				// the drop ended the comments the branch saw, a drop on main also ends those written since the fork
+				ConflictCheck(changes.dropped_views, "drop view", {{other.changes.altered_views, "altered it"}});
 			};
 			checks.tables_deleted_inlined_rows = snapshot.tables_deleted_inlined_rows;
 			// a branch merges files it added itself, which lie above every branch main created since the fork

@@ -1679,7 +1679,7 @@ void DuckLakeTransaction::FlushChanges(ClientContext &context) {
 	auto retry_config = DuckLakeRetryConfig::FromContext(context);
 	auto transaction_changes = GetTransactionChanges();
 	if (ducklake_catalog.OnBranch()) {
-		// a commit on a branch writes data, name maps and snapshot tags, flushes, compacts or expires, and nothing else
+		// a commit on a branch alters or drops no table and changes no branch or option, CreateEntry refuses new tables
 		bool holds_flush = HoldsBranchFlush();
 		bool flushed_nothing = GetFlushedInlinedTables().empty() && GetFlushedInlinedFileDeletions().empty();
 		bool data_changes_alone = transaction_changes.OnlyWritesData(holds_flush) && (holds_flush || flushed_nothing) &&
@@ -3610,7 +3610,7 @@ DuckLakeTransaction &DuckLakeTransaction::Get(ClientContext &context, Catalog &c
 }
 
 void DuckLakeTransaction::CreateEntry(unique_ptr<CatalogEntry> entry) {
-	if (ducklake_catalog.OnBranch()) {
+	if (ducklake_catalog.OnBranch() && entry->type == CatalogType::TABLE_ENTRY) {
 		ducklake_catalog.ThrowUnsupportedOnBranch("schema changes");
 	}
 	if (entry->name.empty()) {
@@ -3748,7 +3748,7 @@ bool DuckLakeTransaction::FileIsDropped(DataFileIndex file_id) const {
 }
 
 void DuckLakeTransaction::DropEntry(ClientContext &context, CatalogEntry &entry) {
-	if (ducklake_catalog.OnBranch()) {
+	if (ducklake_catalog.OnBranch() && entry.type == CatalogType::TABLE_ENTRY) {
 		ducklake_catalog.ThrowUnsupportedOnBranch("schema changes");
 	}
 	catalog_version = ducklake_catalog.GetNewUncommittedCatalogVersion();
@@ -3831,7 +3831,7 @@ bool DuckLakeTransaction::IsRenamed(CatalogEntry &entry) {
 }
 
 void DuckLakeTransaction::AlterEntry(CatalogEntry &entry, unique_ptr<CatalogEntry> new_entry) {
-	if (ducklake_catalog.OnBranch()) {
+	if (ducklake_catalog.OnBranch() && entry.type == CatalogType::TABLE_ENTRY) {
 		ducklake_catalog.ThrowUnsupportedOnBranch("schema changes");
 	}
 	catalog_version = ducklake_catalog.GetNewUncommittedCatalogVersion();
