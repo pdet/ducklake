@@ -461,7 +461,7 @@ SELECT count(*) FROM meta.ducklake_inlined_delete_5
 ----
 0
 
-# no commit of a branch writes these rows for a table it bears, the state holds none and the drop has none to remove
+# the state holds none of these rows for the two born tables, no file was added to them
 query III
 SELECT (SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id IN (5, 13)),
        (SELECT count(*) FROM meta.ducklake_column_mapping WHERE table_id IN (5, 13)),

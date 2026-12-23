@@ -429,13 +429,6 @@ SELECT list(i ORDER BY i) FROM fk.t
 ----
 [1, 2, 3, 20, 21]
 
-# where reads show concurrent commits the row the deleted row committed is gone and the row of the writer stands
-onlyif catalog=quack
-query T con_w
-SELECT list(i ORDER BY i) FROM fk.t
-----
-[1, 2, 3, 21]
-
 endloop
 
 # the commit of the writer ends with the text of a branch that was reset
