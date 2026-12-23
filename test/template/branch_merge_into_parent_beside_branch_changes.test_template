@@ -899,3 +899,77 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 12	(empty)	0	28
 27	dev	12	29
 29	kid	27	30
+
+# kid commits its snapshot 31
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (62)
+
+statement ok
+DETACH at_kid
+
+# a rename of dev lands while a merge of kid into it is open, the merge lands on the row of dev, which keeps its id
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+31	33
+
+statement ok
+CALL ducklake_rename_branch('dl', 'dev', 'trunk')
+
+statement ok con1
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+12	(empty)	0	28
+27	trunk	12	29
+
+# kid has the id 30, continues from snapshot 33 of trunk and deletes a row of it in its snapshot 34
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'trunk')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 60
+
+statement ok
+DETACH at_kid
+
+# trunk is renamed to dev and gains a snapshot while a merge of kid into it is open, the conflict gives its new name
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'trunk')
+----
+34	35
+
+statement ok
+CALL ducklake_rename_branch('dl', 'trunk', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (63)
+
+statement ok
+DETACH at_dev
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "kid" - but its snapshot 34 meets snapshot 35 of branch "dev" - attempting to delete from table with index "1" - but another transaction has inserted into it
