@@ -96,7 +96,7 @@ SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_rebase_branch(
 10	11	{}	NULL
 11	12	{tables_inserted_into=[2]}	NULL
 
-# the record of each branch holds its last renumbering alone, the row of side is 4 and the rows of dev were 1, 3, 5 and 6
+# the record of each branch holds its last renumbering alone, side has the row 4 and dev had the rows 1, 3, 5 and 6
 query IIIII
 SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id
 FROM meta.ducklake_snapshot_remap ORDER BY ALL
@@ -106,7 +106,7 @@ FROM meta.ducklake_snapshot_remap ORDER BY ALL
 6	11	5	10	11
 6	11	5	11	12
 
-# the branch and main change t again, a merge takes the answer the rebase before it took
+# the branch and main change t again, the merge takes both where the last rebase with an answer took main
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev')

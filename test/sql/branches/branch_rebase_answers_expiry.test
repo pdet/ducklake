@@ -53,7 +53,7 @@ SELECT * FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'mai
 5	7	{tables_inserted_into=[2]}	NULL	0	{}
 6	8	{}	NULL	0	{main=[1]}
 
-# the branch expires its first emptied commit, which is its snapshot 9
+# the branch expires its first emptied commit at its snapshot 9
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev')
@@ -96,6 +96,11 @@ query I
 SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [6])
 ----
 6
+
+query I
+SELECT count(*) FROM ducklake_snapshots('dl') WHERE snapshot_id = 6
+----
+0
 
 query IITTIT
 SELECT * FROM ducklake_merge_branch('dl', 'dev')

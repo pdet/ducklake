@@ -189,7 +189,7 @@ Cannot merge branch "dev", this transaction rebases it already
 statement ok
 ROLLBACK
 
-# with an answer each it lands: t and its companion u take both, v and the dropped x take main
+# with the answers it lands: t takes both and its commit moves whole with u, v and the dropped x take main
 query IITTIT
 SELECT * FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 3: 'main', 5: 'main'})
 ----

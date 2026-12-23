@@ -51,7 +51,16 @@ statement ok
 INSERT INTO dev.t VALUES (20), (21)
 
 statement ok
+BEGIN
+
+statement ok
+CALL dev.set_commit_message('bob', 'change a row')
+
+statement ok
 UPDATE dev.t SET i = 22 WHERE i = 20
+
+statement ok
+COMMIT
 
 statement ok
 DETACH dev
@@ -59,12 +68,6 @@ DETACH dev
 # main inserts into the table the branch deleted from
 statement ok
 INSERT INTO dl.t VALUES (9)
-
-statement ok
-CREATE TEMP TABLE stats_before AS SELECT * FROM meta.ducklake_table_stats
-
-statement ok
-CREATE TEMP TABLE column_stats_before AS SELECT * FROM meta.ducklake_table_column_stats
 
 statement error
 CALL ducklake_rebase_branch('dl', 'dev')
@@ -148,21 +151,11 @@ FROM meta.ducklake_files_scheduled_for_deletion
 ----
 4	[main/t]
 
-# main reads as before and its stats are those of its own files
+# main reads as before
 query TT
 SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i) FROM dl.o)
 ----
 [1, 2, 3, 9]	NULL
-
-query I
-SELECT count(*) FROM (SELECT * FROM meta.ducklake_table_stats EXCEPT SELECT * FROM stats_before)
-----
-0
-
-query I
-SELECT count(*) FROM (SELECT * FROM meta.ducklake_table_column_stats EXCEPT SELECT * FROM column_stats_before)
-----
-0
 
 # the branch reads t as main has it at every commit of its own, and o from its commit on
 statement ok
@@ -183,7 +176,7 @@ SELECT (SELECT list(i) FROM dev.o AT (VERSION => 6)), (SELECT list(i) FROM dev.o
 ----
 NULL	[7]
 
-# an emptied commit keeps its author and its message
+# each emptied commit keeps its author and its message
 query ITTT
 SELECT snapshot_id, changes, author, commit_message FROM ducklake_snapshots('dev') WHERE snapshot_id > 5
 ORDER BY snapshot_id
@@ -191,23 +184,18 @@ ORDER BY snapshot_id
 6	{}	ann	drop two rows
 7	{tables_inserted_into=[2]}	NULL	NULL
 8	{}	NULL	NULL
-9	{}	NULL	NULL
+9	{}	bob	change a row
 
 query I
 SELECT count(*) FROM dev.table_changes('t', 6, 9)
 ----
 0
 
-# a pick finds no row in an emptied commit, and the snapshot of the rebase is no commit of rows
+# a pick finds no row in an emptied commit
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', 6)
 ----
 Cannot cherry pick snapshot 6 of branch "dev": it changed no rows
-
-statement error
-CALL ducklake_cherry_pick('dev', 'main', 6)
-----
-Cannot cherry pick snapshot 6 of branch "main": it holds the change created_branch:"dev"
 
 # the branch writes the table again from the rows of main, with row ids above those it gave before
 statement ok

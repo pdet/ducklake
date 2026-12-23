@@ -81,7 +81,7 @@ SELECT count(*) FROM ((SELECT * FROM {name}_before EXCEPT ALL SELECT * FROM {nam
 
 endloop
 
-# the branch counts the rows of main and prunes by them
+# the branch reads the rows of main alone, also where a filter asks for a row that was left out
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev')
@@ -124,7 +124,7 @@ SELECT rowid, i FROM dl.d
 ----
 3	5
 
-# the merge adds the rows of the branch to the stats of main, the bounds never held a row that was left out
+# the merge adds the rows of the branch to the stats of main, the bounds of g hold no row that was left out
 query IITT
 SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'dev')
 ----
