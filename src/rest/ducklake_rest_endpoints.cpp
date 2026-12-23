@@ -116,6 +116,7 @@ static void SplitIntoPages(DuckLakeRESTRequest &request, TableIndex table_id, ve
 	}
 	entries.erase(entries.begin() + NumericCast<int64_t>(page_size), entries.end());
 	auto page_count = (remainder.size() + page_size - 1) / page_size;
+	plan->page_count = page_count;
 	auto id = request.server->Plans().Add(std::move(plan));
 	for (idx_t i = 0; i < page_count; i++) {
 		page_tokens.push_back(id + "." + to_string(i));
@@ -473,6 +474,9 @@ static shared_ptr<DuckLakeRESTPlan> GetPlanOfPage(DuckLakeRESTRequest &request, 
 	if (!plan || plan->prefix != request.prefix || plan->table_id != table_id) {
 		throw CatalogException("The page \"%s\" does not exist: it expired or it belongs to another table", page_token);
 	}
+	if (page_index >= plan->page_count) {
+		throw CatalogException("The page \"%s\" does not exist: its index is out of range", page_token);
+	}
 	return plan;
 }
 
@@ -632,6 +636,7 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 			throw InvalidInputException("Aggregates cannot be answered for a scan with filters");
 		}
 		if (AnswerAggregates(request, table, snapshot, parameters.aggregates, result.aggregate_results)) {
+			metadata_manager.VerifySnapshotStands(snapshot);
 			return result;
 		}
 	}
@@ -654,6 +659,8 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 		    return metadata_manager.ReadInlinedData(snapshot, inlined_table_name, columns);
 	    },
 	    parameters.columns, !request.catalog->OnBranch());
+	// the transaction of a client does not keep its snapshot from an expiry on the server
+	metadata_manager.VerifySnapshotStands(snapshot);
 	if (result.published_inlined_data && result.inlined_data) {
 		PublishRESTInlinedRows(*request.connection.context, request.inlined_data_path, *result.inlined_data,
 		                       *result.published_inlined_data);
@@ -710,12 +717,14 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 	auto &metadata_manager = request.GetMetadataManager();
 	RESTTableChangesResponse result;
 	bool deletions = parameters.changes == "deletions";
+	auto compaction_snapshots =
+	    metadata_manager.GetTableCompactionSnapshots(table.GetTableId(), start_snapshot, snapshot);
 	if (deletions) {
-		result.deletions = metadata_manager.GetTableDeletions(table, start_snapshot, snapshot);
+		result.deletions = metadata_manager.GetTableDeletions(table, start_snapshot, snapshot, compaction_snapshots);
 		SplitIntoPages(request, table.GetTableId(), result.deletions, &DuckLakeRESTPlan::deletions,
 		               parameters.known_column_mappings, result.page_tokens);
 	} else {
-		result.insertions = metadata_manager.GetTableInsertions(table, start_snapshot, snapshot);
+		result.insertions = metadata_manager.GetTableInsertions(table, start_snapshot, snapshot, compaction_snapshots);
 		SplitIntoPages(request, table.GetTableId(), result.insertions, &DuckLakeRESTPlan::insertions,
 		               parameters.known_column_mappings, result.page_tokens);
 	}
@@ -731,6 +740,9 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 		    return metadata_manager.ReadInlinedDataInsertions(start_snapshot, snapshot, inlined_table_name, columns);
 	    },
 	    parameters.columns, deletions || !request.catalog->OnBranch());
+	if (start_snapshot.snapshot_id <= snapshot.snapshot_id) {
+		metadata_manager.VerifySnapshotStands(snapshot, nullptr, compaction_snapshots);
+	}
 	return result;
 }
 
@@ -781,7 +793,8 @@ RESTCompactResponse DuckLakeRESTEndpoints::Compact(DuckLakeRESTRequest &request,
 	add_timestamp("newer_than", parameters.newer_than);
 	add_timestamp("older_than", parameters.older_than);
 	if (parameters.delete_threshold.has_value) {
-		arguments.push_back(StringUtil::Format("delete_threshold => %f", parameters.delete_threshold.value));
+		auto threshold = Value::DOUBLE(parameters.delete_threshold.value).ToSQLString();
+		arguments.push_back(StringUtil::Format("delete_threshold => %s", threshold));
 	}
 	Connection con(db);
 	auto columns =
@@ -1097,11 +1110,6 @@ void DuckLakeRESTCommit::CreateView(RESTCreateViewRequest &parameters) {
 	if (parameters.view_name.empty()) {
 		throw InvalidInputException("create_view requires a view_name");
 	}
-	for (auto &alias : parameters.column_aliases) {
-		if (alias.empty()) {
-			throw InvalidInputException("create_view requires a name for every column alias");
-		}
-	}
 	auto schema_path = GetSchemaPath(parameters.schema_id);
 	auto &schema = GetSchema(schema_path);
 	if (parameters.dialect != "duckdb") {
@@ -1308,7 +1316,7 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 				file.overwritten_delete_file = existing->second;
 			}
 		}
-		transaction.AddDeletes(table_id, std::move(parameters.delete_files));
+		transaction.AddDeletes(context, table_id, std::move(parameters.delete_files));
 	}
 	if (!parameters.inlined_row_ids.empty()) {
 		AddInlinedDeletes(table, parameters.inlined_row_ids);
@@ -1395,7 +1403,7 @@ void DuckLakeRESTCommit::InsertRows(RESTInsertRowsRequest &parameters) {
 		// the commit creates the inlined data table, which the server-side commit of a metadata server cannot
 		transaction.SetRequiresNewInlinedTable(true);
 	}
-	transaction.AppendInlinedData(table.GetTableId(), std::move(new_data));
+	transaction.AppendInlinedData(context, table.GetTableId(), std::move(new_data));
 }
 
 void DuckLakeRESTCommit::InsertFiles(RESTInsertFilesRequest &parameters) {

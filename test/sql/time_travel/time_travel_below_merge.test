@@ -94,8 +94,8 @@ INSERT INTO dl.t VALUES (5), (15)
 foreach v 5 6 7
 
 statement ok
-INSERT INTO reads SELECT 't', ${v}, list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
-FROM dl.t AT (VERSION => ${v})
+INSERT INTO reads SELECT 't', {v}, list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
+FROM dl.t AT (VERSION => {v})
 
 endloop
 
@@ -140,8 +140,8 @@ foreach v 5 6 7
 
 query I
 SELECT (list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)) =
-    (SELECT (i, row_ids, snapshots) FROM reads WHERE t = 't' AND v = ${v})
-FROM dl.t AT (VERSION => ${v})
+    (SELECT (i, row_ids, snapshots) FROM reads WHERE t = 't' AND v = {v})
+FROM dl.t AT (VERSION => {v})
 ----
 true
 
@@ -226,8 +226,8 @@ INSERT INTO dl.u VALUES (5)
 foreach v 17 18 19 20
 
 statement ok
-INSERT INTO reads SELECT 'u', ${v}, list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
-FROM dl.u AT (VERSION => ${v})
+INSERT INTO reads SELECT 'u', {v}, list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
+FROM dl.u AT (VERSION => {v})
 
 endloop
 
@@ -245,8 +245,8 @@ foreach v 18 19 20
 
 query II
 SELECT count(DISTINCT filename), (list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)) =
-    (SELECT (i, row_ids, snapshots) FROM reads WHERE t = 'u' AND v = ${v})
-FROM dl.u AT (VERSION => ${v})
+    (SELECT (i, row_ids, snapshots) FROM reads WHERE t = 'u' AND v = {v})
+FROM dl.u AT (VERSION => {v})
 ----
 2	true
 
@@ -279,8 +279,8 @@ INSERT INTO dl.w SELECT range + 200 FROM range(20)
 foreach v 23 24 25 26 27
 
 statement ok
-INSERT INTO reads SELECT 'w', ${v}, list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
-FROM dl.w AT (VERSION => ${v})
+INSERT INTO reads SELECT 'w', {v}, list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)
+FROM dl.w AT (VERSION => {v})
 
 endloop
 
@@ -297,8 +297,8 @@ foreach v 23 24 25 26 27
 
 query I
 SELECT (list(i ORDER BY rowid), list(rowid ORDER BY rowid), list(snapshot_id ORDER BY rowid)) =
-    (SELECT (i, row_ids, snapshots) FROM reads WHERE t = 'w' AND v = ${v})
-FROM dl.w AT (VERSION => ${v})
+    (SELECT (i, row_ids, snapshots) FROM reads WHERE t = 'w' AND v = {v})
+FROM dl.w AT (VERSION => {v})
 ----
 true
 

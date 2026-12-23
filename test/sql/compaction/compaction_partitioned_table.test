@@ -109,7 +109,6 @@ SELECT rowid, * FROM ducklake.partitioned ORDER BY ALL
 statement ok
 CREATE SCHEMA ducklake.later
 
-# an expiry of the snapshots below the merges lets the clean-up delete their sources
 statement ok
 CALL ducklake_expire_snapshots('ducklake', older_than => now());
 
@@ -121,6 +120,15 @@ query I
 SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_partitioned_compact_files/**/*.parquet')
 ----
 2
+
+# the cleanup took no file that a row is read from
+query III
+SELECT rowid, * FROM ducklake.partitioned ORDER BY ALL
+----
+0	1	10
+1	1	20
+2	2	100
+3	2	200
 
 # verify we have written partition info correctly
 query II

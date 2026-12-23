@@ -70,7 +70,6 @@ select count(*) FROM test;
 statement ok
 CREATE SCHEMA ducklake.later
 
-# an expiry of the snapshots below the merges lets the clean-up delete their sources
 statement ok
 CALL ducklake_expire_snapshots('ducklake', older_than => now());
 
@@ -82,3 +81,9 @@ query I
 SELECT COUNT(*) FROM GLOB('{DATA_PATH}/compaction_size_limit/main/test/*')
 ----
 2
+
+# the cleanup took no file that a row is read from
+query I
+select count(*) FROM test;
+----
+300875
