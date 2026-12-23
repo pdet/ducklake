@@ -1992,6 +1992,7 @@ string DuckLakeTransactionState::WriteDroppedBranchChildRows(const DuckLakeCommi
 	delete_rows("ducklake_macro_impl", "macro_id", ids.macros);
 	delete_rows("ducklake_macro_parameters", "macro_id", ids.macros);
 	delete_rows("ducklake_metadata", "scope = 'table' AND scope_id", ids.tables);
+	delete_rows("ducklake_column_mapping", "table_id", ids.tables);
 	return batch_query;
 }
 

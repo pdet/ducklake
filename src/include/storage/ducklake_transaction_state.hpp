@@ -338,7 +338,7 @@ public:
 	vector<idx_t> DeletedBranchIds() const;
 	//! The statements that remove the files only the deleted branches name, when one of them can hold a snapshot
 	string WriteDroppedBranchFiles(const DuckLakeCommitContext &context) const;
-	//! The statements that remove the child rows and the table options under the ids only the deleted branch rows name
+	//! The statements that remove child rows, options and name maps under the ids only the deleted branch rows name
 	string WriteDroppedBranchChildRows(const DuckLakeCommitContext &context) const;
 	//! The next key of each dropped branch, whether a deleted one committed, fails behind a commit a reset did not read
 	map<idx_t, idx_t> DroppedBranchKeys(const DuckLakeCommitContext &context,

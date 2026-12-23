@@ -153,6 +153,7 @@ sort_expression (4)
 macro_impl (5)
 macro_parameters (5)
 metadata (2)
+column_mapping (2)
 
 # no row of a keyed table names the id 1 but its changes rows, which hold the key of the reset above its head
 query IIIT
@@ -338,13 +339,14 @@ sort_expression (8)
 macro_impl (9)
 macro_parameters (9)
 metadata (6)
+column_mapping (6)
 
 query III
 SELECT len(regexp_extract_all(query, 'DELETE FROM ')), len(regexp_extract_all(query, 'branch_id"? = 20\b')),
     regexp_matches(query, 'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-36	43	false
+37	43	false
 
 # no child row and no option of a table is left without the row it hangs under, the option of the table of main stays
 query IIIIIT

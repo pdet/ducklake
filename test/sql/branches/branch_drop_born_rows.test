@@ -325,15 +325,15 @@ SELECT drop_statements()
 ----
 [head, data files, delete files, table ids, partition ids, sort ids, macro ids, batch]
 
-# kc bore no sort spec, so the batch holds four deletes by listed ids
+# kc bore no sort spec, so the batch holds five deletes by listed ids
 query T
 SELECT drop_listed_deletes()
 ----
-partition_column (12) macro_impl (14) macro_parameters (14) metadata (13)
+partition_column (12) macro_impl (14) macro_parameters (14) metadata (13) column_mapping (13)
 
 # they stand behind the deletes by branch and the sweep of tag ends, ahead of the key and the changes row of main
 query T
-SELECT unnest(drop_batch_tables()[-8:])
+SELECT unnest(drop_batch_tables()[-9:])
 ----
 branch
 snapshot_tag_visibility
@@ -341,6 +341,7 @@ partition_column
 macro_impl
 macro_parameters
 metadata
+column_mapping
 snapshot_changes
 snapshot_changes
 
@@ -415,11 +416,11 @@ SELECT drop_statements()
 query T
 SELECT drop_listed_deletes()
 ----
-partition_column (6, 9) sort_expression (7, 10) macro_impl (8, 15) macro_parameters (8, 15) metadata (5)
+partition_column (6, 9) sort_expression (7, 10) macro_impl (8, 15) macro_parameters (8, 15) metadata (5) column_mapping (5)
 
-# the keys of both branches follow the five deletes
+# the keys of both branches follow the six deletes
 query T
-SELECT unnest(drop_batch_tables()[-10:])
+SELECT unnest(drop_batch_tables()[-11:])
 ----
 branch
 snapshot_tag_visibility
@@ -428,6 +429,7 @@ sort_expression
 macro_impl
 macro_parameters
 metadata
+column_mapping
 snapshot_changes
 snapshot_changes
 snapshot_changes

@@ -295,6 +295,7 @@ sort_expression (4)
 macro_impl (5)
 macro_parameters (5)
 metadata (2)
+column_mapping (2)
 
 # no child row and no option of a table is left without the row it hangs under
 query IIIII
