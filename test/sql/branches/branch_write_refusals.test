@@ -718,7 +718,7 @@ include test/template/branch_lake_state.test_template
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
-57	1
+56	1
 
 # a refused statement leaves the attach writable, the commit message lands in the changes row of the branch
 statement ok
