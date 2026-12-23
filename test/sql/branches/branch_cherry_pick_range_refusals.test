@@ -115,7 +115,7 @@ t	1	1
 statement ok
 INSERT INTO dev.t VALUES (27, 'z')
 
-# 28 and 29 are commits by hand that hold no row, 28 lists a delete from u and the list of 29 is NULL, 30 inserts a row
+# 28 and 29 are commits by hand that hold no row, 28 lists a delete from u and the list of 29 is empty, 30 inserts a row
 statement ok
 INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
     branch_id) SELECT 28 + k, NOW(), schema_version, next_catalog_id, next_file_id, 1
@@ -123,7 +123,7 @@ INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, 
 
 statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (28, 'deleted_from_table:2', NULL, NULL, NULL, 1),
-    (29, NULL, NULL, NULL, NULL, 1)
+    (29, '', NULL, NULL, NULL, 1)
 
 statement ok
 INSERT INTO dev.t VALUES (30, 'z')
@@ -223,7 +223,7 @@ ORDER BY snapshot_id
 25	deleted_from_table:1
 26	rewrite_delete:1
 28	deleted_from_table:2
-29	NULL
+29	(empty)
 32	deleted_from_table:1
 33	deleted_from_table:1
 34	NULL
@@ -570,7 +570,34 @@ CALL ducklake_cherry_pick('tgt', 'main', 15, end_snapshot => 16)
 ----
 Cannot cherry pick snapshot 15 of branch "main": it holds the change inline_flush:2, only inserts
 
-# a range whose lists name no table changed no rows, the text names its first commit and its end
+# a commit whose list is empty or NULL refuses the range as its first commit, as its last and between two that hold rows
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 34, end_snapshot => 35)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 34 of branch "dev": its change list is empty\n
+
+statement error
+CALL ducklake_cherry_pick('tgt', 'dev', 28, end_snapshot => 29)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 29 of branch "dev": its change list is empty\n
+
+statement error
+CALL ducklake_cherry_pick('tgt', 'dev', 27, end_snapshot => 30)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 29 of branch "dev": its change list is empty\n
+
+# a pick of it alone changed no rows, also with its own number as the end
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 34, end_snapshot => 34)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 34 of branch "dev": it changed no rows\n
+
+# by hand 29, 34 and 35 list a delete that removed no row
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'delete_attempted_on_table:1'
+    WHERE branch_id = 1 AND snapshot_id IN (29, 34, 35)
+
+# a range of such commits alone changed no rows, the text names its first commit and its end
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 34, end_snapshot => 35)
 ----
@@ -772,7 +799,7 @@ CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6)
 ----
 main	t	2	0	0
 
-# a commit that lists a table and holds no row of it and a commit whose list is NULL pass, the range around them lands
+# a commit that lists a table and holds no row of it and one that lists such a delete pass, the range around them lands
 query TTIII
 SELECT * FROM ducklake_cherry_pick('tgt', 'dev', 27, end_snapshot => 30) ORDER BY table_name
 ----

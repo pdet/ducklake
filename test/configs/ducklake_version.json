@@ -483,6 +483,7 @@
         "test/sql/branches/branch_cherry_pick_range_cases_lineage.test",
         "test/sql/branches/branch_cherry_pick_range_concurrent.test",
         "test/sql/branches/branch_cherry_pick_range_concurrent_net_change.test",
+        "test/sql/branches/branch_cherry_pick_range_empty_change_list.test",
         "test/sql/branches/branch_cherry_pick_range_encrypted.test",
         "test/sql/branches/branch_cherry_pick_range_failed_call_files.test",
         "test/sql/branches/branch_cherry_pick_range_filter_query.test",

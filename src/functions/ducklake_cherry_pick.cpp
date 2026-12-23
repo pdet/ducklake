@@ -756,9 +756,13 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
 	}
 }
 
-//! Adds the tables a commit inserted into and deleted from, fails for a commit that holds a change of another kind
-static void AddPickedTables(const DuckLakePickedCommit &commit, set<TableIndex> &inserted_tables,
+//! Adds the tables a commit inserted into and deleted from, fails for a change of another kind and in a range for none
+static void AddPickedTables(const DuckLakePickedCommit &commit, bool range, set<TableIndex> &inserted_tables,
                             set<TableIndex> &deleted_tables) {
+	if (range && commit.changes_made.empty()) {
+		// DuckDB 1.3 listed no change for a commit that inlined its rows, the range would leave them out
+		DuckLakeTransaction::ThrowCannotCherryPick(commit, "its change list is empty");
+	}
 	string other_change;
 	if (SnapshotChangeInformation::FindChangeNotPicked(commit.changes_made, other_change)) {
 		DuckLakeTransaction::ThrowCannotCherryPick(
@@ -779,9 +783,9 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	// the tables of a range are those of its commits, in the order of their ids
 	set<TableIndex> inserted_tables;
 	set<TableIndex> deleted_tables;
-	AddPickedTables(*commit, inserted_tables, deleted_tables);
+	AddPickedTables(*commit, !commit->range.empty(), inserted_tables, deleted_tables);
 	for (auto &later : commit->range) {
-		AddPickedTables(later, inserted_tables, deleted_tables);
+		AddPickedTables(later, true, inserted_tables, deleted_tables);
 	}
 	auto tables = inserted_tables;
 	tables.insert(deleted_tables.begin(), deleted_tables.end());
