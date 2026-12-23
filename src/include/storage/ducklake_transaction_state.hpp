@@ -313,6 +313,16 @@ public:
 	                           const char *action);
 	//! Fails when another branch holds the new name of a rename
 	static void CheckNewBranchNameFree(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchRename &rename);
+	//! Fails when the row of a branch that a merge or a rebase names is gone or holds another name
+	static void CheckMergedBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch,
+	                                 bool rebase);
+	//! Whether an error has a class a merge refuses with, the branches are listed once more behind such an error
+	static bool IsMergeRefusal(const ErrorData &error);
+	//! Whether an error is internal, an interrupt, an allocation failure or one that invalidates the database
+	static bool IsSevereError(const ErrorData &error);
+	//! Lists the branches as they stand now, false where the listing fails, a severe error of it is thrown
+	static bool TryListBranches(const std::function<unique_ptr<QueryResult>(string)> &executor,
+	                            vector<DuckLakeBranchInfo> &branches);
 	//! Fails when a drop, reset, merge, rebase, creation or rename conflicts with a committed or a new branch
 	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches,
 	                          const map<idx_t, optional_ptr<const DuckLakeBranchInfo>> &continuing) const;
