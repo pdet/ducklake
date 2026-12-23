@@ -66,7 +66,7 @@ ErrorData DuckLakeTransactionManager::CommitTransaction(ClientContext &context, 
 	return error;
 }
 
-void DuckLakeTransactionManager::ForEachOpenTransaction(const std::function<void(DuckLakeTransaction &)> &callback) {
+void DuckLakeTransactionManager::GetWrittenFiles(vector<string> &result) {
 	vector<shared_ptr<DuckLakeOpenTransactions>> all_transactions;
 	{
 		lock_guard<mutex> guard(instance_transactions->lock);
@@ -88,13 +88,9 @@ void DuckLakeTransactionManager::ForEachOpenTransaction(const std::function<void
 		}
 	}
 	for (auto &transaction : open) {
-		callback(*transaction);
+		transaction->GetWrittenFiles(result);
 		transaction.reset();
 	}
-}
-
-void DuckLakeTransactionManager::GetWrittenFiles(vector<string> &result) {
-	ForEachOpenTransaction([&](DuckLakeTransaction &transaction) { transaction.GetWrittenFiles(result); });
 }
 
 void DuckLakeTransactionManager::RollbackTransaction(ClientContext &, Transaction &transaction) {

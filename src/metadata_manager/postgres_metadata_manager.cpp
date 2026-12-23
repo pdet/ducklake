@@ -380,6 +380,15 @@ bool PostgresMetadataManager::IsRetryableCommitError(const string &message) cons
 	return deletion_table != string::npos && message.find("already exists", deletion_table) != string::npos;
 }
 
+string PostgresMetadataManager::CommitErrorHint(const string &message) const {
+	if (StringUtil::Contains(message, "canceling statement due to lock timeout")) {
+		return "Another transaction holds a lock that this commit needs, such as the lock of a reader on an inlined "
+		       "data table that the commit drops (see pg_stat_activity). End that transaction or run the statement "
+		       "again later.\n";
+	}
+	return DuckLakeMetadataManager::CommitErrorHint(message);
+}
+
 unordered_set<string> PostgresMetadataManager::ListMetadataTables(const string &prefix) {
 	// the server lists the tables, so a table another connection committed is seen without a catalog refresh
 	auto &catalog = transaction.GetCatalog();
@@ -480,6 +489,11 @@ string PostgresMetadataManager::ConfigOptionLockSql() const {
 	return "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = value WHERE key = 'version' AND scope IS NULL;\n";
 }
 
+string PostgresMetadataManager::BoundedLockWaitSql(const string &statements) const {
+	// DROP TABLE waits for every open transaction that read the table, so it gives up instead and the commit fails
+	return "SET LOCAL lock_timeout = 1;\n" + statements + "SET LOCAL lock_timeout TO DEFAULT;\n";
+}
+
 unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapshot, string &query) {
 	SubstituteTransactionPlaceholders(snapshot, query);
 	auto &ducklake_catalog = transaction.GetCatalog();
@@ -502,6 +516,17 @@ unique_ptr<QueryResult> PostgresMetadataManager::ExecuteDropInTransaction(string
 	// gives up instead and leaves the table to a later cleanup
 	auto batch = "CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, 'SET LOCAL lock_timeout = 1');\n" + query;
 	return ExecuteInTransaction(batch);
+}
+
+unique_ptr<QueryResult> PostgresMetadataManager::TryQueryAtHead(string query) {
+	// the transaction that asks can hold up the lock request this read would wait behind
+	auto result = QueryAtHead("BEGIN TRANSACTION;\nCALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, "
+	                          "'SET LOCAL lock_timeout = 1');");
+	if (!result->HasError()) {
+		result = QueryAtHead(std::move(query));
+	}
+	QueryAtHead("ROLLBACK;");
+	return result;
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::AttachMetadata(const string &attach_query) {
@@ -552,9 +577,9 @@ ORDER BY c.relname, a.attnum)",
 	return ProbeMetadataColumnsFromListing(PostgresQuery(remote_query));
 }
 
-string PostgresMetadataManager::GetLatestSnapshotQuery() const {
-	// the chain head query is standard SQL, so the server runs it
-	auto remote_query = DuckLakeMetadataManager::GetLatestSnapshotQuery();
+string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const {
+	// one statement of the server reads the head of the chain from one state at any isolation level
+	auto remote_query = DuckLakeMetadataManager::GetLatestSnapshotQuery(chain);
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	return PostgresQuery(remote_query);
