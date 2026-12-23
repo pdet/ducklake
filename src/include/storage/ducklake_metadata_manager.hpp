@@ -955,7 +955,7 @@ public:
 	//! The column stats of the data files committed before the snapshot's next file id
 	static string ReadFileColumnStatsForTableSql(TableIndex table_id, bool include_exactness, bool file_events);
 	//! Throws on a failed inlined data read, hinting at the migration for legacy named catalogs
-	virtual void CheckInlinedDataReadError(QueryResult &result, const Identifier &inlined_table_name);
+	void CheckInlinedDataReadError(QueryResult &result, const Identifier &inlined_table_name);
 	shared_ptr<DuckLakeInlinedData> TransformInlinedData(QueryResult &result, const vector<LogicalType> &expected_types,
 	                                                     const Identifier &inlined_table_name);
 
@@ -1587,6 +1587,8 @@ private:
 
 protected:
 	DuckLakeTransaction &transaction;
+	//! Guards the connection that reads at the head of the catalog
+	std::recursive_mutex head_query_lock;
 	mutex paths_lock;
 	map<TableIndex, string> table_paths;
 	bool pending_cache_clear = false;

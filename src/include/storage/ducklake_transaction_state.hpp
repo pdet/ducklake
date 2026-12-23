@@ -261,9 +261,9 @@ public:
 
 	SnapshotAndStats CheckForConflicts(const TransactionChangeInformation &changes,
 	                                   const DuckLakeCommitContext &context);
-	//! Replaces the error with a conflict with other commits or with what the chain check of the branch finds
+	//! Replaces the error with what the chain check of the branch finds, a retryable one also with a conflict
 	bool FindConflictWithOtherCommits(const TransactionChangeInformation &changes, const DuckLakeCommitContext &context,
-	                                  ErrorData &error);
+	                                  bool retryable, ErrorData &error);
 	//! The next column id the transaction read for the table, set once the table numbered a column from it
 	optional_idx NumberedFrom(const DuckLakeTableEntry &table) const;
 	//! The tables that existed before the transaction and whose columns it numbered, with the move of their counter

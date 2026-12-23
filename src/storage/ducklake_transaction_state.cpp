@@ -4981,7 +4981,8 @@ static void RollbackKeepingError(const DuckLakeCommitContext &context) {
 }
 
 bool DuckLakeTransactionState::FindConflictWithOtherCommits(const TransactionChangeInformation &changes,
-                                                            const DuckLakeCommitContext &context, ErrorData &error) {
+                                                            const DuckLakeCommitContext &context, bool retryable,
+                                                            ErrorData &error) {
 	try {
 		context.prepare_retry();
 	} catch (std::exception &) { // NOLINT
@@ -4990,8 +4991,10 @@ bool DuckLakeTransactionState::FindConflictWithOtherCommits(const TransactionCha
 	}
 	bool found_conflict = false;
 	try {
-		CheckForConflicts(changes, context);
-		CheckColumnCounters(context);
+		if (retryable) {
+			CheckForConflicts(changes, context);
+			CheckColumnCounters(context);
+		}
 	} catch (std::exception &ex) {
 		ErrorData conflict(ex);
 		if (conflict.Type() == ExceptionType::TRANSACTION &&
@@ -5285,8 +5288,11 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			// We perform one initial attempt plus up to max_retry_count retries. Since i is the
 			// zero-based attempt index, we are done retrying once i reaches max_retry_count.
 			bool finished_retrying = i >= retry_config.max_retry_count;
-			if (retry_on_error && finished_retrying &&
-			    FindConflictWithOtherCommits(transaction_changes, context, error)) {
+			// a batch that fails for good can miss an inlined table that a reset or a drop of its branch took
+			bool check_branch = batch_failed && !retryable && !publication_unknown && !IsSevereError(error) &&
+			                    context.commit_chain.OnBranch();
+			if (((retry_on_error && finished_retrying) || check_branch) &&
+			    FindConflictWithOtherCommits(transaction_changes, context, retryable, error)) {
 				retry_on_error = false;
 			}
 			if (!retry_on_error || finished_retrying) {

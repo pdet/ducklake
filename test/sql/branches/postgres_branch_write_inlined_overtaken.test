@@ -1,0 +1,205 @@
+# name: test/sql/branches/postgres_branch_write_inlined_overtaken.test
+# description: on Postgres a statement whose inlined table a reset or a drop of the branch took names that change
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1, u is table 2 with one data file, every branch continues from snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u AS SELECT range AS i FROM range(100)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dev', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (1), (2)
+
+# every open transaction holds its snapshot of the metadata and has not met the inlined table of the branch
+statement ok con_read
+BEGIN
+
+query I con_read
+SELECT count(*) FROM dev.u
+----
+100
+
+statement ok con_feed
+BEGIN
+
+query I con_feed
+SELECT count(*) FROM dev.u
+----
+100
+
+statement ok con_update
+BEGIN
+
+query I con_update
+SELECT count(*) FROM dev.u
+----
+100
+
+statement ok con_flush
+BEGIN
+
+query I con_flush
+SELECT count(*) FROM dev.u
+----
+100
+
+# the commit names the reset without a retry
+statement ok con_insert
+SET ducklake_max_retry_count = 0
+
+statement ok con_insert
+BEGIN
+
+statement ok con_insert
+INSERT INTO dev.t VALUES (3)
+
+# a commit that conflicts with the insert, the reset undoes it and keeps its changes row
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+
+statement error con_read
+SELECT i FROM dev.t
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error con_feed
+SELECT i FROM dev.table_changes('t', 3, 3)
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error con_update
+UPDATE dev.t SET i = 10 WHERE i = 1
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error con_flush
+CALL ducklake_flush_inlined_data('dev')
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error con_insert
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
+
+statement ok con_read
+ROLLBACK
+
+statement ok con_feed
+ROLLBACK
+
+statement ok con_update
+ROLLBACK
+
+statement ok con_flush
+ROLLBACK
+
+statement ok
+DETACH dev
+
+# no row and no table of the failed statements is left
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_visibility),
+    (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id > 0)
+----
+0	0	0
+
+# the branch has the id 2 behind the reset, a read behind its drop names the drop
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dev', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (1)
+
+statement ok con_read
+BEGIN
+
+query I con_read
+SELECT count(*) FROM dev.u
+----
+100
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement error con_read
+SELECT i FROM dev.t
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped
+
+statement ok con_read
+ROLLBACK
+
+statement ok
+DETACH dev
+
+# renamed by hand, the table is gone for a statement as behind a reset, but the branch stands and the error stays
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dev', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (1)
+
+query II
+SELECT branch_id, table_name FROM meta.ducklake_branch_inlined_data_tables
+----
+3	ducklake_inlined_data_1_3_3
+
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE ducklake_inlined_data_1_3_3 RENAME TO taken')
+
+statement error
+SELECT i FROM dev.t
+----
+Failed to read inlined data from DuckLake: Table with name ducklake_inlined_data_1_3_3 does not exist!
+
+statement error
+INSERT INTO dev.t VALUES (2)
+----
+<REGEX>:.*transaction\.\nFailed to flush .*relation ".*ducklake_inlined_data_1_3_3" does not exist.*
+
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE taken RENAME TO ducklake_inlined_data_1_3_3')
+
+# the failed commit did not land
+query II
+SELECT (SELECT list(i) FROM dev.t), (SELECT max(snapshot_id) FROM ducklake_snapshots('dev'))
+----
+[1]	3
+
+statement ok
+DETACH dev

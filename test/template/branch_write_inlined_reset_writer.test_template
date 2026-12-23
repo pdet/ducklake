@@ -202,19 +202,11 @@ INSERT INTO ad.t VALUES (21)
 statement ok
 CALL ducklake_reset_branch('dl', 'ad', version => 4)
 
-# the retry of the writer finds no row of its id and the name at another, the commit answers with the text of a reset
-skipif catalog=postgres
+# the commit looks for its branch again, finds no row of its id and the name at another, and names the reset
 statement error con_writer
 COMMIT
 ----
 <REGEX>:.*transaction\.\nThe branch "ad" that DuckLake "ad" is attached at was reset: detach and attach it again.*
-
-# on Postgres the row stands in the batch in front of the changes row and meets the table the reset took
-onlyif catalog=postgres
-statement error con_writer
-COMMIT
-----
-<REGEX>:.*relation ".*ducklake_inlined_data_1_2_3" does not exist.*
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch

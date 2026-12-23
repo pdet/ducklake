@@ -94,19 +94,12 @@ INSERT INTO a.t VALUES (11)
 statement ok con_drop
 CALL ducklake_drop_branch('dl', 'a')
 
-# the changes row of the writer meets the key of the drop, its retry learns that the branch was dropped
-skipif catalog=postgres
+# the changes row of the writer meets the key of the drop, on Postgres its row misses the table that the drop took
+# the commit looks for its branch again and learns that it was dropped
 statement error con_writer
 COMMIT
 ----
 <REGEX>:.*transaction\.\nThe branch "a" that DuckLake "a" is attached at was dropped.*
-
-# on Postgres the row stands in the batch in front of the changes row and meets the table the drop took
-onlyif catalog=postgres
-statement error con_writer
-COMMIT
-----
-<REGEX>:.*relation ".*ducklake_inlined_data_1_2_1" does not exist.*
 
 # no snapshot, no registration and no end of the branch is left, its changes rows are its commit and the key of the drop
 query IIII

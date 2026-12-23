@@ -8,6 +8,7 @@
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_transaction_changes.hpp"
 #include "storage/ducklake_transaction_manager.hpp"
+#include "storage/ducklake_transaction_state.hpp"
 #include "storage/ducklake_variant_stats.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "common/ducklake_util.hpp"
@@ -8176,12 +8177,24 @@ void DuckLakeMetadataManager::CheckInlinedDataReadError(QueryResult &result, con
 	if (!result.HasError()) {
 		return;
 	}
+	auto &catalog = transaction.GetCatalog();
+	if (catalog.OnBranch() && !DuckLakeTransactionState::IsSevereError(result.GetErrorObject())) {
+		// a reset or a drop of the attached branch takes its inlined tables, an open transaction can still list it
+		vector<DuckLakeBranchInfo> branches;
+		auto executor = [&](string query) {
+			return TryQueryAtHead(std::move(query));
+		};
+		if (DuckLakeTransactionState::TryListBranches(executor, branches) &&
+		    !DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId())) {
+			catalog.VerifyAttachedBranch(branches);
+		}
+	}
 	if (!inlined_table_name.empty()) {
 		// the leading metadata column reveals whether the table matches this session's catalog version
 		auto probe = Query(StringUtil::Format("SELECT * FROM {METADATA_CATALOG}.%s LIMIT 0", inlined_table_name));
 		if (!probe->HasError() && !probe->GetNames().empty()) {
 			auto &first_column = probe->GetNames()[0];
-			bool prefixed_catalog = transaction.GetCatalog().SupportsV1_1Metadata();
+			bool prefixed_catalog = catalog.SupportsV1_1Metadata();
 			if (prefixed_catalog && first_column == DuckLakeInlinedColNames(false).row_id) {
 				result.GetErrorObject().Throw(
 				    "Failed to read inlined data from DuckLake. If this catalog was written by an older DuckLake "
@@ -10526,6 +10539,7 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::QueryAtHead(string query) {
 		return Query(query);
 	}
 	SubstituteCatalogPlaceholders(query);
+	lock_guard<std::recursive_mutex> guard(head_query_lock);
 	return transaction.ExecuteRawAtHead(std::move(query));
 }
 

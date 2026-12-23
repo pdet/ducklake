@@ -71,6 +71,10 @@ statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dev', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
 UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_77'
 
 statement ok
@@ -90,6 +94,8 @@ BEGIN
     RAISE EXCEPTION ''no session asked for the lock'';
 END $f$')
 
+foreach lake dl dev
+
 concurrentloop threadid 0 2
 
 onlyif threadid=0
@@ -98,7 +104,7 @@ BEGIN
 
 onlyif threadid=0
 query I
-SELECT count(*) FROM ducklake_branches('dl')
+SELECT count(*) FROM ducklake_branches('{lake}')
 ----
 2
 
@@ -133,14 +139,25 @@ true
 
 # the call keeps the error of its read, its look at the branches does not wait behind that session
 onlyif threadid=0
+onlyif lake=dl
 statement error
 CALL ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
 ducklake_inlined_data_1_77
 
+# a read of the branch does the same
+onlyif threadid=0
+onlyif lake=dev
+statement error
+SELECT i FROM dev.t
+----
+Failed to read inlined data from DuckLake: Table with name ducklake_inlined_data_1_77 does not exist!
+
 onlyif threadid=0
 statement ok
 ROLLBACK
+
+endloop
 
 endloop
 

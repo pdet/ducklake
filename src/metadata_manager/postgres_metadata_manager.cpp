@@ -518,6 +518,8 @@ unique_ptr<QueryResult> PostgresMetadataManager::ExecuteDropInTransaction(string
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::TryQueryAtHead(string query) {
+	// scans of inlined tables can ask in parallel, the statements share one connection
+	lock_guard<std::recursive_mutex> guard(head_query_lock);
 	// the transaction that asks can hold up the lock request this read would wait behind
 	auto result = QueryAtHead("BEGIN TRANSACTION;\nCALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, "
 	                          "'SET LOCAL lock_timeout = 1');");
