@@ -73,7 +73,7 @@ struct TransactionChangeInformation {
 		return ChangesNoCatalogEntry() && !HasRefChanges();
 	}
 
-	//! Whether the commit only writes rows of files, inlined rows or tags, compacts, expires, or flushes where admitted
+	//! Whether the commit only writes data or snapshot tags, compacts or expires, or flushes where admitted
 	bool OnlyWritesData(bool admits_flush = false) const {
 		return ChangesNoCatalogEntry() && created_branches.empty() && dropped_branches.empty() &&
 		       merged_branches.empty() && tables_set_not_null.empty() &&
@@ -123,6 +123,8 @@ struct SnapshotChangeInformation {
 	case_insensitive_set_t merged_branches;
 	set<idx_t> expired_snapshots;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
+	//! Whether a change list holds an entry that a cherry pick does not take, the first such entry is returned
+	static bool FindChangeNotPicked(const string &changes_made, string &entry);
 	//! The change list with every expired snapshot above the given one moved by the offset
 	static string MoveExpiredSnapshots(const string &changes_made, idx_t after_snapshot, idx_t offset);
 };

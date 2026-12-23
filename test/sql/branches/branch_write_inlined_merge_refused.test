@@ -209,6 +209,14 @@ SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM live.t
 ----
 [1, 2, 40, 41, 42]
 
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_3_1 ORDER BY ALL
+----
+22	5	40	1
+23	5	41	1
+27	6	42	1
+
+# the table of ended stands behind its refused merges
 query I
 {table_count_begin}ducklake_inlined_data_1_3_2{table_count_end}
 ----
@@ -368,12 +376,12 @@ SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_3_5),
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'flushed', dry_run => true)
 ----
-Cannot merge branch "flushed" yet, main has committed since snapshot 10, which the branch continues from, and snapshot 13 of the branch flushed inlined data or rewrote data files
+<REGEX>:.*Cannot merge branch "flushed" yet, main has committed since snapshot 10, which the branch continues from, and snapshot 13 of the branch flushed inlined data\s*
 
 statement error
 CALL ducklake_merge_branch('dl', 'flushed')
 ----
-Cannot merge branch "flushed" yet, main has committed since snapshot 10, which the branch continues from, and snapshot 13 of the branch flushed inlined data or rewrote data files
+<REGEX>:.*Cannot merge branch "flushed" yet, main has committed since snapshot 10, which the branch continues from, and snapshot 13 of the branch flushed inlined data\s*
 
 # files writes twenty rows to a data file and registers nothing
 statement ok

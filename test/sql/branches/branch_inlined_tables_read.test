@@ -315,9 +315,9 @@ SELECT count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT idt.table_name FROM (
            'r.table_id = 2 AND ((r.branch_id = 0 AND r.begin_snapshot <= {dev_fork}) OR r.branch_id = {dev}) ) idt ' ||
            'WHERE idt.table_id = 2%'),
        count(*) FILTER (WHERE query LIKE '%ducklake_schema_versions WHERE table_id = 2 AND schema_version <= 2 AND ' ||
-           'branch_id = 0 AND ((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR branch_id = {dev}) ORDER BY %'),
+           'branch_id = 0 AND ((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR branch_id = {dev}) AND (branch%'),
        count(*) FILTER (WHERE query LIKE '%ducklake_schema_versions WHERE table_id = 2 AND schema_version <= 3 AND ' ||
-           '((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR branch_id = {dev}) ORDER BY schema_version DESC %'),
+           '((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR branch_id = {dev}) AND (branch_id <> 0 OR %'),
        count(*) FILTER (WHERE query LIKE '%FROM %"ducklake_inlined_data_2_2" inlined_data WHERE %'),
        count(*) FILTER (WHERE query LIKE '%FROM %"{dev_table}" inlined_data WHERE %')
 FROM statements('dev')
@@ -481,3 +481,34 @@ SELECT count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_2_2 inlined_dat
 FROM statements('dl')
 ----
 1	0	0
+
+# dev holds a snapshot with the id of the fork of sib, behind a read sib still finds its own first inlined row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS sib (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'sib', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT list(i ORDER BY i) FROM sib.t
+----
+[1, 2, 3]
+
+statement ok
+INSERT INTO sib.t VALUES (60)
+
+query I
+SELECT list(i ORDER BY i) FROM sib.t
+----
+[1, 2, 3, 60]
+
+# the snapshot row dev continues from is gone, dev still reads the table main registered below it
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = {dev_fork}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 40]
