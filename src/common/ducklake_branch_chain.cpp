@@ -1,11 +1,15 @@
 #include "common/ducklake_branch_chain.hpp"
 #include "storage/ducklake_metadata_info.hpp"
-#include "duckdb/common/map.hpp"
 #include "duckdb/common/string_util.hpp"
 
 #include <algorithm>
 
 namespace duckdb {
+
+bool DuckLakeBranchSegment::Contains(idx_t snapshot_id) const {
+	return (!after_snapshot.IsValid() || snapshot_id > after_snapshot.GetIndex()) &&
+	       (!last_snapshot.IsValid() || snapshot_id <= last_snapshot.GetIndex());
+}
 
 DuckLakeBranchChain::DuckLakeBranchChain(vector<DuckLakeBranchSegment> segments_p) : segments(std::move(segments_p)) {
 }
@@ -16,7 +20,7 @@ DuckLakeBranchChain DuckLakeBranchChain::Main() {
 
 DuckLakeBranchChain DuckLakeBranchChain::OfBranch(idx_t branch_id) {
 	vector<DuckLakeBranchSegment> segments;
-	segments.push_back({branch_id, optional_idx()});
+	segments.push_back({branch_id, optional_idx(), optional_idx()});
 	return DuckLakeBranchChain(std::move(segments));
 }
 
@@ -74,7 +78,7 @@ DuckLakeBranchChain DuckLakeBranchChain::Resolve(const vector<DuckLakeBranchInfo
 			throw InvalidInputException("Corrupt DuckLake - branch %llu in the chain of branch %llu does not exist",
 			                            current, branch_id);
 		}
-		segments.push_back({current, cap});
+		segments.push_back({current, cap, optional_idx()});
 		if (!branch->parent_id.IsValid()) {
 			break;
 		}
@@ -89,27 +93,6 @@ DuckLakeBranchChain DuckLakeBranchChain::Resolve(const vector<DuckLakeBranchInfo
 	}
 	std::reverse(segments.begin(), segments.end());
 	return DuckLakeBranchChain(std::move(segments));
-}
-
-vector<DuckLakeBranchInfo> DuckLakeBranchChain::BranchesBelow(const vector<DuckLakeBranchInfo> &branches,
-                                                              idx_t branch_id) {
-	multimap<idx_t, reference<const DuckLakeBranchInfo>> children;
-	for (auto &branch : branches) {
-		auto parent = FindNamedParent(branches, branch);
-		if (parent && !branch.name.empty()) {
-			children.emplace(parent->branch_id, branch);
-		}
-	}
-	vector<DuckLakeBranchInfo> below;
-	for (idx_t i = 0; i <= below.size(); i++) {
-		// the children of a branch are taken once, so rows that name each other as their parents end the walk
-		auto range = children.equal_range(i == 0 ? branch_id : below[i - 1].branch_id);
-		for (auto child = range.first; child != range.second; child++) {
-			below.push_back(child->second.get());
-		}
-		children.erase(range.first, range.second);
-	}
-	return below;
 }
 
 bool DuckLakeBranchChain::SharedSnapshot(const DuckLakeBranchChain &left, const DuckLakeBranchChain &right,
@@ -157,7 +140,7 @@ bool DuckLakeBranchChain::OnBranch() const {
 }
 
 DuckLakeBranchChain DuckLakeBranchChain::OwnSegment() const {
-	return OfBranch(BranchId());
+	return DuckLakeBranchChain({segments.back()});
 }
 
 DuckLakeBranchChain DuckLakeBranchChain::Above(idx_t branch_id) const {
@@ -211,13 +194,17 @@ string DuckLakeBranchChain::Predicate(const string &prefix, const string &snapsh
 	auto column_prefix = ColumnPrefix(prefix);
 	vector<string> arms;
 	for (auto &segment : segments) {
-		auto &cap = segment.last_snapshot;
-		if (cap.IsValid()) {
-			arms.push_back(StringUtil::Format("(%s%s = %llu AND %s%s <= %llu)", column_prefix, branch_column,
-			                                  segment.branch_id, column_prefix, snapshot_column, cap.GetIndex()));
-		} else {
-			arms.push_back(StringUtil::Format("%s%s = %llu", column_prefix, branch_column, segment.branch_id));
+		auto arm = StringUtil::Format("%s%s = %llu", column_prefix, branch_column, segment.branch_id);
+		if (segment.after_snapshot.IsValid()) {
+			arm += StringUtil::Format(" AND %s%s > %llu", column_prefix, snapshot_column,
+			                          segment.after_snapshot.GetIndex());
 		}
+		if (segment.last_snapshot.IsValid()) {
+			arm += StringUtil::Format(" AND %s%s <= %llu", column_prefix, snapshot_column,
+			                          segment.last_snapshot.GetIndex());
+		}
+		bool bounded = segment.after_snapshot.IsValid() || segment.last_snapshot.IsValid();
+		arms.push_back(bounded ? "(" + arm + ")" : arm);
 	}
 	return StringUtil::Join(arms, " OR ");
 }
@@ -244,12 +231,16 @@ const DuckLakeBranchSegment &DuckLakeBranchChain::SegmentOf(idx_t snapshot_id) c
 
 bool DuckLakeBranchChain::Contains(idx_t branch_id, idx_t snapshot_id) const {
 	for (auto &segment : segments) {
-		if (segment.branch_id != branch_id) {
-			continue;
+		if (segment.branch_id == branch_id) {
+			return segment.Contains(snapshot_id);
 		}
-		return !segment.last_snapshot.IsValid() || snapshot_id <= segment.last_snapshot.GetIndex();
 	}
 	return false;
+}
+
+bool DuckLakeBranchChain::HoldsBranch(idx_t branch_id) const {
+	return std::any_of(segments.begin(), segments.end(),
+	                   [&](const DuckLakeBranchSegment &segment) { return segment.branch_id == branch_id; });
 }
 
 idx_t DuckLakeBranchChain::OwnerOf(idx_t snapshot_id) const {

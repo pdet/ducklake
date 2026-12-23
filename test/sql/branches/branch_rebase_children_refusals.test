@@ -201,17 +201,19 @@ Cannot rebase branch "top", its changes do not begin at snapshot 9, the one behi
 statement ok
 INSERT INTO meta.ducklake_snapshot_changes FROM kept WHERE snapshot_id = 9
 
-# leaf continues from snapshot 9 of top, a reset of top to that snapshot leaves its commit to both
+# leaf continues from snapshot 9 of top, a reset of top to that snapshot leaves its commit to both and stops nothing
 statement ok
 CALL ducklake_create_branch('dl', 'leaf', from_branch => 'top', version => 9)
 
 statement ok
 CALL ducklake_reset_branch('dl', 'top', version => 9)
 
-statement error
-CALL ducklake_rebase_branch('dl', 'up')
+query TIIT
+SELECT branch_name, source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'up', dry_run => true)
 ----
-Cannot rebase branch "leaf" yet, it continues from the commits a reset kept and not from main
+up	8	13	NULL
+up	9	14	NULL
+leaf	9	14	NULL
 
 query TIII
 SELECT branch_name, branch_id, parent_branch_snapshot, max(snapshot_id)
@@ -223,7 +225,7 @@ NULL	4	8	11
 leaf	5	9	NULL
 top	6	9	NULL
 
-# without leaf both branches move, the commit the reset kept is the commit of top
+# without leaf both branches move, the commit the reset kept is listed as one of top
 statement ok
 CALL ducklake_drop_branch('dl', 'leaf')
 
@@ -239,7 +241,8 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 ----
 0	main	NULL	NULL
 7	up	0	13
-8	top	7	14
+8	(empty)	7	14
+9	top	8	15
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_top (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',

@@ -53,17 +53,19 @@ DETACH at_branch
 statement ok con_rebase
 COMMIT
 
-# above holds its four snapshots and the one of the rebase, the others stand behind its last insert, no other row stays
+# above holds its four snapshots and the one of the rebase, the others and the kept commit stand behind its last insert
 query TTIT
 SELECT b.branch_name, p.branch_name, b.parent_branch_snapshot - getvariable('fork'),
     (SELECT list(s.snapshot_id - getvariable('fork') ORDER BY s.snapshot_id) FROM meta.ducklake_snapshot s
      WHERE s.branch_id = b.branch_id)
 FROM meta.ducklake_branch b JOIN meta.ducklake_branch p ON p.branch_id = b.parent_id
-WHERE b.branch_name IN ('above', 'mid', 'under') OR b.branch_name IS NULL ORDER BY b.parent_branch_snapshot
+WHERE b.branch_name IN ('above', 'mid', 'under') OR (b.branch_name IS NULL AND p.branch_name <> 'top')
+ORDER BY b.parent_branch_snapshot
 ----
 above	main	0	[1, 2, 3, 4, 5]
 mid	above	4	[5, 6, 7]
-under	mid	6	[7]
+NULL	mid	6	[7]
+under	NULL	7	NULL
 
 query IT
 SELECT c.snapshot_id - getvariable('fork'), c.changes_made FROM meta.ducklake_snapshot_changes c

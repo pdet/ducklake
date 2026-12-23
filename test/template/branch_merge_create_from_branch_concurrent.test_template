@@ -290,7 +290,7 @@ DETACH at_dev
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 28)
 
-# a creation from the kept snapshot lands while a merge of dev is open, the merge ends
+# a creation from the kept snapshot lands while a merge of dev is open, the merge moves it
 statement ok con1
 BEGIN
 
@@ -302,35 +302,45 @@ SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
 statement ok
 CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
 
-statement error con1
+statement ok con1
 COMMIT
-----
-Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
 
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-12	(empty)	0	27
-13	dev	12	28
-14	kid	12	28
+15	kid	0	31
+
+# kid commits its snapshots 32 and 33 and is reset to the first of them
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
 
 statement ok
-CALL ducklake_drop_branch('dl', 'kid')
+INSERT INTO at_kid.t VALUES (82)
 
-# a merge of dev lands while a creation from the kept snapshot is open, the creation ends
+statement ok
+INSERT INTO at_kid.t VALUES (83)
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_reset_branch('dl', 'kid', version => 32)
+
+# a merge of kid lands while a creation from the kept snapshot is open, the creation ends
 statement ok con1
 BEGIN
 
 statement ok con1
-CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+CALL ducklake_create_branch('dl', 'low', from_branch => 'kid')
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
 ----
-28	32
+32	34
 
 statement error con1
 COMMIT
 ----
-attempting to create branch with name kid - but another transaction has removed the branch it continues from
+attempting to create branch with name low - but another transaction has removed the branch it continues from

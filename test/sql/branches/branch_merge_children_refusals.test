@@ -20,7 +20,7 @@ CREATE TABLE dl.t AS FROM (VALUES (1), (2), (3), (4)) v(i)
 statement ok
 CREATE TABLE dl.u (i INTEGER)
 
-# dev continues from snapshot 2 of main and inserts at its 3, kid continues from there, deletes a row of main and inserts
+# dev continues from snapshot 2 of main and inserts at its 3, kid continues from there, deletes a row of main, inserts
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
@@ -174,17 +174,19 @@ statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:2'
 WHERE branch_id = 4 AND snapshot_id = 10
 
-# leaf continues from snapshot 9 of top, a reset of top to that snapshot leaves its commit to both
+# leaf continues from snapshot 9 of top, a reset of top to that snapshot leaves its commit to both and stops nothing
 statement ok
 CALL ducklake_create_branch('dl', 'leaf', from_branch => 'top', version => 9)
 
 statement ok
 CALL ducklake_reset_branch('dl', 'top', version => 9)
 
-statement error
-CALL ducklake_merge_branch('dl', 'up')
+query TIIT
+SELECT branch_name, source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'up', dry_run => true)
 ----
-Cannot rebase branch "leaf" yet, it continues from the commits a reset kept and not from main
+up	8	13	NULL
+up	9	14	NULL
+leaf	9	14	NULL
 
 query TIII
 SELECT branch_name, branch_id, parent_branch_snapshot, max(snapshot_id)
@@ -196,7 +198,7 @@ NULL	4	8	11
 leaf	5	9	NULL
 top	6	9	NULL
 
-# without leaf the merge lands, the commit the reset kept is the commit of top
+# without leaf the merge lands, the commit the reset kept is listed as one of top
 statement ok
 CALL ducklake_drop_branch('dl', 'leaf')
 
@@ -211,9 +213,10 @@ query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-7	top	0	14
+7	(empty)	0	14
+8	top	7	15
 
-# below has the id 8 and continues from top, main holds a row of v inline
+# below has the id 9 and continues from top, main holds a row of v inline
 statement ok
 CALL ducklake_create_branch('dl', 'below', from_branch => 'top')
 
@@ -233,7 +236,7 @@ INSERT INTO dl.v VALUES (1)
 # an inlined row of below, by hand
 statement ok
 INSERT INTO meta.ducklake_inlined_data_3_3 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
-VALUES (100, 17, 100, 8)
+VALUES (100, 17, 100, 9)
 
 foreach dry_run true false
 
@@ -245,7 +248,7 @@ Cannot rebase branch "below" yet, it holds inlined rows
 endloop
 
 statement ok
-DELETE FROM meta.ducklake_inlined_data_3_3 WHERE _ducklake_branch_id = 8
+DELETE FROM meta.ducklake_inlined_data_3_3 WHERE _ducklake_branch_id = 9
 
 statement ok
 CALL ducklake_merge_branch('dl', 'top')

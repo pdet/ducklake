@@ -1,0 +1,149 @@
+# name: test/sql/branches/branch_rebase_reset_shared_tags.test
+# description: the tags of the commits a reset kept move with them, each branch keeps what it dropped or named itself
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+CREATE TEMP MACRO tags_of(lake) AS (
+    SELECT list((tag_name, snapshot_id) ORDER BY tag_name)::VARCHAR FROM ducklake_tags(lake))
+
+# dev inserts at its 2 and 4 and tags each insert, kid continues from its 5 and a reset undoes the second tag for dev
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+foreach i,tag 10,first 11,second
+
+statement ok
+INSERT INTO dev.t VALUES ({i})
+
+statement ok
+CALL ducklake_create_tag('dev', '{tag}')
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+foreach branch,i dev,13 kid,20
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+statement ok
+INSERT INTO {branch}.t VALUES ({i})
+
+endloop
+
+# dev gives the name of the undone tag to its new 4, kid drops the tag of the commit both read
+statement ok
+CALL ducklake_create_tag('dev', 'second')
+
+statement ok
+CALL ducklake_drop_tag('kid', 'first')
+
+query TT
+SELECT tags_of('dev'), tags_of('kid')
+----
+[(first, 2), (second, 4)]	[(second, 4)]
+
+statement ok
+CREATE TABLE dl.u AS SELECT 7 AS i
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+foreach branch dev kid
+
+statement ok
+DETACH {branch}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+endloop
+
+# all of them moved by the four snapshots main committed
+query TT
+SELECT tags_of('dev'), tags_of('kid')
+----
+[(first, 6), (second, 8)]	[(second, 8)]
+
+query T
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'second')
+----
+[1, 10, 13]
+
+query T
+SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 'second')
+----
+[1, 10, 11]
+
+# main gets both tags of dev, kid keeps its own
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok
+DETACH kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+query TT
+SELECT tags_of('dl'), tags_of('kid')
+----
+[(first, 7), (second, 9)]	[(second, 9)]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'second')
+----
+[1, 10, 13]
+
+query T
+SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 'second')
+----
+[1, 10, 11]
+
+# the row without a name between main and kid holds the tag dev undid, which meets the one main has from dev
+query TII
+SELECT tag_name, snapshot_id, branch_id FROM meta.ducklake_snapshot_tag ORDER BY ALL
+----
+first	7	0
+second	9	0
+second	9	7
+
+query TIIT
+SELECT branch_name, source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+----
+kid	9	12	NULL
+kid	10	13	snapshot 10 of main - attempting to create tag with name second - but another transaction has created a tag with this name already
+kid	11	14	NULL
+kid	12	15	NULL
+
+include test/template/branch_write_invariants.test_template

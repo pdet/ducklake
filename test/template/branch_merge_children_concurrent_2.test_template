@@ -161,7 +161,7 @@ COMMIT
 ----
 attempting to create branch with name lower - but another transaction has removed the branch it continues from
 
-# a reset and a branch that reads what it kept land while the merge is open, without that branch the merge lands
+# a reset and a branch that reads what it kept land while the merge is open, the merge moves both
 statement ok
 SET VARIABLE kept = (SELECT min(snapshot_id) FROM meta.ducklake_snapshot
     WHERE branch_id = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'kid_shares'))
@@ -178,23 +178,15 @@ CALL ducklake_reset_branch('dl', 'kid_shares', version => getvariable('kept'))
 statement ok
 CALL ducklake_create_branch('dl', 'shares', from_branch => 'kid_shares')
 
-statement error con_merge
+statement ok con_merge
 COMMIT
-----
-Cannot rebase branch "kid_shares" yet, it continues from the commits a reset kept and not from main
-
-statement ok
-CALL ducklake_drop_branch('dl', 'shares')
-
-statement ok
-CALL ducklake_merge_branch('dl', 'top_shares')
 
 # every branch left continues from a snapshot its parent holds, main took the tops
 query TTII
 SELECT b.branch_name, p.branch_name, count(s.snapshot_id), count(DISTINCT s.branch_id)
 FROM ducklake_branches('dl') b JOIN ducklake_branches('dl') p ON p.branch_id = b.parent_id
 LEFT JOIN meta.ducklake_snapshot s ON s.branch_id = p.branch_id AND s.snapshot_id = b.parent_branch_snapshot
-WHERE b.branch_name LIKE 'kid\_%' ESCAPE '\' OR b.branch_name LIKE 'top%' OR b.branch_name = 'low'
+WHERE b.branch_name LIKE 'kid\_%' ESCAPE '\' OR b.branch_name LIKE 'top%' OR b.branch_name IN ('low', 'shares')
 GROUP BY ALL ORDER BY ALL
 ----
 kid_create	main	1	1
@@ -204,11 +196,12 @@ kid_late_merge	main	1	1
 kid_late_rebase	main	1	1
 kid_late_reset	main	1	1
 kid_rebase	main	1	1
-kid_reset	main	1	1
-kid_shares	main	1	1
+kid_reset	(empty)	1	1
+kid_shares	(empty)	1	1
 low	kid_create	1	1
+shares	(empty)	1	1
 
-foreach branch,scene,kept kid_create,create,21 low,create,21 kid_late_create,late_create,21 kid_late_drop,late_drop,21 kid_late_merge,late_merge,21 kid_late_rebase,late_rebase,21 kid_late_reset,late_reset,21 kid_rebase,rebase,21 kid_reset,reset,20 kid_shares,shares,20
+foreach branch,scene,kept kid_create,create,21 low,create,21 kid_late_create,late_create,21 kid_late_drop,late_drop,21 kid_late_merge,late_merge,21 kid_late_rebase,late_rebase,21 kid_late_reset,late_reset,21 kid_rebase,rebase,21 kid_reset,reset,20 kid_shares,shares,20 shares,shares,20
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -284,7 +277,8 @@ SELECT b.branch_name, p.branch_name, b.parent_branch_snapshot - getvariable('for
     (SELECT list(s.snapshot_id - getvariable('fork') ORDER BY s.snapshot_id) FROM meta.ducklake_snapshot s
      WHERE s.branch_id = b.branch_id)
 FROM meta.ducklake_branch b JOIN meta.ducklake_branch p ON p.branch_id = b.parent_id
-WHERE b.branch_name IN ('above', 'mid', 'under', 'beside') OR b.branch_name IS NULL ORDER BY b.parent_branch_snapshot
+WHERE b.branch_name IN ('above', 'mid', 'under', 'beside')
+    OR (b.branch_name IS NULL AND b.parent_branch_snapshot >= getvariable('fork')) ORDER BY b.parent_branch_snapshot
 ----
 above	main	0	[1, 2, 3, 4, 5, 6, 7, 8]
 under	above	6	[7, 8]

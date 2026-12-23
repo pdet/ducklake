@@ -1,0 +1,300 @@
+# A merge and a rebase of a reset branch beside changes of a reader of its commits, needs dl, meta and {branch_catalog}
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_writer
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_call
+SET ducklake_retry_wait_ms = 0
+
+foreach verb merge rebase
+
+# dev inserts 10 and 11, kid continues from there, dev goes back to the first insert, then each inserts once
+foreach scene commit drop create reset main caught writer caller creator
+
+statement ok
+CREATE TABLE dl.{verb}_{scene} (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev_{verb}_{scene}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev_{verb}_{scene}')
+
+foreach i 10 11
+
+statement ok
+INSERT INTO at_branch.{verb}_{scene} VALUES ({i})
+
+endloop
+
+statement ok
+DETACH at_branch
+
+statement ok
+SET VARIABLE kept = (SELECT min(snapshot_id) FROM meta.ducklake_snapshot
+    WHERE branch_id = (SELECT max(branch_id) FROM ducklake_branches('dl')))
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid_{verb}_{scene}', from_branch => 'dev_{verb}_{scene}')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev_{verb}_{scene}', version => getvariable('kept'))
+
+foreach branch,i dev,12 kid,20
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}_{verb}_{scene}')
+
+statement ok
+INSERT INTO at_branch.{verb}_{scene} VALUES ({i})
+
+statement ok
+DETACH at_branch
+
+endloop
+
+endloop
+
+# kid or main changes while the call for dev is open, the commit moves what it finds
+foreach scene commit drop create reset main
+
+statement ok
+SET VARIABLE kept = (SELECT parent_branch_snapshot FROM ducklake_branches('dl')
+    WHERE branch_name = 'dev_{verb}_{scene}')
+
+statement ok con_call
+BEGIN
+
+query TI con_call
+SELECT split_part(branch_name, '_', 1), count(*) FROM ducklake_{verb}_branch('dl', 'dev_{verb}_{scene}')
+GROUP BY ALL ORDER BY ALL
+----
+dev	2
+kid	2
+
+onlyif scene=commit
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid_{verb}_commit')
+
+onlyif scene=commit
+statement ok
+INSERT INTO at_branch.{verb}_commit VALUES (21)
+
+onlyif scene=commit
+statement ok
+DETACH at_branch
+
+onlyif scene=drop
+statement ok
+CALL ducklake_drop_branch('dl', 'kid_{verb}_drop')
+
+onlyif scene=create
+statement ok
+CALL ducklake_create_branch('dl', 'side_{verb}_create', from_branch => 'kid_{verb}_create',
+    version => getvariable('kept'))
+
+onlyif scene=reset
+statement ok
+CALL ducklake_reset_branch('dl', 'kid_{verb}_reset', version => getvariable('kept'))
+
+onlyif scene=main
+statement ok
+INSERT INTO dl.{verb}_caught VALUES (0)
+
+statement ok con_call
+COMMIT
+
+query I
+SELECT coalesce(list(i ORDER BY i)::VARCHAR, 'none') = if('{verb}' = 'merge', '[10, 12]', 'none') FROM dl.{verb}_{scene}
+----
+true
+
+endloop
+
+foreach branch,scene,last kid,commit,21 side,create,10 kid,create,20 kid,reset,10 kid,main,20
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}_{verb}_{scene}')
+
+query I
+SELECT list(i ORDER BY i) = [x FOR x IN [10, 11, 20, 21] IF x <= {last}] FROM at_branch.{verb}_{scene}
+----
+true
+
+statement ok
+DETACH at_branch
+
+endloop
+
+# main deletes what meets the insert kid alone reads and the last one of dev, the commit names the first of its list
+foreach t first second
+
+statement ok
+CREATE TABLE dl.{verb}_{t} AS SELECT 0 AS i
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev_{verb}_order')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev_{verb}_order')
+
+foreach t first second
+
+statement ok
+INSERT INTO at_branch.{verb}_{t} VALUES (10)
+
+endloop
+
+statement ok
+DETACH at_branch
+
+statement ok
+SET VARIABLE kept = (SELECT min(snapshot_id) FROM meta.ducklake_snapshot
+    WHERE branch_id = (SELECT max(branch_id) FROM ducklake_branches('dl')))
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid_{verb}_order', from_branch => 'dev_{verb}_order')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev_{verb}_order', version => getvariable('kept'))
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev_{verb}_order')
+
+statement ok
+INSERT INTO at_branch.{verb}_second VALUES (11)
+
+statement ok
+DETACH at_branch
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_{verb}_branch('dl', 'dev_{verb}_order')
+
+statement ok
+DELETE FROM dl.{verb}_second
+
+statement error con_call
+COMMIT
+----
+ branch "dev_
+
+# a merge of kid takes the commit both read to main and moves dev, so the open call for dev ends
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_{verb}_branch('dl', 'dev_{verb}_caught')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'kid_{verb}_caught')
+
+statement error con_call
+COMMIT
+----
+but another transaction has dropped, merged, rebased or reset it already
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev_{verb}_caught')
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i > 0) FROM dl.{verb}_caught
+----
+[10, 11, 12, 20]
+
+# a commit, a call or a creation of kid is open while the call for dev lands, it ends
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{verb} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid_{verb}_writer')
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO at_{verb}.{verb}_writer VALUES (30)
+
+statement ok
+CALL ducklake_{verb}_branch('dl', 'dev_{verb}_writer')
+
+statement error con_writer
+COMMIT
+----
+is attached at was reset: detach and attach it again
+
+statement ok
+DETACH at_{verb}
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+CALL ducklake_{verb}_branch('dl', 'kid_{verb}_caller')
+
+statement ok
+CALL ducklake_{verb}_branch('dl', 'dev_{verb}_caller')
+
+statement error con_writer
+COMMIT
+----
+but another transaction has dropped, merged, rebased or reset it already
+
+statement ok
+SET VARIABLE kept = (SELECT parent_branch_snapshot FROM ducklake_branches('dl')
+    WHERE branch_name = 'dev_{verb}_creator')
+
+statement ok con_writer
+SET VARIABLE kept = (SELECT parent_branch_snapshot FROM ducklake_branches('dl')
+    WHERE branch_name = 'dev_{verb}_creator')
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+CALL ducklake_create_branch('dl', 'late_{verb}', from_branch => 'kid_{verb}_creator', version => getvariable('kept'))
+
+statement ok
+CALL ducklake_{verb}_branch('dl', 'dev_{verb}_creator')
+
+statement error con_writer
+COMMIT
+----
+but another transaction has removed the branch it continues from
+
+foreach scene writer caller creator
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid_{verb}_{scene}')
+
+query I
+SELECT list(i ORDER BY i) FROM at_branch.{verb}_{scene}
+----
+[10, 11, 20]
+
+statement ok
+DETACH at_branch
+
+endloop
+
+endloop
+
+# every row left continues from a snapshot its parent holds
+query I
+SELECT count(*) FROM meta.ducklake_branch b
+WHERE b.parent_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM meta.ducklake_snapshot s WHERE s.branch_id = b.parent_id AND s.snapshot_id = b.parent_branch_snapshot)
+----
+0

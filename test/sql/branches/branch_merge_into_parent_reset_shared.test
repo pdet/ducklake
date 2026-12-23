@@ -1,0 +1,178 @@
+# name: test/sql/branches/branch_merge_into_parent_reset_shared.test
+# description: a branch whose kept commits another branch reads too is merged into the branch it was created from
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS FROM (VALUES (1), (2), (3)) v(i)
+
+# up continues from snapshot 1 of main and dev from the 2 of up, kid from the 5 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'up')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS up (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'up')
+
+statement ok
+INSERT INTO up.t VALUES (5)
+
+statement ok
+DETACH up
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev', from_branch => 'up')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+foreach i 10 11 12
+
+statement ok
+INSERT INTO dev.t VALUES ({i})
+
+endloop
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+foreach branch,i dev,13 kid,20
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+statement ok
+INSERT INTO {branch}.t VALUES ({i})
+
+statement ok
+DETACH {branch}
+
+endloop
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	up	0	1
+2	(empty)	1	2
+3	kid	2	5
+4	dev	2	4
+
+# a rebase of up takes the row without a name along, its commits are listed under the branch that reads the most of them
+query TII
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'up')
+----
+up	2	7
+up	3	8
+kid	3	8
+kid	4	9
+kid	5	10
+kid	6	11
+dev	5	10
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 0
+ORDER BY branch_id
+----
+5	up	0	6
+6	(empty)	5	7
+7	kid	6	10
+8	dev	6	9
+
+# up takes what dev reads, the commit that kid alone reads stays above it
+foreach dry_run true false
+
+query TII
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev', dry_run => {dry_run})
+----
+dev	8	9
+dev	9	10
+dev	10	11
+kid	10	11
+kid	11	12
+
+endloop
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 0
+ORDER BY branch_id
+----
+5	up	0	6
+9	(empty)	5	10
+10	kid	9	11
+
+foreach branch up kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+endloop
+
+query T
+SELECT list(i ORDER BY i) FROM up.t
+----
+[1, 2, 3, 4, 5, 10, 11, 13]
+
+query T
+SELECT list(i ORDER BY i) FROM kid.t
+----
+[1, 2, 3, 4, 5, 10, 11, 12, 20]
+
+statement ok
+DETACH up
+
+statement ok
+DETACH kid
+
+query TII
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+----
+kid	11	12
+kid	12	13
+
+query TII
+SELECT branch_name, count(*), count(DISTINCT snapshot) FROM ducklake_merge_branch('dl', 'up') GROUP BY ALL
+----
+up	7	7
+
+query II
+SELECT count(*), count(DISTINCT snapshot_id) FROM dl.t WHERE i > 4
+----
+6	6
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4, 5, 10, 11, 12, 13, 20]
+
+query I
+SELECT count(*) FROM ducklake_branches('dl')
+----
+1
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

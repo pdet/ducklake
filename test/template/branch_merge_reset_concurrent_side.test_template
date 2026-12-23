@@ -1,4 +1,4 @@
-# A merge of a reset branch is called, a branch appears on the commit its reset kept, and the commit is refused
+# A merge of a reset branch is called, a branch appears on the commit its reset kept, and the commit moves it
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
@@ -56,33 +56,17 @@ INSERT INTO meta.ducklake_branch VALUES (9, 'side', 1, 3)
 statement ok con2
 INSERT INTO dl.t VALUES (4)
 
-# the commit lists the branches again above the commit of main
-statement error con1
+# the commit lists the branches again above the commit of main, side continues from the commit it shared
+statement ok con1
 COMMIT
-----
-it continues from the commits a reset kept and not from main
-
-query I
-SELECT list(i ORDER BY i) FROM dl.t
-----
-[1, 2, 3, 4]
-
-query I
-SELECT count(*) FROM ducklake_branches('dl')
-----
-4
-
-# without the branch the merge lands
-statement ok
-DELETE FROM meta.ducklake_branch WHERE branch_id = 9
-
-query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
-----
-3	6
-4	7
 
 query I
 SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 2, 3, 4, 10, 12]
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+10	side	0	6

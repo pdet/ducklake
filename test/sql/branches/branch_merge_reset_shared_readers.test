@@ -1,0 +1,177 @@
+# name: test/sql/branches/branch_merge_reset_shared_readers.test
+# description: five branches read the commits a reset kept, two of them end where the reset does and two read further
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS FROM (VALUES (1), (2), (3)) v(i)
+
+# dev continues from snapshot 1 of main and inserts at its 2 to 5, a branch continues from each, the reset keeps 2 and 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+foreach i 10 11 12 13
+
+statement ok
+INSERT INTO dev.t VALUES ({i})
+
+endloop
+
+statement ok
+DETACH dev
+
+foreach branch,fork low,2 twin,3 high,4 top,5
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', from_branch => 'dev', version => {fork})
+
+endloop
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+foreach branch,i low,20 twin,21 high,22 top,23 dev,24
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+statement ok
+INSERT INTO {branch}.t VALUES ({i})
+
+statement ok
+DETACH {branch}
+
+endloop
+
+# the rebase moves the row of the kept commits as it is
+query TII
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev')
+----
+dev	2	8
+dev	3	9
+dev	4	10
+top	4	10
+top	5	11
+top	6	12
+low	3	9
+twin	4	10
+high	5	11
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+7	(empty)	0	7
+8	dev	7	9
+9	low	7	8
+10	twin	7	9
+11	high	7	10
+12	top	7	11
+
+# the merge lands the two commits dev reads, low and twin continue from main, the rest stays for high and top
+query TII
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+dev	8	9
+dev	9	10
+dev	10	11
+low	9	10
+twin	10	11
+top	10	11
+top	11	12
+top	12	13
+high	11	12
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+13	low	0	9
+14	twin	0	10
+15	(empty)	0	10
+16	high	15	11
+17	top	15	12
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 10, 11, 24]
+
+foreach branch low twin high top
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+endloop
+
+query T
+SELECT list(i ORDER BY i) FROM low.t
+----
+[1, 2, 3, 10, 20]
+
+query T
+SELECT list(i ORDER BY i) FROM twin.t
+----
+[1, 2, 3, 10, 11, 21]
+
+query T
+SELECT list(i ORDER BY i) FROM high.t
+----
+[1, 2, 3, 10, 11, 12, 22]
+
+query T
+SELECT list(i ORDER BY i) FROM top.t
+----
+[1, 2, 3, 10, 11, 12, 13, 23]
+
+# every row arrives on main once, by a snapshot of its own
+foreach branch low twin high top
+
+statement ok
+DETACH {branch}
+
+statement ok
+CALL ducklake_merge_branch('dl', '{branch}')
+
+endloop
+
+query T
+SELECT list([i, rowid] ORDER BY i) FROM dl.t WHERE i > 9
+----
+[[10, 3], [11, 4], [12, 5], [13, 6], [20, 7], [21, 8], [22, 9], [23, 10], [24, 11]]
+
+query II
+SELECT count(*), count(DISTINCT snapshot_id) FROM dl.t WHERE i > 9
+----
+9	9
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	12	12
+
+query I
+SELECT count(*) FROM ducklake_branches('dl')
+----
+1
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

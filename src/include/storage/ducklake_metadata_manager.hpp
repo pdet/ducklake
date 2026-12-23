@@ -1107,7 +1107,7 @@ public:
 	//! A branch to merge with the rows its lineage holds above the branch it merges into, its head not read yet
 	static DuckLakeBranchMerge NewBranchMerge(const vector<DuckLakeBranchInfo> &branches,
 	                                          const DuckLakeBranchInfo &branch);
-	//! A branch to merge or to rebase, and behind it the branches that move with it, parents first
+	//! The rows a merge or a rebase of a branch moves, its own and those of each branch that shares a commit with it
 	static vector<DuckLakeBranchMerge> NewBranchMerges(const vector<DuckLakeBranchInfo> &branches,
 	                                                   const DuckLakeBranchInfo &branch, bool rebase);
 	//! Takes the head of a branch to merge from the row of BranchHeadQuery
@@ -1165,8 +1165,8 @@ public:
 	static string ReplaceMergedDeleteFilesSql(const vector<DuckLakeMergedDeleteFile> &files, idx_t branch_id,
 	                                          idx_t target, idx_t fork, const string &data_path,
 	                                          const string &separator);
-	//! The statement that gives the end event of a delete file of a branch to the file written in its place
-	static string MoveDeleteFileEndSql(idx_t branch_id, DataFileIndex predecessor, DataFileIndex successor);
+	//! The statement that gives the end events of a delete file to the file written in its place
+	static string MoveDeleteFileEndsSql(DataFileIndex predecessor, DataFileIndex successor);
 	//! The statement that reads the data file events of a branch
 	static string MergedDataFilesQuery(const DuckLakeBranchChain &rows);
 	//! The statement that reads the column stats of the given data files in the columns of the stats of a table

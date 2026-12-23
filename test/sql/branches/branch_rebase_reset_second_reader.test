@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_rebase_reset_second_reader.test
-# description: a rebase of a reset branch is refused while another branch continues from a commit the reset kept
+# description: a rebase of a reset branch moves the branch that continues from a commit the reset kept
 # group: [branches]
 
 require ducklake
@@ -58,19 +58,9 @@ DETACH dev
 statement ok
 INSERT INTO dl.o VALUES (1)
 
-# no function creates a branch on a kept commit yet, kid continues from snapshot 4 of the row without a name by hand
+# kid continues from snapshot 4 of the row without a name, dev from its snapshot 5
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (9, 'kid', 1, 4)
-
-statement error
-SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
-----
-Cannot rebase branch "dev" yet, it continues from the commits a reset kept and not from main
-
-statement error
-CALL ducklake_rebase_branch('dl', 'dev')
-----
-Cannot rebase branch "dev" yet, it continues from the commits a reset kept and not from main
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
@@ -80,21 +70,44 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 2	dev	1	5
 9	kid	1	4
 
-# without the second reader the branch is rebased
-statement ok
-DELETE FROM meta.ducklake_branch WHERE branch_id = 9
+foreach dry_run true false
 
-query IITT
-SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_rebase_branch('dl', 'dev') ORDER BY source_snapshot
+query TIITT
+SELECT branch_name, source_snapshot, snapshot, changes, conflict
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => {dry_run})
 ----
-4	7	{tables_inserted_into=[1]}	NULL
-5	8	{tables_inserted_into=[1]}	NULL
-6	9	{tables_inserted_into=[1]}	NULL
+dev	4	7	{tables_inserted_into=[1]}	NULL
+dev	5	8	{tables_inserted_into=[1]}	NULL
+dev	6	9	{tables_inserted_into=[1]}	NULL
+
+endloop
+
+# the row without a name stays for both
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+10	(empty)	0	6
+11	dev	10	8
+12	kid	10	7
+
+include test/template/branch_write_invariants.test_template
+
+# without the second reader the kept commits are those of dev, a rebase writes one row
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev') ORDER BY source_snapshot
+----
+7	9
+8	10
+9	11
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-3	dev	0	6
+13	dev	0	8
 
 include test/template/branch_write_invariants.test_template

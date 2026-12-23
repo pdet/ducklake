@@ -1,0 +1,147 @@
+# name: test/sql/branches/branch_merge_reset_shared_ended_file.test
+# description: the ends another branch gives delete files of a commit a reset kept move to the files written for them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS FROM (VALUES (1), (2), (3)) v(i)
+
+statement ok
+INSERT INTO dl.t VALUES (4), (5), (6)
+
+# dev deletes from both files at its 3 and 4, a delete file holds both dates, dev and kid read the two delete files
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+foreach i 1 2
+
+statement ok
+DELETE FROM dev.t WHERE i % 3 = {i}
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+foreach branch,i dev,10 kid,20
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+statement ok
+INSERT INTO {branch}.t VALUES ({i})
+
+statement ok
+DETACH {branch}
+
+endloop
+
+# by hand snapshot 5 of kid ends both delete files and snapshot 5 of dev the one of the first data file
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility
+SELECT 2, table_id, delete_file_id, 5, true FROM meta.ducklake_delete_file
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility
+SELECT 3, table_id, delete_file_id, 5, true FROM meta.ducklake_delete_file WHERE data_file_id = 0
+
+# main commits, the rebase writes the delete files again for the row of the kept commits
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+query TIII
+SELECT branch_name, source_snapshot, snapshot, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
+----
+dev	3	7	2
+dev	4	8	0
+dev	5	9	0
+kid	5	9	0
+
+query IIII
+SELECT branch_id, data_file_id, snapshot_id, is_delete::BOOLEAN
+FROM meta.ducklake_delete_file_visibility JOIN meta.ducklake_delete_file USING (delete_file_id) ORDER BY ALL
+----
+4	0	7	false
+4	1	7	false
+5	0	9	true
+6	0	9	true
+6	1	9	true
+
+foreach branch dev kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+endloop
+
+query T
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 6, 10]
+
+query T
+SELECT list(i ORDER BY i) FROM kid.t
+----
+[1, 2, 3, 4, 5, 6, 20]
+
+statement ok
+DETACH kid
+
+# main commits again, the merge of dev writes them for main
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+query TIII
+SELECT branch_name, source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+dev	7	9	2
+dev	8	10	0
+dev	9	11	0
+kid	9	11	0
+
+query IIII
+SELECT branch_id, data_file_id, snapshot_id, is_delete::BOOLEAN
+FROM meta.ducklake_delete_file_visibility JOIN meta.ducklake_delete_file USING (delete_file_id) ORDER BY ALL
+----
+0	0	9	false
+0	0	11	true
+0	1	9	false
+7	0	11	true
+7	1	11	true
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 6, 10]
+
+query T
+SELECT list(i ORDER BY i) FROM kid.t
+----
+[1, 2, 3, 4, 5, 6, 20]

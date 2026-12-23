@@ -22,23 +22,28 @@ struct DuckLakeBranchInfo;
 struct DuckLakeBranchSegment {
 	idx_t branch_id;
 	optional_idx last_snapshot;
+	//! The snapshot the segment begins behind, unset for one that begins with the branch
+	optional_idx after_snapshot;
 
 	bool operator==(const DuckLakeBranchSegment &other) const {
-		return branch_id == other.branch_id && last_snapshot == other.last_snapshot;
+		return branch_id == other.branch_id && last_snapshot == other.last_snapshot &&
+		       after_snapshot == other.after_snapshot;
 	}
+	//! Whether the segment holds the snapshot of its branch
+	bool Contains(idx_t snapshot_id) const;
 };
 
 //! The branches a branch reads through, from the root to the branch itself
 class DuckLakeBranchChain {
 public:
+	explicit DuckLakeBranchChain(vector<DuckLakeBranchSegment> segments);
+
 	//! The chain of main alone, one segment without a cap
 	static DuckLakeBranchChain Main();
 	//! The chain of one branch alone, one segment without a cap
 	static DuckLakeBranchChain OfBranch(idx_t branch_id);
 	//! Walks the parents of the branch to the root, fails on a cycle or a missing parent
 	static DuckLakeBranchChain Resolve(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id);
-	//! The named branches that continue from the branch, parents first, a merge or a rebase moves them with it
-	static vector<DuckLakeBranchInfo> BranchesBelow(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id);
 	//! The newest snapshot both chains read, unset for one branch, false when they share no root
 	static bool SharedSnapshot(const DuckLakeBranchChain &left, const DuckLakeBranchChain &right,
 	                           optional_idx &snapshot_id);
@@ -61,7 +66,7 @@ public:
 	//! The attached branch
 	idx_t BranchId() const;
 	bool OnBranch() const;
-	//! The chain of the attached branch alone, one segment without a cap
+	//! The chain of the last branch alone, as far as this chain reads it
 	DuckLakeBranchChain OwnSegment() const;
 	//! The chain above one of its branches, the rows a merge into that branch replays
 	DuckLakeBranchChain Above(idx_t branch_id) const;
@@ -81,11 +86,12 @@ public:
 	string SegmentPosition(const string &prefix, const string &branch_column = "branch_id") const;
 	//! Whether the view of the chain holds the snapshot of the branch
 	bool Contains(idx_t branch_id, idx_t snapshot_id) const;
+	//! Whether the chain reads through the branch
+	bool HoldsBranch(idx_t branch_id) const;
 	//! The branch whose segment holds the snapshot id
 	idx_t OwnerOf(idx_t snapshot_id) const;
 
 private:
-	explicit DuckLakeBranchChain(vector<DuckLakeBranchSegment> segments);
 	const DuckLakeBranchSegment &SegmentOf(idx_t snapshot_id) const;
 
 	vector<DuckLakeBranchSegment> segments;

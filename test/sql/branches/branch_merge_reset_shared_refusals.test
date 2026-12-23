@@ -1,0 +1,242 @@
+# name: test/sql/branches/branch_merge_reset_shared_refusals.test
+# description: a conflict or a refusal of the commits a reset kept names the branch that reads them, and nothing moves
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach t a b c
+
+statement ok
+CREATE TABLE dl.{t} AS FROM (VALUES (1), (2), (3)) v(i)
+
+endloop
+
+# dev continues from snapshot 3 of main, kid and dev share its insert into a at 4, kid alone reads the one into b at 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+foreach t a b
+
+statement ok
+INSERT INTO dev.{t} VALUES (10)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+foreach branch dev kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+statement ok
+INSERT INTO {branch}.c VALUES (20)
+
+statement ok
+DETACH {branch}
+
+endloop
+
+foreach verb merge rebase
+
+# beside a drop of kid in its transaction a dry run lists what dev reads, beside a reset of kid it is refused
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+query TII
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_{verb}_branch('dl', 'dev', dry_run => true)
+----
+dev	4	7
+dev	5	8
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'kid', version => 5)
+
+statement error
+FROM ducklake_{verb}_branch('dl', 'dev', dry_run => true)
+----
+Cannot rebase branch "kid", this transaction reset it
+
+statement ok
+ROLLBACK
+
+endloop
+
+# by hand a row without a name that no branch reads, the branch below it names no snapshot
+statement ok
+INSERT INTO meta.ducklake_branch (branch_id, branch_name, parent_id, parent_branch_snapshot)
+VALUES (8, NULL, 3, 5), (9, 'adrift', 8, NULL)
+
+foreach verb merge rebase
+
+query TII
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_{verb}_branch('dl', 'dev', dry_run => true)
+----
+dev	4	7
+dev	5	8
+kid	5	8
+kid	6	9
+
+endloop
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id > 7
+
+# by hand the commit kid alone reads lists a compaction of an older version, then the one both read
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'compacted_table:2' WHERE branch_id = 1 AND snapshot_id = 5
+
+foreach verb merge rebase
+
+statement error
+FROM ducklake_{verb}_branch('dl', 'dev', dry_run => true)
+----
+Cannot rebase branch "kid" yet, main has committed since snapshot 3, which branch "dev" continues from, and snapshot 5 of the branch lists a compaction of an older version
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:2'
+WHERE branch_id = 1 AND snapshot_id = 5
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'compacted_table:1' WHERE branch_id = 1 AND snapshot_id = 4
+
+foreach verb merge rebase
+
+statement error
+CALL ducklake_{verb}_branch('dl', 'dev')
+----
+ branch "dev" yet, main has committed since snapshot 3, which the branch continues from, and snapshot 4 of the branch lists a compaction of an older version
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1'
+WHERE branch_id = 1 AND snapshot_id = 4
+
+# main deletes from b at its 7, which the insert of 5 meets
+statement ok
+DELETE FROM dl.b WHERE i = 1
+
+foreach verb merge rebase
+
+query TIIT
+SELECT branch_name, source_snapshot, snapshot, conflict FROM ducklake_{verb}_branch('dl', 'dev', dry_run => true)
+----
+dev	4	8	NULL
+dev	5	9	NULL
+kid	5	9	snapshot 7 of main - attempting to insert into table with index "2" - but another transaction has deleted from it
+kid	6	10	NULL
+
+statement error
+CALL ducklake_{verb}_branch('dl', 'dev')
+----
+attempting to rebase branch "kid" - but its snapshot 5 meets snapshot 7 of main - attempting to insert into table
+
+endloop
+
+# main deletes from c at its 8, which both branches insert into, the call names the first conflict the dry run lists
+statement ok
+DELETE FROM dl.c WHERE i = 1
+
+foreach verb merge rebase
+
+query TII
+SELECT branch_name, source_snapshot, regexp_extract(conflict, 'snapshot (\d+)', 1)::INTEGER
+FROM ducklake_{verb}_branch('dl', 'dev', dry_run => true)
+----
+dev	4	NULL
+dev	5	8
+kid	5	7
+kid	6	8
+
+endloop
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+attempting to merge branch "dev" - but its snapshot 5 meets snapshot 8 of main - attempting to insert into table
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+attempting to rebase branch "dev" - but its snapshot 5 meets snapshot 8 of main - attempting to insert into table
+
+# what is refused for kid comes ahead of the conflict of dev, in the dry run and in the call
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'compacted_table:2' WHERE branch_id = 1 AND snapshot_id = 5
+
+foreach verb merge rebase
+
+foreach dry_run true false
+
+statement error
+CALL ducklake_{verb}_branch('dl', 'dev', dry_run => {dry_run})
+----
+Cannot rebase branch "kid" yet, main has committed since snapshot 3, which branch "dev" continues from, and snapshot 5 of the branch lists a compaction of an older version
+
+endloop
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:2'
+WHERE branch_id = 1 AND snapshot_id = 5
+
+# main deletes from a at its 9, which the insert both read meets
+statement ok
+DELETE FROM dl.a WHERE i = 1
+
+foreach verb merge rebase
+
+statement error
+CALL ducklake_{verb}_branch('dl', 'dev')
+----
+ branch "dev" - but its snapshot 4 meets snapshot 9 of main - attempting to insert into table
+
+statement error
+CALL ducklake_{verb}_branch('dl', 'kid')
+----
+ branch "kid" - but its snapshot 4 meets snapshot 9 of main - attempting to insert into table
+
+endloop
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	3
+2	kid	1	5
+3	dev	1	4

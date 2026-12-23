@@ -300,7 +300,8 @@ public:
 	bool ResetsBranch(idx_t branch_id) const;
 	//! Whether this transaction resets the branch of the name
 	bool ResetsBranch(const string &name) const;
-	//! The first named branch that continues from each branch behind this commit, also through rows without a name
+	//! The first named branch that continues from each branch behind this commit, also through rows without a name,
+	//! fails when a merged or rebased branch, or the branch it lands on, is gone or lost its name
 	map<idx_t, optional_ptr<const DuckLakeBranchInfo>>
 	ContinuingBranches(const vector<DuckLakeBranchInfo> &branches) const;
 	//! The first named branch that continues from the branch behind this commit, if any
@@ -318,7 +319,7 @@ public:
 	//! Lists the branches as they stand now, false where the listing fails, a severe error of it is thrown
 	static bool TryListBranches(const std::function<unique_ptr<QueryResult>(string)> &executor,
 	                            vector<DuckLakeBranchInfo> &branches);
-	//! Fails when a drop, reset, merge, rebase or creation of this commit conflicts with a committed or a new branch
+	//! Fails when a drop, reset or creation of this commit conflicts with a committed or a new branch
 	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches,
 	                          const map<idx_t, optional_ptr<const DuckLakeBranchInfo>> &continuing) const;
 	//! Checks the branch changes again by the branch rows as they stand now, for a refusal that rests on later reads
@@ -354,12 +355,13 @@ public:
 	                            const vector<DuckLakeBranchMerge> &merges,
 	                            const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
 	                            const std::function<unique_ptr<QueryResult>(string)> &executor);
-	//! Fails on the first snapshot of a merge or a rebase that meets a conflict on its target
-	static void ThrowMergeConflict(const DuckLakeBranchMerge &merge);
-	//! Whether the rows without a name under a branch hold commits a reset kept for it alone, down to a named branch
-	bool MergesKeptCommits(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch) const;
-	//! Fails for a branch whose kept commits another branch reads too or whose parent this transaction resets or drops
-	void CheckKeptCommits(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchMerge &merge) const;
+	//! The snapshots a merge or a rebase moves as its result lists them, those of one branch stand together
+	static vector<DuckLakeMergedSnapshot> ListMergedSnapshots(const vector<DuckLakeBranchMerge> &merges);
+	//! Fails on the first of these snapshots that meets a conflict on its target
+	static void ThrowMergeConflict(const vector<DuckLakeBranchMerge> &merges,
+	                               const vector<DuckLakeMergedSnapshot> &snapshots);
+	//! Fails for a branch whose parent this transaction resets or drops, no branch with a name is under it then
+	void CheckMergeTarget(const DuckLakeBranchMerge &merge) const;
 	//! Fails for a merged or rebased branch that continues from a snapshot its parent does not hold
 	[[noreturn]] static void ThrowMergeForkMissing(const DuckLakeBranchMerge &merge, const string &parent);
 	//! The snapshots this commit takes over from the branches it merges

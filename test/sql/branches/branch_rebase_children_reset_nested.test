@@ -100,14 +100,15 @@ mid	5	8	{branches_created=[low]}
 low	5	8	{tables_inserted_into=[1]}
 low	6	9	{tables_inserted_into=[1]}
 
-# the row of the kept commit is gone, up stays the parent of mid and takes one snapshot, main takes the one of the call
+# the row of the kept commit moves with low, up stays the parent of mid and takes one snapshot, main the one of the call
 query IIIT
 SELECT branch_id, parent_id, parent_branch_snapshot, branch_name FROM meta.ducklake_branch ORDER BY branch_id
 ----
 0	NULL	NULL	main
 1	0	1	up
 5	1	5	mid
-6	5	7	low
+6	5	7	NULL
+7	6	8	low
 
 query IT
 SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot GROUP BY ALL ORDER BY branch_id
@@ -115,7 +116,8 @@ SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snap
 0	[0, 1, 2, 3, 4, 5, 6]
 1	[2, 3, 4, 5, 6]
 5	[6, 7, 8]
-6	[8, 9]
+6	[8]
+7	[9]
 
 query IIT
 SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes ORDER BY ALL
@@ -145,7 +147,7 @@ SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes 
 5	7	inserted_into_table:1
 5	8	NULL
 6	8	inserted_into_table:1
-6	9	inserted_into_table:1
+7	9	inserted_into_table:1
 
 query IIIII
 SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
@@ -154,8 +156,8 @@ ORDER BY ALL
 5	6	2	3	6
 5	6	2	4	7
 5	6	2	5	8
-6	6	4	5	8
-6	6	4	6	9
+6	6	3	5	8
+7	6	4	6	9
 
 # the file of the commit the reset undid is scheduled for deletion, no other
 query I

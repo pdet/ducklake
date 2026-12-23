@@ -1,0 +1,210 @@
+# name: test/sql/branches/branch_merge_reset_shared.test
+# description: a merge lands the commits a reset kept once, in either order of the two branches that read them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.a AS FROM (VALUES (1), (2), (3)) v(i)
+
+statement ok
+CREATE TABLE dl.b AS FROM (VALUES (1), (2), (3)) v(i)
+
+# dev_a continues from snapshot 2 of main and dev_b from its 5, each inserts three times and kid_a and kid_b continue
+# from the third insert, a reset to the second one leaves the first two to both
+foreach t,kept a,4 b,7
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev_{t}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_{t} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev_{t}')
+
+foreach i 10 11 12
+
+statement ok
+INSERT INTO dev_{t}.{t} VALUES ({i})
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid_{t}', from_branch => 'dev_{t}')
+
+statement ok
+DETACH dev_{t}
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev_{t}', version => {kept})
+
+foreach branch,i dev,13 kid,20
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch}_{t} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}_{t}')
+
+statement ok
+INSERT INTO {branch}_{t}.{t} VALUES ({i})
+
+statement ok
+DETACH {branch}_{t}
+
+endloop
+
+endloop
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	2
+2	kid_a	1	5
+3	dev_a	1	4
+4	(empty)	0	5
+5	kid_b	4	8
+6	dev_b	4	7
+
+# with dev_a main takes the two commits both read and the one of dev_a, the third insert stays for kid_a
+foreach dry_run true false
+
+query TIITT
+SELECT branch_name, source_snapshot, snapshot, changes, conflict
+FROM ducklake_merge_branch('dl', 'dev_a', dry_run => {dry_run})
+----
+dev_a	3	9	{tables_inserted_into=[1]}	NULL
+dev_a	4	10	{tables_inserted_into=[1]}	NULL
+dev_a	5	11	{tables_inserted_into=[1]}	NULL
+kid_a	5	11	{tables_inserted_into=[1]}	NULL
+kid_a	6	12	{tables_inserted_into=[1]}	NULL
+
+endloop
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 6
+----
+7	(empty)	0	10
+8	kid_a	7	11
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid_a (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid_a')
+
+query T
+SELECT list(i ORDER BY i) FROM dl.a
+----
+[1, 2, 3, 10, 11, 13]
+
+query T
+SELECT list(i ORDER BY i) FROM kid_a.a
+----
+[1, 2, 3, 10, 11, 12, 20]
+
+query TIIT
+SELECT branch_name, source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'kid_a')
+----
+kid_a	11	13	{tables_inserted_into=[1]}
+kid_a	12	14	{tables_inserted_into=[1]}
+
+# with kid_b the three inserts land, dev_b continues from the second one with its own commit alone
+foreach dry_run true false
+
+query TIITT
+SELECT branch_name, source_snapshot, snapshot, changes, conflict
+FROM ducklake_merge_branch('dl', 'kid_b', dry_run => {dry_run})
+----
+kid_b	6	16	{tables_inserted_into=[2]}	NULL
+kid_b	7	17	{tables_inserted_into=[2]}	NULL
+kid_b	8	18	{tables_inserted_into=[2]}	NULL
+kid_b	9	19	{tables_inserted_into=[2]}	NULL
+dev_b	8	18	{tables_inserted_into=[2]}	NULL
+
+endloop
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 0
+----
+9	dev_b	0	17
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_b (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev_b')
+
+query T
+SELECT list(i ORDER BY i) FROM dl.b
+----
+[1, 2, 3, 10, 11, 12, 20]
+
+query T
+SELECT list(i ORDER BY i) FROM dev_b.b
+----
+[1, 2, 3, 10, 11, 13]
+
+query TIIT
+SELECT branch_name, source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'dev_b')
+----
+dev_b	18	21	{tables_inserted_into=[2]}
+
+# every row arrived once, by a snapshot of its own
+foreach t a b
+
+query II
+SELECT count(*), count(DISTINCT snapshot_id) FROM dl.{t} WHERE i > 9
+----
+5	5
+
+query T
+SELECT list([i, rowid] ORDER BY i) FROM dl.{t} WHERE i > 9
+----
+[[10, 3], [11, 4], [12, 5], [13, 6], [20, 7]]
+
+endloop
+
+query IIT
+SELECT snapshot_id, rowid, i FROM dl.table_changes('a', 3, 21) ORDER BY snapshot_id
+----
+9	3	10
+10	4	11
+11	6	13
+13	5	12
+14	7	20
+
+query IIT
+SELECT snapshot_id, rowid, i FROM dl.table_changes('b', 3, 21) ORDER BY snapshot_id
+----
+16	3	10
+17	4	11
+18	5	12
+19	7	20
+21	6	13
+
+# the statistics count every row once
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	8	8
+2	8	8
+
+# no commit was without a reader, so no file goes
+query I
+SELECT count(*) FROM ducklake_branches('dl')
+----
+1
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

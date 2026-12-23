@@ -420,7 +420,7 @@ struct DuckLakeMergedDeleteFile {
 	idx_t begin_snapshot = 0;
 	//! The newest snapshot the file holds, set when it holds deletions of more than one snapshot
 	optional_idx partial_max;
-	//! The snapshot at which the branch ended the file, as a rewrite of its data file does
+	//! The first snapshot at which a branch ended the file, as a rewrite of its data file does
 	optional_idx end_snapshot;
 	//! What a reader of the file and the writer of its successor need
 	DeleteFileFormat format = DeleteFileFormat::PARQUET;
@@ -480,8 +480,13 @@ struct DuckLakeBranchMerge {
 	bool rebase = false;
 	//! The branch it continues from when it moves with that branch or with one above it
 	optional_idx moved_parent;
-	//! The name of the branch above it that it moves with, the parent fields are then those of that branch
+	//! The name of the branch it moves with, the parent fields are then those of that branch
 	string moved_with;
+	//! Whether the rows keep no name, the branch is then named after one that reads them
+	bool nameless = false;
+	//! The newest of these rows that branch reads, set where another one reads further, and the name of that one
+	optional_idx named_last;
+	string further_reader;
 	//! The branch that takes the rows of the branch
 	idx_t moved_to = 0;
 	//! The newest snapshot of the source, the snapshot the branch continues from when the source holds none
@@ -498,6 +503,10 @@ struct DuckLakeBranchMerge {
 	//! The data files of the branch that hold snapshot ids
 	vector<DuckLakeMergedDataFile> data_files;
 
+	//! The branch a snapshot of the source is listed under
+	const string &ReaderOf(idx_t snapshot_id) const {
+		return named_last.IsValid() && snapshot_id > named_last.GetIndex() ? further_reader : branch.name;
+	}
 	//! Whether the rows land on the branch that commits, a merge and a rebase commit on main
 	bool LandsOnCommit() const {
 		return !rebase && branch.parent_id.GetIndex() == 0;

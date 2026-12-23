@@ -239,6 +239,10 @@ SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 3)
 
+# main deletes as its snapshot 6, which the insert of the kept snapshot 3 meets
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
 include test/template/branch_lake_state.test_template
 
 statement ok
@@ -250,16 +254,16 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement error
 SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
 ----
-Cannot merge branch "kid" yet, it continues from the commits a reset kept and not from main
+attempting to merge branch "kid" - but its snapshot 3 meets snapshot 6 of main - attempting to insert into table
 
 statement ok
 CALL disable_logging()
 
-# a parent without a name at the first listing is what the call refuses, the second listing leaves the text
+# kid merges into main behind a parent without a name, the conflict is told behind a second listing as well
 query III
 SELECT * FROM merge_reads()
 ----
-2	0	0
+2	1	0
 
 include test/template/branch_lake_state.test_template
 

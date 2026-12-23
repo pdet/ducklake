@@ -354,7 +354,7 @@ query IIII
 5	NULL	0	13
 6	near	5	14
 
-# a reset branch alone rebases, one whose old row a second branch reads stays refused: kid reads the row of the id 5
+# kid reads the commit that the reset of near kept, on the row of the id 5
 statement ok
 CALL postgres_execute('pg', 'INSERT INTO {schema}.ducklake_branch_rows VALUES (8, ''kid'', 5, 14)')
 
@@ -370,12 +370,12 @@ statement ok
 
 concurrentloop threadid 0 2
 
-# a dry run that is refused ahead of its plan for the commits the reset kept is told the drop first
+# the drop leaves the commit to kid, so the dry run plans the branch it listed
 onlyif threadid=0
-statement error
-SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'near', dry_run => true)
+query III
+SELECT source_snapshot, snapshot, conflict IS NULL FROM ducklake_rebase_branch('dl', 'near', dry_run => true)
 ----
-attempting to rebase branch with name near - but another transaction has dropped, merged, rebased or reset it already
+14	17	false
 
 onlyif threadid=1
 statement ok
@@ -394,11 +394,11 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the head of the branch is not read ahead of this refusal
+# the dry run listed the branches once and read the head of each row of near
 query III
 SELECT * FROM rebase_reads(6)
 ----
-2	0	0
+1	1	0
 
 # the drop of near left the row of the id 5 to kid, the two rows go by hand
 statement ok

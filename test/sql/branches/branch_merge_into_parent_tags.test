@@ -619,11 +619,11 @@ DETACH at_dev
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 12)
 
-# the merge of old is refused with the text of a reset, old lists the tags it wrote and the tag it reads from dev
+# old merges into main then with the commits it reads from dev and lists the tags it wrote and the one it reads there
 statement error
 SELECT source_snapshot FROM ducklake_merge_branch('dl', 'old')
 ----
-Cannot merge branch "old" yet, it continues from the commits a reset kept and not from main
+attempting to merge branch "old" - but its snapshot 10 meets snapshot 18 of main - attempting to drop tag with name mk - but another transaction has dropped it already
 
 query T
 SELECT tags_of('at_old')

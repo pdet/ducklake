@@ -148,13 +148,14 @@ leaf	12	19	{tables_deleted_from=[1]}	NULL
 
 endloop
 
-# the rows without a name are gone, their commits are those of main and kid
+# the commits a reset of dev kept are those of main now, those of kid stay on a row without a name
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-6	kid	0	13
-7	leaf	6	18
+6	(empty)	0	13
+7	kid	6	17
+8	leaf	7	18
 
 query TII
 SELECT tag_name, snapshot_id, branch_id FROM meta.ducklake_snapshot_tag ORDER BY ALL

@@ -1,0 +1,105 @@
+# name: test/sql/branches/branch_rebase_reset_shared_files.test
+# description: a rebase moves the deletions and the merged file of a row without a name with every branch that reads it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_reset_shared_files.test_template
+
+foreach dry_run true false
+
+query TTI
+SELECT branch_name, list([source_snapshot, snapshot] ORDER BY source_snapshot), sum(rewritten_files)::BIGINT
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => {dry_run}) GROUP BY ALL ORDER BY ALL
+----
+dev	[[5, 10], [6, 11], [7, 12], [8, 13], [9, 14]]	0
+kid	[[8, 13], [9, 14], [10, 15], [11, 16], [12, 17], [13, 18], [14, 19], [15, 20]]	4
+mid	[[10, 15]]	2
+
+endloop
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+5	(empty)	0	9
+6	dev	5	12
+7	mid	5	14
+8	kid	5	17
+
+foreach branch dev mid kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+endloop
+
+foreach v 5 6 7 8 9
+
+foreach t t m
+
+statement ok
+INSERT INTO have SELECT 'dev', {v}, '{t}', list([i, rowid] ORDER BY i)::VARCHAR FROM dev.{t} AT (VERSION => {v} + 5)
+
+endloop
+
+endloop
+
+statement ok
+INSERT INTO have_changes SELECT 'dev', snapshot_id - 5, rowid, change_type, i
+FROM ducklake_table_changes('dev', 'main', 't', 10, 14)
+
+include test/template/branch_reset_shared_files_reads.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template
+
+# dev deletes from the first file of main, as the kept commits do, which a merge refuses yet and a rebase does not
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+statement ok
+DETACH dev
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev" yet, it deleted from a data file before and behind the snapshot it was reset to
+
+statement ok
+INSERT INTO dl.u VALUES (2)
+
+query TI
+SELECT branch_name, count(*) FROM ducklake_rebase_branch('dl', 'dev') GROUP BY ALL ORDER BY ALL
+----
+dev	6
+kid	8
+mid	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+query T
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 4, 5, 6, 8, 10, 12]
+
+query T
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 14)
+----
+[2, 3, 4, 5, 6, 7, 8, 10, 11, 12]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
