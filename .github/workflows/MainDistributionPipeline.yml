@@ -76,6 +76,7 @@ jobs:
         with:
           key: gcc12-compatibility-build
           save: ${{ github.ref == 'refs/heads/main' || github.repository != 'duckdb/ducklake' }}
+          evict-old-files: job
 
       - name: Setup vcpkg
         uses: lukka/run-vcpkg@v11.1
