@@ -214,7 +214,7 @@ SELECT snapshot, conflict FROM ducklake_merge_branch('dl', 'late', dry_run => tr
 statement ok
 UPDATE meta.ducklake_delete_file SET partial_max = 9 WHERE data_file_id = 0 AND partial_max = 7
 
-# a child that rewrote a data file is refused, the creation of a child is a commit of its parent above the fork
+# a child that rewrote a data file is planned as well, its snapshots land behind the one its creation left on dev
 statement ok
 CALL ducklake_create_branch('dl', 'rewritten', from_branch => 'dev')
 
@@ -234,10 +234,13 @@ CALL ducklake_rewrite_data_files('at_rewritten', 't', delete_threshold => 0)
 statement ok
 DETACH at_rewritten
 
-statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'rewritten', dry_run => true)
+query IITTI
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'rewritten', dry_run => true)
 ----
-Cannot merge branch "rewritten" yet, branch "dev" has committed since snapshot 10, which the branch continues from, and snapshot 13 of the branch flushed inlined data or rewrote data files
+11	12	{tables_inserted_into=[1]}	NULL	0
+12	13	{tables_deleted_from=[1]}	NULL	0
+13	14	{rewrite_delete=[1]}	NULL	0
 
 # low is created through dev at a snapshot dev reads from main, so it is stored under main and planned at its head
 statement ok
