@@ -60,6 +60,26 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev
 ----
 5	8	NULL
 
+# the read takes the key of the delete file, without the key of its data file it answers the same
+statement ok
+SET VARIABLE flushed_file = (SELECT data_file_id FROM meta.ducklake_delete_file WHERE partial_max IS NULL)
+
+statement ok
+SET VARIABLE data_key = (SELECT encryption_key FROM meta.ducklake_data_file
+    WHERE data_file_id = getvariable('flushed_file'))
+
+statement ok
+UPDATE meta.ducklake_data_file SET encryption_key = NULL WHERE data_file_id = getvariable('flushed_file')
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+5	8	NULL
+
+statement ok
+UPDATE meta.ducklake_data_file SET encryption_key = getvariable('data_key')
+WHERE data_file_id = getvariable('flushed_file')
+
 query II
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
 ----

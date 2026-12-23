@@ -55,6 +55,11 @@ CALL ducklake_merge_branch('dl', 'dev')
 ----
 Cannot merge branch "dev", its inlined data table ducklake_inlined_data_1_2_1 holds a row that is not a row of the branch above its fork
 
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Cannot rebase branch "dev", its inlined data table ducklake_inlined_data_1_2_1 holds a row that is not a row of the branch above its fork
+
 statement ok
 DELETE FROM meta.ducklake_inlined_data_1_2_1 WHERE _ducklake_row_id = 90
 

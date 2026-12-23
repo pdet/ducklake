@@ -128,6 +128,34 @@ SELECT source_snapshot, conflict, resolved FROM ducklake_merge_branch('dl', 'dev
 ----
 12	NULL	{both=[1]}
 
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
+
+statement ok
+UPDATE meta.ducklake_delete_file SET partial_max = NULL WHERE delete_file_id = 5
+
+statement ok
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
+
+statement ok
+CALL disable_logging()
+
+statement ok
+UPDATE meta.ducklake_delete_file SET partial_max = 8 WHERE delete_file_id = 5
+
+# the newest deletion its row names spares the read of that file, without it the file is read once
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'ducklake_delete_file file\s.*WHERE file\.delete_file_id = 5;', 's')
+----
+1
+
 # a delete file with an add event above the fork
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {3: 'both'})

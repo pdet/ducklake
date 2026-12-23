@@ -11,7 +11,6 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/constants.hpp"
 #include "duckdb/common/hive_partitioning.hpp"
-#include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/types/blob.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
@@ -33,11 +32,6 @@ struct DuckLakeAddDataFilesData : public DuckLakeDataFilesBindData {
 
 static unique_ptr<FunctionData> DuckLakeAddDataFilesBind(ClientContext &context, TableFunctionBindInput &input,
                                                          vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
-	// a writable branch attach is refused in front of the checks of the table
-	if (catalog.OnBranch() && !catalog.GetAttached().IsReadOnly()) {
-		catalog.ThrowUnsupportedOnBranch("adding data files");
-	}
 	auto result = make_uniq<DuckLakeAddDataFilesData>(context, input, DatabaseModificationType::INSERT_DATA);
 	if (result->catalog.IsEncrypted()) {
 		// every data file of an encrypted catalog is read with its own key, which an added file does not have
@@ -160,17 +154,17 @@ private:
 	vector<unique_ptr<DuckLakeNameMapEntry>> MapColumns(ParquetFileMetadata &file,
 	                                                    vector<unique_ptr<ParquetColumn>> &parquet_columns,
 	                                                    const vector<unique_ptr<DuckLakeFieldId>> &field_ids,
-	                                                    const string &prefix = string(), bool repeated = false);
+	                                                    const string &prefix = string(), bool repeated = false,
+	                                                    bool nested = false);
 	void CollectLiveFieldIds(const vector<unique_ptr<DuckLakeFieldId>> &field_ids, unordered_set<idx_t> &result);
 	void ValidateParquetFieldIds(const ParquetFileMetadata &file, const vector<unique_ptr<ParquetColumn>> &columns,
-	                             const unordered_set<idx_t> &live_field_ids, bool foreign_field_ids,
-	                             const string &prefix = string());
+	                             const unordered_set<idx_t> &live_field_ids, const string &prefix = string());
 	void MapColumnStats(ParquetFileMetadata &file_metadata, DuckLakeDataFile &result);
 	DuckLakeColumnStats ConstantColumnStats(const ParquetFileMetadata &file_metadata, FieldIndex field_index,
 	                                        const LogicalType &field_type, const Value &value) const;
 	unique_ptr<DuckLakeNameMapEntry> MapHiveColumn(ParquetFileMetadata &file_metadata, const DuckLakeFieldId &field_id,
 	                                               const string &hive_key, const Value &hive_value);
-	bool TryMapHiveColumn(ParquetFileMetadata &file_metadata, const string &prefix, const string &name,
+	bool TryMapHiveColumn(ParquetFileMetadata &file_metadata, bool nested, const string &name,
 	                      const DuckLakeFieldId &field_id, vector<unique_ptr<DuckLakeNameMapEntry>> &column_maps);
 	void DetermineMapping(ParquetFileMetadata &file);
 	void MapPartitionColumns(ParquetFileMetadata &file);
@@ -741,7 +735,7 @@ unique_ptr<DuckLakeNameMapEntry> DuckLakeFileProcessor::MapColumn(ParquetFileMet
 		switch (field_id.Type().id()) {
 		case LogicalTypeId::STRUCT:
 			map_entry->child_entries =
-			    MapColumns(file_metadata, column.child_columns, field_id.Children(), prefix, repeated);
+			    MapColumns(file_metadata, column.child_columns, field_id.Children(), prefix, repeated, true);
 			break;
 		case LogicalTypeId::LIST: {
 			// the element is the repeated child, or its only column, as the reader reads them
@@ -761,7 +755,7 @@ unique_ptr<DuckLakeNameMapEntry> DuckLakeFileProcessor::MapColumn(ParquetFileMet
 				key_value[0]->name = field_children[0]->Name();
 				key_value[1]->name = field_children[1]->Name();
 			}
-			map_entry->child_entries = MapColumns(file_metadata, key_value, field_id.Children(), prefix, true);
+			map_entry->child_entries = MapColumns(file_metadata, key_value, field_id.Children(), prefix, true, true);
 			break;
 		}
 		default:
@@ -820,11 +814,11 @@ unique_ptr<DuckLakeNameMapEntry> DuckLakeFileProcessor::MapHiveColumn(ParquetFil
 	return result;
 }
 
-bool DuckLakeFileProcessor::TryMapHiveColumn(ParquetFileMetadata &file_metadata, const string &prefix,
-                                             const string &name, const DuckLakeFieldId &field_id,
+bool DuckLakeFileProcessor::TryMapHiveColumn(ParquetFileMetadata &file_metadata, bool nested, const string &name,
+                                             const DuckLakeFieldId &field_id,
                                              vector<unique_ptr<DuckLakeNameMapEntry>> &column_maps) {
 	// hive partitions only name top-level columns
-	if (!prefix.empty()) {
+	if (nested) {
 		return false;
 	}
 	auto identity_key = identity_hive_keys.find(field_id.GetFieldIndex().index);
@@ -941,7 +935,7 @@ DuckLakeColumnStats DuckLakeFileProcessor::ConstantColumnStats(const ParquetFile
 
 vector<unique_ptr<DuckLakeNameMapEntry>> DuckLakeFileProcessor::MapColumns(
     ParquetFileMetadata &file_metadata, vector<unique_ptr<ParquetColumn>> &parquet_columns,
-    const vector<unique_ptr<DuckLakeFieldId>> &field_ids, const string &prefix, bool repeated) {
+    const vector<unique_ptr<DuckLakeFieldId>> &field_ids, const string &prefix, bool repeated, bool nested) {
 	// create a top-level map of columns
 	identifier_map_t<const_reference<DuckLakeFieldId>> field_id_map;
 	for (auto &field_id : field_ids) {
@@ -960,7 +954,7 @@ vector<unique_ptr<DuckLakeNameMapEntry>> DuckLakeFileProcessor::MapColumns(
 			                            prefix.empty() ? prefix : prefix + ".", col->name.GetIdentifierName(),
 			                            file_metadata.filepath, table.name);
 		}
-		if (!TryMapHiveColumn(file_metadata, prefix, col->name.GetIdentifierName(), entry->second.get(), column_maps)) {
+		if (!TryMapHiveColumn(file_metadata, nested, col->name.GetIdentifierName(), entry->second.get(), column_maps)) {
 			column_maps.push_back(MapColumn(file_metadata, *col, entry->second.get(), prefix, repeated));
 		}
 		field_id_map.erase(entry);
@@ -968,7 +962,7 @@ vector<unique_ptr<DuckLakeNameMapEntry>> DuckLakeFileProcessor::MapColumns(
 	for (auto &entry : field_id_map) {
 		auto &field_id = entry.second.get();
 		// column does not exist in the file - check hive partitions
-		if (TryMapHiveColumn(file_metadata, prefix, field_id.Name().GetIdentifierName(), field_id, column_maps)) {
+		if (TryMapHiveColumn(file_metadata, nested, field_id.Name().GetIdentifierName(), field_id, column_maps)) {
 			continue;
 		}
 		// column does not exist - check if we are ignoring missing columns
@@ -996,19 +990,11 @@ void DuckLakeFileProcessor::CollectLiveFieldIds(const vector<unique_ptr<DuckLake
 	}
 }
 
-//! The reader takes these field ids for the row id and snapshot id columns that DuckLake writes
-static bool IsRowLineageFieldId(idx_t field_id) {
-	return field_id == idx_t(MultiFileReader::ROW_ID_FIELD_ID) ||
-	       field_id == idx_t(MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID);
-}
-
 static bool HasFieldIdNotGivenOut(const vector<unique_ptr<ParquetColumn>> &columns, idx_t next_column_id) {
 	for (auto &column : columns) {
-		if (!IsDuckLakeInternalColumn(column->parquet_name) && column->field_id.IsValid()) {
-			auto field_id = column->field_id.GetIndex();
-			if (field_id >= next_column_id && !IsRowLineageFieldId(field_id)) {
-				return true;
-			}
+		if (!IsDuckLakeInternalColumn(column->parquet_name) && column->field_id.IsValid() &&
+		    column->field_id.GetIndex() >= next_column_id) {
+			return true;
 		}
 		if (HasFieldIdNotGivenOut(column->child_columns, next_column_id)) {
 			return true;
@@ -1030,23 +1016,20 @@ static bool HasForeignFieldIds(const vector<unique_ptr<ParquetColumn>> &columns,
 
 void DuckLakeFileProcessor::ValidateParquetFieldIds(const ParquetFileMetadata &file,
                                                     const vector<unique_ptr<ParquetColumn>> &columns,
-                                                    const unordered_set<idx_t> &live_field_ids, bool foreign_field_ids,
-                                                    const string &prefix) {
+                                                    const unordered_set<idx_t> &live_field_ids, const string &prefix) {
 	for (auto &column : columns) {
 		const auto full_name =
 		    prefix.empty() ? column->parquet_name : StringUtil::Format("%s.%s", prefix, column->parquet_name);
 		if (!IsDuckLakeInternalColumn(column->parquet_name) && column->field_id.IsValid()) {
 			const auto source_field_id = column->field_id.GetIndex();
-			// columns map by name, the ids of another writer's file are not DuckLake's
-			if (live_field_ids.find(source_field_id) == live_field_ids.end() &&
-			    (!foreign_field_ids || IsRowLineageFieldId(source_field_id))) {
+			if (live_field_ids.find(source_field_id) == live_field_ids.end()) {
 				throw InvalidInputException(
 				    "Parquet field ID mismatch for column \"%s\" in file \"%s\": field ID %d is not a live field in "
 				    "table %s",
 				    full_name, file.filepath, source_field_id, table.name);
 			}
 		}
-		ValidateParquetFieldIds(file, column->child_columns, live_field_ids, foreign_field_ids, full_name);
+		ValidateParquetFieldIds(file, column->child_columns, live_field_ids, full_name);
 	}
 }
 
@@ -1090,14 +1073,18 @@ void DuckLakeFileProcessor::DetermineMapping(ParquetFileMetadata &file) {
 
 	MapPartitionColumns(file);
 
-	// Before we map parquet columns to DuckLake columns, we need to validate that the parquet field ids are live.
-	unordered_set<idx_t> live_field_ids;
-	CollectLiveFieldIds(table.GetFieldData().GetFieldIds(), live_field_ids);
-	// a file this table wrote only has ids it gave out, so one with an id of a dropped column cannot be added
-	auto foreign_field_ids = HasForeignFieldIds(file.columns, table.GetNextColumnId(transaction));
-	ValidateParquetFieldIds(file, file.columns, live_field_ids, foreign_field_ids);
+	// columns map by name, the ids of another writer's file are not DuckLake's
+	if (!HasForeignFieldIds(file.columns, table.GetNextColumnId(transaction))) {
+		// a file this table wrote only has ids it gave out, so one with an id of a dropped column cannot be added
+		unordered_set<idx_t> live_field_ids;
+		CollectLiveFieldIds(table.GetFieldData().GetFieldIds(), live_field_ids);
+		ValidateParquetFieldIds(file, file.columns, live_field_ids);
+	}
 
 	file.map_entries = MapColumns(file, file.columns, table.GetFieldData().GetFieldIds());
+	if (file.map_entries.empty()) {
+		throw InvalidInputException("File \"%s\" has no columns that match table %s", file.filepath, table.name);
+	}
 }
 
 DuckLakeDataFile DuckLakeFileProcessor::AddFileToTable(ParquetFileMetadata &file) {

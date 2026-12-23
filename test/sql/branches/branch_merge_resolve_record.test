@@ -143,11 +143,15 @@ SELECT snapshot_id, changes FROM ducklake_expire_snapshots('dl', versions => [11
 ----
 11	{branches_merged=[dev], tables_resolved_main=[1, 2]}
 
-query IT
-SELECT (SELECT count(*) FROM ducklake_snapshots('dl') WHERE snapshot_id = 11), changes_made
-FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 11
+query I
+SELECT count(*) FROM ducklake_snapshots('dl') WHERE snapshot_id = 11
 ----
-0	merged_branch:"dev",resolved_main:1,resolved_main:2
+0
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 11
+----
+merged_branch:"dev",resolved_main:1,resolved_main:2
 
 # main commits behind the expired merge
 statement ok

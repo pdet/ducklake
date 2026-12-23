@@ -266,10 +266,15 @@ SELECT _ducklake_row_id, _ducklake_begin_snapshot, k FROM meta.ducklake_inlined_
 ----
 0	16	9
 
-query II
-SELECT (SELECT count(*) FROM dl.a), (SELECT list(k) FROM four.a)
+query I
+SELECT count(*) FROM dl.a
 ----
-0	[9]
+0
+
+query T
+SELECT list(k) FROM four.a
+----
+[9]
 
 query I
 SELECT id FROM dl.current_snapshot()
