@@ -5349,6 +5349,25 @@ WHERE data.table_id=%d AND data.begin_snapshot <= {SNAPSHOT_ID} AND (
 	return files;
 }
 
+//! A delete file of main that begins in the range follows the one before it, which lists the rows both hold
+static void SetPreviousDeleteFiles(vector<DuckLakeDeleteScanEntry> &files) {
+	// the delete files by their data file and their begin
+	multimap<pair<idx_t, idx_t>, reference<DuckLakeDeleteScanEntry>> delete_files;
+	for (auto &entry : files) {
+		if (entry.dated_by_earlier_files && !entry.delete_file.path.empty()) {
+			delete_files.emplace(make_pair(entry.file_id.index, entry.snapshot_id.GetIndex()), entry);
+		}
+	}
+	optional_ptr<DuckLakeDeleteScanEntry> previous;
+	for (auto &delete_file : delete_files) {
+		auto &entry = delete_file.second.get();
+		if (previous && previous->file_id == entry.file_id) {
+			entry.previous_delete_file = previous->delete_file;
+		}
+		previous = entry;
+	}
+}
+
 vector<DuckLakeDeleteScanEntry>
 DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
                                            DuckLakeSnapshot end_snapshot, bool include_local_changes,
@@ -5554,6 +5573,8 @@ FROM main_results
 	auto result = Query(end_snapshot, query);
 	result->ThrowIfError("Failed to get table deletion file list from DuckLake: ");
 
+	// a range of main can meet delete files an older release filled with the rows of those before them
+	bool dates_copied_rows = read_chain && !on_branch && start_snapshot.snapshot_id < end_snapshot.snapshot_id;
 	// Build entries from the unified query result
 	vector<DuckLakeDeleteScanEntry> files;
 	vector<idx_t> undated_entries;
@@ -5574,6 +5595,7 @@ FROM main_results
 		// store the snapshot range for filtering embedded snapshot IDs
 		entry.start_snapshot = start_snapshot.snapshot_id;
 		entry.end_snapshot = end_snapshot.snapshot_id;
+		entry.dated_by_earlier_files = dates_copied_rows && entry.snapshot_id.GetIndex() >= start_snapshot.snapshot_id;
 		if (on_branch) {
 			// the embedded ids of an inherited file apply up to the cap of the segment that wrote it
 			auto current_segment = OptIdx(row, col_idx++);
@@ -5611,6 +5633,9 @@ FROM main_results
 	}
 	if (!undated_entries.empty()) {
 		ReadEarlierDeleteFiles(table, end_snapshot, files, undated_entries, chain);
+	}
+	if (dates_copied_rows) {
+		SetPreviousDeleteFiles(files);
 	}
 	if (!has_inlined_table) {
 		return files;
