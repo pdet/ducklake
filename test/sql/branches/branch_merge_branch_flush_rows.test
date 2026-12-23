@@ -74,7 +74,7 @@ SELECT data_file_id, snapshot_id, branch_id FROM meta.ducklake_file_visibility
 query IIII
 SELECT delete_file_id, data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
 ----
-5	4	2	NULL
+5	4	2	7
 
 query III
 SELECT delete_file_id, snapshot_id, branch_id FROM meta.ducklake_delete_file_visibility

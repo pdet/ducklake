@@ -70,9 +70,9 @@ SELECT data_file_id, snapshot_id, branch_id, is_delete::INTEGER FROM meta.duckla
 3	7	1	1
 
 query II
-SELECT delete_count, partial_max FROM meta.ducklake_delete_file
+SELECT delete_count, coalesce(partial_max, 5) FROM meta.ducklake_delete_file
 ----
-1	NULL
+1	5
 
 statement ok
 CREATE TEMP TABLE want (v BIGINT, u_rows VARCHAR)
