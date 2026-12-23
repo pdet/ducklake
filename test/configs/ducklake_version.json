@@ -544,6 +544,8 @@
         "test/sql/branches/branch_merge_across_rewrite.test",
         "test/sql/branches/branch_rebase_across_rewrite.test",
         "test/sql/branches/branch_merge_across_rewrite_both.test",
+        "test/sql/branches/branch_merge_across_rewrite_own_rewrite.test",
+        "test/sql/branches/branch_merge_across_rewrite_own_rewrite_both.test",
         "test/sql/branches/branch_merge_across_rewrite_checkpoint.test",
         "test/sql/branches/branch_merge_across_rewrite_conflict.test",
         "test/sql/branches/branch_merge_across_rewrite_encrypted.test",
