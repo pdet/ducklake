@@ -201,4 +201,45 @@ SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FR
 ----
 12	[1, 10, 20, 30]
 
+# kid has the id 7, continues from snapshot 12 of dev and rewrites its data file at its snapshot 15
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (40), (41)
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 40
+
+statement ok
+CALL ducklake_rewrite_data_files('at_kid', 't', delete_threshold => 0)
+
+statement ok
+DETACH at_kid
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+----
+13	14
+14	15
+15	16
+
+# a rebase moves no rewrite, dev holds the one of kid
+statement ok
+CALL ducklake_drop_branch('dl', 'mid')
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Cannot rebase branch "dev" yet, main has committed since snapshot 5, which the branch continues from, and snapshot 16 of the branch rewrote data files
+
+query IT
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+16	[1, 10, 20, 30, 41]
+
 include test/template/branch_write_invariants.test_template
