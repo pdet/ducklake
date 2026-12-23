@@ -61,7 +61,7 @@ statement ok
 INSERT INTO lake.u VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
 
 statement ok
-INSERT INTO lake.u VALUES (5, 'e'), (6, 'f')
+INSERT INTO lake.u VALUES (5, 'e'), (6, 'f'), (7, 'g')
 
 # late, first, dels and tgt are the branches 1 to 4, each continues from snapshot 9 of main
 foreach name late first dels tgt
@@ -393,6 +393,47 @@ SELECT statements - server_tables, deletion_listings, earlier_delete_files, inse
 FROM logged_kinds()
 ----
 12	2	0	0	0	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# 13 of dels writes the file of 11 anew with dates, it begins behind the start of the range and asks for no such read
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dels (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dels', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dels.u WHERE i = 6
+
+statement ok
+DETACH dels
+
+statement ok
+SELECT count(*) FROM lake.u
+
+statement ok
+BEGIN
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dels', 10, end_snapshot => 13)
+----
+main	u	0	0	4
+
+statement ok
+CALL disable_logging()
+
+statement ok
+ROLLBACK
+
+query IIIIIT
+SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
+    server_tables = 2 * asks_server()
+FROM logged_kinds()
+----
+11	2	0	0	0	true
 
 statement ok
 CALL truncate_duckdb_logs()
