@@ -11,7 +11,7 @@ DETACH at_later
 # a commit that was open across the rename meets the key another writer of the branch took and ends for good
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_latest (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'latest')
+    METADATA_CATALOG 'meta', BRANCH 'latest', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok con1
 BEGIN
