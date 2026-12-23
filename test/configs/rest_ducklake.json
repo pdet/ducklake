@@ -987,6 +987,7 @@
         "test/sql/quack/branch_revert.test",
         "test/sql/quack/branch_revert_held_read.test",
         "test/sql/quack/branch_revert_failed_call_flush.test",
+        "test/sql/quack/branch_revert_expiry_held_call.test",
         "test/sql/branches/branch_revert_concurrent_sqlite.test",
         "test/sql/branches/branch_revert_concurrent_open_sqlite.test",
         "test/sql/branches/branch_revert_concurrent_maintenance_sqlite.test",
