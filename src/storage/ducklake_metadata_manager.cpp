@@ -1736,11 +1736,8 @@ vector<DuckLakeBranchMerge> DuckLakeMetadataManager::NewBranchMerges(const vecto
 	vector<DuckLakeBranchMerge> merges;
 	merges.push_back(NewBranchMerge(branches, branch));
 	merges[0].rebase = rebase;
-	if (!rebase) {
-		return merges;
-	}
 	for (auto &below : DuckLakeBranchChain::BranchesBelow(branches, branch.branch_id)) {
-		// its snapshots move as those of the rebased branch do, by what the target of that branch committed
+		// its snapshots move as those of the branch above do, by what the target of that branch committed
 		auto moved = NewBranchMerge(branches, below);
 		moved.rebase = true;
 		moved.moved_parent = moved.branch.parent_id;

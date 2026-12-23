@@ -627,7 +627,11 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 		}
 	}
 	dropped_branch_keys = DroppedBranchKeys(context, branches, deleted_branches, deleted_branch_holds_snapshot);
-	if (!new_branches.empty() || !rebased_branches.empty()) {
+	bool moves_branches = false;
+	for (auto &merge : branch_merges) {
+		moves_branches = moves_branches || merge.rebase;
+	}
+	if (!new_branches.empty() || moves_branches) {
 		next_branch_id = AllocateBranchIds(context, branches);
 		// the rows of a rebased branch go to a new branch, which takes an id behind the created ones
 		auto moved_to = next_branch_id + new_branches.size();
@@ -700,9 +704,11 @@ DuckLakeTransactionState::ContinuingBranches(const vector<DuckLakeBranchInfo> &b
 		}
 	};
 	set<idx_t> moved_branches;
-	for (auto &rebased : rebased_branches) {
-		for (auto &below : DuckLakeBranchChain::BranchesBelow(branches, rebased.branch_id)) {
-			moved_branches.insert(below.branch_id);
+	for (auto &replayed : {std::cref(merged_branches), std::cref(rebased_branches)}) {
+		for (auto &branch : replayed.get()) {
+			for (auto &below : DuckLakeBranchChain::BranchesBelow(branches, branch.branch_id)) {
+				moved_branches.insert(below.branch_id);
+			}
 		}
 	}
 	for (auto &branch : branches) {
@@ -4519,6 +4525,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		batch_queries += WriteBranchMerge(merge, stats, context, inlined_tables, commit_state);
 		ended_branches.insert(merge.branch.branch_id);
 		ended_branch_keys[merge.branch.branch_id] = merge.head + 1;
+		moved_branches.emplace(merge.branch.branch_id, merge.moved_to);
 		if (merge.rebase) {
 			// a rebased branch gives its rows and its name to a new branch at the head the attempt read of its parent
 			auto rebased = merge.branch;
@@ -4527,7 +4534,6 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 				// a branch that moves with it continues from the same snapshot of its parent, which moved ahead of it
 				rebased.parent_id = moved_branches.at(merge.moved_parent.GetIndex());
 			}
-			moved_branches.emplace(merge.branch.branch_id, merge.moved_to);
 			created_branches.push_back(std::move(rebased));
 		}
 	}

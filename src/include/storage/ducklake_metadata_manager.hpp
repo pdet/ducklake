@@ -1107,7 +1107,7 @@ public:
 	//! A branch to merge with the rows its lineage holds above the branch it merges into, its head not read yet
 	static DuckLakeBranchMerge NewBranchMerge(const vector<DuckLakeBranchInfo> &branches,
 	                                          const DuckLakeBranchInfo &branch);
-	//! A branch to merge or to rebase, and behind it the branches that move with a rebase, parents first
+	//! A branch to merge or to rebase, and behind it the branches that move with it, parents first
 	static vector<DuckLakeBranchMerge> NewBranchMerges(const vector<DuckLakeBranchInfo> &branches,
 	                                                   const DuckLakeBranchInfo &branch, bool rebase);
 	//! Takes the head of a branch to merge from the row of BranchHeadQuery

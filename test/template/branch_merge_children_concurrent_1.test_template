@@ -1,0 +1,229 @@
+# A merge of a branch beside commits of the branch below it, needs dl, meta and the catalog {branch_catalog}
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_writer
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_merge
+SET ducklake_retry_wait_ms = 0
+
+# whether an open transaction reads the catalog as it was at its begin
+statement ok
+SET VARIABLE view = (SELECT [if(catalog_type = 'quack' OR '{branch_catalog}' <> 'meta', 'current', 'held')]
+    FROM ducklake_settings('dl'))
+
+# main holds two rows of q
+statement ok
+CREATE TABLE dl.q (i INTEGER)
+
+statement ok
+INSERT INTO dl.q VALUES (1), (2)
+
+# each dev inserts a file and deletes from it twice, each kid continues from there and inserts
+foreach scene 1 2 3 4 5
+
+statement ok
+CREATE TABLE dl.p{scene} (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev{scene}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev{scene}')
+
+statement ok
+INSERT INTO at_branch.p{scene} VALUES (10), (11), (12)
+
+statement ok
+DELETE FROM at_branch.p{scene} WHERE i = 10
+
+statement ok
+DELETE FROM at_branch.p{scene} WHERE i = 11
+
+statement ok
+DETACH at_branch
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid{scene}', from_branch => 'dev{scene}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid{scene} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid{scene}')
+
+statement ok
+INSERT INTO at_kid{scene}.p{scene} VALUES (20), (21), (22), (23)
+
+endloop
+
+# a commit of kid1 lands while a merge of dev1 is open, the merge takes it along
+statement ok con_merge
+BEGIN
+
+query TI con_merge
+SELECT branch_name, count(*) FROM ducklake_merge_branch('dl', 'dev1') GROUP BY ALL ORDER BY ALL
+----
+dev1	4
+kid1	1
+
+statement ok
+DELETE FROM at_kid1.p1 WHERE i = 20
+
+statement ok con_merge
+COMMIT
+
+query II
+SELECT parent_id, (SELECT count(*) FROM meta.ducklake_snapshot s WHERE s.branch_id = b.branch_id)
+FROM ducklake_branches('dl') b WHERE branch_name = 'kid1'
+----
+0	2
+
+# the attach of kid1 stands at the row the merge ended
+statement error
+INSERT INTO at_kid1.p1 VALUES (30)
+----
+The branch "kid1" that DuckLake "at_kid1" is attached at was reset: detach and attach it again
+
+# a transaction of kid2 is open across a merge of dev2, it reads on and its commit ends
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+DELETE FROM at_kid2.p2 WHERE i = 21
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev2')
+
+foreach view <variable:view>
+
+skipif view=current
+query I con_writer
+SELECT list(i ORDER BY i) FROM at_kid2.p2
+----
+[12, 20, 22, 23]
+
+endloop
+
+statement error con_writer
+COMMIT
+----
+The branch "kid2" that DuckLake "at_kid2" is attached at was reset: detach and attach it again
+
+# kid3 expires a snapshot of its own while a merge of dev3 is open, the changes row of the expiry moves too
+statement ok
+DELETE FROM at_kid3.p3 WHERE i = 20
+
+statement ok
+SET VARIABLE expired = (SELECT min(snapshot_id) FROM meta.ducklake_snapshot
+    WHERE branch_id = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'kid3'))
+
+statement ok con_merge
+BEGIN
+
+statement ok con_merge
+CALL ducklake_merge_branch('dl', 'dev3')
+
+statement ok
+CALL ducklake_expire_snapshots('at_kid3', versions => [getvariable('expired')])
+
+statement ok con_merge
+COMMIT
+
+query TT
+SELECT list(string_split(changes_made, ':')[1] ORDER BY snapshot_id),
+    max(changes_made) FILTER (WHERE changes_made LIKE 'expired%') = 'expired_snapshot:' || min(snapshot_id)
+FROM meta.ducklake_snapshot_changes
+WHERE branch_id = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'kid3')
+----
+[inserted_into_table, deleted_from_table, expired_snapshot]	true
+
+foreach scene 1 2 3
+
+statement ok
+DETACH at_kid{scene}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid{scene} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid{scene}')
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.p{scene}), (SELECT list(i ORDER BY i)::VARCHAR =
+    if({scene} = 2, '[12, 20, 21, 22, 23]', '[12, 21, 22, 23]') FROM at_kid{scene}.p{scene})
+----
+[12]	true
+
+endloop
+
+# without a retry the merge ends beside a commit of kid4 where its first attempt reads the rows of the call
+foreach view <variable:view>
+
+skipif view=current
+statement ok con_merge
+SET SESSION ducklake_max_retry_count = 0
+
+skipif view=current
+statement ok con_merge
+BEGIN
+
+skipif view=current
+statement ok con_merge
+CALL ducklake_merge_branch('dl', 'dev4')
+
+statement ok
+INSERT INTO at_kid4.p4 VALUES (24)
+
+skipif view=current
+statement error con_merge
+COMMIT
+----
+Exceeded the maximum retry count of 0 set by the ducklake_max_retry_count setting
+
+skipif view=current
+statement ok con_merge
+RESET SESSION ducklake_max_retry_count
+
+endloop
+
+# main and kid5 delete one row while a merge of dev5 is open, the plan of the commit meets it and nothing moves
+statement ok con_merge
+BEGIN
+
+query I con_merge
+SELECT count(conflict) FROM ducklake_merge_branch('dl', 'dev5')
+----
+0
+
+statement ok
+DELETE FROM dl.q WHERE i = 1
+
+statement ok
+DELETE FROM at_kid5.q WHERE i = 1
+
+statement error con_merge
+COMMIT
+----
+<REGEX>:.*Transaction conflict - attempting to rebase branch "kid5" - but its snapshot \d+ meets snapshot \d+ of main - attempting to delete from file with index "0" - but another transaction has deleted from it.*
+
+query TTT
+SELECT b.branch_name, p.branch_name, (SELECT list(i ORDER BY i) FROM dl.p5)
+FROM ducklake_branches('dl') b JOIN ducklake_branches('dl') p ON p.branch_id = b.parent_id
+WHERE b.branch_name IN ('dev4', 'dev5', 'kid4', 'kid5') ORDER BY b.branch_name
+----
+dev4	main	NULL
+dev5	main	NULL
+kid4	dev4	NULL
+kid5	dev5	NULL
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_kid4.p4), (SELECT list(i ORDER BY i) FROM at_kid5.q)
+----
+[12, 20, 21, 22, 23, 24]	[2]
+
+foreach scene 1 2 3 4 5
+
+statement ok
+DETACH at_kid{scene}
+
+endloop

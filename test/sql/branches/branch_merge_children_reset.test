@@ -1,0 +1,228 @@
+# name: test/sql/branches/branch_merge_children_reset.test
+# description: a merge of a branch with branches below it whose commits a reset kept
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS FROM (VALUES (1), (2), (3)) v(i)
+
+statement ok
+CREATE TABLE dl.u AS FROM (VALUES (1), (2), (3)) v(i)
+
+# dev continues from snapshot 2 of main, a reset undoes its 6, its 3 and 4 and the tag of its 5 stay
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+CALL ducklake_create_tag('at_dev', 'd1')
+
+statement ok
+INSERT INTO at_dev.t VALUES (12)
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (13)
+
+# kid continues from the new snapshot 6 of dev, deletes at its 7 and 8 and inserts at its 9, a reset undoes its 11
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 10
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 1
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+CALL ducklake_create_tag('at_kid', 'k1')
+
+statement ok
+INSERT INTO at_kid.t VALUES (21)
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_reset_branch('dl', 'kid', version => 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+# its new snapshot 11 also drops the tag of dev, for kid and what continues from it
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO at_kid.t VALUES (22)
+
+statement ok
+CALL ducklake_drop_tag('at_kid', 'd1')
+
+statement ok
+COMMIT
+
+# leaf continues from the new snapshot 11 of kid and deletes a row of a kept commit of each and one of dev
+statement ok
+CALL ducklake_create_branch('dl', 'leaf', from_branch => 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_leaf (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'leaf')
+
+statement ok
+DELETE FROM at_leaf.t WHERE i IN (11, 13, 20)
+
+# main creates a table, which none of the three reads yet
+statement ok
+CREATE TABLE dl.w AS SELECT 7 AS i
+
+statement ok
+INSERT INTO dl.u VALUES (4)
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	2
+2	dev	1	5
+3	(empty)	2	6
+4	kid	3	10
+5	leaf	4	11
+
+foreach dry_run true false
+
+query TIITT
+SELECT branch_name, source_snapshot, snapshot, changes, conflict
+FROM ducklake_merge_branch('dl', 'dev', dry_run => {dry_run})
+----
+dev	3	10	{tables_inserted_into=[1]}	NULL
+dev	4	11	{tables_inserted_into=[1]}	NULL
+dev	5	12	{tags_created=[d1]}	NULL
+dev	6	13	{tables_inserted_into=[1]}	NULL
+dev	7	14	{branches_created=[kid]}	NULL
+kid	7	14	{tables_deleted_from=[1]}	NULL
+kid	8	15	{tables_deleted_from=[1]}	NULL
+kid	9	16	{tables_inserted_into=[1]}	NULL
+kid	10	17	{tags_created=[k1]}	NULL
+kid	11	18	{tables_inserted_into=[1], tags_dropped=[d1]}	NULL
+kid	12	19	{branches_created=[leaf]}	NULL
+leaf	12	19	{tables_deleted_from=[1]}	NULL
+
+endloop
+
+# the rows without a name are gone, their commits are those of main and kid
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+6	kid	0	13
+7	leaf	6	18
+
+query TII
+SELECT tag_name, snapshot_id, branch_id FROM meta.ducklake_snapshot_tag ORDER BY ALL
+----
+d1	11	0
+k1	16	6
+
+statement ok
+DETACH at_dev
+
+foreach branch kid leaf
+
+statement ok
+DETACH at_{branch}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+endloop
+
+foreach lake dl at_kid at_leaf
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM {lake}.u), (SELECT list(i ORDER BY i) FROM {lake}.w)
+----
+[1, 2, 3, 4]	[7]
+
+endloop
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'd1'))
+----
+[1, 2, 3, 10, 11, 13]	[1, 2, 3, 10, 11]
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_kid.t), (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 'k1'))
+----
+[2, 3, 11, 13, 20, 22]	[2, 3, 11, 13, 20]
+
+query T
+SELECT list(i ORDER BY i) FROM at_leaf.t
+----
+[2, 3, 22]
+
+foreach lake,tag dl,d1 at_kid,k1 at_leaf,k1
+
+query I
+SELECT list(tag_name) = ['{tag}'] FROM ducklake_tags('{lake}')
+----
+true
+
+endloop
+
+# kid lands on main next and leaf behind it, every row arrives once and main loses the tag kid dropped
+statement ok
+CALL ducklake_merge_branch('dl', 'kid')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'leaf')
+
+query TTTI
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u),
+    (SELECT list(i ORDER BY i) FROM dl.w), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+[2, 3, 22]	[1, 2, 3, 4]	[7]	1
+
+query TIT
+SELECT tag_name, snapshot_id, (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'k1')) FROM ducklake_tags('dl')
+----
+k1	18	[2, 3, 11, 13, 20]

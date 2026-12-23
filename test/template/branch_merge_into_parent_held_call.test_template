@@ -47,12 +47,13 @@ statement ok
 
 concurrentloop threadid 0 2
 
-# the second listing is asked for the row of dev alone, the refusal names kid as the first listing held it
+# the plan goes on with kid as the listing held it, a branch without a commit of its own adds no row
 onlyif threadid=0
-statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'dev')
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-Cannot merge branch "dev", branch "kid" continues from it
+3	5
+4	6
 
 onlyif threadid=1
 statement ok
@@ -71,11 +72,11 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the refused call lists a second time and reads no head
+# the call lists the branches once
 query III
 SELECT * FROM merge_reads(1)
 ----
-2	0	0
+1	1	0
 
 query IIII
 {branch_rows}

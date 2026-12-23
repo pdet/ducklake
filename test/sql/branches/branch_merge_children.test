@@ -1,0 +1,281 @@
+# name: test/sql/branches/branch_merge_children.test
+# description: a merge moves the branches that continue from the merged one, they continue from its target
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS FROM (VALUES (0), (1), (2), (3), (4)) v(i)
+
+# the deletion at snapshot 2 lies below the fork of dev, a delete file of each branch repeats it and no merge moves it
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.u AS FROM (VALUES (1), (2), (3)) v(i)
+
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+statement ok
+COMMIT
+
+statement ok
+CREATE TABLE dl.v AS FROM (VALUES (1), (2), (3)) v(i)
+
+# dev continues from snapshot 3 of main, inserts at its 4 and deletes at its 5 and 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10), (11), (12)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 1
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 2
+
+# kid continues from snapshot 6 of dev, deletes a row of main and one of dev at its 7 and 8 and inserts at its 9
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 3
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 10
+
+statement ok
+INSERT INTO at_kid.t VALUES (20), (21)
+
+# low continues from snapshot 9 of kid, deletes the last row of the file of main at its 10 and rows of dev and kid
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'low')
+
+statement ok
+DELETE FROM at_low.t WHERE i = 4
+
+statement ok
+DELETE FROM at_low.t WHERE i = 11
+
+statement ok
+DELETE FROM at_low.t WHERE i = 20
+
+# sib continues from snapshot 4 of dev and holds no commit, side continues from snapshot 7 of main
+statement ok
+CALL ducklake_create_branch('dl', 'sib', from_branch => 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_sib (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'sib')
+
+statement ok
+CALL ducklake_create_branch('dl', 'side')
+
+# dev deletes at its 9 what no branch below it reads, main commits its snapshots 9 and 10
+statement ok
+DELETE FROM at_dev.v WHERE i = 1
+
+statement ok
+INSERT INTO dl.u VALUES (4)
+
+statement ok
+DELETE FROM dl.u WHERE i = 2
+
+# dev lands behind snapshot 10 of main, each branch below it moves by the same seven snapshots, the dry run moves none
+foreach dry_run true false
+
+query TIITTI
+SELECT branch_name, source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'dev', dry_run => {dry_run})
+----
+dev	4	11	{tables_inserted_into=[1]}	NULL	0
+dev	5	12	{tables_deleted_from=[1]}	NULL	1
+dev	6	13	{tables_deleted_from=[1]}	NULL	0
+dev	7	14	{branches_created=[kid]}	NULL	0
+dev	8	15	{branches_created=[sib]}	NULL	0
+dev	9	16	{tables_deleted_from=[3]}	NULL	0
+kid	7	14	{tables_deleted_from=[1]}	NULL	1
+kid	8	15	{tables_deleted_from=[1]}	NULL	0
+kid	9	16	{tables_inserted_into=[1]}	NULL	0
+kid	10	17	{branches_created=[low]}	NULL	0
+low	10	17	{tables_deleted_from=[1]}	NULL	0
+low	11	18	{tables_deleted_from=[1]}	NULL	1
+low	12	19	{tables_deleted_from=[1]}	NULL	0
+
+endloop
+
+# kid and sib continue from main at the snapshots dev gave it, low still continues from kid, side stays where it was
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+5	side	0	7
+6	kid	0	13
+7	sib	0	11
+8	low	6	16
+
+# behind the last snapshot of each old id stands the row that a commit of an open attach would write
+query IIT
+SELECT branch_id, max(snapshot_id), count(*) FROM meta.ducklake_snapshot_changes
+WHERE branch_id BETWEEN 1 AND 4 GROUP BY branch_id ORDER BY branch_id
+----
+1	10	7
+2	11	5
+3	13	4
+4	5	1
+
+# the numbers each branch gave its snapshots lead to the new ones, on the row that took them
+query IIIII
+SELECT old_branch_id, branch_id, min(merge_snapshot_id), list(old_snapshot_id ORDER BY old_snapshot_id),
+    list(new_snapshot_id ORDER BY old_snapshot_id)
+FROM meta.ducklake_snapshot_remap GROUP BY ALL ORDER BY ALL
+----
+1	0	17	[4, 5, 6, 7, 8, 9]	[11, 12, 13, 14, 15, 16]
+2	6	17	[7, 8, 9, 10]	[14, 15, 16, 17]
+3	8	17	[10, 11, 12]	[17, 18, 19]
+
+# the statistics of main count what dev brought and nothing of the branches below it
+query IIIII
+SELECT table_id, record_count, next_row_id, min_value, max_value
+FROM meta.ducklake_table_stats JOIN meta.ducklake_table_column_stats USING (table_id) ORDER BY ALL
+----
+1	8	10	0	12
+2	4	4	1	4
+3	3	3	1	3
+
+# the snapshot of the merge on main names them all
+query ITTT
+SELECT snapshot_id, list_sort(changes['branches_created']), list_sort(changes['branches_dropped']),
+    changes['branches_merged']
+FROM ducklake_snapshots('dl') WHERE snapshot_id > 16
+----
+17	[kid, low, sib]	[kid, low, sib]	[dev]
+
+# an attach from before the merge reads none of the rows it left behind
+foreach branch kid low sib
+
+statement error
+SELECT * FROM at_{branch}.t
+----
+was reset: detach and attach it again
+
+statement ok
+DETACH at_{branch}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+endloop
+
+statement error
+SELECT * FROM at_dev.t
+----
+The branch "dev" that DuckLake "at_dev" is attached at was dropped
+
+# main reads what dev read, each branch below what it read before, and all what main committed since the fork of dev
+foreach lake,t,v dl,[3|4|10|11|12],[2|3] at_kid,[4|11|12|20|21],[1|2|3] at_low,[12|21],[1|2|3] at_sib,[1|2|3|4|10|11|12],[1|2|3]
+
+query III
+SELECT (SELECT replace(list(i ORDER BY i)::VARCHAR, ', ', '|') = '{t}' FROM {lake}.t),
+    (SELECT list(i ORDER BY i) FROM {lake}.u),
+    (SELECT replace(list(i ORDER BY i)::VARCHAR, ', ', '|') = '{v}' FROM {lake}.v)
+----
+true	[1, 3, 4]	true
+
+endloop
+
+# and at each snapshot what it read there
+foreach lake,version,t dl,10,[1|2|3|4] dl,11,[1|2|3|4|10|11|12] dl,12,[2|3|4|10|11|12] at_kid,13,[3|4|10|11|12] at_kid,14,[4|10|11|12] at_low,15,[4|11|12] at_low,18,[12|20|21]
+
+query I
+SELECT replace(list(i ORDER BY i)::VARCHAR, ', ', '|') = '{t}' FROM {lake}.t AT (VERSION => {version})
+----
+true
+
+endloop
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM at_low.table_changes('t', 2, 19)
+ORDER BY snapshot_id, rowid
+----
+2	0	delete	0
+11	5	insert	10
+11	6	insert	11
+11	7	insert	12
+12	1	delete	1
+13	2	delete	2
+14	3	delete	3
+15	5	delete	10
+16	8	insert	20
+16	9	insert	21
+17	4	delete	4
+18	6	delete	11
+19	8	delete	20
+
+# kid is the next to land on main, low moves with it by the four snapshots main took since the place of kid
+statement ok
+INSERT INTO at_sib.u VALUES (5)
+
+foreach branch kid low sib
+
+statement ok
+DETACH at_{branch}
+
+endloop
+
+query TII
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+----
+kid	14	18
+kid	15	19
+kid	16	20
+kid	17	21
+low	17	21
+low	18	22
+low	19	23
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+5	side	0	7
+7	sib	0	11
+9	low	0	20
+
+# the last two land in any order, every row arrives once
+statement ok
+CALL ducklake_merge_branch('dl', 'low')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'sib')
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u),
+    (SELECT list(i ORDER BY i) FROM dl.v), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+[12, 21]	[1, 3, 4, 5]	[2, 3]	2

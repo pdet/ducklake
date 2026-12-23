@@ -144,6 +144,7 @@
         "test/sql/branches/postgres_branch_create_from_branch_reset_read_committed.test",
         "test/sql/branches/postgres_branch_drop_read_committed.test",
         "test/sql/branches/postgres_branch_head_read_committed.test",
+        "test/sql/branches/postgres_branch_merge_children_read_committed.test",
         "test/sql/branches/postgres_branch_merge_held_call.test",
         "test/sql/branches/postgres_branch_merge_held_listing.test",
         "test/sql/branches/postgres_branch_merge_into_parent_held.test",

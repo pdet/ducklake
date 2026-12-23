@@ -40,7 +40,7 @@ public:
 	//! The nearest parent of the branch that is main or holds a name, the one a merge lands on, if any
 	static optional_ptr<const DuckLakeBranchInfo> NamedParent(const vector<DuckLakeBranchInfo> &branches,
 	                                                          const DuckLakeBranchInfo &branch);
-	//! The named branches that continue from the branch, parents first, a rebase of the branch moves them with it
+	//! The named branches that continue from the branch, parents first, a merge or a rebase moves them with it
 	static vector<DuckLakeBranchInfo> BranchesBelow(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id);
 	//! The newest snapshot both chains read, unset for one branch, false when they share no root
 	static bool SharedSnapshot(const DuckLakeBranchChain &left, const DuckLakeBranchChain &right,

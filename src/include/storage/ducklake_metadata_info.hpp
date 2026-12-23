@@ -478,9 +478,9 @@ struct DuckLakeBranchMerge {
 	idx_t source_fork = 0;
 	//! Whether the commit rebases the branch
 	bool rebase = false;
-	//! The branch it continues from when it moves with the rebase of that branch or of one above it
+	//! The branch it continues from when it moves with that branch or with one above it
 	optional_idx moved_parent;
-	//! The name of the rebased branch it moves with, the parent fields are then those of that branch
+	//! The name of the branch above it that it moves with, the parent fields are then those of that branch
 	string moved_with;
 	//! The branch that takes the rows of the branch
 	idx_t moved_to = 0;

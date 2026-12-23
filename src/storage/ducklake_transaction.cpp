@@ -2682,17 +2682,13 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		throw InvalidInputException("Cannot %s branch \"%s\", this transaction %ss it already", verb, committed.name,
 		                            DuckLakeBranchMerge::Verb(!rebase));
 	}
-	auto child = state->FindContinuingBranch(branches, committed.branch_id);
-	if (child && !rebase) {
-		throw InvalidInputException("Cannot merge branch \"%s\", branch \"%s\" continues from it", committed.name,
-		                            child->name);
-	}
 	vector<DuckLakeBranchMerge> merges;
 	for (auto &moved : DuckLakeMetadataManager::NewBranchMerges(branches, committed, rebase)) {
 		if (state->ResetsBranch(moved.branch.branch_id)) {
-			throw InvalidInputException("Cannot %s branch \"%s\", this transaction reset it", verb, moved.branch.name);
+			throw InvalidInputException("Cannot %s branch \"%s\", this transaction reset it", moved.Verb(),
+			                            moved.branch.name);
 		}
-		// a branch this transaction drops does not move with the rebased one
+		// a branch this transaction drops does not move with the one above it
 		if (!DuckLakeBranchChain::FindBranch(state->dropped_branches, moved.branch.branch_id)) {
 			merges.push_back(std::move(moved));
 		}
@@ -2703,7 +2699,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		GetMetadataManager().LoadBranchHead(moved);
 		for (auto &rows : moved.source.Segments()) {
 			if (GetMetadataManager().BranchHoldsInlinedRows(rows.branch_id)) {
-				throw NotImplementedException("Cannot %s branch \"%s\" yet, it holds inlined rows", verb,
+				throw NotImplementedException("Cannot %s branch \"%s\" yet, it holds inlined rows", moved.Verb(),
 				                              moved.branch.name);
 			}
 		}

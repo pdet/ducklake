@@ -59,11 +59,6 @@ CALL ducklake_merge_branch('dl', 'kid')
 ----
 Transaction conflict - attempting to merge branch "kid" - but its snapshot 5 meets snapshot 4 of branch "dev" - attempting to delete from table with index "1" - but another transaction has inserted into it
 
-statement error
-CALL ducklake_merge_branch('dl', 'dev')
-----
-Cannot merge branch "dev", branch "kid" continues from it
-
 # a reset of dev to its fork moves the name to a branch on main, the old row stays without a name for kid
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 2)

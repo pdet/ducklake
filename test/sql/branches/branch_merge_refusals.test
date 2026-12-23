@@ -52,7 +52,7 @@ SELECT count(*) FROM ducklake_merge_branch('dl', 'made', dry_run => true)
 statement ok
 CALL ducklake_drop_branch('dl', 'made')
 
-# dev continues from the head of main, kid continues from dev
+# dev continues from the head of main, kid continues from dev at a snapshot of main
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (7, 'dev', 0, 4)
 
@@ -60,12 +60,13 @@ statement ok
 INSERT INTO meta.ducklake_branch VALUES (8, 'kid', 7, 4)
 
 statement error
-CALL ducklake_merge_branch('dl', 'dev')
-----
-Cannot merge branch "dev", branch "kid" continues from it
-
-statement error
 CALL ducklake_merge_branch('dl', 'kid')
+----
+Corrupt DuckLake - branch "kid" continues from snapshot 4, which branch "dev" does not hold
+
+# a merge of dev moves kid with it, from a snapshot of dev alone
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
 ----
 Corrupt DuckLake - branch "kid" continues from snapshot 4, which branch "dev" does not hold
 

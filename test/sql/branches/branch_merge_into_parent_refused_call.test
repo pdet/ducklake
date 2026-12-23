@@ -193,7 +193,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement error
 SELECT source_snapshot FROM ducklake_merge_branch('dl', 'isle')
 ----
-Cannot merge branch "isle", branch "isle2" continues from it
+Corrupt DuckLake - the parents of branch 11 end at no branch with a name
 
 statement ok
 CALL disable_logging()
