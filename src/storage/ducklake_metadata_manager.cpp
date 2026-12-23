@@ -181,7 +181,7 @@ bool DuckLakeMetadataManager::CanSkipSnapshotFetch(const TransactionChangeInform
 }
 
 // LCOV_EXCL_START
-void DuckLakeMetadataManager::FlushChangesServerSide(DuckLakeTransaction &, DuckLakeSnapshot,
+void DuckLakeMetadataManager::FlushChangesServerSide(ClientContext &, DuckLakeTransaction &, DuckLakeSnapshot,
                                                      const TransactionChangeInformation &,
                                                      const DuckLakeRetryConfig &) {
 	// LCOV_EXCL_STOP
@@ -214,6 +214,10 @@ bool DuckLakeInlinedColNames::ConflictsWith(const Identifier &name) const {
 }
 
 string DuckLakeMetadataManager::GetInliningObstacle(const Identifier &name, const LogicalType &type) {
+	if (name.empty()) {
+		// not every metadata database has an empty identifier
+		return "a column has an empty name";
+	}
 	if (InlinedColNames().ConflictsWith(name)) {
 		return StringUtil::Format("column %s has the name of an internal column of inlined data tables", name);
 	}
@@ -618,6 +622,20 @@ static string ChainConjunct(const DuckLakeBranchChain &chain, const string &pref
                             const string &branch_column = "branch_id") {
 	auto predicate = chain.Predicate(prefix, snapshot_column, branch_column);
 	return chain.Segments().size() > 1 ? "(" + predicate + ")" : predicate;
+}
+
+//! The version rows in the view of the chain, of main up to the schema version of the fork, whatever begin they carry
+static string VersionRowsInLineage(const DuckLakeBranchChain &chain, const string &prefix) {
+	auto in_lineage = ChainConjunct(chain, prefix, "begin_snapshot");
+	auto fork = chain.SegmentCap(0);
+	if (!fork.IsValid()) {
+		return in_lineage;
+	}
+	auto column_prefix = prefix.empty() ? string() : prefix + ".";
+	auto schema_version = column_prefix + "schema_version";
+	return StringUtil::Format("%s AND (%sbranch_id <> 0 OR %s <= COALESCE((SELECT schema_version FROM "
+	                          "{METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = %llu), %s))",
+	                          in_lineage, column_prefix, schema_version, fork.GetIndex(), schema_version);
 }
 
 //! The rows of the prefix in the view of the chain, at or before the read snapshot when one is given
@@ -1414,7 +1432,7 @@ string DuckLakeMetadataManager::MoveIdCounterSql(const DuckLakeIdCounter &read, 
 }
 
 string DuckLakeMetadataManager::GetSnapshotRemapTableStatement(bool if_not_exists) {
-	// a snapshot of branch_id was the snapshot old_snapshot_id of the branch a merge ended
+	// a snapshot of branch_id was the snapshot old_snapshot_id of the branch a merge or a rebase ended
 	return StringUtil::Format("CREATE TABLE %s{METADATA_CATALOG}.ducklake_snapshot_remap(branch_id BIGINT, "
 	                          "merge_snapshot_id BIGINT, old_branch_id BIGINT, old_snapshot_id BIGINT, new_snapshot_id "
 	                          "BIGINT, PRIMARY KEY(branch_id, new_snapshot_id));",
@@ -1687,34 +1705,37 @@ string DuckLakeMetadataManager::BranchHeadQuery(idx_t branch_id) {
 	                          branch_id);
 }
 
-vector<string> DuckLakeMetadataManager::BranchInlinedRowsQueries(const vector<Identifier> &payloads, idx_t branch_id) {
+vector<string> DuckLakeMetadataManager::BranchInlinedRowsQueries(const DuckLakeInlinedTables &inlined_tables,
+                                                                 idx_t branch_id) {
 	// every catalog that reaches 2.0 carries the prefixed names of 1.1
 	DuckLakeInlinedColNames col_names(true);
-	vector<string> queries;
-	vector<string> probes;
-	for (auto &table : payloads) {
-		probes.push_back(StringUtil::Format("EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s WHERE %s = %llu)", table,
-		                                    col_names.branch_id, branch_id));
-		// a statement over every table of a large catalog passes the expression depth of SQLite
-		if (probes.size() == 200) {
-			queries.push_back("SELECT " + StringUtil::Join(probes, " OR ") + ";");
-			probes.clear();
-		}
+	// the tables the branch registered follow the tables of main
+	vector<reference<const vector<Identifier>>> table_lists {inlined_tables.payloads};
+	auto registered = inlined_tables.branch_payloads.find(branch_id);
+	if (registered != inlined_tables.branch_payloads.end()) {
+		table_lists.push_back(registered->second);
 	}
-	if (!probes.empty()) {
-		queries.push_back("SELECT " + StringUtil::Join(probes, " OR ") + ";");
+	vector<string> queries;
+	for (auto &payloads : table_lists) {
+		vector<string> probes;
+		for (auto &table : payloads.get()) {
+			probes.push_back(StringUtil::Format("EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s WHERE %s = %llu)", table,
+			                                    col_names.branch_id, branch_id));
+			// a statement over every table of a large catalog passes the expression depth of SQLite
+			if (probes.size() == 200) {
+				queries.push_back("SELECT " + StringUtil::Join(probes, " OR ") + ";");
+				probes.clear();
+			}
+		}
+		if (!probes.empty()) {
+			queries.push_back("SELECT " + StringUtil::Join(probes, " OR ") + ";");
+		}
 	}
 	return queries;
 }
 
 bool DuckLakeMetadataManager::BranchHoldsInlinedRows(idx_t branch_id) {
-	auto inlined_tables = ListInlinedTables({branch_id});
-	auto queries = BranchInlinedRowsQueries(inlined_tables.payloads, branch_id);
-	// the tables the branch registered follow the tables of main
-	for (auto &query : BranchInlinedRowsQueries(inlined_tables.branch_payloads[branch_id], branch_id)) {
-		queries.push_back(query);
-	}
-	for (auto &query : queries) {
+	for (auto &query : BranchInlinedRowsQueries(ListInlinedTables({branch_id}), branch_id)) {
 		auto result = Query(string(query));
 		result->ThrowIfError("Failed to read the inlined rows of a branch from DuckLake: ");
 		for (auto &row : *result) {
@@ -1734,6 +1755,8 @@ string DuckLakeMetadataManager::LiveDataFileCountQuery(TableIndex table_id) {
 DuckLakeBranchMerge DuckLakeMetadataManager::ReadBranchMerge(const DuckLakeBranchInfo &branch, QueryResult &result) {
 	DuckLakeBranchMerge merge;
 	merge.branch = branch;
+	// by default the rows move to the branch it continues from
+	merge.moved_to = branch.parent_id.GetIndex();
 	// a branch without a snapshot of its own ends at the snapshot it continues from
 	merge.head = branch.parent_branch_snapshot.GetIndex();
 	for (auto &row : result) {
@@ -2032,7 +2055,7 @@ string DuckLakeMetadataManager::RecordMergedSnapshotsSql(const DuckLakeBranchMer
 	    "INSERT INTO {METADATA_CATALOG}.ducklake_snapshot_remap (branch_id, merge_snapshot_id, old_branch_id, "
 	    "old_snapshot_id, new_snapshot_id) SELECT %llu, {SNAPSHOT_ID}, branch_id, snapshot_id, snapshot_id + %llu FROM "
 	    "{METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu;\n",
-	    merge.branch.parent_id.GetIndex(), merge.snapshot_offset, merge.branch.branch_id);
+	    merge.moved_to, merge.snapshot_offset, merge.branch.branch_id);
 }
 
 string DuckLakeMetadataManager::MoveBranchSnapshotsSql(const DuckLakeBranchMerge &merge) {
@@ -2044,24 +2067,23 @@ string DuckLakeMetadataManager::MoveBranchSnapshotsSql(const DuckLakeBranchMerge
 		moved = StringUtil::Format(", snapshot_id = snapshot_id + %llu, schema_version = schema_version + %llu",
 		                           merge.snapshot_offset, merge.schema_version_offset);
 	}
-	// the target holds a merged snapshot from the commit of the merge on, so it takes its time and its next ids
+	// the snapshots stand where they land from the commit on, so they take the time and the next ids of the commit
 	return StringUtil::Format(
 	    "UPDATE {METADATA_CATALOG}.ducklake_snapshot SET branch_id = %llu%s, next_catalog_id = {NEXT_CATALOG_ID}, "
 	    "next_file_id = {NEXT_FILE_ID}, snapshot_time = (SELECT snapshot_time FROM "
 	    "{METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu AND snapshot_id = {SNAPSHOT_ID}) WHERE branch_id "
 	    "= %llu;\n",
-	    target, moved, target, source);
+	    merge.moved_to, moved, target, source);
 }
 
 string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &merge,
                                                   const DuckLakeInlinedTables &inlined_tables) {
 	auto source = merge.branch.branch_id;
-	auto target = merge.branch.parent_id.GetIndex();
 	auto fork = merge.branch.parent_branch_snapshot.GetIndex();
 	string result;
 	for (auto &table : inlined_tables.deletion_tables) {
 		result += StringUtil::Format("UPDATE {METADATA_CATALOG}.%s SET branch_id = %llu%s WHERE branch_id = %llu;\n",
-		                             table, target, MovedSnapshotColumn("begin_snapshot", merge), source);
+		                             table, merge.moved_to, MovedSnapshotColumn("begin_snapshot", merge), source);
 	}
 	for (auto &table : BranchKeyedTables()) {
 		if (table.snapshot_columns.empty() || table.table == "ducklake_snapshot") {
@@ -2069,7 +2091,7 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 			continue;
 		}
 		if (table.table == "ducklake_snapshot_changes") {
-			// the changes rows stay with the branch as after a drop, the target gets copies
+			// the changes rows stay with the branch as after a drop, the branch that takes the rows gets copies
 			string moved_snapshot = "snapshot_id";
 			if (merge.snapshot_offset > 0) {
 				moved_snapshot += StringUtil::Format(" + %llu", merge.snapshot_offset);
@@ -2079,7 +2101,7 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 			    "commit_message, commit_extra_info, branch_id) SELECT %s, changes_made, author, "
 			    "commit_message, commit_extra_info, %llu FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE "
 			    "branch_id = %llu AND snapshot_id <= %llu;\n",
-			    moved_snapshot, target, source, merge.head);
+			    moved_snapshot, merge.moved_to, source, merge.head);
 			continue;
 		}
 		string moved_version;
@@ -2089,15 +2111,15 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 		for (idx_t i = 0; i < table.branch_columns.size(); i++) {
 			auto &column = table.branch_columns[i];
 			result += StringUtil::Format(
-			    "UPDATE {METADATA_CATALOG}.%s SET %s = %llu%s%s WHERE %s = %llu;\n", table.table, column, target,
-			    MovedSnapshotColumn(table.snapshot_columns[i], merge), moved_version, column, source);
+			    "UPDATE {METADATA_CATALOG}.%s SET %s = %llu%s%s WHERE %s = %llu;\n", table.table, column,
+			    merge.moved_to, MovedSnapshotColumn(table.snapshot_columns[i], merge), moved_version, column, source);
 		}
 	}
 	if (merge.snapshot_offset == 0) {
 		return result;
 	}
 	for (auto &snapshot : merge.snapshots) {
-		// a snapshot the branch expired is named by the id it would have on the target
+		// a snapshot the branch expired is named by the id it would have behind the move
 		auto changes_made =
 		    SnapshotChangeInformation::MoveExpiredSnapshots(snapshot.changes_made, fork, merge.snapshot_offset);
 		if (changes_made == snapshot.changes_made) {
@@ -2105,7 +2127,7 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 		}
 		result += StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_snapshot_changes SET changes_made = %s WHERE "
 		                             "branch_id = %llu AND snapshot_id = %llu;\n",
-		                             SQLString(changes_made), target, snapshot.snapshot);
+		                             SQLString(changes_made), merge.moved_to, snapshot.snapshot);
 	}
 	return result;
 }
@@ -2127,8 +2149,9 @@ bool DuckLakeMetadataManager::HasBranches() {
 vector<DuckLakeBranchChain> DuckLakeMetadataManager::LoadBranchChains() {
 	// the clamp of a chain decides how far the branch reads each of its parents
 	auto branches = LoadBranches();
-	if (!transaction.HasLatestSnapshot()) {
-		// a transaction that has read its head goes on to its end, one that lists the chains first is checked here
+	if (!transaction.HasLatestSnapshot() ||
+	    !DuckLakeBranchChain::FindBranch(branches, transaction.GetCatalog().AttachedBranchId())) {
+		// a transaction that has read its head goes on while its row stands, one that lists first is checked here
 		VerifyAttachedBranch(branches, true);
 	}
 	vector<DuckLakeBranchChain> chains;
@@ -3439,55 +3462,108 @@ DuckLakeTableSchemaVersions DuckLakeMetadataManager::GetTableSchemaVersions(Tabl
 	return schema_versions;
 }
 
-idx_t DuckLakeMetadataManager::GetBeginSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version) {
+DuckLakeSnapshot DuckLakeMetadataManager::GetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version) {
 	auto &catalog = transaction.GetCatalog();
-	auto cached_snapshot = catalog.TryGetSchemaVersionBeginSnapshot(table_id, schema_version);
-	if (cached_snapshot.IsValid()) {
-		return cached_snapshot.GetIndex();
+	DuckLakeSnapshot cached;
+	if (catalog.TryGetSchemaVersionRowSnapshot(table_id, schema_version, cached)) {
+		return cached;
 	}
-	string query = R"(
-SELECT begin_snapshot
+	// a schema version can name a table that did not change at it: an inlined data table or a data file is created
+	// at the version of its commit. The table is then as of its latest version row below that version
+	auto query = StringUtil::Format(R"(
+SELECT begin_snapshot, schema_version
 FROM {METADATA_CATALOG}.ducklake_schema_versions
-WHERE table_id = {TABLE_ID} AND schema_version = {SCHEMA_VERSION})" +
-	               SchemaVersionsLineageFilter("");
-	query = StringUtil::Replace(query, "{TABLE_ID}", to_string(table_id.index));
-	query = StringUtil::Replace(query, "{SCHEMA_VERSION}", to_string(schema_version));
+WHERE table_id = %d AND schema_version <= %d%s
+ORDER BY schema_version DESC
+LIMIT 1)",
+	                                table_id.index, schema_version, SchemaVersionsLineageFilter(""));
 	auto result = Query(query);
+	result->ThrowIfError("Failed to get the version row of a schema version from DuckLake: ");
 	for (auto &row : *result) {
-		auto begin_snapshot = row.GetValue<idx_t>(0);
+		DuckLakeSnapshot snapshot(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1), 0, 0);
 		// only cache rows that are already committed - a schema version written by this transaction can still
-		// be rolled back, and the fallback below is not stable either
+		// be rolled back
 		if (!transaction.ChangesMade()) {
-			catalog.CacheSchemaVersionBeginSnapshot(table_id, schema_version, begin_snapshot);
+			catalog.CacheSchemaVersionRowSnapshot(table_id, schema_version, snapshot);
 		}
-		return begin_snapshot;
+		return snapshot;
 	}
-	// We need to fallback to GetBeginSnapshotForTable if this table doesnt have an alter yet
-	return GetBeginSnapshotForTable(table_id);
+	return GetTableCreationSnapshot(table_id, schema_version);
+}
+
+DuckLakeSnapshot DuckLakeMetadataManager::GetTableCreationSnapshot(TableIndex table_id, idx_t schema_version) {
+	// without a version row the table is read as created, under the schema version of its creation: the schema
+	// is cached per version, and a snapshot with another version would cache this one under that version
+	auto begin_snapshot = GetBeginSnapshotForTable(table_id);
+	auto result = Query(StringUtil::Format(
+	    "SELECT schema_version FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id = %d", begin_snapshot));
+	result->ThrowIfError("Failed to get the schema version of the creation of a table from DuckLake: ");
+	for (auto &row : *result) {
+		return DuckLakeSnapshot(begin_snapshot, row.GetValue<idx_t>(0), 0, 0);
+	}
+	// the creation snapshot was expired (a catalog without version rows, migrated from before they existed): its
+	// version is unknown, so the table is read as created under the version that was asked for
+	return DuckLakeSnapshot(begin_snapshot, schema_version, 0, 0);
 }
 
 DuckLakeSnapshot DuckLakeMetadataManager::GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version,
                                                                       idx_t registrar) {
 	auto &catalog = transaction.GetCatalog();
 	if (!catalog.OnBranch()) {
-		return DuckLakeSnapshot(GetBeginSnapshotForSchemaVersion(table_id, schema_version), schema_version, 0, 0);
+		return GetSchemaVersionRowSnapshot(table_id, schema_version);
 	}
-	// a payload of main binds at the latest version row of main at or below its version, one of a branch in the chain
+	auto &chain = catalog.AttachedChain();
+	auto lineage_filter = SchemaVersionsLineageFilter("");
+	// the number of a table of main names a version of main, a change of the branch can carry the same number
 	string version_owner = registrar == 0 ? " AND branch_id = 0" : "";
+	// a snapshot has the table of the version when it reads the table and no change of it lies between the two
+	auto has_version = [&](idx_t snapshot_id, const string &changes) {
+		auto alive = RowVisibility(chain, "tbl", RowKind("table"), to_string(snapshot_id));
+		return StringUtil::Format(R"((
+		SELECT MAX(CASE WHEN %s THEN schema_version END) =
+			MAX(CASE WHEN schema_version <= %d%s THEN schema_version END)
+		FROM {METADATA_CATALOG}.ducklake_schema_versions
+		WHERE table_id = %d%s
+	) AND EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_table tbl WHERE tbl.table_id = %d AND %s))",
+		                          changes, schema_version, version_owner, table_id.index, lineage_filter,
+		                          table_id.index, alive);
+	};
+	string at_snapshot;
+	if (registrar != 0 || catalog.CatalogSnapshot()) {
+		// a branch without a parent has no fork, and a pin can stand below a change that the fork holds
+		auto snapshot = transaction.GetSnapshot();
+		auto condition = has_version(snapshot.snapshot_id, "schema_version <= " + to_string(snapshot.schema_version));
+		// an expiry can delete the row of this snapshot beside the transaction
+		at_snapshot = StringUtil::Format(R"(
+	SELECT %d AS snapshot_id, %d AS schema_version, 0 AS precedence
+	WHERE %s
+	UNION ALL)",
+		                                 snapshot.snapshot_id, snapshot.schema_version, condition);
+	}
+	// a branch without a parent has no fork, snapshot 0 of main holds no table
+	auto fork_cap = chain.SegmentCap(0);
+	auto fork = fork_cap.IsValid() ? fork_cap.GetIndex() : 0;
 	auto query = StringUtil::Format(R"(
-SELECT begin_snapshot, schema_version
-FROM {METADATA_CATALOG}.ducklake_schema_versions
-WHERE table_id = %d AND schema_version <= %d%s%s
-ORDER BY schema_version DESC
+SELECT snapshot_id, schema_version
+FROM (%s
+	SELECT snapshot_id, schema_version, 1 AS precedence
+	FROM {METADATA_CATALOG}.ducklake_snapshot
+	WHERE branch_id = 0 AND snapshot_id = %d AND %s
+	UNION ALL
+	SELECT begin_snapshot, schema_version, 2
+	FROM {METADATA_CATALOG}.ducklake_schema_versions
+	WHERE table_id = %d AND schema_version <= %d%s%s
+) versions
+ORDER BY precedence, schema_version DESC
 LIMIT 1)",
-	                                table_id.index, schema_version, version_owner, SchemaVersionsLineageFilter(""));
+	                                at_snapshot, fork, has_version(fork, "branch_id = 0"), table_id.index,
+	                                schema_version, version_owner, lineage_filter);
 	auto result = Query(query);
-	result->ThrowIfError("Failed to get the version row of main of a schema version from DuckLake: ");
+	result->ThrowIfError("Failed to get the version row of a schema version from DuckLake: ");
 	for (auto &row : *result) {
 		return DuckLakeSnapshot(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1), 0, 0);
 	}
-	// without such a version row the table is read as created
-	return DuckLakeSnapshot(GetBeginSnapshotForTable(table_id), schema_version, 0, 0);
+	return GetTableCreationSnapshot(table_id, schema_version);
 }
 
 string DuckLakeMetadataManager::GetNetDataFileRowCountSql(TableIndex table_id, const Identifier &inlined_deletion_table,
@@ -3673,7 +3749,7 @@ string DuckLakeMetadataManager::InlinedTableRegistrations(bool row_visibility, c
 	FROM {METADATA_CATALOG}.ducklake_branch_inlined_data_tables r
 	WHERE %s%s
 ))",
-	                          chain.Predicate("sv", "begin_snapshot"), table_filter, branch_table_filter,
+	                          VersionRowsInLineage(chain, "sv"), table_filter, branch_table_filter,
 	                          ChainConjunct(chain, "r", "begin_snapshot"));
 }
 
@@ -5062,13 +5138,8 @@ string DuckLakeMetadataManager::BuildBucketPartitionPruningClause(DuckLakeTableE
 	if (!partition_data || DuckLakeTransaction::IsTransactionLocal(partition_data->partition_id)) {
 		return string();
 	}
-	auto context_ptr = transaction.context.lock();
-	if (!context_ptr) {
-		// LCOV_EXCL_START
-		return string();
-		// LCOV_EXCL_STOP
-	}
-	auto &context = *context_ptr;
+	// folding the constants does not depend on the settings of the connection, so the metadata connection is used
+	auto &context = *transaction.GetConnection().context;
 	auto table_id = table.GetTableId();
 	string result;
 
@@ -6293,7 +6364,9 @@ void DuckLakeMetadataManager::SubstituteCatalogPlaceholders(string &query, const
 	auto &ducklake_catalog = transaction.GetCatalog();
 	auto catalog_identifier = SQLQuotedIdentifier::ToString(ducklake_catalog.MetadataDatabaseName());
 	auto catalog_literal = SQLString::ToString(ducklake_catalog.MetadataDatabaseName().GetIdentifierName());
-	auto schema_literal = SQLString::ToString(ducklake_catalog.MetadataSchemaName().GetIdentifierName());
+	// the metadata schema is unset until the metadata catalog is attached and its default schema is known
+	auto &metadata_schema = ducklake_catalog.MetadataSchemaName();
+	auto schema_literal = SQLString::ToString(metadata_schema.IsSet() ? metadata_schema.GetIdentifierName() : string());
 	auto metadata_path = SQLString::ToString(ducklake_catalog.MetadataPath());
 	auto data_path = SQLString::ToString(ducklake_catalog.DataPath());
 
@@ -6801,12 +6874,10 @@ Identifier DuckLakeMetadataManager::GetInlinedTableQueries(DuckLakeSnapshot comm
 	return inlined_table_name;
 }
 
-string DuckLakeMetadataManager::WriteNewInlinedTables(DuckLakeSnapshot commit_snapshot,
+string DuckLakeMetadataManager::WriteNewInlinedTables(ClientContext &context, DuckLakeSnapshot commit_snapshot,
                                                       const vector<DuckLakeTableInfo> &new_tables,
                                                       const set<TableIndex> &replaced_tables) {
 	auto &catalog = transaction.GetCatalog();
-	auto context_ref = transaction.context.lock();
-	auto &context = *context_ref;
 	vector<string> inlined_tables;
 	string inlined_table_queries;
 	string drop_queries;
@@ -7068,17 +7139,17 @@ string DuckLakeMetadataManager::WriteNewViews(const vector<DuckLakeViewInfo> &ne
 	return InsertValuesSql(table_name, view_values);
 }
 
-static unique_ptr<SQLStatement> InlinedDataInsert(DuckLakeTransaction &transaction, const DuckLakeSnapshot &snapshot,
+static unique_ptr<SQLStatement> InlinedDataInsert(ClientContext &context, DuckLakeTransaction &transaction,
+                                                  const DuckLakeSnapshot &snapshot,
                                                   const DuckLakeInlinedDataInfo &entry, const Identifier &table_name) {
 	auto &metadata_manager = transaction.GetMetadataManager();
 	auto &catalog = transaction.GetCatalog();
-	auto context = transaction.context.lock();
 	auto &data = *entry.data->data;
 	auto types = data.Types();
 	types.push_back(LogicalType::BIGINT);
-	auto input = make_uniq<ColumnDataCollection>(*context, types);
+	auto input = make_uniq<ColumnDataCollection>(context, types);
 	DataChunk input_chunk;
-	input_chunk.Initialize(*context, types);
+	input_chunk.Initialize(context, types);
 	idx_t row_offset = 0;
 	idx_t next_row_id = entry.row_id_start;
 	for (auto &chunk : data.Chunks()) {
@@ -7129,7 +7200,7 @@ static unique_ptr<SQLStatement> InlinedDataInsert(DuckLakeTransaction &transacti
 	return std::move(statement);
 }
 
-string DuckLakeMetadataManager::WriteNewInlinedData(DuckLakeSnapshot &commit_snapshot,
+string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, DuckLakeSnapshot &commit_snapshot,
                                                     const vector<DuckLakeInlinedDataInfo> &new_data,
                                                     const vector<DuckLakeTableInfo> &new_tables,
                                                     const vector<DuckLakeTableInfo> &new_inlined_data_tables_result,
@@ -7168,12 +7239,10 @@ string DuckLakeMetadataManager::WriteNewInlinedData(DuckLakeSnapshot &commit_sna
 					continue;
 				}
 				inlined_table_name = row.GetValue<Identifier>(0);
-				if (commit_snapshot.branch_id != 0) {
+				if (transaction.GetCatalog().SupportsRowVisibility()) {
 					// the name of a table of a branch carries the branch and the number of its registration
 					VerifyInlinedTableName(inlined_table_name, entry.table_id, commit_snapshot.branch_id,
 					                       row.GetValue<idx_t>(1));
-				} else if (transaction.GetCatalog().SupportsRowVisibility()) {
-					VerifyInlinedTableName(inlined_table_name, entry.table_id, 0);
 				}
 				insert_inlined_table_name_cache[entry.table_id.index] = inlined_table_name;
 			}
@@ -7237,11 +7306,12 @@ string DuckLakeMetadataManager::WriteNewInlinedData(DuckLakeSnapshot &commit_sna
 			needs_encoding |= DuckLakeUtil::GetInlinedStorageType(*this, type) != type;
 		}
 		if (needs_encoding || InsertsInlinedRowsAfterBatch(entry.data->data->Count())) {
-			inlined_inserts.push_back(InlinedDataInsert(transaction, commit_snapshot, entry, inlined_table_name));
+			inlined_inserts.push_back(
+			    InlinedDataInsert(context, transaction, commit_snapshot, entry, inlined_table_name));
 			continue;
 		}
 		const bool has_preserved_row_ids = entry.data->HasPreservedRowIds();
-		auto cells_per_row = DuckLakeUtil::InlinedDataToSQL(transaction, *entry.data->data);
+		auto cells_per_row = DuckLakeUtil::InlinedDataToSQL(context, transaction, *entry.data->data);
 		batch_query +=
 		    FormatInlinedDataInsert(inlined_table_name, entry.row_id_start, has_preserved_row_ids,
 		                            has_preserved_row_ids ? &entry.data->row_ids : nullptr, cells_per_row,
@@ -7543,10 +7613,21 @@ string DuckLakeMetadataManager::InlinedDataTablesQuery() {
 	return "SELECT table_id, table_name FROM {METADATA_CATALOG}.ducklake_inlined_data_tables;";
 }
 
-string DuckLakeMetadataManager::BranchInlinedDataTablesQuery(idx_t branch_id) {
-	return StringUtil::Format("SELECT table_id, table_name, schema_version FROM "
-	                          "{METADATA_CATALOG}.ducklake_branch_inlined_data_tables WHERE branch_id = %llu;",
-	                          branch_id);
+vector<pair<TableIndex, DuckLakeInlinedTableInfo>> DuckLakeMetadataManager::ReadBranchRegistrations(idx_t branch_id) {
+	auto result = Query(StringUtil::Format("SELECT table_id, table_name, schema_version FROM {METADATA_CATALOG}."
+	                                       "ducklake_branch_inlined_data_tables WHERE branch_id = %llu;",
+	                                       branch_id));
+	result->ThrowIfError("Failed to list the inlined data tables of a branch of DuckLake: ");
+	vector<pair<TableIndex, DuckLakeInlinedTableInfo>> registrations;
+	for (auto &row : *result) {
+		// a row without a table id or a schema version takes the invalid index in its place
+		TableIndex table_id;
+		TryReadValue(row, 0, table_id.index);
+		DuckLakeInlinedTableInfo inlined_table {row.GetValue<Identifier>(1), DConstants::INVALID_INDEX, branch_id};
+		TryReadValue(row, 2, inlined_table.schema_version);
+		registrations.emplace_back(table_id, std::move(inlined_table));
+	}
+	return registrations;
 }
 
 DuckLakeInlinedTables DuckLakeMetadataManager::ListInlinedTables(const vector<idx_t> &branch_ids) {
@@ -7565,19 +7646,13 @@ DuckLakeInlinedTables DuckLakeMetadataManager::ListInlinedTables(const vector<id
 	}
 	std::sort(tables.deletion_tables.begin(), tables.deletion_tables.end());
 	for (auto &branch_id : branch_ids) {
-		auto registrations = Query(BranchInlinedDataTablesQuery(branch_id));
-		registrations->ThrowIfError("Failed to list the inlined data tables of a branch of DuckLake: ");
 		auto &branch_payloads = tables.branch_payloads[branch_id];
-		for (auto &row : *registrations) {
-			auto table_name = row.GetValue<Identifier>(1);
-			// a row without a table id or a schema version takes the invalid index in its place
-			TableIndex table_id;
-			TryReadValue(row, 0, table_id.index);
-			idx_t schema_version = DConstants::INVALID_INDEX;
-			TryReadValue(row, 2, schema_version);
+		for (auto &registration : ReadBranchRegistrations(branch_id)) {
+			auto &inlined_table = registration.second;
 			// the batch drops the table by this name, so the name has to carry its row
-			VerifyInlinedTableName(table_name, table_id, branch_id, schema_version);
-			branch_payloads.push_back(std::move(table_name));
+			VerifyInlinedTableName(inlined_table.table_name, registration.first, branch_id,
+			                       inlined_table.schema_version);
+			branch_payloads.push_back(std::move(inlined_table.table_name));
 		}
 		std::sort(branch_payloads.begin(), branch_payloads.end());
 	}
@@ -7740,7 +7815,7 @@ shared_ptr<DuckLakeInlinedData> DuckLakeMetadataManager::TransformInlinedData(Qu
                                                                               const Identifier &inlined_table_name) {
 	CheckInlinedDataReadError(result, inlined_table_name);
 
-	auto context = transaction.context.lock();
+	auto &context = *transaction.GetConnection().context;
 	auto &result_types = result.GetTypes();
 	if (result_types.size() != expected_types.size()) {
 		// LCOV_EXCL_START
@@ -7756,7 +7831,7 @@ shared_ptr<DuckLakeInlinedData> DuckLakeMetadataManager::TransformInlinedData(Qu
 			                            inlined_table_name, expected_types[i], i + 1, result_types[i]);
 		}
 	}
-	auto data = make_uniq<ColumnDataCollection>(*context, expected_types);
+	auto data = make_uniq<ColumnDataCollection>(context, expected_types);
 	while (auto chunk = result.Fetch()) {
 		data->Append(*chunk);
 	}
@@ -9186,7 +9261,7 @@ string DuckLakeMetadataManager::SchemaVersionsLineageFilter(const string &prefix
 	if (!catalog.SupportsBranching()) {
 		return string();
 	}
-	return " AND " + ChainConjunct(catalog.AttachedChain(), prefix, "begin_snapshot");
+	return " AND " + VersionRowsInLineage(catalog.AttachedChain(), prefix);
 }
 
 string DuckLakeMetadataManager::GetLatestSnapshotQuery() const {
@@ -9344,7 +9419,8 @@ WHERE snapshot_id = (
 }
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound,
-                                                                  idx_t newest_snapshot_id) {
+                                                                  idx_t newest_snapshot_id,
+                                                                  optional_ptr<ClientContext>) {
 	auto snapshot = FindSnapshot(at_clause, bound, newest_snapshot_id, transaction.GetCatalog().AttachedChain());
 	if (!snapshot && bound == SnapshotBound::LOWER_BOUND && at_clause.Unit() == "timestamp") {
 		// nothing was committed since the timestamp, so changes from it start after the newest snapshot
@@ -9979,13 +10055,13 @@ ORDER BY snapshot_id ASC
 
 vector<DuckLakeSnapshotInfo> DuckLakeMetadataManager::GetAllSnapshots(const DuckLakeSnapshotFilter &filter) {
 	auto res = ReadSnapshots(SnapshotFilterSql(filter));
-	auto context = transaction.context.lock();
+	auto &context = *transaction.GetConnection().context;
 	vector<DuckLakeSnapshotInfo> snapshots;
 
 	for (auto &row : *res) {
 		DuckLakeSnapshotInfo snapshot_info;
 		snapshot_info.id = row.GetValue<idx_t>(0);
-		snapshot_info.time = row.GetBaseValue(1).CastAs(*context, LogicalType::TIMESTAMP_TZ).GetValue<timestamp_tz_t>();
+		snapshot_info.time = row.GetBaseValue(1).CastAs(context, LogicalType::TIMESTAMP_TZ).GetValue<timestamp_tz_t>();
 		snapshot_info.schema_version = row.GetValue<idx_t>(2);
 		snapshot_info.change_info.changes_made = row.IsNull(3) ? string() : row.GetValue<string>(3);
 		snapshot_info.author = row.GetBaseValue(4);
@@ -9997,7 +10073,8 @@ vector<DuckLakeSnapshotInfo> DuckLakeMetadataManager::GetAllSnapshots(const Duck
 	return snapshots;
 }
 
-vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOldFilesForCleanup(const string &older_than) {
+vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOldFilesForCleanup(ClientContext &context,
+                                                                              const string &older_than) {
 	string query = R"(
 SELECT data_file_id, path, path_is_relative, schedule_start
 FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
@@ -10007,13 +10084,12 @@ FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
 	}
 	auto res = Query(query);
 	res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
-	auto context = transaction.context.lock();
 	vector<DuckLakeFileForCleanup> result;
 	for (auto &row : *res) {
 		DuckLakeFileForCleanup info;
 		info.id = DataFileIndex(row.GetValue<idx_t>(0));
 		info.path = FromRelativePath(ReadPath(row, 1));
-		info.time = row.GetBaseValue(3).CastAs(*context, LogicalType::TIMESTAMP_TZ).GetValue<timestamp_tz_t>();
+		info.time = row.GetBaseValue(3).CastAs(context, LogicalType::TIMESTAMP_TZ).GetValue<timestamp_tz_t>();
 		result.push_back(std::move(info));
 	}
 	return result;
@@ -10177,10 +10253,11 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 	return result;
 }
 
-vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetFilesForCleanup(const string &older_than, CleanupType type) {
+vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetFilesForCleanup(ClientContext &context,
+                                                                           const string &older_than, CleanupType type) {
 	switch (type) {
 	case CleanupType::OLD_FILES:
-		return GetOldFilesForCleanup(older_than);
+		return GetOldFilesForCleanup(context, older_than);
 	case CleanupType::ORPHANED_FILES:
 		return GetOrphanFilesForCleanup(older_than);
 	default:
@@ -10505,17 +10582,17 @@ ORDER BY tag.begin_snapshot ASC, tag.tag_name ASC;)",
 	                                time_column, time_join, live_tags);
 	auto result = Query(query);
 	result->ThrowIfError("Failed to get snapshot tags from DuckLake: ");
-	auto context = transaction.context.lock();
+	auto &context = *transaction.GetConnection().context;
 	vector<DuckLakeSnapshotTagInfo> tags;
 	for (auto &row : *result) {
 		DuckLakeSnapshotTagInfo tag;
 		tag.name = row.GetValue<string>(0);
 		tag.snapshot_id = row.GetValue<idx_t>(1);
 		tag.snapshot_time = row.IsNull(2) ? Value(LogicalType::TIMESTAMP_TZ)
-		                                  : row.GetBaseValue(2).CastAs(*context, LogicalType::TIMESTAMP_TZ);
+		                                  : row.GetBaseValue(2).CastAs(context, LogicalType::TIMESTAMP_TZ);
 		tag.created_snapshot_id = row.GetValue<idx_t>(3);
 		if (!row.IsNull(4)) {
-			tag.expires_at = row.GetBaseValue(4).CastAs(*context, LogicalType::TIMESTAMP_TZ);
+			tag.expires_at = row.GetBaseValue(4).CastAs(context, LogicalType::TIMESTAMP_TZ);
 		}
 		tag.snapshot_branch_id = row.GetValue<idx_t>(5);
 		tag.created_branch_id = row.GetValue<idx_t>(6);
@@ -10824,14 +10901,8 @@ void DuckLakeMetadataManager::DeleteUnreachableInlinedRows() {
 		inlined_tables.push_back({table_id, {row.GetValue<Identifier>(1), DConstants::INVALID_INDEX}});
 	}
 	if (transaction.GetCatalog().OnBranch()) {
-		auto registered = Query(BranchInlinedDataTablesQuery(branch_id));
-		registered->ThrowIfError("Failed to list the inlined data tables of a branch of DuckLake: ");
-		for (auto &row : *registered) {
-			// a registration without a schema version takes the invalid index in its place
-			idx_t schema_version = DConstants::INVALID_INDEX;
-			TryReadValue(row, 2, schema_version);
-			inlined_tables.push_back(
-			    {TableIndex(row.GetValue<idx_t>(0)), {row.GetValue<Identifier>(1), schema_version, branch_id}});
+		for (auto &registration : ReadBranchRegistrations(branch_id)) {
+			inlined_tables.push_back(std::move(registration));
 		}
 	}
 	auto col_names = InlinedColNames();

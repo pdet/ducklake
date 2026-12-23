@@ -17,6 +17,12 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/branch_ver
 statement ok
 CREATE TABLE dl.t AS SELECT 42 AS i
 
+# a new catalog of that version holds no table of the branches
+statement error
+FROM __ducklake_metadata_dl.ducklake_branch_inlined_data_tables
+----
+Table with name ducklake_branch_inlined_data_tables does not exist
+
 statement ok
 DETACH dl
 
@@ -59,6 +65,16 @@ DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to 
 # the refusal is raised when the call is bound
 statement error
 DESCRIBE SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+DESCRIBE SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
 ----
 DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
 
@@ -108,6 +124,11 @@ DuckLake 1.1 does not support branches
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
+----
+DuckLake 1.1 does not support branches
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
 ----
 DuckLake 1.1 does not support branches
 
