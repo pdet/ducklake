@@ -50,7 +50,7 @@ CALL ducklake_create_branch('dl', 'held_{held}', version => 3)
 # the writing attach has a catalog of its own at the default level
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_{held} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta_writer', BRANCH 'held_{held}')
+    METADATA_CATALOG 'meta_writer', BRANCH 'held_{held}', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch commits its snapshots 4 and 5, a reset to 4 keeps one of them, then it commits 5 again
 statement ok
@@ -67,7 +67,7 @@ CALL ducklake_reset_branch('dl', 'held_{held}', version => 4)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_{held} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta_writer', BRANCH 'held_{held}')
+    METADATA_CATALOG 'meta_writer', BRANCH 'held_{held}', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO held_{held}.t VALUES (20)
