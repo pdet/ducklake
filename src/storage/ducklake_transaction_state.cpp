@@ -2833,8 +2833,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	bool ended_other_files_read = false;
 	auto ended_by_other = [&](DataFileIndex file) {
 		if (!ended_other_files_read) {
-			auto ends = read(DuckLakeMetadataManager::EndedDataFilesQuery(target_rows, fork),
-			                 "the data files main ended");
+			auto ends =
+			    read(DuckLakeMetadataManager::EndedDataFilesQuery(target_rows, fork), "the data files main ended");
 			for (auto &row : *ends) {
 				ended_other_files.insert(row.GetValue<idx_t>(0));
 			}
