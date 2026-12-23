@@ -298,6 +298,11 @@ statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:6,altered_table:1'
 WHERE branch_id = 1 AND snapshot_id = 18
 
+# a later commit of main that alters the same table, by hand: the row stays one and names the oldest commit
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',altered_table:1'
+WHERE branch_id = 0 AND snapshot_id = 22
+
 query TITTITTTIIITTIII
 SELECT * FROM ducklake_merge_conflicts('dl', 'dev') WHERE first_source_snapshot = 18
 ----
@@ -328,7 +333,7 @@ CALL ducklake_merge_branch('dl', 'dev')
 statement error
 SELECT * FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-Cannot merge branch "dev" yet, main has committed since snapshot 12, which the branch continues from, and snapshot 16 of the branch flushed inlined data or rewrote data files
+Cannot merge branch "dev" yet, main has committed since snapshot 12, which the branch continues from, and snapshot 16 of the branch flushed inlined data
 
 statement ok
 DETACH dl

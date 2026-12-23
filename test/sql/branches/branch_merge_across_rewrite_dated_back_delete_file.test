@@ -1,0 +1,119 @@
+# name: test/sql/branches/branch_merge_across_rewrite_dated_back_delete_file.test
+# description: a merge across a rewrite reads the delete file a flush of main dated back for a deletion behind the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a data file of 20 rows at snapshot 2, four inlined rows at 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.t VALUES (200), (201), (202), (203)
+
+# main deletes an inlined row at 4 and one more at 7, the branch early forks between the two and late behind them, a
+# row of the data file leaves at 6
+statement ok
+DELETE FROM dl.t WHERE i = 200
+
+statement ok
+CALL ducklake_create_branch('dl', 'early')
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+statement ok
+DELETE FROM dl.t WHERE i = 202
+
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+# main deletes one more row of the data file at 9, flushes at 10 and rewrites both data files into one at 11
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+2	1
+
+# the delete file of the flushed rows is dated at 4 and names no newest deletion in its row
+query IIII
+SELECT file.data_file_id, file.delete_count, file.partial_max, event.snapshot_id
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE NOT CAST(event.is_delete AS BOOLEAN) ORDER BY ALL
+----
+0	2	9	6
+2	2	NULL	4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS early (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'early', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM early.t WHERE i IN (201, 202)
+
+statement ok
+DELETE FROM late.t WHERE i = 203
+
+statement ok
+DETACH early
+
+statement ok
+DETACH late
+
+# the delete file holds a deletion behind the fork of early, which meets it, not the rewrite and not the deletion at 6
+query TIII
+SELECT unit, table_id, data_file_id, main_snapshot FROM ducklake_merge_conflicts('dl', 'early')
+----
+data file	1	2	7
+
+statement error
+CALL ducklake_merge_branch('dl', 'early')
+----
+its snapshot 5 meets snapshot 7 of main - attempting to delete from file with index "2" - but another transaction has deleted from it
+
+# it holds none behind the fork of late, whose deletion follows the rewrite without a conflict
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'late')
+----
+0
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'late')
+----
+8	12	1
+
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 't', 4, 13) ORDER BY ALL
+----
+1	9	1
+2	6	2
+20	4	200
+22	7	202
+23	12	203
+
+query III
+SELECT count(*), count(*) FILTER (i = 201), count(*) FILTER (i = 203) FROM dl.t
+----
+19	1	0

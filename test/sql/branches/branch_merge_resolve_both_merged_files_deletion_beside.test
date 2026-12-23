@@ -1,0 +1,70 @@
+# name: test/sql/branches/branch_merge_resolve_both_merged_files_deletion_beside.test
+# description: a merge of files of main whose commit also names a deletion of the table keeps main alone
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the data files 0 and 1 at 2 and 3, the creation is snapshot 4 and dev continues from 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main merges the two files at 5 and deletes a row of the merged file at 6, dev deletes another row at 4
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 't')
+
+statement ok
+DELETE FROM dl.t WHERE i = 150
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 50
+
+statement ok
+DETACH dev
+
+# a catalog whose changes row of the merge of files names a deletion as well does not tell whether the rows live on
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:1,merge_adjacent:1'
+WHERE branch_id = 0 AND snapshot_id = 5
+
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+----
+data file	1	0	5	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+<REGEX>:.*table 1 cannot take both: main holds the end of data file 0 since snapshot 3, which snapshot 4 of the branch.*
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+4	7	NULL
+
+query II
+SELECT count(*), count(*) FILTER (i = 50) FROM dl.t
+----
+199	1

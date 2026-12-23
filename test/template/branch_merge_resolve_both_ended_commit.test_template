@@ -87,12 +87,16 @@ SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_de
 0	5	7	0
 0	20	6	0
 
-query IIII
+query III
 SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t AT (VERSION => 7)),
-    (SELECT count(*) FROM dl.t AT (VERSION => 8)),
-    (SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = 1)
+    (SELECT count(*) FROM dl.t AT (VERSION => 8))
 ----
-9	97	60	60
+9	97	60
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+60
 
 # each row is told once, at the commit that deleted it first
 query ITII
@@ -166,10 +170,15 @@ GROUP BY snapshot_id ORDER BY snapshot_id
 12	11
 13	29
 
-query II
-SELECT (SELECT count(*) FROM dl.t), (SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = 1)
+query I
+SELECT count(*) FROM dl.t
 ----
-60	60
+60
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+60
 
 # main at 16 writes a data file of 40 rows, hold continues from 16 (its creation is 17) and ends it at 17
 statement ok
@@ -224,11 +233,16 @@ SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME
 ----
 0	0
 
-query IIII
+query III
 SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl')),
-    (SELECT count(*) FROM dl.t), (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id <> 0)
+    (SELECT count(*) FROM dl.t)
 ----
-19	2	89	1
+19	2	89
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id <> 0
+----
+1
 
 # the answer main still lands for that branch
 query IIT
@@ -284,12 +298,16 @@ WHERE data_file_id = getvariable('fourth_file') ORDER BY ALL
 19	0	0
 23	0	1
 
-query IIII
-SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM meta.ducklake_delete_file_visibility
-    WHERE branch_id <> 0), (SELECT count(*) FROM dl.t),
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t)
+----
+26	60
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id <> 0),
     (SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = 1)
 ----
-26	0	60	60
+0	60
 
 # the row of that delete file is gone and its file is scheduled for deletion once
 query II

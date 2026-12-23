@@ -115,7 +115,7 @@ CALL ducklake_reset_branch('dl', 'far', version => 5)
 statement error con1
 COMMIT
 ----
-attempting to merge branch with name far - but another transaction has dropped or merged it already
+attempting to merge branch with name far - but another transaction has dropped, merged, rebased or reset it already
 
 # nothing of either merge landed
 query II
