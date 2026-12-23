@@ -150,14 +150,14 @@ CALL ducklake_rebase_branch('dl', 'late')
 ----
 Cannot rebase branch "late" yet, branch "dev" has committed since snapshot 7, which the branch continues from, and snapshot 11 of the branch rewrote data files
 
-# by hand the rewrite is a flush, as an older version writes it
+# by hand the rewrite is a compaction, as an older version lists it
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inline_flush:1' WHERE branch_id = 5 AND snapshot_id = 11
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'compacted_table:1' WHERE branch_id = 5 AND snapshot_id = 11
 
 statement error
 CALL ducklake_rebase_branch('dl', 'late')
 ----
-Cannot rebase branch "late" yet, branch "dev" has committed since snapshot 7, which the branch continues from, and snapshot 11 of the branch flushed inlined data
+Cannot rebase branch "late" yet, branch "dev" has committed since snapshot 7, which the branch continues from, and snapshot 11 of the branch lists a compaction of an older version
 
 # by hand a snapshot of late holds no changes row, the call is told so first
 statement ok

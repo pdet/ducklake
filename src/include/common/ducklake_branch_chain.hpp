@@ -37,14 +37,14 @@ public:
 	static DuckLakeBranchChain OfBranch(idx_t branch_id);
 	//! Walks the parents of the branch to the root, fails on a cycle or a missing parent
 	static DuckLakeBranchChain Resolve(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id);
-	//! The nearest parent of the branch that is main or holds a name, the one a merge lands on, if any
-	static optional_ptr<const DuckLakeBranchInfo> NamedParent(const vector<DuckLakeBranchInfo> &branches,
-	                                                          const DuckLakeBranchInfo &branch);
 	//! The named branches that continue from the branch, parents first, a merge or a rebase moves them with it
 	static vector<DuckLakeBranchInfo> BranchesBelow(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id);
 	//! The newest snapshot both chains read, unset for one branch, false when they share no root
 	static bool SharedSnapshot(const DuckLakeBranchChain &left, const DuckLakeBranchChain &right,
 	                           optional_idx &snapshot_id);
+	//! The nearest named ancestor or main, where a merge of the branch lands, if its parents reach one
+	static optional_ptr<const DuckLakeBranchInfo> FindNamedParent(const vector<DuckLakeBranchInfo> &branches,
+	                                                              const DuckLakeBranchInfo &branch);
 	//! The branch with the id, if any
 	static optional_ptr<const DuckLakeBranchInfo> FindBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                                         idx_t branch_id);

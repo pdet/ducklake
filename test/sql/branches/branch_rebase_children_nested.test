@@ -116,14 +116,14 @@ attempting to rebase branch "low" - but its snapshot 6 meets snapshot 7 of branc
 statement ok
 ROLLBACK
 
-# a snapshot of low that flushed inlined rows, by a changes row by hand
+# a snapshot of low that lists a compaction of an older version, by a changes row by hand
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inline_flush:2' WHERE branch_id = 3 AND snapshot_id = 7
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'compacted_table:2' WHERE branch_id = 3 AND snapshot_id = 7
 
 statement error
 CALL ducklake_rebase_branch('dl', 'up')
 ----
-Cannot rebase branch "low" yet, main has committed since snapshot 3, which branch "up" continues from, and snapshot 7 of the branch flushed inlined data
+Cannot rebase branch "low" yet, main has committed since snapshot 3, which branch "up" continues from, and snapshot 7 of the branch lists a compaction of an older version
 
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:2'
