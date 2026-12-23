@@ -1120,7 +1120,7 @@ PhysicalOperator &DuckLakeCatalog::PlanCreateTableAs(ClientContext &context, Phy
 	auto &columns = create_info.columns;
 	auto &duck_transaction = DuckLakeTransaction::Get(context, *this);
 	auto &duck_schema = op.schema.Cast<DuckLakeSchemaEntry>();
-	if (OnBranch() && create_info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
+	if (OnBranch() && !GetAttached().IsReadOnly() && create_info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
 		// a refused replace fails before the copy writes a file
 		auto existing_entry =
 		    duck_schema.GetEntry(GetCatalogTransaction(context), CatalogType::TABLE_ENTRY, create_info.GetTableName());
