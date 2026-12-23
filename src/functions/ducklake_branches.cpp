@@ -29,12 +29,19 @@ static DuckLakeCatalog &GetBranchChangeCatalog(ClientContext &context, TableFunc
 	return DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
 }
 
-//! Branches are created and dropped on an attach of main
-static void RefuseBranchAttach(const DuckLakeCatalog &catalog) {
+//! Refuses a branch function on an attach of a branch, by default with the words of a creation and a drop
+static void RefuseBranchAttach(const DuckLakeCatalog &catalog, const string &action = "creating or dropping branches",
+                               const string &hint = "create and drop branches on an attach of main") {
 	if (catalog.OnBranch()) {
-		catalog.ThrowUnsupportedOnBranch("creating or dropping branches",
-		                                 "create and drop branches on an attach of main");
+		catalog.ThrowUnsupportedOnBranch(action, hint);
 	}
+}
+
+DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
+                                                             DatabaseModificationType modification) {
+	auto &catalog = GetBranchCatalog(context, input);
+	RegisterCatalogWrite(context, input, catalog, modification);
+	return catalog;
 }
 
 static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFunctionBindInput &input,
@@ -80,10 +87,9 @@ static void DropBranchExecute(ClientContext &context, TableFunctionInput &data_p
 
 static unique_ptr<FunctionData> ResetBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                 vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
-	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog,
-	                                                DatabaseModificationType::DROP_CATALOG_ENTRY |
-	                                                    DatabaseModificationType::CREATE_CATALOG_ENTRY);
+	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(
+	    context, input, DatabaseModificationType::DROP_CATALOG_ENTRY | DatabaseModificationType::CREATE_CATALOG_ENTRY);
+	RefuseBranchAttach(catalog, "resetting branches", "reset a branch on an attach of main");
 	auto result =
 	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
 	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
@@ -114,6 +120,8 @@ struct DuckLakeMergeBranchData : public TableFunctionData {
 	map<TableIndex, DuckLakeMergeAnswer> answers;
 	//! Whether the transaction held another change when the statement was bound
 	bool changes_made = false;
+	//! Whether the function rebases the branch, it merges the branch otherwise
+	bool rebase = false;
 };
 
 //! The answers a call of a merge gives by table id, each table once
@@ -144,21 +152,45 @@ static map<TableIndex, DuckLakeMergeAnswer> BindMergeAnswers(const TableFunction
 	return answers;
 }
 
-//! What a merge of a branch and the list of its conflicts bind alike: an attach of main and the name of the branch
-static unique_ptr<DuckLakeMergeBranchData> BindMergedBranch(ClientContext &context, TableFunctionBindInput &input) {
-	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
-	if (catalog.OnBranch()) {
-		catalog.ThrowUnsupportedOnBranch("merging branches", "merge branches on an attach of main");
-	}
-	return make_uniq<DuckLakeMergeBranchData>(catalog,
-	                                          DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
+//! The signature a merge and a rebase share, a merge takes the answers of its call beside it
+static FunctionSignature ReplayBranchSignature(bool rebase) {
+	auto signature = FunctionSignature()
+	                     .AddPositionalOnly("catalog", LogicalType::VARCHAR)
+	                     .AddPositionalOnly("branch_name", LogicalType::VARCHAR);
+	signature.WithTypedKwargs("options", [rebase](TypedKwargs &options) {
+		options.Add("dry_run", LogicalType::BOOLEAN);
+		if (!rebase) {
+			options.Add("resolve_tables", LogicalType::MAP(LogicalType::BIGINT, LogicalType::VARCHAR));
+		}
+	});
+	return signature;
 }
 
-static unique_ptr<FunctionData> MergeBranchBind(ClientContext &context, TableFunctionBindInput &input,
-                                                vector<LogicalType> &return_types, vector<Identifier> &names) {
-	// the words of the answers are checked before the lake is looked at
-	auto answers = BindMergeAnswers(input);
-	auto result = BindMergedBranch(context, input);
+//! What a merge, a rebase and the list of the conflicts of a merge bind alike: an attach of main and the branch
+static unique_ptr<DuckLakeMergeBranchData> BindMergedBranch(ClientContext &context, TableFunctionBindInput &input,
+                                                            bool rebase = false) {
+	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
+	if (catalog.OnBranch()) {
+		catalog.ThrowUnsupportedOnBranch(rebase ? "rebasing branches" : "merging branches",
+		                                 rebase ? "rebase branches on an attach of main"
+		                                        : "merge branches on an attach of main");
+	}
+	auto result = make_uniq<DuckLakeMergeBranchData>(
+	    catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
+	result->rebase = rebase;
+	return result;
+}
+
+//! The bind a merge and a rebase share, the flag says which of the two the function does
+static unique_ptr<FunctionData> ReplayBranchBind(ClientContext &context, TableFunctionBindInput &input,
+                                                 vector<LogicalType> &return_types, vector<Identifier> &names,
+                                                 bool rebase) {
+	// the words of the answers are checked before the lake is looked at, a rebase takes none
+	map<TableIndex, DuckLakeMergeAnswer> answers;
+	if (!rebase) {
+		answers = BindMergeAnswers(input);
+	}
+	auto result = BindMergedBranch(context, input, rebase);
 	auto &catalog = result->catalog;
 	result->dry_run = DuckLakeTableFunctionUtil::GetBooleanOption(input, "dry_run", false);
 	result->answers = std::move(answers);
@@ -177,14 +209,26 @@ static unique_ptr<FunctionData> MergeBranchBind(ClientContext &context, TableFun
 	return_types.emplace_back(LogicalType::VARCHAR);
 	names.emplace_back("rewritten_files");
 	return_types.emplace_back(LogicalType::BIGINT);
-	names.emplace_back("resolved");
-	return_types.emplace_back(LogicalType::MAP(LogicalType::VARCHAR, LogicalType::LIST(LogicalType::VARCHAR)));
+	if (!rebase) {
+		names.emplace_back("resolved");
+		return_types.emplace_back(LogicalType::MAP(LogicalType::VARCHAR, LogicalType::LIST(LogicalType::VARCHAR)));
+	}
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
-	// the commit conflicts with branch changes after the snapshot the merge was validated against
+	// the commit conflicts with branch changes after the snapshot the call was validated against
 	transaction.GetSnapshot();
-	// no other function of the statement runs yet, while the merge executes they write what this reads
+	// no other function of the statement runs yet, while the call executes they write what this reads
 	result->changes_made = transaction.ChangesMadeBesidesMerges();
 	return std::move(result);
+}
+
+static unique_ptr<FunctionData> MergeBranchBind(ClientContext &context, TableFunctionBindInput &input,
+                                                vector<LogicalType> &return_types, vector<Identifier> &names) {
+	return ReplayBranchBind(context, input, return_types, names, false);
+}
+
+static unique_ptr<FunctionData> RebaseBranchBind(ClientContext &context, TableFunctionBindInput &input,
+                                                 vector<LogicalType> &return_types, vector<Identifier> &names) {
+	return ReplayBranchBind(context, input, return_types, names, true);
 }
 
 static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
@@ -193,15 +237,20 @@ static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_
 	if (!state.executed) {
 		state.executed = true;
 		auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
-		for (auto &snapshot : transaction.MergeBranch(data.name, data.dry_run, data.changes_made, data.answers)) {
+		auto snapshots =
+		    data.rebase ? transaction.RebaseBranch(context, data.name, data.dry_run, data.changes_made)
+		                : transaction.MergeBranch(context, data.name, data.dry_run, data.changes_made, data.answers);
+		for (auto &snapshot : snapshots) {
 			vector<Value> row;
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.source_snapshot)));
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.snapshot)));
 			row.push_back(DuckLakeSnapshotsFunction::ChangesMadeToValue(snapshot.changes_made));
 			row.push_back(snapshot.conflict.empty() ? Value(LogicalType::VARCHAR) : Value(snapshot.conflict));
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.rewritten_files)));
-			row.push_back(
-			    DuckLakeSnapshotsFunction::ResolvedTablesToValue(snapshot.resolved_main, snapshot.resolved_both));
+			if (!data.rebase) {
+				row.push_back(
+				    DuckLakeSnapshotsFunction::ResolvedTablesToValue(snapshot.resolved_main, snapshot.resolved_both));
+			}
 			state.rows.push_back(std::move(row));
 		}
 	}
@@ -285,7 +334,7 @@ static void MergeConflictsExecute(ClientContext &context, TableFunctionInput &da
 	if (!state.executed) {
 		state.executed = true;
 		auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
-		auto merge = transaction.MergeConflicts(data.name);
+		auto merge = transaction.MergeConflicts(context, data.name);
 		// the rows of a table share one lookup of its names
 		map<TableIndex, optional_ptr<CatalogEntry>> tables;
 		for (auto &conflict : merge.conflicts) {
@@ -416,15 +465,8 @@ DuckLakeResetBranchFunction::DuckLakeResetBranchFunction()
 }
 
 DuckLakeMergeBranchFunction::DuckLakeMergeBranchFunction()
-    : TableFunction("ducklake_merge_branch",
-                    FunctionSignature()
-                        .AddPositionalOnly("catalog", LogicalType::VARCHAR)
-                        .AddPositionalOnly("branch_name", LogicalType::VARCHAR),
-                    MergeBranchExecute, MergeBranchBind, DuckLakeRunOnceState::Init) {
-	GetSignature().WithTypedKwargs("options", [&](TypedKwargs &options) {
-		options.Add("dry_run", LogicalType::BOOLEAN)
-		    .Add("resolve_tables", LogicalType::MAP(LogicalType::BIGINT, LogicalType::VARCHAR));
-	});
+    : TableFunction("ducklake_merge_branch", ReplayBranchSignature(false), MergeBranchExecute, MergeBranchBind,
+                    DuckLakeRunOnceState::Init) {
 }
 
 DuckLakeMergeConflictsFunction::DuckLakeMergeConflictsFunction()
@@ -433,6 +475,11 @@ DuckLakeMergeConflictsFunction::DuckLakeMergeConflictsFunction()
                         .AddPositionalOnly("catalog", LogicalType::VARCHAR)
                         .AddPositionalOnly("branch_name", LogicalType::VARCHAR),
                     MergeConflictsExecute, MergeConflictsBind, DuckLakeRunOnceState::Init) {
+}
+
+DuckLakeRebaseBranchFunction::DuckLakeRebaseBranchFunction()
+    : TableFunction("ducklake_rebase_branch", ReplayBranchSignature(true), MergeBranchExecute, RebaseBranchBind,
+                    DuckLakeRunOnceState::Init) {
 }
 
 DuckLakeBranchesFunction::DuckLakeBranchesFunction() : DuckLakeBaseMetadataFunction("ducklake_branches", BranchesBind) {

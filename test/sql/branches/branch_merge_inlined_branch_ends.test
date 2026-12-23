@@ -73,7 +73,7 @@ CALL ducklake_drop_branch('dl', 'gone')
 statement error con1
 COMMIT
 ----
-attempting to merge branch with name gone - but another transaction has dropped or merged it already
+attempting to merge branch with name gone - but another transaction has dropped, merged, rebased or reset it already
 
 # the drop took the table of the branch, the merge wrote nothing
 query I
@@ -124,7 +124,7 @@ CALL ducklake_reset_branch('dl', 'fork', version => 4)
 statement error con1
 COMMIT
 ----
-attempting to merge branch with name fork - but another transaction has dropped or merged it already
+attempting to merge branch with name fork - but another transaction has dropped, merged, rebased or reset it already
 
 # the reset removed the row of the branch with its table, the branch of the name continues from main without a row
 query II

@@ -85,17 +85,17 @@ DETACH at_rows
 statement error
 SELECT * FROM ducklake_merge_conflicts('dl', 'flushed_rows')
 ----
-snapshot 12 of the branch flushed inlined data or rewrote data files
+snapshot 12 of the branch flushed inlined data
 
 statement error
 CALL ducklake_merge_branch('dl', 'flushed_rows', resolve_tables => MAP {1: 'main'})
 ----
-snapshot 12 of the branch flushed inlined data or rewrote data files
+snapshot 12 of the branch flushed inlined data
 
 statement error
 CALL ducklake_merge_branch('dl', 'flushed_rows', resolve_tables => MAP {1: 'both'})
 ----
-snapshot 12 of the branch flushed inlined data or rewrote data files
+snapshot 12 of the branch flushed inlined data
 
 # takes_both inlines deletions of rows of the file of b at 12 and 13 and flushes them at 14, main inlines a row at 16
 statement ok
