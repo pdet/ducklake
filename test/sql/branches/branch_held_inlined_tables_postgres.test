@@ -95,7 +95,7 @@ foreach call drop_branch('dl','dropped') reset_branch('dl','reset',version=>4) r
 statement error
 CALL ducklake_{call}
 ----
-<REGEX>:.*Another transaction holds a lock that this commit needs.*canceling statement due to lock timeout.*
+<REGEX>:.*transaction\.\nAnother transaction holds a lock that this commit needs.*canceling statement due to lock timeout.*
 
 endloop
 

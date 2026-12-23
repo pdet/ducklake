@@ -629,6 +629,7 @@
         "test/sql/branches/branch_merge_inlined_change_feed.test",
         "test/sql/branches/branch_merge_inlined_bounds.test",
         "test/sql/branches/branch_merge_inlined_open_attach.test",
+        "test/sql/branches/branch_merge_inlined_open_read.test",
         "test/sql/branches/branch_merge_inlined_version_gap.test",
         "test/sql/branches/branch_merge_inlined_rewritten.test",
         "test/sql/branches/branch_merge_inlined_expire.test",
