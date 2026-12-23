@@ -18,12 +18,12 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 query TT
 SELECT parameters, parameter_types FROM duckdb_functions() WHERE function_name = 'ducklake_tables_changed_since'
 ----
-[catalog, base_branch]	[VARCHAR, VARCHAR]
+[catalog, base_branch, branch]	[VARCHAR, VARCHAR, VARCHAR]
 
 statement error
 SELECT table_id FROM ducklake_tables_changed_since('dl', base_branch => 'main')
 ----
-Invalid named parameter "base_branch"
+No function matches
 
 # the id, the names at the head and at the shared snapshot, the two marks and seven counts of snapshots
 query TT
