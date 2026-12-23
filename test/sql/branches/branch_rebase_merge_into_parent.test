@@ -201,7 +201,7 @@ SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FR
 ----
 12	[1, 10, 20, 30]
 
-# kid has the id 7, continues from snapshot 12 of dev and rewrites its data file at its snapshot 15
+# kid has the id 6, continues from snapshot 12 of dev and rewrites its data file at its snapshot 15
 statement ok
 CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
 
