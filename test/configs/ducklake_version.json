@@ -212,7 +212,16 @@
         "test/sql/rest/rest_expired_merge_change_feed.test",
         "test/sql/table_changes/table_changes_expired_merge_snapshots.test",
         "test/sql/table_changes/table_changes_merge_ends_sources.test",
-        "test/sql/table_changes/table_changes_merge_memo_expiry.test"
+        "test/sql/table_changes/table_changes_merge_memo_expiry.test",
+        "test/sql/time_travel/sqlite_wal_time_travel_below_merge_open_transaction.test",
+        "test/sql/time_travel/sqlite_wal_time_travel_below_merge_released_statement.test",
+        "test/sql/time_travel/time_travel_below_merge.test",
+        "test/sql/time_travel/time_travel_below_merge_open_transaction.test",
+        "test/sql/time_travel/time_travel_below_merge_partition_lookup.test",
+        "test/sql/time_travel/time_travel_below_merge_released_statement.test",
+        "test/sql/time_travel/time_travel_below_merge_removed_file.test",
+        "test/sql/time_travel/time_travel_below_merge_schema_change.test",
+        "test/sql/time_travel/time_travel_below_merge_shared_schema_begin.test"
       ]
     },
     {

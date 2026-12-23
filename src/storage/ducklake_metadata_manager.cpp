@@ -5631,12 +5631,12 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 		inlined_deletions = ReadInlinedFileDeletions(table_id, snapshot, include_local_changes, &inherited_deletions);
 	}
 
-	// a scan with an AT clause below the snapshot of its transaction
-	auto transaction_snapshot = transaction.GetSnapshot().snapshot_id;
-	auto below_transaction =
-	    !include_local_changes && !catalog.OnBranch() && snapshot.snapshot_id < transaction_snapshot;
+	// a scan with an AT clause below the snapshot of its transaction, a merge on DuckLake 1.x keeps no sources
+	auto below_transaction = catalog.SupportsBranching() && !catalog.OnBranch() && !include_local_changes &&
+	                         snapshot.snapshot_id < transaction.GetSnapshot().snapshot_id;
 	auto list_merged_files =
-	    below_transaction && catalog.MayReadMergedFiles(table_id, transaction_snapshot, snapshot.snapshot_id);
+	    below_transaction &&
+	    catalog.MayReadMergedFiles(table_id, transaction.GetSnapshot().snapshot_id, snapshot.snapshot_id);
 	auto query = GenerateFileListQuery(table, snapshot, filter_info, file_order, runtime_filter_stats_columns,
 	                                   list_merged_files ? FileListType::SCAN_BELOW_MERGES : FileListType::SCAN);
 	auto result = Query(snapshot, query);
@@ -5715,7 +5715,7 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 	if (list_merged_files && merged_files.empty() && !finds_partition &&
 	    !transaction.ExpiredSnapshotsInMetadataTransaction() && !transaction.ReleasedMetadataTransaction()) {
 		// a partition lookup, its own expiry or the later view behind a release can hide a merged file it reads
-		catalog.CacheNoMergedFiles(table_id, transaction_snapshot, snapshot.snapshot_id);
+		catalog.CacheNoMergedFiles(table_id, transaction.GetSnapshot().snapshot_id, snapshot.snapshot_id);
 	}
 	if (below_transaction) {
 		ReadMergedFiles(table_id, snapshot, files, merged_files);

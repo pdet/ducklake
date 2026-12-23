@@ -64,10 +64,23 @@ SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_{version}_files/main/t/*'
 ----
 1
 
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 query I
 SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 3)
 ----
 [1, 2]
+
+statement ok
+CALL disable_logging()
+
+# its listing asks for no merged file that begins later
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE query LIKE '%data.partial_max < data.begin_snapshot%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	0
 
 query III
 SELECT i, rowid, snapshot_id FROM dl.t ORDER BY i
