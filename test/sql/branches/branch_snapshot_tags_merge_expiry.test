@@ -337,7 +337,7 @@ sleep 3100 milliseconds
 
 # an expiry of main ends the tag whose time has passed, 28, and main creates it again on 28, 29
 statement ok
-CALL ducklake_expire_snapshots('dl', older_than => now() - INTERVAL 1 HOUR)
+CALL ducklake_expire_snapshots('dl', older_than => now()::TIMESTAMP - INTERVAL 1 HOUR)
 
 statement ok
 CALL ducklake_create_tag('dl', 'nightly')
