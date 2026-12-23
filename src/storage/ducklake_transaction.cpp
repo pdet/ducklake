@@ -2803,6 +2803,13 @@ void DuckLakeTransaction::CheckPickedSource(const DuckLakePickedCommit &commit) 
 	auto &metadata_manager = GetMetadataManager();
 	set<pair<idx_t, idx_t>> existing;
 	if (commit.snapshots_found) {
+		if (commit.revert) {
+			// an expiry in the statement of the call is no other transaction
+			lock_guard<mutex> guard(snapshot_tag_lock);
+			for (auto &snapshot : DuckLakeTransactionState::PickedSnapshots(commit)) {
+				CheckRevertedSnapshotNotExpired(commit, snapshot);
+			}
+		}
 		existing = ReadPickedSnapshots(metadata_manager, commit, DuckLakeTransactionState::PickedSnapshots(commit));
 	}
 	if (!commit.revert) {

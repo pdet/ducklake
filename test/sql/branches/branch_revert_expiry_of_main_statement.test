@@ -125,7 +125,23 @@ COMMIT
 statement ok
 RESET default_transaction_invalidation_policy
 
-# none of the seven wrote a row, a snapshot or a file that stays
+# the change list of snapshot 3 names an insert it did not make, its revert finds no row and is refused as well
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1' WHERE snapshot_id = 3
+
+statement error
+SELECT r.table_name, e.snapshot_id FROM ducklake_revert('lake', 3) r,
+    ducklake_expire_snapshots('lake', versions => [2]) e
+----
+Cannot revert snapshot 3 of branch "main": snapshot 2, the snapshot before it, is expired by this transaction
+
+statement error
+SELECT r.table_name, e.snapshot_id FROM ducklake_revert('lake', 3) r,
+    ducklake_expire_snapshots('lake', versions => [3]) e
+----
+Invalid Input Error: Cannot revert snapshot 3 of branch "main": the snapshot is expired by this transaction
+
+# none of the nine wrote a row, a snapshot or a file that stays
 query TTI
 FROM lake_state()
 ----

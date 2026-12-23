@@ -437,7 +437,7 @@ public:
 	shared_ptr<DuckLakePickedCommit> BindPickedCommit(const string &branch_name, idx_t snapshot_id, bool revert);
 	//! Reads the bound commit and the snapshot before it over its chain, fails unless it is picked or reverted
 	void ReadPickedCommit(DuckLakePickedCommit &commit);
-	//! Fails with a conflict when the branch of the bound commit or a snapshot row that its read found is gone since
+	//! Refuses a revert whose snapshots this transaction expired, fails when the branch or a found snapshot row is gone
 	void CheckPickedSource(const DuckLakePickedCommit &commit);
 	//! Notes that the client plans a call of the function, fails in a shared transaction or while a noted query runs
 	void PlanPickAlone(ClientContext &context, const string &function_name);
