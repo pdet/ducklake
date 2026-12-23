@@ -346,6 +346,122 @@ SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM d
 statement ok
 DETACH dev
 
+# an eighth dev continues from 30 and holds 31 a row and 32 the drop of base
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (17)
+
+statement ok
+CALL ducklake_drop_tag('dev', 'base')
+
+statement ok con1
+BEGIN
+
+query IIT con1
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'dev')
+----
+31	32	{tables_inserted_into=[1]}
+32	33	{tags_dropped=[base]}
+
+# main moves base between the call and the commit of the merge, as its snapshot 32
+statement ok
+CALL ducklake_replace_tag('dl', 'base', version => 31)
+
+# the commit would leave out a drop that the call listed as one that lands
+statement error con1
+COMMIT
+----
+attempting to leave out tag with name base - but another transaction has changed a tag with this name
+
+# a new call lists the name as left out, so its commit takes another move of base, the snapshot 33 of main
+statement ok con1
+BEGIN
+
+query IIT con1
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'dev')
+----
+31	33	{tables_inserted_into=[1]}
+32	34	{tags_left_out=[base]}
+
+statement ok
+CALL ducklake_replace_tag('dl', 'base', version => 32)
+
+statement ok con1
+COMMIT
+
+query IT
+SELECT (SELECT id FROM dl.current_snapshot()),
+       (SELECT list((snapshot_id, created_snapshot_id)) FROM ducklake_tags('dl') WHERE tag_name = 'base')
+----
+36	[(32, 33)]
+
+statement ok
+DETACH dev
+
+# a ninth dev continues from 36 and holds 37 a row, main moves own as its snapshot 38
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (18)
+
+statement ok
+CALL ducklake_replace_tag('dl', 'own', version => 37)
+
+statement ok con1
+BEGIN
+
+query IIT con1
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'dev')
+----
+37	39	{tables_inserted_into=[1]}
+
+# dev drops own between the call and the commit of the merge, a change the call did not list
+statement ok con2
+CALL ducklake_drop_tag('dev', 'own')
+
+statement error con1
+COMMIT
+----
+attempting to leave out tag with name own - but another transaction has changed a tag with this name
+
+# a writer of main tags its snapshot 38 in a transaction that stays open across the merge
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_create_tag('dl', 'w')
+
+query IIT
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'dev')
+----
+37	39	{tables_inserted_into=[1]}
+38	40	{tags_left_out=[own]}
+
+# its commit reads the lists of the merge, the one of 40 names no change
+statement ok con2
+COMMIT
+
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl') WHERE tag_name IN ('own', 'w')
+ORDER BY tag_name
+----
+own	37	38
+w	38	42
+
+statement ok
+DETACH dev
+
 # every snapshot has its changes row and no tag row or end names a branch
 query III
 SELECT (SELECT count(*) FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c

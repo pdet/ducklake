@@ -265,7 +265,7 @@ FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-<REGEX>:.*attempting to merge branch "dev" - but its snapshot 3 meets snapshot 3 of main - attempting to insert into table with index "\d+" - but another transaction has dropped it.*
+<REGEX>:.*attempting to merge branch "dev" - but its snapshot 3 meets snapshot 3 of main - attempting to insert into table with index "\d+" - but another transaction has dropped it
 
 query II
 SELECT branch_id, max(snapshot_id) FROM meta.ducklake_snapshot GROUP BY branch_id ORDER BY 1

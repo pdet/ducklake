@@ -106,10 +106,28 @@ ORDER BY source_snapshot
 13	17	{tags_created=[moved], tags_dropped=[moved]}	NULL	0
 14	18	{tags_dropped=[base]}	NULL	0
 
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 query I
 SELECT count(*) FROM ducklake_merge_branch('dl', 'dev')
 ----
 10
+
+statement ok
+CALL disable_logging()
+
+# every tag of dev lands, so the merge moves the rows of its tags and deletes none by the name of a tag
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(q, 'UPDATE \S*ducklake_snapshot_tag SET branch_id = 0, ')),
+       count(*) FILTER (WHERE regexp_matches(q,
+           'DELETE FROM \S*ducklake_snapshot_tag(_visibility)? WHERE branch_id = 1 AND '))
+FROM logged()
+----
+1	0
+
+statement ok
+CALL truncate_duckdb_logs()
 
 # the rows of the tags of dev are rows of main, the end dev wrote for base is an end of main
 query TIIIIT
@@ -300,6 +318,69 @@ query IIIII
 SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
 ----
 0	20	1	12	16
+
+# main holds 26 the tag nightly on 25 and 27 the creation of night, night continues from 26 and holds 27 a row
+statement ok
+CALL ducklake_create_tag('dl', 'nightly', expires_at => now()::TIMESTAMP + INTERVAL 3 SECOND)
+
+statement ok
+CALL ducklake_create_branch('dl', 'night')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS night (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'night', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO night.t VALUES (200)
+
+sleep 3100 milliseconds
+
+# an expiry of main ends the tag whose time has passed, 28, and main creates it again on 28, 29
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now() - INTERVAL 1 HOUR)
+
+statement ok
+CALL ducklake_create_tag('dl', 'nightly')
+
+# night lists the old tag until it drops it, 28
+statement ok
+CALL ducklake_drop_tag('night', 'nightly')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'night')
+----
+27	30	{tables_inserted_into=[1]}	NULL
+28	31	{tags_left_out=[nightly]}	NULL
+
+statement ok
+CALL disable_logging()
+
+# its batch deletes what night, the branch 4, wrote for the tag, from the rows and then from the ends
+query I
+SELECT count(*) FROM logged() WHERE regexp_matches(q,
+    'DELETE FROM \S*ducklake_snapshot_tag WHERE branch_id = 4 AND [^;]* IN \(''nightly''\); ' ||
+    'DELETE FROM \S*ducklake_snapshot_tag_visibility WHERE branch_id = 4 AND [^;]* IN \(''nightly''\);')
+----
+1
+
+# main holds the tag it created again and one end of the old one, the merge is snapshot 32
+query IT
+SELECT (SELECT id FROM dl.current_snapshot()),
+       (SELECT list((snapshot_id, created_snapshot_id)) FROM ducklake_tags('dl') WHERE tag_name = 'nightly')
+----
+32	[(28, 29)]
+
+query IIII
+SELECT branch_id, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_snapshot_tag_visibility
+WHERE tag_name = 'nightly'
+----
+0	0	26	28
+
+statement ok
+DETACH night
 
 include test/template/branch_write_invariants.test_template
 

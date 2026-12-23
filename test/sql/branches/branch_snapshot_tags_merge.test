@@ -433,22 +433,22 @@ CALL ducklake_drop_tag('dl', 'm1')
 statement ok
 CALL ducklake_drop_tag('dl', 'pin')
 
-# a tag commit of the branch meets a tag commit of main on its name by the four rules of a commit
+# d2 holds no tag Both and no m1, what it did under these names is left out, its pin meets the drop of main
 query IIT
 SELECT source_snapshot, snapshot, replace(conflict, ' - but another transaction has', ',')
 FROM ducklake_merge_branch('dl', 'd2', dry_run => true)
 ----
 23	27	NULL
-24	28	snapshot 24 of main - attempting to create tag with name Both, created a tag with this name already
-25	29	snapshot 25 of main - attempting to drop tag with name m1, dropped it already
-26	30	snapshot 24 of main - attempting to drop tag with name Both, created a tag with this name
+24	28	NULL
+25	29	NULL
+26	30	NULL
 27	31	snapshot 26 of main - attempting to create tag with name pin, dropped a tag with this name
 
-# the merge fails on the first of them
+# the merge fails on it and names the way out
 statement error
 CALL ducklake_merge_branch('dl', 'd2')
 ----
-its snapshot 24 meets snapshot 24 of main - attempting to create tag with name Both - but another transaction has
+its snapshot 27 meets snapshot 26 of main - attempting to create tag with name pin - but another transaction has dropped a tag with this name. Drop the tag on the branch to merge it without that tag
 
 # the refused merge wrote nothing, main holds one tag of the name and the branch keeps its rows
 query II
@@ -464,9 +464,38 @@ SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
 ----
 26	2	3
 
-# the drop of the branch that cannot be merged takes its tag rows and its ends
+# d2 drops pin, 28, and is merged as 33, main keeps what it made of the three names
 statement ok
-CALL ducklake_drop_branch('dl', 'd2')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS d2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'd2', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_drop_tag('d2', 'pin')
+
+statement ok
+DETACH d2
+
+statement ok
+CALL ducklake_merge_branch('dl', 'd2')
+
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl')
+WHERE lower(tag_name) IN ('both', 'm1', 'pin')
+----
+both	23	24
+
+# the lists of its five tag commits name no change
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 26
+ORDER BY snapshot_id
+----
+27	inserted_into_table:1
+28	NULL
+29	NULL
+30	NULL
+31	NULL
+32	NULL
+33	merged_branch:"d2"
 
 query II
 SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 OR snapshot_branch_id <> 0),
