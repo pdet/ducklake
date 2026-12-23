@@ -326,298 +326,102 @@ endloop
 statement ok
 FROM on_server(free_reads('ducklake_data_file'))
 
-# a transaction that picked stays open until the commit beside it returned or waited for a table
-foreach signal pick_called commit_ended
-
-statement ok
-FROM on_server('CREATE SEQUENCE {signal}')
-
-endloop
-
-statement ok
-SET VARIABLE rearm = 'FROM on_server(''SELECT setval(''''pick_called'''', 1, false),
-    setval(''''commit_ended'''', 1, false)'')'
-
-set variable rearm <variable:rearm>
-
-# the transaction of the pick writes the lake, so it moves the signal by a read of the server
-statement ok
-SET VARIABLE called = 'SELECT * FROM postgres_query(''pg'', ''SELECT nextval(''''pick_called'''')'')'
-
-set variable called <variable:called>
-
-statement ok
-SET VARIABLE after_call = 'FROM on_server(''DO $w$
-BEGIN
-    FOR tick IN 1..1200 LOOP
-        IF (SELECT is_called FROM pick_called) THEN
-            RETURN;
-        END IF;
-        PERFORM pg_sleep(0.05);
-    END LOOP;
-    RAISE EXCEPTION ''''the pick never answered'''';
-END $w$'')'
-
-set variable after_call <variable:after_call>
-
-statement ok
-SET VARIABLE ended = 'FROM on_server(''SELECT nextval(''''commit_ended'''')'')'
-
-set variable ended <variable:ended>
-
-# a commit that waits for a table is past the deadlock check of the server once it waited for longer than its timeout
-statement ok
-FROM on_server('CREATE FUNCTION commit_ended_or_waits() RETURNS BOOLEAN
-LANGUAGE plpgsql VOLATILE AS $f$
-BEGIN
-    FOR tick IN 1..2400 LOOP
-        IF (SELECT is_called FROM commit_ended) OR EXISTS (
-            SELECT 1 FROM pg_locks
-            WHERE locktype = ''relation'' AND NOT granted
-              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-              AND clock_timestamp() - waitstart > 1.5 * current_setting(''deadlock_timeout'')::INTERVAL) THEN
-            RETURN true;
-        END IF;
-        PERFORM pg_sleep(0.05);
-    END LOOP;
-    RAISE EXCEPTION ''the commit beside the pick neither returned nor waited'';
-END $f$')
-
-# the rounds pin the pick that commits behind that check, ahead of it the server would end the commit beside it
-statement ok
-SET VARIABLE ended_or_waits = 'SELECT * FROM postgres_query(''pg'', ''SELECT commit_ended_or_waits()'')'
-
-set variable ended_or_waits <variable:ended_or_waits>
-
-# dev6 registered no table, its reset to the fork drops none and lands beside the open transaction
-statement ok
-{rearm}
-
-concurrentloop threadid 0 2
-
-onlyif threadid=0
-statement ok
+# dev6 registered no table, its reset to the fork drops none and lands beside the open transaction of a pick
+statement ok pick
 BEGIN
 
-onlyif threadid=0
-query TTIII
+query TTIII pick
 CALL ducklake_cherry_pick('lake', 'dev6', 10)
 ----
 main	t	0	0	2
 
-onlyif threadid=0
 statement ok
-{called}
+CALL ducklake_reset_branch('other', 'dev6', version => 8)
 
-onlyif threadid=0
-statement ok
-{ended_or_waits}
-
-# the reset returned while the transaction of the pick was open
-onlyif threadid=0
-query I
-SELECT * FROM postgres_query('pg', 'SELECT is_called FROM commit_ended')
-----
-true
-
-onlyif threadid=0
-statement error
+statement error pick
 COMMIT
 ----
 <REGEX>:.*cherry pick snapshot 10 of branch dev6 - but another transaction has removed the snapshot\n
 
-onlyif threadid=1
-statement ok
-{after_call}
-
-onlyif threadid=1
-statement ok
-CALL ducklake_reset_branch('other', 'dev6', version => 8)
-
-onlyif threadid=1
-statement ok
-{ended}
-
-endloop
-
-# the scans of the pick read the table of dev1, the server ends its commit as a deadlock and the drop of dev1 lands
-statement ok
-{rearm}
-
-# a view in the place of that table would end a drop or a reset to the fork, so the pairs issue them behind the call
-concurrentloop threadid 0 2
-
-onlyif threadid=0
-statement ok
+# the scans of the pick read the table of dev1, which the transaction holds, the drop of dev1 fails at once
+statement ok pick
 BEGIN
 
-onlyif threadid=0
-query TTIII
+query TTIII pick
 CALL ducklake_cherry_pick('lake', 'dev1', 10)
 ----
 main	t	0	1	0
 
-onlyif threadid=0
-statement ok
-{called}
-
-onlyif threadid=0
-statement ok
-{ended_or_waits}
-
-onlyif threadid=0
 statement error
-COMMIT
+CALL ducklake_drop_branch('other', 'dev1')
 ----
-deadlock detected
+<REGEX>:.*Another transaction holds a lock that this commit needs.*canceling statement due to lock timeout.*
 
-onlyif threadid=1
-statement ok
-{after_call}
+# the pick lands and the drop lands behind it
+statement ok pick
+COMMIT
 
-onlyif threadid=1
 statement ok
 CALL ducklake_drop_branch('other', 'dev1')
 
-onlyif threadid=1
-statement ok
-{ended}
-
-endloop
-
-# so does the reset of dev2 to its fork
-statement ok
-{rearm}
-
-concurrentloop threadid 0 2
-
-onlyif threadid=0
-statement ok
+# the reset of dev2 to its fork drops the table of dev2 and fails the same way
+statement ok pick
 BEGIN
 
-onlyif threadid=0
-query TTIII
+query TTIII pick
 CALL ducklake_cherry_pick('lake', 'dev2', 10)
 ----
 main	t	0	1	0
 
-onlyif threadid=0
-statement ok
-{called}
-
-onlyif threadid=0
-statement ok
-{ended_or_waits}
-
-onlyif threadid=0
 statement error
-COMMIT
+CALL ducklake_reset_branch('other', 'dev2', version => 8)
 ----
-deadlock detected
+<REGEX>:.*Another transaction holds a lock that this commit needs.*canceling statement due to lock timeout.*
 
-onlyif threadid=1
-statement ok
-{after_call}
+statement ok pick
+COMMIT
 
-onlyif threadid=1
 statement ok
 CALL ducklake_reset_branch('other', 'dev2', version => 8)
 
-onlyif threadid=1
-statement ok
-{ended}
-
-endloop
-
 # dev4 reads its snapshot 11 through the row its reset left without a name, the drop of dev4 takes that row too
-statement ok
-{rearm}
-
-concurrentloop threadid 0 2
-
-onlyif threadid=0
-statement ok
+statement ok pick
 BEGIN
 
-onlyif threadid=0
-query TTIII
+query TTIII pick
 CALL ducklake_cherry_pick('lake', 'dev4', 11)
 ----
 main	t	1	0	0
 
-onlyif threadid=0
-statement ok
-{called}
-
-onlyif threadid=0
-statement ok
-{ended_or_waits}
-
-onlyif threadid=0
 statement error
-COMMIT
+CALL ducklake_drop_branch('other', 'dev4')
 ----
-deadlock detected
+<REGEX>:.*Another transaction holds a lock that this commit needs.*canceling statement due to lock timeout.*
 
-onlyif threadid=1
-statement ok
-{after_call}
+statement ok pick
+COMMIT
 
-onlyif threadid=1
 statement ok
 CALL ducklake_drop_branch('other', 'dev4')
 
-onlyif threadid=1
-statement ok
-{ended}
-
-endloop
-
 # the pick read the superseded table of s, a flush of main gives up on its drop and lands beside the transaction
-statement ok
-{rearm}
-
-concurrentloop threadid 0 2
-
-onlyif threadid=0
-statement ok
+statement ok pick
 BEGIN
 
-onlyif threadid=0
-query TTIII
+query TTIII pick
 CALL ducklake_cherry_pick('lake', 'dev', 20)
 ----
 main	s	0	1	0
 
-onlyif threadid=0
-statement ok
-{called}
-
-onlyif threadid=0
-statement ok
-{ended_or_waits}
-
-onlyif threadid=0
-statement error
-COMMIT
-----
-<REGEX>:.*delete from table with index "2" - but another transaction has flushed the inlined data.*
-
-onlyif threadid=1
-statement ok
-{after_call}
-
-onlyif threadid=1
 query TTI
 CALL ducklake_flush_inlined_data('other', table_name => 's')
 ----
 main	s	1
 
-onlyif threadid=1
-statement ok
-{ended}
-
-endloop
+statement error pick
+COMMIT
+----
+<REGEX>:.*delete from table with index "2" - but another transaction has flushed the inlined data.*
 
 # the superseded table stands empty and registered behind that flush
 query II
@@ -832,55 +636,21 @@ statement ok
 INSERT INTO feed_src SELECT 'dev10', snapshot_id, change_type, rowid, i, v FROM src.table_changes('t', 16, 16)
 
 # the scans of the pick read the table of dev10, a flush of dev10 drops no table and lands beside the open transaction
-statement ok
-{rearm}
-
-concurrentloop threadid 0 2
-
-onlyif threadid=0
-statement ok
+statement ok pick
 BEGIN
 
-onlyif threadid=0
-query TTIII
+query TTIII pick
 CALL ducklake_cherry_pick('lake', 'dev10', 16)
 ----
 main	t	0	1	0
 
-onlyif threadid=0
-statement ok
-{called}
-
-onlyif threadid=0
-statement ok
-{ended_or_waits}
-
-# the flush returned while the transaction of the pick was open
-onlyif threadid=0
-query I
-SELECT * FROM postgres_query('pg', 'SELECT is_called FROM commit_ended')
-----
-true
-
-onlyif threadid=0
-statement ok
-COMMIT
-
-onlyif threadid=1
-statement ok
-{after_call}
-
-onlyif threadid=1
 query TTI
 CALL ducklake_flush_inlined_data('src')
 ----
 main	t	1
 
-onlyif threadid=1
-statement ok
-{ended}
-
-endloop
+statement ok pick
+COMMIT
 
 # each flush is a commit of dev10, behind the last one the server holds no inlined row and no deletion row of dev10
 query IT
@@ -935,6 +705,9 @@ statement ok
 DELETE FROM src.t WHERE i = 500
 
 statement ok
+INSERT INTO feed_src SELECT 'dev11', snapshot_id, change_type, rowid, i, v FROM src.table_changes('t', 10, 10)
+
+statement ok
 DETACH src
 
 # its reset to its snapshot 10 leaves the row 19 without the name, the name stands under the id 20
@@ -980,11 +753,10 @@ statement ok
 CREATE MACRO table_lock(lock_mode, held) AS TABLE SELECT * FROM postgres_query('pg',
     'SELECT table_lock(''' || lock_mode || ''', ' || held || ')')
 
-# a view in the place of that table would end the drop, so a third connection holds the first read of it by a lock
 statement ok
-{rearm}
+FROM on_server('CREATE SEQUENCE drop_ended')
 
-# the drop of dev11 sweeps the row 19 inside that read, it waits behind the read for the transaction of the pick
+# a view in the place of that table would end the drop, so a third session holds the first read of it by a lock
 concurrentloop threadid 0 3
 
 onlyif threadid=0
@@ -1003,45 +775,43 @@ main	t	0	1	0
 
 onlyif threadid=0
 statement ok
-{ended_or_waits}
-
-onlyif threadid=0
-statement error
 COMMIT
-----
-deadlock detected
 
+# the drop of dev11 sweeps the row 19 inside that read and fails at once
 onlyif threadid=1
 statement ok
 FROM table_lock('AccessShareLock', false)
 
 onlyif threadid=1
-statement ok
+statement error
 CALL ducklake_drop_branch('other', 'dev11')
+----
+<REGEX>:.*Another transaction holds a lock that this commit needs.*canceling statement due to lock timeout.*
 
 onlyif threadid=1
 statement ok
-{ended}
+FROM on_server('SELECT nextval(''drop_ended'')')
 
 onlyif threadid=2
 statement ok
+FROM on_server('DO $w$
 BEGIN
-
-onlyif threadid=2
-statement ok
-FROM on_server('LOCK TABLE ducklake_inlined_data_1_4_19 IN ACCESS EXCLUSIVE MODE')
-
-onlyif threadid=2
-statement ok
-FROM table_lock('AccessExclusiveLock', false)
-
-onlyif threadid=2
-statement ok
-COMMIT
+    LOCK TABLE ducklake_inlined_data_1_4_19 IN ACCESS EXCLUSIVE MODE;
+    FOR tick IN 1..2400 LOOP
+        IF (SELECT is_called FROM drop_ended) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''the drop never ended'';
+END $w$')
 
 endloop
 
-# seven picks landed behind the rounds of the template, the other calls left no row and no snapshot of a pick
+statement ok
+CALL ducklake_drop_branch('other', 'dev11')
+
+# eleven picks landed behind the rounds of the template, the other calls left no row and no snapshot of a pick
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 34
 ORDER BY snapshot_id
@@ -1053,30 +823,35 @@ ORDER BY snapshot_id
 39	created_branch:"dev9"
 40	created_branch:"dev9",dropped_branch:"dev9"
 41	created_branch:"dev6",dropped_branch:"dev6"
-42	dropped_branch:"dev1"
-43	created_branch:"dev2",dropped_branch:"dev2"
-44	dropped_branch:"dev4"
-45	inline_flush:2
-46	created_branch:"dev10"
-47	inlined_insert:1,inlined_delete:1
-48	inlined_delete:1
-49	inlined_insert:1,inlined_delete:1
+42	inlined_insert:1,inlined_delete:1
+43	dropped_branch:"dev1"
+44	inlined_insert:1,inlined_delete:1
+45	created_branch:"dev2",dropped_branch:"dev2"
+46	inlined_insert:1
+47	dropped_branch:"dev4"
+48	inline_flush:2
+49	created_branch:"dev10"
 50	inlined_insert:1,inlined_delete:1
-51	created_branch:"dev11"
-52	created_branch:"dev11",dropped_branch:"dev11"
-53	dropped_branch:"dev11"
+51	inlined_delete:1
+52	inlined_insert:1,inlined_delete:1
+53	inlined_insert:1,inlined_delete:1
+54	created_branch:"dev11"
+55	created_branch:"dev11",dropped_branch:"dev11"
+56	inlined_insert:1,inlined_delete:1
+57	dropped_branch:"dev11"
 
-# the feed of main behind the template is the feed of dev and dev10 for the seven commits that landed here, row ids too
+# the feed of main behind the template is the feed of the branches for ten of the commits that landed here, row ids too
 statement ok
-INSERT INTO picks VALUES (35, 'dev', 10), (36, 'dev', 12), (37, 'dev', 14), (47, 'dev10', 10), (48, 'dev10', 12),
-    (49, 'dev10', 14), (50, 'dev10', 16)
+INSERT INTO picks VALUES (35, 'dev', 10), (36, 'dev', 12), (37, 'dev', 14), (42, 'dev1', 10), (44, 'dev2', 10),
+    (50, 'dev10', 10), (51, 'dev10', 12), (52, 'dev10', 14), (53, 'dev10', 16), (56, 'dev11', 10)
 
 statement ok
 CREATE TABLE feed_own AS SELECT snapshot_id AS s, change_type, rowid AS row_id, i, v
-    FROM lake.table_changes('t', 35, 50)
+    FROM lake.table_changes('t', 35, 57)
 
 query III
-SELECT (SELECT count(*) FROM feed_own), (SELECT count(*) FROM feed_src JOIN picks USING (branch, x) WHERE s > 34),
+SELECT (SELECT count(*) FROM feed_own JOIN picks USING (s)),
+    (SELECT count(*) FROM feed_src JOIN picks USING (branch, x) WHERE s > 34),
     (SELECT count(*) FROM (
         (SELECT branch, x, change_type, row_id, i, v FROM feed_src JOIN picks USING (branch, x) WHERE s > 34
          EXCEPT SELECT branch, x, change_type, row_id, i, v FROM feed_own JOIN picks USING (s))
@@ -1084,13 +859,19 @@ SELECT (SELECT count(*) FROM feed_own), (SELECT count(*) FROM feed_src JOIN pick
         (SELECT branch, x, change_type, row_id, i, v FROM feed_own JOIN picks USING (s)
          EXCEPT SELECT branch, x, change_type, row_id, i, v FROM feed_src JOIN picks USING (branch, x))))
 ----
-14	14	0
+20	20	0
+
+# the row picked from dev4 stands alone beside them
+query ITIT
+SELECT s, change_type, i, v FROM feed_own WHERE s NOT IN (SELECT s FROM picks)
+----
+46	insert	214	above
 
 # main holds the updated rows of the picks that landed under the row ids of their branches and lost the deleted ones
 query IT
 SELECT count(*), list(rowid ORDER BY rowid) FILTER (v = 'upd') FROM lake.t
 ----
-50	[3, 4, 5, 6, 7, 13, 14, 43, 44, 50, 53, 54]
+51	[1, 2, 3, 4, 5, 6, 7, 13, 14, 43, 44, 50, 53, 54, 55]
 
 query I
 SELECT list(k ORDER BY k) FROM range(60) r(k) WHERE k NOT IN (SELECT i FROM lake.t)
@@ -1145,7 +926,7 @@ query II
 SELECT * FROM postgres_query('pg', 'SELECT branch_id, count(*) AS deletion_rows FROM ducklake_inlined_delete_1
     GROUP BY branch_id ORDER BY branch_id')
 ----
-0	9
+0	12
 3	1
 7	5
 8	5
