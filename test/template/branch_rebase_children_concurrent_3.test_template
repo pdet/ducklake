@@ -1,0 +1,126 @@
+# A rebase of a branch with one below it onto a branch other than main, needs dl, meta and the catalog {branch_catalog}
+
+statement ok
+CREATE TABLE dl.z AS SELECT 'main' AS s
+
+statement ok
+SET VARIABLE fork = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+
+# above continues from the head of main, mid from the second commit of above and under from the second commit of mid
+foreach branch above mid under
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}',
+    from_branch => CASE '{branch}' WHEN 'above' THEN 'main' WHEN 'mid' THEN 'above' ELSE 'mid' END)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+statement ok
+INSERT INTO at_branch.z VALUES ('{branch} 1')
+
+statement ok
+INSERT INTO at_branch.z VALUES ('{branch} 2')
+
+statement ok
+DETACH at_branch
+
+endloop
+
+# a reset undoes the second commit of under, above commits while a rebase of mid is open
+statement ok
+CALL ducklake_reset_branch('dl', 'under', version => getvariable('fork') + 5)
+
+statement ok con_rebase
+BEGIN
+
+query I con_rebase
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'mid')
+----
+4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'above')
+
+statement ok
+INSERT INTO at_branch.z VALUES ('above 3')
+
+statement ok
+DETACH at_branch
+
+statement ok con_rebase
+COMMIT
+
+# above holds its four snapshots and the one of the rebase, the others stand behind its last insert, no other row stays
+query TTIT
+SELECT b.branch_name, p.branch_name, b.parent_branch_snapshot - getvariable('fork'),
+    (SELECT list(s.snapshot_id - getvariable('fork') ORDER BY s.snapshot_id) FROM meta.ducklake_snapshot s
+     WHERE s.branch_id = b.branch_id)
+FROM meta.ducklake_branch b JOIN meta.ducklake_branch p ON p.branch_id = b.parent_id
+WHERE b.branch_name IN ('above', 'mid', 'under') OR b.branch_name IS NULL ORDER BY b.parent_branch_snapshot
+----
+above	main	0	[1, 2, 3, 4, 5]
+mid	above	4	[5, 6, 7]
+under	mid	6	[7]
+
+query IT
+SELECT c.snapshot_id - getvariable('fork'), c.changes_made FROM meta.ducklake_snapshot_changes c
+JOIN meta.ducklake_branch b USING (branch_id) WHERE b.branch_name = 'above' ORDER BY c.snapshot_id
+----
+1	inserted_into_table:5
+2	inserted_into_table:5
+3	created_branch:"mid"
+4	inserted_into_table:5
+5	created_branch:"mid"
+
+# by hand mid continues from under, which continues from mid, while a rebase of mid is open and main commits
+statement ok con_rebase
+BEGIN
+
+statement ok con_rebase
+CALL ducklake_rebase_branch('dl', 'mid')
+
+foreach branch above under
+
+statement ok
+SET VARIABLE {branch} = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = '{branch}')
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_branch SET parent_id = getvariable('under') WHERE branch_name = 'mid'
+
+statement ok
+INSERT INTO dl.z VALUES ('main')
+
+statement error con_rebase
+COMMIT
+----
+<REGEX>:.*Corrupt DuckLake - the parents of branch \d+ form a cycle.*
+
+statement ok
+UPDATE meta.ducklake_branch SET parent_id = getvariable('above') WHERE branch_name = 'mid'
+
+# with their rows back the two move
+statement ok
+CALL ducklake_rebase_branch('dl', 'mid')
+
+foreach branch above mid under
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+query T
+SELECT list(s ORDER BY s)::VARCHAR = CASE '{branch}' WHEN 'above' THEN '[above 1, above 2, above 3, main]'
+    WHEN 'mid' THEN '[above 1, above 2, above 3, main, mid 1, mid 2]'
+    ELSE '[above 1, above 2, above 3, main, mid 1, mid 2, under 1]' END FROM at_branch.z
+----
+true
+
+statement ok
+DETACH at_branch
+
+endloop

@@ -1712,22 +1712,45 @@ DuckLakeBranchMerge DuckLakeMetadataManager::NewBranchMerge(const vector<DuckLak
 	DuckLakeBranchMerge merge;
 	merge.branch = branch;
 	auto chain = DuckLakeBranchChain::Resolve(branches, branch.branch_id);
+	auto target = DuckLakeBranchChain::NamedParent(branches, branch);
+	if (!target) {
+		throw InvalidInputException("Corrupt DuckLake - the parents of branch %llu end at no branch with a name",
+		                            branch.branch_id);
+	}
 	// a branch without a snapshot of its own ends at the snapshot it continues from
 	merge.head = branch.parent_branch_snapshot.GetIndex();
-	// the target is the nearest row below the branch that holds a name
-	auto target = DuckLakeBranchChain::FindBranch(branches, branch.parent_id.GetIndex());
-	while (target->branch_id != 0 && target->name.empty()) {
-		target = DuckLakeBranchChain::FindBranch(branches, target->parent_id.GetIndex());
-	}
 	merge.target_name = target->name;
 	merge.source = chain.Above(target->branch_id);
 	// the commits a reset kept lie on rows without a name, the oldest of them continues from the target
 	auto &oldest = *DuckLakeBranchChain::FindBranch(branches, merge.source.Segments()[0].branch_id);
 	merge.branch.parent_id = oldest.parent_id;
 	merge.branch.parent_branch_snapshot = oldest.parent_branch_snapshot;
+	merge.source_fork = oldest.parent_branch_snapshot.GetIndex();
 	// by default the rows move to the branch the source continues from
 	merge.moved_to = oldest.parent_id.GetIndex();
 	return merge;
+}
+
+vector<DuckLakeBranchMerge> DuckLakeMetadataManager::NewBranchMerges(const vector<DuckLakeBranchInfo> &branches,
+                                                                     const DuckLakeBranchInfo &branch, bool rebase) {
+	vector<DuckLakeBranchMerge> merges;
+	merges.push_back(NewBranchMerge(branches, branch));
+	merges[0].rebase = rebase;
+	if (!rebase) {
+		return merges;
+	}
+	for (auto &below : DuckLakeBranchChain::BranchesBelow(branches, branch.branch_id)) {
+		// its snapshots move as those of the rebased branch do, by what the target of that branch committed
+		auto moved = NewBranchMerge(branches, below);
+		moved.rebase = true;
+		moved.moved_parent = moved.branch.parent_id;
+		moved.moved_with = branch.name;
+		moved.target_name = merges[0].target_name;
+		moved.branch.parent_id = merges[0].branch.parent_id;
+		moved.branch.parent_branch_snapshot = merges[0].branch.parent_branch_snapshot;
+		merges.push_back(std::move(moved));
+	}
+	return merges;
 }
 
 void DuckLakeMetadataManager::ReadBranchHead(DuckLakeBranchMerge &merge, QueryResult &result) {
@@ -1740,13 +1763,10 @@ void DuckLakeMetadataManager::ReadBranchHead(DuckLakeBranchMerge &merge, QueryRe
 	}
 }
 
-DuckLakeBranchMerge DuckLakeMetadataManager::LoadBranchMerge(const vector<DuckLakeBranchInfo> &branches,
-                                                             const DuckLakeBranchInfo &branch) {
-	auto merge = NewBranchMerge(branches, branch);
+void DuckLakeMetadataManager::LoadBranchHead(DuckLakeBranchMerge &merge) {
 	auto result = Query(BranchHeadQuery(merge.source));
 	result->ThrowIfError("Failed to get the newest snapshot of a branch from DuckLake: ");
 	ReadBranchHead(merge, *result);
-	return merge;
 }
 
 string DuckLakeMetadataManager::UnmergedKeptFilesQuery(const DuckLakeBranchChain &rows,

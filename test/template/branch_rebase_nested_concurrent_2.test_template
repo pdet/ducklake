@@ -218,7 +218,7 @@ WHERE branch_name IN ('beside', 'side') ORDER BY branch_name
 beside	0	created_branch:"beside"
 side	1	created_branch:"side"
 
-# a branch is created from side while a rebase of side is open, the rebase ends
+# a branch is created from side while a rebase of side is open, the rebase moves it with side
 statement ok con_rebase
 BEGIN
 
@@ -230,10 +230,14 @@ SELECT count(*) FROM ducklake_rebase_branch('dl', 'side')
 statement ok
 CALL ducklake_create_branch('dl', 'below', from_branch => 'side')
 
-statement error con_rebase
+statement ok con_rebase
 COMMIT
+
+query I
+SELECT parent_id = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'side')
+FROM ducklake_branches('dl') WHERE branch_name = 'below'
 ----
-attempting to rebase branch with name side - but another transaction has created a branch that continues from it
+true
 
 # the snapshot the creation left on side stays behind the drop of the branch
 statement ok

@@ -384,16 +384,12 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 13	(empty)	12	17
 14	kid	13	18
 
-# the branch that continues from other is found through that row
-statement error
-SELECT * FROM ducklake_rebase_branch('dl', 'other', dry_run => true)
+# the branch that continues from other is found through that row, a rebase of other moves the commit it kept too
+query TII
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'other', dry_run => true)
 ----
-Cannot rebase branch "other" yet, branch "kid" continues from it
-
-statement error
-CALL ducklake_rebase_branch('dl', 'other')
-----
-Cannot rebase branch "other" yet, branch "kid" continues from it
+other	17	19
+kid	18	20
 
 # kid itself has a way to the head of other
 query II

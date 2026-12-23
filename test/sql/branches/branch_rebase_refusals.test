@@ -71,7 +71,7 @@ CALL ducklake_rebase_branch('dl', branch_name => 'nowhere')
 ----
 No function matches the given name and argument types
 
-# the call returns the plan of the merge, a row per commit of the branch
+# the call returns the plan of the merge, a row per commit of the branch and of those that move with it
 query TT
 SELECT column_name, column_type
 FROM (DESCRIBE SELECT * FROM ducklake_rebase_branch('dl', 'nowhere', dry_run => true))
@@ -81,6 +81,7 @@ snapshot	BIGINT
 changes	MAP(VARCHAR, VARCHAR[])
 conflict	VARCHAR
 rewritten_files	BIGINT
+branch_name	VARCHAR
 
 # the row of main under another name is main
 statement ok
@@ -112,7 +113,7 @@ SELECT count(*) FROM ducklake_rebase_branch('dl', 'made', dry_run => true)
 statement ok
 CALL ducklake_drop_branch('dl', 'made')
 
-# dev continues from the head of main, kid continues from dev
+# dev continues from the head of main, kid continues from dev at a snapshot of main
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (7, 'dev', 0, 4)
 
@@ -120,12 +121,13 @@ statement ok
 INSERT INTO meta.ducklake_branch VALUES (8, 'kid', 7, 4)
 
 statement error
-CALL ducklake_rebase_branch('dl', 'dev')
-----
-Not implemented Error: Cannot rebase branch "dev" yet, branch "kid" continues from it
-
-statement error
 CALL ducklake_rebase_branch('dl', 'kid')
+----
+Corrupt DuckLake - branch "kid" continues from snapshot 4, which branch "dev" does not hold
+
+# a rebase of dev moves kid with it, from a snapshot of dev alone
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
 ----
 Corrupt DuckLake - branch "kid" continues from snapshot 4, which branch "dev" does not hold
 
@@ -767,10 +769,10 @@ DETACH dry
 statement ok
 CREATE TABLE plan AS SELECT * FROM ducklake_rebase_branch('dl', 'dry', dry_run => true)
 
-query IITTI
+query IITTIT
 SELECT * FROM plan
 ----
-13	14	{tables_inserted_into=[2]}	NULL	0
+13	14	{tables_inserted_into=[2]}	NULL	0	dry
 
 # a transaction that planned a rebase writes to another database
 statement ok
@@ -804,7 +806,7 @@ ROLLBACK
 
 # a union that returns its rows runs its calls in their order, a dry run of the merge behind the rebase is refused
 statement error
-SELECT * FROM ducklake_rebase_branch('dl', 'dry') UNION ALL
+SELECT * EXCLUDE (branch_name) FROM ducklake_rebase_branch('dl', 'dry') UNION ALL
     SELECT * FROM ducklake_merge_branch('dl', 'dry', dry_run => true)
 ----
 Invalid Input Error: Cannot merge branch "dry", this transaction rebases it already
@@ -815,7 +817,7 @@ BEGIN
 
 query IITTI
 SELECT * FROM ducklake_merge_branch('dl', 'dry', dry_run => true) UNION ALL
-    SELECT * FROM ducklake_rebase_branch('dl', 'dry')
+    SELECT * EXCLUDE (branch_name) FROM ducklake_rebase_branch('dl', 'dry')
 ----
 13	14	{tables_inserted_into=[2]}	NULL	0
 13	14	{tables_inserted_into=[2]}	NULL	0

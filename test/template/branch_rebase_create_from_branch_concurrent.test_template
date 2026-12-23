@@ -33,7 +33,7 @@ INSERT INTO at_dev.t VALUES (10)
 statement ok
 DETACH at_dev
 
-# a creation under dev lands while a rebase of dev is open, the rebase ends
+# a creation under dev lands while a rebase of dev is open, the rebase moves the new branch with dev
 statement ok con1
 BEGIN
 
@@ -52,10 +52,8 @@ CALL truncate_duckdb_logs()
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-statement error con1
+statement ok con1
 COMMIT
-----
-attempting to rebase branch with name dev - but another transaction has created a branch that continues from it
 
 statement ok
 CALL disable_logging()
@@ -69,18 +67,19 @@ SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FR
     count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \('))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-2	1
+2	2
 
 endloop
 
+# the rebase is snapshot 5 of main, dev has the id 3 and kid the id 4
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-1	dev	0	2
-2	kid	1	3
+3	dev	0	4
+4	kid	3	5
 
-# kid is dropped, snapshot 5 of main
+# kid is dropped, snapshot 6 of main
 statement ok
 CALL ducklake_drop_branch('dl', 'kid')
 
@@ -91,7 +90,7 @@ BEGIN
 statement ok con1
 CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
 
-# dev has the id 3 and continues from snapshot 5 of main, the rebase is snapshot 6 of main
+# dev has the id 5 and continues from snapshot 6 of main, the rebase is snapshot 7 of main
 query I
 SELECT count(*) FROM ducklake_rebase_branch('dl', 'dev')
 ----
@@ -106,7 +105,7 @@ query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-3	dev	0	5
+5	dev	0	6
 
 # a transaction that read main ahead of a creation under dev rebases dev behind it
 statement ok con1
@@ -117,46 +116,40 @@ SELECT count(*) FROM dl.t
 ----
 1
 
-# kid has the id 4 and continues from snapshot 7 of dev, its creation is snapshot 7 of main and 8 of dev
+# kid has the id 6 and continues from snapshot 8 of dev, its creation is snapshot 8 of main and 9 of dev
 statement ok
 CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
 
 foreach catalog <variable:catalog_type>
 
-# where a transaction keeps one snapshot the call plans the rebase without kid, the commit ends
+# where a transaction keeps one snapshot the call plans the rebase without the snapshot the creation left on dev
 skipif catalog=quack
 query I con1
 SELECT count(*) FROM ducklake_rebase_branch('dl', 'dev')
 ----
 2
 
-skipif catalog=quack
-statement error con1
-COMMIT
-----
-attempting to rebase branch with name dev - but another transaction has created a branch that continues from it
-
 # a Quack catalog shows the creation to the call
 onlyif catalog=quack
-statement error con1
+query I con1
 SELECT count(*) FROM ducklake_rebase_branch('dl', 'dev')
 ----
-Cannot rebase branch "dev" yet, branch "kid" continues from it
-
-onlyif catalog=quack
-statement ok con1
-ROLLBACK
+3
 
 endloop
 
+statement ok con1
+COMMIT
+
+# kid moved with dev on every catalog, the rebase is snapshot 9 of main
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-3	dev	0	5
-4	kid	3	7
+7	dev	0	8
+8	kid	7	10
 
-# kid is dropped, snapshot 8 of main, a transaction that read main ahead of a rebase of dev creates from dev behind it
+# kid is dropped, snapshot 10 of main, a transaction that read main ahead of a rebase of dev creates from dev behind it
 statement ok
 CALL ducklake_drop_branch('dl', 'kid')
 
@@ -168,7 +161,7 @@ SELECT count(*) FROM dl.t
 ----
 1
 
-# dev has the id 5 and continues from snapshot 8 of main, the rebase is snapshot 9 of main
+# dev has the id 9 and continues from snapshot 10 of main, the rebase is snapshot 11 of main
 query I
 SELECT count(*) FROM ducklake_rebase_branch('dl', 'dev')
 ----
@@ -192,7 +185,7 @@ query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-5	dev	0	8
+9	dev	0	10
 
 # a Quack catalog shows the rebase to the call, kid continues from the row the rebase gave dev
 onlyif catalog=quack
@@ -208,17 +201,17 @@ query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-5	dev	0	8
-6	kid	5	11
+9	dev	0	10
+10	kid	9	13
 
-# where the creation ended it is called again, on every catalog kid has the id 6 and continues from snapshot 11 of dev
+# where the creation ended it is called again, on every catalog kid has the id 10 and continues from snapshot 13 of dev
 skipif catalog=quack
 statement ok
 CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
 
 endloop
 
-# kid commits its snapshot 12, while its merge into dev is open a rebase of dev is refused when it is called
+# kid commits its snapshot 14, while its merge into dev is open a rebase of dev plans to move it
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
@@ -235,14 +228,18 @@ BEGIN
 query II con1
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
 ----
-12	13
+14	15
 
-statement error
-SELECT source_snapshot FROM ducklake_rebase_branch('dl', 'dev')
+query TII
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
 ----
-Cannot rebase branch "dev" yet, branch "kid" continues from it
+dev	11	13
+dev	12	14
+dev	13	15
+dev	14	16
+kid	14	16
 
-# the merge lands, snapshot 11 of main and 13 of dev
+# the merge lands, snapshot 13 of main and 15 of dev
 statement ok con1
 COMMIT
 
@@ -254,9 +251,9 @@ query TT con1
 SELECT list(source_snapshot ORDER BY source_snapshot), list(snapshot ORDER BY source_snapshot)
 FROM ducklake_rebase_branch('dl', 'dev')
 ----
-[9, 10, 11, 12, 13]	[12, 13, 14, 15, 16]
+[11, 12, 13, 14, 15]	[14, 15, 16, 17, 18]
 
-# kid has the id 7, continues from snapshot 13 of dev and commits its snapshot 14, its merge is called and stays open
+# kid has the id 11, continues from snapshot 15 of dev and commits its snapshot 16, its merge is called and stays open
 statement ok
 CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
 
@@ -276,22 +273,27 @@ BEGIN
 query II
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
 ----
-14	15
+16	17
 
-# the commit of the rebase ends while kid stands, the merge lands behind it, snapshot 13 of main and 15 of dev
-statement error con1
+# the commit of the rebase takes kid along, snapshot 15 of main, the merge ends and is called again
+statement ok con1
+COMMIT
+
+statement error
 COMMIT
 ----
-attempting to rebase branch with name dev - but another transaction has created a branch that continues from it
+attempting to merge branch with name kid - but another transaction has dropped, merged, rebased or reset it already
 
-statement ok
-COMMIT
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+----
+20	21
 
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-5	dev	0	8
+12	dev	0	14
 
 # a rebase of dev is open while a branch is created from dev, commits and is merged into dev
 statement ok con1
@@ -301,9 +303,9 @@ query TT con1
 SELECT list(source_snapshot ORDER BY source_snapshot), list(snapshot ORDER BY source_snapshot)
 FROM ducklake_rebase_branch('dl', 'dev')
 ----
-[9, 10, 11, 12, 13, 14, 15]	[14, 15, 16, 17, 18, 19, 20]
+[15, 16, 17, 18, 19, 20, 21]	[17, 18, 19, 20, 21, 22, 23]
 
-# kid has the id 8, continues from snapshot 15 of dev and commits its snapshot 16, its merge is snapshot 17 of dev
+# kid has the id 14, continues from snapshot 21 of dev and commits its snapshot 22, its merge is snapshot 23 of dev
 statement ok
 CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
 
@@ -320,18 +322,18 @@ DETACH at_kid
 query II
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
 ----
-16	17
+22	23
 
 # no branch continues from dev any more, the commit of the rebase plans again and moves the nine snapshots dev holds
 statement ok con1
 COMMIT
 
-# dev has the id 9 and continues from snapshot 15 of main, the rebase is snapshot 16 of main
+# dev has the id 15 and continues from snapshot 18 of main, the rebase is snapshot 19 of main
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-9	dev	0	15
+15	dev	0	18
 
 # the records of the three merges of kid went with the id they stood under, the record of the rebase stands alone
 query IIITT
@@ -339,7 +341,7 @@ SELECT branch_id, merge_snapshot_id, old_branch_id, list(old_snapshot_id ORDER B
     list(new_snapshot_id ORDER BY old_snapshot_id)
 FROM meta.ducklake_snapshot_remap GROUP BY ALL
 ----
-9	16	5	[9, 10, 11, 12, 13, 14, 15, 16, 17]	[16, 17, 18, 19, 20, 21, 22, 23, 24]
+15	19	12	[15, 16, 17, 18, 19, 20, 21, 22, 23]	[19, 20, 21, 22, 23, 24, 25, 26, 27]
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -348,7 +350,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_
 query IT
 SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
 ----
-24	[1, 10, 20, 30, 40]
+27	[1, 10, 20, 30, 40]
 
 statement ok
 DETACH at_dev

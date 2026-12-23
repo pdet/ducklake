@@ -1,0 +1,105 @@
+# name: test/sql/branches/branch_rebase_children_hand_rows.test
+# description: rows of branches written by hand beside the rebased branch and those below it stop no rebase
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+# dev continues from snapshot 1 of main and inserts at its 2, kid continues from there and inserts at its 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+DETACH at_kid
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# by hand orphan names a parent no row holds, ring stands on two rows without a name that name each other
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (100, 'orphan', 999, 1), (101, NULL, 102, 1), (102, NULL, 101, 1),
+    (103, 'ring', 101, 1)
+
+# main has its name, then no name
+foreach main_name main none
+
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = nullif('{main_name}', 'none') WHERE branch_id = 0
+
+query TII
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+dev	2	5
+dev	3	6
+kid	3	6
+
+statement error
+CALL ducklake_rebase_branch('dl', 'orphan')
+----
+Corrupt DuckLake - branch 999 in the chain of branch 100 does not exist
+
+statement error
+CALL ducklake_rebase_branch('dl', 'ring')
+----
+Corrupt DuckLake - the parents of branch 103 form a cycle
+
+endloop
+
+query TII
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev')
+----
+dev	2	5
+dev	3	6
+kid	3	6
+
+query IIIT
+SELECT branch_id, parent_id, parent_branch_snapshot, branch_name FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	NULL	NULL	NULL
+100	999	1	orphan
+101	102	1	NULL
+102	101	1	NULL
+103	101	1	ring
+104	0	4	dev
+105	104	5	kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t
+----
+[1, 2, 10, 20]

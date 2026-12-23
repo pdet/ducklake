@@ -1,0 +1,250 @@
+# name: test/sql/branches/branch_rebase_children_maintained.test
+# description: a rebase of a branch with branches below it that hold files with snapshot ids inside
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the test reads the delete files as parquet
+statement ok
+SET ducklake_write_deletion_vectors = false
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev continues from snapshot 3 of main, merges the files of its 4 and 5 at its 6 and deletes from the merged file at 7
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10), (11), (12)
+
+statement ok
+INSERT INTO at_dev.t VALUES (13), (14), (15)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('at_dev', 't')
+----
+2	1
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 10
+
+# kid continues from snapshot 7 of dev, deletes from the merged file of dev twice and merges two files of its own
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 11
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 13
+
+statement ok
+INSERT INTO at_kid.t VALUES (20), (21)
+
+statement ok
+INSERT INTO at_kid.t VALUES (22), (23)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('at_kid', 't')
+----
+2	1
+
+# low continues from the snapshot 12 of kid and deletes from the merged file of each branch above it
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'low')
+
+statement ok
+DELETE FROM at_low.t WHERE i IN (12, 20)
+
+statement ok
+DELETE FROM at_low.t WHERE i = 22
+
+# early continues from snapshot 5 of dev, inside the merged file, and deletes a row of it
+statement ok
+CALL ducklake_create_branch('dl', 'early', from_branch => 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_early (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'early')
+
+statement ok
+DELETE FROM at_early.t WHERE i = 14
+
+# what each branch reads at each of its snapshots and what it lists as changed
+statement ok
+CREATE TEMP TABLE want (lake VARCHAR, v BIGINT, t_rows VARCHAR)
+
+statement ok
+CREATE TEMP TABLE want_changes (lake VARCHAR, v BIGINT, r BIGINT, change_type VARCHAR, i INTEGER)
+
+foreach lake,v dev,4 dev,5 dev,6 dev,7 kid,7 kid,8 kid,9 kid,10 kid,11 kid,12 low,12 low,13 low,14 early,5 early,6
+
+statement ok
+INSERT INTO want SELECT '{lake}', {v}, list({'r': rowid, 'i': i} ORDER BY rowid)::VARCHAR
+FROM at_{lake}.t AT (VERSION => {v})
+
+endloop
+
+foreach lake,last dev,9 kid,13 low,14 early,6
+
+statement ok
+INSERT INTO want_changes SELECT '{lake}', snapshot_id, rowid, change_type, i
+FROM ducklake_table_changes('at_{lake}', 'main', 't', 4, {last})
+
+statement ok
+DETACH at_{lake}
+
+endloop
+
+# the files the branches replaced go, main commits two snapshots more
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+statement ok
+INSERT INTO dl.u VALUES (2)
+
+# the merged file of dev is written once, each delete file on it names the new file
+foreach dry_run true false
+
+query TIITIT
+SELECT branch_name, source_snapshot, snapshot, changes, rewritten_files, conflict
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => {dry_run})
+----
+dev	4	10	{tables_inserted_into=[1]}	1	NULL
+dev	5	11	{tables_inserted_into=[1]}	0	NULL
+dev	6	12	{merge_adjacent=[1]}	0	NULL
+dev	7	13	{tables_deleted_from=[1]}	1	NULL
+dev	8	14	{branches_created=[kid]}	0	NULL
+dev	9	15	{branches_created=[early]}	0	NULL
+kid	8	14	{tables_deleted_from=[1]}	1	NULL
+kid	9	15	{tables_deleted_from=[1]}	0	NULL
+kid	10	16	{tables_inserted_into=[1]}	1	NULL
+kid	11	17	{tables_inserted_into=[1]}	0	NULL
+kid	12	18	{merge_adjacent=[1]}	0	NULL
+kid	13	19	{branches_created=[low]}	0	NULL
+early	6	12	{tables_deleted_from=[1]}	1	NULL
+low	13	19	{tables_deleted_from=[1]}	2	NULL
+low	14	20	{tables_deleted_from=[1]}	0	NULL
+
+endloop
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+5	dev	0	9
+6	kid	5	13
+7	early	5	11
+8	low	6	18
+
+query IIIII
+SELECT branch_id, snapshot_id, is_delete::BOOLEAN::INTEGER, record_count, partial_max
+FROM meta.ducklake_data_file JOIN meta.ducklake_file_visibility USING (data_file_id) ORDER BY ALL
+----
+0	3	0	3	NULL
+0	8	0	1	NULL
+0	9	0	1	NULL
+5	10	0	6	11
+6	16	0	4	17
+
+query IIIII
+SELECT branch_id, snapshot_id, is_delete::BOOLEAN::INTEGER, delete_count, partial_max
+FROM meta.ducklake_delete_file JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) ORDER BY ALL
+----
+5	13	0	1	NULL
+6	14	0	3	15
+7	12	0	1	NULL
+8	19	0	2	20
+8	19	0	4	19
+
+# the delete files name the merged file of dev and the one of kid by the paths the rebase gave them
+statement ok
+SET VARIABLE delete_files = (SELECT list('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' || path)
+    FROM meta.ducklake_delete_file)
+
+query II
+SELECT count(*), count(*) FILTER (WHERE EXISTS (
+    SELECT 1 FROM meta.ducklake_data_file f WHERE ends_with(replace(named.file_path, '\', '/'), f.path)))
+FROM (SELECT DISTINCT file_path FROM read_parquet(getvariable('delete_files'))) named
+----
+2	2
+
+# no file the rebase replaced is read any more
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'low')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_early (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'early')
+
+foreach lake,v dev,4 dev,5 dev,6 dev,7 kid,7 kid,8 kid,9 kid,10 kid,11 kid,12 low,12 low,13 low,14 early,5 early,6
+
+query I
+SELECT (SELECT t_rows FROM want WHERE lake = '{lake}' AND v = {v}) = (
+    SELECT list({'r': rowid, 'i': i} ORDER BY rowid)::VARCHAR FROM at_{lake}.t AT (VERSION => {v} + 6))
+----
+true
+
+endloop
+
+# the changes of each moved with its snapshots, those a merged file or a delete file holds inside as well
+statement ok
+CREATE TEMP TABLE got_changes AS FROM want_changes LIMIT 0
+
+foreach lake,last dev,9 kid,13 low,14 early,6
+
+statement ok
+INSERT INTO got_changes SELECT '{lake}', snapshot_id - 6, rowid, change_type, i
+FROM ducklake_table_changes('at_{lake}', 'main', 't', 10, {last} + 6)
+
+endloop
+
+query III
+SELECT (SELECT count(*) FROM want_changes), (SELECT count(*) FROM got_changes),
+    (SELECT count(*) FROM (FROM want_changes EXCEPT ALL FROM got_changes))
+----
+43	43	0

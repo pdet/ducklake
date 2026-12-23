@@ -399,6 +399,7 @@ struct DuckLakeInlinedTables {
 
 //! A snapshot of a merged branch and the snapshot of the target it becomes
 struct DuckLakeMergedSnapshot {
+	string branch_name;
 	idx_t source_snapshot = 0;
 	idx_t snapshot = 0;
 	string changes_made;
@@ -473,8 +474,14 @@ struct DuckLakeBranchMerge {
 	string target_name;
 	//! The rows the merge replays, those of the branch and the commits a reset kept on a row without a name
 	DuckLakeBranchChain source = DuckLakeBranchChain::Main();
+	//! The snapshot the commits of the source begin behind
+	idx_t source_fork = 0;
 	//! Whether the commit rebases the branch
 	bool rebase = false;
+	//! The branch it continues from when it moves with the rebase of that branch or of one above it
+	optional_idx moved_parent;
+	//! The name of the rebased branch it moves with, the parent fields are then those of that branch
+	string moved_with;
 	//! The branch that takes the rows of the branch
 	idx_t moved_to = 0;
 	//! The newest snapshot of the source, the snapshot the branch continues from when the source holds none

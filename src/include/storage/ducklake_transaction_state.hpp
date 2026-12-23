@@ -351,14 +351,17 @@ public:
 	                                             const map<idx_t, unique_ptr<DuckLakeSnapshot>> &parent_heads) const;
 	//! Reads the snapshots a merge or a rebase replays, how far they move and the conflict each meets on its target
 	static void PlanBranchMerge(DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head,
+	                            const vector<DuckLakeBranchMerge> &merges,
 	                            const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
 	                            const std::function<unique_ptr<QueryResult>(string)> &executor);
 	//! Fails on the first snapshot of a merge or a rebase that meets a conflict on its target
 	static void ThrowMergeConflict(const DuckLakeBranchMerge &merge);
-	//! Fails for a merged or rebased branch that continues from a snapshot its target does not hold
-	[[noreturn]] static void ThrowMergeForkMissing(const DuckLakeBranchMerge &merge);
 	//! Whether the rows without a name under a branch hold commits a reset kept for it alone, down to a named branch
 	bool MergesKeptCommits(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch) const;
+	//! Fails for a branch whose kept commits another branch reads too or whose parent this transaction resets or drops
+	void CheckKeptCommits(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchMerge &merge) const;
+	//! Fails for a merged or rebased branch that continues from a snapshot its parent does not hold
+	[[noreturn]] static void ThrowMergeForkMissing(const DuckLakeBranchMerge &merge, const string &parent);
 	//! The snapshots this commit takes over from the branches it merges
 	idx_t MergedSnapshotCount() const;
 	//! The delete files a merged or rebased branch added, each with what the target holds on its data file

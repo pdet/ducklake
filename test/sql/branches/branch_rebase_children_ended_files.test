@@ -1,0 +1,131 @@
+# name: test/sql/branches/branch_rebase_children_ended_files.test
+# description: a rebase of a branch beside a branch below it that ended a data file of the rebased one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS FROM (VALUES (1), (2), (3), (4)) v(i)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+# dev continues from snapshot 2 of main, inserts a file at its 3 and deletes two of its rows at its 4 and 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10), (11), (12)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 10
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 11
+
+# kid continues from snapshot 5 of dev and deletes the last row of that file at its 6, below it low inserts at its 7
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 12
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'low')
+
+statement ok
+INSERT INTO at_low.t VALUES (30)
+
+# dev deletes that row at its 7, which neither of the two reads, main commits once
+statement ok
+DELETE FROM at_dev.t WHERE i = 12
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+# the delete file of dev holds two snapshots and is written again, kid wrote none
+foreach dry_run true false
+
+query TIITI
+SELECT branch_name, source_snapshot, snapshot, changes, rewritten_files
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => {dry_run})
+----
+dev	3	7	{tables_inserted_into=[1]}	0
+dev	4	8	{tables_deleted_from=[1]}	1
+dev	5	9	{tables_deleted_from=[1]}	0
+dev	6	10	{branches_created=[kid]}	0
+dev	7	11	{tables_deleted_from=[1]}	0
+kid	6	10	{tables_deleted_from=[1]}	0
+kid	7	11	{branches_created=[low]}	0
+low	7	11	{tables_inserted_into=[1]}	0
+
+endloop
+
+# the file of dev ends once on dev and once on kid, its delete file has no end
+query TIII
+SELECT branch_name, snapshot_id, data_file_id, is_delete::BOOLEAN::INTEGER
+FROM meta.ducklake_file_visibility JOIN ducklake_branches('dl') USING (branch_id) WHERE branch_id > 0 ORDER BY ALL
+----
+dev	7	1	0
+dev	11	1	1
+kid	10	1	1
+low	11	4	0
+
+query TIII
+SELECT branch_name, snapshot_id, delete_file_id, is_delete::BOOLEAN::INTEGER
+FROM meta.ducklake_delete_file_visibility JOIN ducklake_branches('dl') USING (branch_id) WHERE branch_id > 0
+ORDER BY ALL
+----
+dev	8	6	0
+
+foreach branch dev kid low
+
+statement ok
+DETACH at_{branch}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+endloop
+
+foreach lake,version,t at_dev,8,[11|12] at_dev,9,[12] at_dev,11,none at_kid,9,[12] at_kid,10,none at_low,10,none at_low,11,[30]
+
+query I
+SELECT coalesce(replace(list(i ORDER BY i) FILTER (WHERE i > 4)::VARCHAR, ', ', '|'), 'none') = '{t}'
+FROM {lake}.t AT (VERSION => {version})
+----
+true
+
+endloop
+
+# kid still meets the delete of dev, as it did before
+statement ok
+CALL ducklake_merge_branch('dl', 'low')
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid')
+----
+attempting to merge branch "kid" - but its snapshot 10 meets snapshot 11 of branch "dev"

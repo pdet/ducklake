@@ -2683,29 +2683,29 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		                            DuckLakeBranchMerge::Verb(!rebase));
 	}
 	auto child = state->FindContinuingBranch(branches, committed.branch_id);
-	if (child) {
-		if (rebase) {
-			throw NotImplementedException("Cannot rebase branch \"%s\" yet, branch \"%s\" continues from it",
-			                              committed.name, child->name);
-		}
+	if (child && !rebase) {
 		throw InvalidInputException("Cannot merge branch \"%s\", branch \"%s\" continues from it", committed.name,
 		                            child->name);
 	}
-	auto parent = DuckLakeBranchChain::FindBranch(branches, committed.parent_id.GetIndex());
-	// a row this transaction resets or drops holds no name behind its commit
-	bool nameless =
-	    parent && (parent->name.empty() || DuckLakeBranchChain::FindBranch(state->dropped_branches, parent->branch_id));
-	if (nameless && parent->branch_id != 0 && !state->MergesKeptCommits(branches, committed)) {
-		// a row without a name that another branch reads is not replayed
-		throw NotImplementedException("Cannot %s branch \"%s\" yet, it continues from the commits a reset kept "
-		                              "and not from main",
-		                              verb, committed.name);
+	vector<DuckLakeBranchMerge> merges;
+	for (auto &moved : DuckLakeMetadataManager::NewBranchMerges(branches, committed, rebase)) {
+		if (state->ResetsBranch(moved.branch.branch_id)) {
+			throw InvalidInputException("Cannot %s branch \"%s\", this transaction reset it", verb, moved.branch.name);
+		}
+		// a branch this transaction drops does not move with the rebased one
+		if (!DuckLakeBranchChain::FindBranch(state->dropped_branches, moved.branch.branch_id)) {
+			merges.push_back(std::move(moved));
+		}
 	}
-	auto merge = GetMetadataManager().LoadBranchMerge(branches, committed);
-	merge.rebase = rebase;
-	for (auto &rows : merge.source.Segments()) {
-		if (GetMetadataManager().BranchHoldsInlinedRows(rows.branch_id)) {
-			throw NotImplementedException("Cannot %s branch \"%s\" yet, it holds inlined rows", verb, committed.name);
+	auto &merge = merges[0];
+	for (auto &moved : merges) {
+		state->CheckKeptCommits(branches, moved);
+		GetMetadataManager().LoadBranchHead(moved);
+		for (auto &rows : moved.source.Segments()) {
+			if (GetMetadataManager().BranchHoldsInlinedRows(rows.branch_id)) {
+				throw NotImplementedException("Cannot %s branch \"%s\" yet, it holds inlined rows", verb,
+				                              moved.branch.name);
+			}
 		}
 	}
 	if (target_head.snapshot_id != newest_snapshot_id) {
@@ -2730,18 +2730,23 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		result->ThrowIfError("Failed to get the newest snapshot of a branch from DuckLake: ");
 		auto parent_head = DuckLakeMetadataManager::ParseSnapshot(*result);
 		if (!parent_head) {
-			DuckLakeTransactionState::ThrowMergeForkMissing(merge);
+			DuckLakeTransactionState::ThrowMergeForkMissing(merge, merge.Target());
 		}
 		plan_head = *parent_head;
 	}
-	DuckLakeTransactionState::PlanBranchMerge(
-	    merge, plan_head, [&]() { return GetMetadataManager().ListInlinedTables(); },
-	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
-	auto &snapshots = merge.snapshots;
+	vector<DuckLakeMergedSnapshot> snapshots;
+	for (auto &moved : merges) {
+		DuckLakeTransactionState::PlanBranchMerge(
+		    moved, plan_head, merges, [&]() { return GetMetadataManager().ListInlinedTables(); },
+		    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
+		if (!dry_run) {
+			DuckLakeTransactionState::ThrowMergeConflict(moved);
+		}
+		snapshots.insert(snapshots.end(), moved.snapshots.begin(), moved.snapshots.end());
+	}
 	if (dry_run) {
 		return snapshots;
 	}
-	DuckLakeTransactionState::ThrowMergeConflict(merge);
 	// what the functions beside the call in its statement change is left to the commit
 	if (!state->merged_branches.empty() || !state->rebased_branches.empty() || changes_made) {
 		throw InvalidInputException("Cannot %s branch \"%s\", a branch is %sd in a transaction of its own", verb,

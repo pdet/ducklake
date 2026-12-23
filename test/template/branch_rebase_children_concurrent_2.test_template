@@ -1,0 +1,240 @@
+# A rebase of a branch beside changes of the branches below it, needs dl, meta and the catalog {branch_catalog}
+
+statement ok
+CREATE TABLE dl.w (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'top')
+
+# a branch created from top continues from top only where top holds a commit
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_top (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'top')
+
+statement ok
+INSERT INTO at_top.w VALUES (0)
+
+statement ok
+DETACH at_top
+
+# each branch below top holds two commits of its own
+foreach branch early_rebase early_merge early_drop early_reset late_rebase late_merge late_drop late_reset
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', from_branch => 'top')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+statement ok
+INSERT INTO at_branch.w VALUES (1)
+
+statement ok
+INSERT INTO at_branch.w VALUES (2)
+
+statement ok
+DETACH at_branch
+
+endloop
+
+# a branch below top is rebased, merged or dropped while a rebase of top is open, the rebase moves what it finds
+foreach action rebase merge drop
+
+statement ok
+INSERT INTO dl.w VALUES (0)
+
+statement ok con_rebase
+BEGIN
+
+query I con_rebase
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'top') WHERE branch_name = 'early_{action}'
+----
+2
+
+statement ok
+CALL ducklake_{action}_branch('dl', 'early_{action}')
+
+statement ok con_rebase
+COMMIT
+
+endloop
+
+# a reset below top lands while a rebase of top is open, the row it left without a name moves with the branch
+statement ok
+SET VARIABLE kept = (SELECT max(snapshot_id) - 1 FROM meta.ducklake_snapshot
+    WHERE branch_id = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'early_reset'))
+
+statement ok
+INSERT INTO dl.w VALUES (0)
+
+statement ok con_rebase
+BEGIN
+
+statement ok con_rebase
+CALL ducklake_rebase_branch('dl', 'top')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'early_reset', version => getvariable('kept'))
+
+statement ok con_rebase
+COMMIT
+
+# a branch is created below a branch of top while a rebase of top is open, both move
+statement ok
+INSERT INTO dl.w VALUES (0)
+
+statement ok con_rebase
+BEGIN
+
+statement ok con_rebase
+CALL ducklake_rebase_branch('dl', 'top')
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'early_rebase')
+
+statement ok con_rebase
+COMMIT
+
+query T
+SELECT list_sort(changes['branches_created']) FROM ducklake_snapshots('dl') ORDER BY snapshot_id DESC LIMIT 1
+----
+[early_rebase, early_reset, late_drop, late_merge, late_rebase, late_reset, low, top]
+
+# a change of a branch below top is open across a rebase of top and ends
+foreach action rebase merge drop
+
+statement ok
+INSERT INTO dl.w VALUES (0)
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+CALL ducklake_{action}_branch('dl', 'late_{action}')
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'top')
+
+onlyif action=rebase
+statement error con_writer
+COMMIT
+----
+attempting to rebase branch with name late_rebase - but another transaction has dropped, merged, rebased or reset it already
+
+onlyif action=merge
+statement error con_writer
+COMMIT
+----
+attempting to merge branch with name late_merge - but another transaction has dropped, merged, rebased or reset it already
+
+onlyif action=drop
+statement error con_writer
+COMMIT
+----
+attempting to drop branch with name late_drop - but another transaction has dropped it already
+
+endloop
+
+statement ok con_writer
+SET VARIABLE kept = (SELECT max(snapshot_id) - 1 FROM meta.ducklake_snapshot
+    WHERE branch_id = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'late_reset'))
+
+statement ok
+INSERT INTO dl.w VALUES (0)
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+CALL ducklake_reset_branch('dl', 'late_reset', version => getvariable('kept'))
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'top')
+
+statement error con_writer
+COMMIT
+----
+attempting to reset branch with name late_reset - but another transaction has dropped it already
+
+statement ok
+INSERT INTO dl.w VALUES (0)
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+CALL ducklake_create_branch('dl', 'lower', from_branch => 'low')
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'top')
+
+statement error con_writer
+COMMIT
+----
+attempting to create branch with name lower - but another transaction has removed the branch it continues from
+
+# a reset and a branch that reads what it kept land while a rebase of top is open, without that branch top moves
+statement ok
+SET VARIABLE kept = (SELECT max(snapshot_id) - 1 FROM meta.ducklake_snapshot
+    WHERE branch_id = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'late_reset'))
+
+statement ok
+INSERT INTO dl.w VALUES (0)
+
+statement ok con_rebase
+BEGIN
+
+statement ok con_rebase
+CALL ducklake_rebase_branch('dl', 'top')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'late_reset', version => getvariable('kept'))
+
+statement ok
+CALL ducklake_create_branch('dl', 'shares', from_branch => 'late_reset')
+
+statement error con_rebase
+COMMIT
+----
+Cannot rebase branch "late_reset" yet, it continues from the commits a reset kept and not from main
+
+statement ok
+CALL ducklake_drop_branch('dl', 'shares')
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'top')
+
+# every branch continues from the row that holds the name of its parent now, at a snapshot that row holds
+query TTII
+SELECT b.branch_name, coalesce(p.branch_name, 'main'), count(s.snapshot_id), count(DISTINCT s.branch_id)
+FROM ducklake_branches('dl') b JOIN ducklake_branches('dl') p ON p.branch_id = b.parent_id
+LEFT JOIN meta.ducklake_snapshot s ON s.branch_id = p.branch_id AND s.snapshot_id = b.parent_branch_snapshot
+WHERE b.branch_name NOT IN ('dev', 'kid') GROUP BY ALL ORDER BY ALL
+----
+early_rebase	top	1	1
+early_reset	top	1	1
+late_drop	top	1	1
+late_merge	top	1	1
+late_rebase	top	1	1
+late_reset	top	1	1
+low	early_rebase	1	1
+top	main	1	1
+
+# top holds the two rows of early_merge above the snapshots the others continue from, each reset took one row
+foreach branch top early_rebase early_reset low late_rebase late_merge late_drop late_reset
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+query TI
+SELECT list(i ORDER BY i) FILTER (WHERE i > 0) = if('{branch}' LIKE '%_reset', [1], [1, 2]),
+    count(*) FILTER (WHERE i = 0) FROM at_branch.w
+----
+true	12
+
+statement ok
+DETACH at_branch
+
+endloop

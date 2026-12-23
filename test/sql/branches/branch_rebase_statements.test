@@ -101,13 +101,13 @@ SELECT * FROM ducklake_merge_branch('dl_merged', 'dev', dry_run => true)
 8	13	{tables_deleted_from=[1]}	NULL	0
 9	14	{tables_deleted_from=[1]}	NULL	0
 
-query IITTI
+query IITTIT
 SELECT * FROM ducklake_rebase_branch('dl_rebased', 'dev', dry_run => true)
 ----
-6	11	{tables_inserted_into=[1]}	NULL	0
-7	12	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	1
-8	13	{tables_deleted_from=[1]}	NULL	0
-9	14	{tables_deleted_from=[1]}	NULL	0
+6	11	{tables_inserted_into=[1]}	NULL	0	dev
+7	12	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	1	dev
+8	13	{tables_deleted_from=[1]}	NULL	0	dev
+9	14	{tables_deleted_from=[1]}	NULL	0	dev
 
 statement ok
 CALL truncate_duckdb_logs()
