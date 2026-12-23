@@ -100,6 +100,12 @@ CALL ducklake_cherry_pick('dev', 'dev', 3)
 ----
 DuckLake REST catalogs do not support branches
 
+# so does a rename of the branch that the client is attached at
+statement error
+CALL ducklake_rename_branch('dev', 'dev', 'other')
+----
+DuckLake REST catalogs do not support branches
+
 # a DELETE, an UPDATE and a TRUNCATE that reach the inlined row of main are refused
 statement error
 DELETE FROM dev.t WHERE i = 3
