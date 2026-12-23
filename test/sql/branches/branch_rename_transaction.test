@@ -186,7 +186,7 @@ ROLLBACK
 endloop
 
 # a merge behind a rename of its transaction is refused ahead of its lookup, by the new name
-loop scene 0 3
+loop scene 0 4
 
 statement ok
 BEGIN
@@ -213,6 +213,13 @@ statement error
 CALL ducklake_merge_branch('dl', 'other')
 ----
 Cannot merge branch "other", a rename is the only branch change of its transaction
+
+# so is the list of the conflicts of a merge
+onlyif scene=3
+statement error
+FROM ducklake_merge_conflicts('dl', 'feature')
+----
+Cannot merge branch "feature", a rename is the only branch change of its transaction
 
 statement ok
 ROLLBACK
