@@ -1,0 +1,65 @@
+# name: test/sql/time_travel/time_travel_below_merge_partition_lookup.test
+# description: a scan below a merge that finds the files of one partition alone does not hide the merged files of the others
+# group: [time_travel]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (p INTEGER, i INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 1)
+
+statement ok
+INSERT INTO dl.t VALUES (2, 2)
+
+statement ok
+INSERT INTO dl.t VALUES (2, 3)
+
+# a catalog with this many files finds the files of a partition through its values
+statement ok
+UPDATE meta.ducklake_snapshot SET next_file_id = 50000
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the files of the first partition were not merged
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.t AT (VERSION => 5) WHERE p = 1
+----
+1	[1]
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) > 0 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%partition_files%'
+----
+true
+
+# those of the second were, a scan of the version reads the merged file
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.t AT (VERSION => 5) WHERE p = 2
+----
+1	[2, 3]
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM dl.t AT (VERSION => 5)
+----
+2	[1, 2, 3]

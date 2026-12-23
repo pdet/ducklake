@@ -5711,9 +5711,10 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 	if (!OrdersByStats(file_order)) {
 		RestoreFileIdOrder(files);
 	}
-	if (list_merged_files && merged_files.empty() && !transaction.ExpiredSnapshotsInMetadataTransaction() &&
-	    !transaction.ReleasedMetadataTransaction()) {
-		// its own expiry or the later view behind a release can hide a merged file the snapshot reads
+	auto finds_partition = filter_info && snapshot.next_file_id >= MIN_FILES_FOR_PARTITION_LOOKUP;
+	if (list_merged_files && merged_files.empty() && !finds_partition &&
+	    !transaction.ExpiredSnapshotsInMetadataTransaction() && !transaction.ReleasedMetadataTransaction()) {
+		// a partition lookup, its own expiry or the later view behind a release can hide a merged file it reads
 		catalog.CacheNoMergedFiles(table_id, transaction_snapshot, snapshot.snapshot_id);
 	}
 	if (below_transaction) {
