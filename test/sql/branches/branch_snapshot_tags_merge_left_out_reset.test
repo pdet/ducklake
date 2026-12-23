@@ -1,0 +1,144 @@
+# name: test/sql/branches/branch_snapshot_tags_merge_left_out_reset.test
+# description: a merge leaves out the tag names of the commits a reset kept as well
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# main holds 1 the table, 2 a row, 3 the tag old on 2 and 4 the creation of dev, which continues from 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_tag('dl', 'old')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev holds 4 a row, 5 the tag made, 6 the drop of old, 7 the tag held and 8 a row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_tag('dev', 'made')
+
+statement ok
+CALL ducklake_drop_tag('dev', 'old')
+
+statement ok
+CALL ducklake_create_tag('dev', 'held')
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+DETACH dev
+
+# main holds 5 a row, 6 the tag made on 5, 7 the move of old to 6 and 8 the tag held on 7
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+CALL ducklake_create_tag('dl', 'made')
+
+statement ok
+CALL ducklake_replace_tag('dl', 'old')
+
+statement ok
+CALL ducklake_create_tag('dl', 'held')
+
+# the reset at 9 keeps the commits 4 to 7, dev goes on with 8 the drop of made and 9 a row
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 7)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_drop_tag('dev', 'made')
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+# dev holds the tag held of a kept commit
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+4	10	{tables_inserted_into=[1]}	NULL
+5	11	{tags_left_out=[made]}	NULL
+6	12	{tags_left_out=[old]}	NULL
+7	13	{tags_created=[held]}	snapshot 8 of main - attempting to create tag with name held - but another transaction has created a tag with this name already
+8	14	{tags_left_out=[made]}	NULL
+9	15	{tables_inserted_into=[1]}	NULL
+
+statement ok
+CALL ducklake_drop_tag('dev', 'held')
+
+statement ok
+DETACH dev
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+4	10	{tables_inserted_into=[1]}	NULL
+5	11	{tags_left_out=[made]}	NULL
+6	12	{tags_left_out=[old]}	NULL
+7	13	{tags_left_out=[held]}	NULL
+8	14	{tags_left_out=[made]}	NULL
+9	15	{tables_inserted_into=[1]}	NULL
+10	16	{tags_left_out=[held]}	NULL
+
+query TI
+SELECT tag_name, snapshot_id FROM ducklake_tags('dl') ORDER BY ALL
+----
+held	7
+made	5
+old	6
+
+# no tag and no end of the two rows of dev is left
+query TIII
+SELECT tag_name, snapshot_id, begin_snapshot, branch_id FROM meta.ducklake_snapshot_tag ORDER BY begin_snapshot
+----
+old	2	3	0
+made	5	6	0
+old	6	7	0
+held	7	8	0
+
+query ITIII
+SELECT branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_snapshot_tag_visibility
+----
+0	old	0	3	7
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 9 ORDER BY 1
+----
+10	inserted_into_table:1
+11	NULL
+12	NULL
+13	NULL
+14	NULL
+15	inserted_into_table:1
+16	NULL
+17	merged_branch:"dev"
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 10, 12]
