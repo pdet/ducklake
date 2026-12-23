@@ -24,6 +24,7 @@
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_delete.hpp"
 #include "duckdb/planner/operator/logical_extension_operator.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_insert.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
@@ -579,6 +580,15 @@ static unique_ptr<LogicalOperator> ScanPickedChanges(ClientContext &context, Bin
 	    context, binder, transaction, commit, table, commit.snapshot, commit.Last().snapshot,
 	    removed ? DuckLakeScanType::SCAN_INSERTIONS : DuckLakeScanType::SCAN_DELETIONS, false, virtual_columns);
 	auto other = ColumnRefs(*other_rows);
+	if (removed) {
+		// rows of several commits can share a row id a transaction numbered for itself, the check refuses its removal
+		auto first_local_row_id = make_uniq<BoundConstantExpression>(
+		    Value::BIGINT(NumericCast<int64_t>(DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START)));
+		auto filter = make_uniq<LogicalFilter>(CompareValues(context, binder, ExpressionType::COMPARE_LESSTHAN,
+		                                                     other[0]->Copy(), std::move(first_local_row_id)));
+		filter->children.push_back(std::move(other_rows));
+		other_rows = std::move(filter);
+	}
 	auto rows = ScanPickedSnapshots(context, binder, transaction, commit, table, commit.snapshot,
 	                                commit.Last().snapshot, scan_type, table_columns, virtual_columns);
 	auto row = ColumnRefs(*rows);
@@ -766,7 +776,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
                                                     const shared_ptr<DuckLakePickedCommit> &commit,
                                                     optional_idx end_snapshot_id) {
 	transaction.ReadPickedCommit(*commit, end_snapshot_id);
-	// the tables of a range are those of its commits, in the order of the range
+	// the tables of a range are those of its commits, in the order of their ids
 	set<TableIndex> inserted_tables;
 	set<TableIndex> deleted_tables;
 	AddPickedTables(*commit, inserted_tables, deleted_tables);

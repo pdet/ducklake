@@ -804,7 +804,33 @@ CALL ducklake_cherry_pick('lake', 'dev', 32, end_snapshot => 33)
 ----
 <REGEX>:.*snapshot 33 of branch "dev": row 1000000000000000001 of table "t" has a transaction local row id\n
 
-# the file numbers its row from 18 again
+# so does a range that wrote the row itself
+statement error
+CALL ducklake_cherry_pick('tgt', 'dev', 30, end_snapshot => 33)
+----
+Invalid Input Error: Cannot cherry pick snapshot 33 of branch "dev": row 1000000000000000001 of table "t" has a transaction local row id
+
+# the file of 27 numbers its row alike, a range over 27 and 33 must not take one of the two rows for the other
+statement ok
+SET VARIABLE other_local_file = (SELECT data_file_id FROM meta.ducklake_file_visibility
+    WHERE branch_id = 1 AND snapshot_id = 27 AND NOT is_delete)
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 1000000000000000001
+    WHERE data_file_id = getvariable('other_local_file')
+
+statement ok
+INSERT INTO dev.t VALUES (36, 'z')
+
+statement error
+CALL ducklake_cherry_pick('tgt', 'dev', 27, end_snapshot => 36)
+----
+Invalid Input Error: Cannot cherry pick snapshot 33 of branch "dev": row 1000000000000000001 of table "t" has a transaction local row id
+
+# the two files number their rows from 17 and 18 again
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 17 WHERE data_file_id = getvariable('other_local_file')
+
 statement ok
 UPDATE meta.ducklake_data_file SET row_id_start = 18 WHERE data_file_id = getvariable('local_file')
 
