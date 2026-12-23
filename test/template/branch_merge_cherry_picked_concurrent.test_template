@@ -1,0 +1,78 @@
+# Main picks a commit of a branch that is merged or rebased, needs {DUCKLAKE_CONNECTION}, {branch_meta}, {other}, lake
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER)
+
+# dev is branch 1 and low is branch 2, both continue from snapshot 1 of main and insert a row in their snapshot 2
+foreach name dev low
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO {name}.t VALUES (10, 10)
+
+statement ok
+DETACH {name}
+
+endloop
+
+# main picks the commit of dev behind the call of a merge, whose commit ends
+statement ok con1
+BEGIN
+
+query IIT con1
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('{other}', 'dev')
+----
+2	4	NULL
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 2)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to merge branch "dev" - but its snapshot 2 meets snapshot 4 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already\n
+
+# main picks the commit of low behind the call of a rebase, whose commit ends
+statement ok con1
+BEGIN
+
+query IIT con1
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('{other}', 'low')
+----
+2	5	NULL
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'low', 2)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to rebase branch "low" - but its snapshot 2 meets snapshot 5 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already\n
+
+# main commits behind the call of a pick, the attempt that lands names the picked commit as well
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_cherry_pick('lake', 'low', 2)
+
+statement ok
+INSERT INTO lake.t VALUES (20, 20)
+
+statement ok con1
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 3
+ORDER BY snapshot_id
+----
+4	inserted_into_table:1,inserted_into_table:1:1.2
+5	inserted_into_table:1,inserted_into_table:1:2.2
+6	inserted_into_table:1
+7	inserted_into_table:1,inserted_into_table:1:2.2

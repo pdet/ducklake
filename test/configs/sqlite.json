@@ -208,6 +208,7 @@
         "test/sql/branches/postgres_branch_cherry_pick_feed_chain_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_concurrent_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_beside_source_read_committed.test",
+        "test/sql/branches/postgres_branch_merge_cherry_picked_concurrent_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_held_read.test",
         "test/sql/branches/postgres_branch_cherry_pick_refusal_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_torn_listing.test",
@@ -250,6 +251,7 @@
       "reason": "In its rollback journal mode a SQLite catalog cannot commit while another transaction is open on it, which these tests need, their _sqlite twins run in WAL mode",
       "paths": [
         "test/sql/branches/branch_cherry_pick_beside_source.test",
+        "test/sql/branches/branch_merge_cherry_picked_concurrent.test",
         "test/sql/branches/branch_cherry_pick_concurrent.test",
         "test/sql/branches/branch_cherry_pick_two_attaches.test",
         "test/sql/branches/branch_reset_commit_concurrent.test",
