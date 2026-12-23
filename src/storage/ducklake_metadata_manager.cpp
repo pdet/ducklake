@@ -1715,12 +1715,9 @@ DuckLakeBranchMerge DuckLakeMetadataManager::NewBranchMerge(const vector<DuckLak
 	// a branch without a snapshot of its own ends at the snapshot it continues from
 	merge.head = branch.parent_branch_snapshot.GetIndex();
 	// the target is the nearest row below the branch that holds a name
-	auto target = DuckLakeBranchChain::FindBranch(branches, branch.parent_id.GetIndex());
-	while (target->branch_id != 0 && target->name.empty()) {
-		target = DuckLakeBranchChain::FindBranch(branches, target->parent_id.GetIndex());
-	}
-	merge.target_name = target->name;
-	merge.source = chain.Above(target->branch_id);
+	auto &target = *DuckLakeBranchChain::FindNamedParent(branches, branch);
+	merge.target_name = target.name;
+	merge.source = chain.Above(target.branch_id);
 	// the commits a reset kept lie on rows without a name, the oldest of them continues from the target
 	auto &oldest = *DuckLakeBranchChain::FindBranch(branches, merge.source.Segments()[0].branch_id);
 	merge.branch.parent_id = oldest.parent_id;

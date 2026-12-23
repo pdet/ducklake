@@ -40,6 +40,9 @@ public:
 	//! The newest snapshot both chains read, unset for one branch, false when they share no root
 	static bool SharedSnapshot(const DuckLakeBranchChain &left, const DuckLakeBranchChain &right,
 	                           optional_idx &snapshot_id);
+	//! The nearest row below a branch that holds a name, the branch a merge of it lands on, if its parents reach one
+	static optional_ptr<const DuckLakeBranchInfo> FindNamedParent(const vector<DuckLakeBranchInfo> &branches,
+	                                                              const DuckLakeBranchInfo &branch);
 	//! The branch with the id, if any
 	static optional_ptr<const DuckLakeBranchInfo> FindBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                                         idx_t branch_id);
