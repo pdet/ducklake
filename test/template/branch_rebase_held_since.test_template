@@ -927,7 +927,7 @@ CALL ducklake_create_branch('dl', 'side', version => 3)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'side')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'side', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO side.t VALUES (20)
@@ -943,7 +943,7 @@ CALL ducklake_create_branch('dl', 'named_{scene}', version => 3)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS named_{scene} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'named_{scene}')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'named_{scene}', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO named_{scene}.t VALUES (10)
