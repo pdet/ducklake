@@ -197,6 +197,13 @@ SELECT options['branch'] FROM duckdb_databases() WHERE database_name = 'at_dev'
 ----
 dev
 
+# so does ducklake_current_branch, the listing holds the new name under the id it answers
+query III
+SELECT c.branch_id, c.branch_name, b.branch_name
+FROM ducklake_current_branch('at_dev') c JOIN ducklake_branches('dl') b USING (branch_id)
+----
+1	dev	feature
+
 # a statement that reads every attached catalog fails while the attach made under the old name stands
 statement error
 SELECT count(*) FROM duckdb_tables()
