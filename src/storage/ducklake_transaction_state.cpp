@@ -2300,6 +2300,10 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		if (end == other_ends.end() || own_inlined_files.find(file) != own_inlined_files.end()) {
 			return followed;
 		}
+		const auto &changes = FindSideSnapshot(others, end->second)->changes;
+		if (changes.tables_rewrite_delete.find(table_id) == changes.tables_rewrite_delete.end()) {
+			return followed;
+		}
 		optional_idx own_end_snapshot;
 		auto own_end = own_ended_files.find(file);
 		if (own_end != own_ended_files.end()) {
@@ -2343,10 +2347,6 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			    (merged.find(table_id) != merged.end() || compacted.find(table_id) != compacted.end())) {
 				return followed;
 			}
-		}
-		const auto &changes = FindSideSnapshot(others, end->second)->changes;
-		if (changes.tables_rewrite_delete.find(table_id) == changes.tables_rewrite_delete.end()) {
-			return followed;
 		}
 		auto key = make_pair(table_id, end->second);
 		auto files = rewrite_files.find(key);
@@ -2542,13 +2542,21 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			idx_t other_snapshot = target_head.snapshot_id;
 			optional_idx other_change;
 			if (other_file != other_files.end() && (deleted || compacted)) {
-				other_change = other_file->second;
-				if (other_file->second <= fork) {
-					other_change = optional_idx();
-					const auto &delete_file = other_delete_files[file.index];
-					// a dated back delete file without its date is read only where main listed a deletion
-					if (!delete_file.second.IsValid() && first_listed_deletion(table_id, delete_file.first).IsValid()) {
-						other_change = later_deletion(file.index);
+				if (other_file->second > fork) {
+					other_change = other_file->second;
+				}
+				// the end of a data file hides an older deletion in a dated back delete file, an answer names neither
+				auto other_end = other_ends.find(file.index);
+				bool hidden = other_end != other_ends.end() && other_end->second == other_file->second &&
+				              answered_tables.find(table_id) == answered_tables.end();
+				auto delete_file = other_delete_files.find(file.index);
+				// a dated back delete file without its date is read only where main listed a deletion
+				if ((hidden || !other_change.IsValid()) && delete_file != other_delete_files.end() &&
+				    !delete_file->second.second.IsValid() &&
+				    first_listed_deletion(table_id, delete_file->second.first).IsValid()) {
+					auto later = later_deletion(file.index);
+					if (later.IsValid()) {
+						other_change = later;
 					}
 				}
 			}
