@@ -204,10 +204,15 @@ SELECT i, rowid, snapshot_id FROM dl.t WHERE i > 5 ORDER BY i
 13	8	9
 20	9	11
 
-query II
-SELECT (SELECT count(*) FROM ducklake_branches('dl')), (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+query I
+SELECT count(*) FROM ducklake_branches('dl')
 ----
-1	2
+1
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+2
 
 # a deletion that a reset of low keeps takes the place of the delete file side holds on the same data file
 statement ok
