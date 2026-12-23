@@ -337,6 +337,7 @@ void DuckLakeScanSerialize(Serializer &serializer, const optional_ptr<const Func
 	serializer.WriteProperty(107, "qualified_name",
 	                         func_info.table.ParentSchema().GetQualifiedName(func_info.table_name));
 	serializer.WritePropertyWithDefault<bool>(108, "include_local_changes", func_info.include_local_changes, true);
+	serializer.WritePropertyWithDefault<optional_idx>(109, "first_needed", func_info.first_needed, optional_idx());
 }
 
 unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, BoundTableFunction &function) {
@@ -361,6 +362,7 @@ unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, Bou
 		// LCOV_EXCL_STOP
 	}
 	auto include_local_changes = deserializer.ReadPropertyWithExplicitDefault<bool>(108, "include_local_changes", true);
+	auto first_needed = deserializer.ReadPropertyWithExplicitDefault<optional_idx>(109, "first_needed", optional_idx());
 
 	// If ducklake_scan was registered before parquet was loaded, it has no scan and we set it now
 	if (!function.function) {
@@ -385,6 +387,7 @@ unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, Bou
 	func_info.scan_type = scan_type;
 	func_info.start_snapshot = std::move(start_snapshot);
 	func_info.include_local_changes = include_local_changes;
+	func_info.first_needed = first_needed;
 
 	return DuckLakeFunctions::BindDuckLakeScan(context, function);
 }

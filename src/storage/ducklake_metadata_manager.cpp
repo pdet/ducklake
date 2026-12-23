@@ -9491,25 +9491,33 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 
 void DuckLakeMetadataManager::VerifyReadSnapshot(const DuckLakeSnapshot &snapshot,
                                                  optional_ptr<const DuckLakeBranchChain> read_chain,
-                                                 const set<idx_t> &compaction_snapshots) {
+                                                 const set<idx_t> &compaction_snapshots, optional_idx first_needed) {
 	if (CommitsEachStatement() || MetadataCatalogIsReadCommitted() ||
 	    transaction.ExpiredSnapshotsInMetadataTransaction()) {
-		VerifySnapshotStands(snapshot, read_chain, compaction_snapshots);
+		VerifySnapshotStands(snapshot, read_chain, compaction_snapshots, first_needed);
 	}
 }
 
 void DuckLakeMetadataManager::VerifySnapshotStands(const DuckLakeSnapshot &snapshot,
                                                    optional_ptr<const DuckLakeBranchChain> read_chain,
-                                                   const set<idx_t> &compaction_snapshots) {
+                                                   const set<idx_t> &compaction_snapshots, optional_idx first_needed) {
 	if (IsRemote()) {
 		// the server of the catalog verifies the snapshot of each request
 		return;
 	}
 	auto expired = compaction_snapshots;
 	expired.insert(snapshot.snapshot_id);
-	auto result = Query(
-	    StringUtil::Format("SELECT snapshot_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id IN (%s)%s;",
-	                       GenerateIDList(expired), BranchLineageFilter(ReadChain(read_chain))));
+	auto filter = StringUtil::Format("snapshot_id IN (%s)", GenerateIDList(expired));
+	if (first_needed.IsValid()) {
+		// the ids of a chain are contiguous
+		for (auto snapshot_id = first_needed.GetIndex(); snapshot_id < snapshot.snapshot_id; snapshot_id++) {
+			expired.insert(snapshot_id);
+		}
+		filter = StringUtil::Format("snapshot_id >= %llu AND snapshot_id <= %llu", first_needed.GetIndex(),
+		                            snapshot.snapshot_id);
+	}
+	auto result = Query(StringUtil::Format("SELECT snapshot_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE %s%s;",
+	                                       filter, BranchLineageFilter(ReadChain(read_chain))));
 	result->ThrowIfError("Failed to look up the snapshot of a read in DuckLake: ");
 	for (auto &row : *result) {
 		expired.erase(row.GetValue<idx_t>(0));

@@ -3239,8 +3239,8 @@ void DuckLakeTransaction::VerifyAttachedBranchRow(bool allow_missing) {
 
 void DuckLakeTransaction::VerifyReadSnapshot(const DuckLakeSnapshot &read_snapshot,
                                              optional_ptr<const DuckLakeBranchChain> read_chain,
-                                             const set<idx_t> &compaction_snapshots) {
-	metadata_manager->VerifyReadSnapshot(read_snapshot, read_chain, compaction_snapshots);
+                                             const set<idx_t> &compaction_snapshots, optional_idx first_needed) {
+	metadata_manager->VerifyReadSnapshot(read_snapshot, read_chain, compaction_snapshots, first_needed);
 	VerifyAttachedBranchRow();
 }
 

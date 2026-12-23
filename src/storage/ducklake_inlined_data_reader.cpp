@@ -203,6 +203,11 @@ bool DuckLakeInlinedDataReader::TryInitializeScan(ClientContext &context, Global
 				throw InternalException("Unknown DuckLake scan type");
 			}
 			data = metadata_manager.TransformInlinedData(*query_result, expected_types, table_name);
+			if (read_info.first_needed.IsValid()) {
+				// an expiry behind the file list takes inlined rows of the side
+				metadata_manager.VerifyReadSnapshot(read_info.snapshot, read_info.chain.get(), set<idx_t>(),
+				                                    read_info.first_needed);
+			}
 		}
 		if (!virtual_columns.empty()) {
 			auto scan_types = data->data->Types();

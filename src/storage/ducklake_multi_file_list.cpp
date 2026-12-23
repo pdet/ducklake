@@ -846,7 +846,7 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 		transaction.VerifyAttachedBranchRow();
 		return;
 	}
-	transaction.VerifyReadSnapshot(read_info.snapshot, chain, compaction_snapshots);
+	transaction.VerifyReadSnapshot(read_info.snapshot, chain, compaction_snapshots, read_info.first_needed);
 }
 
 bool DuckLakeMultiFileList::CanUseGlobalStats() const {

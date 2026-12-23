@@ -899,11 +899,13 @@ public:
 	[[noreturn]] static void ThrowSnapshotNotFound(const BoundAtClause &at_clause);
 	//! Fails when an expiry of this transaction, or one that its reads show, took the snapshot or a compaction
 	void VerifyReadSnapshot(const DuckLakeSnapshot &snapshot, optional_ptr<const DuckLakeBranchChain> read_chain,
-	                        const set<idx_t> &compaction_snapshots);
+	                        const set<idx_t> &compaction_snapshots, optional_idx first_needed);
 	//! Fails when the catalog does not hold the snapshot or one of the compactions of a change feed any more
+	//! With a first needed snapshot it asks for every snapshot of the chain from that one to the read snapshot
 	void VerifySnapshotStands(const DuckLakeSnapshot &snapshot,
 	                          optional_ptr<const DuckLakeBranchChain> read_chain = nullptr,
-	                          const set<idx_t> &compaction_snapshots = set<idx_t>());
+	                          const set<idx_t> &compaction_snapshots = set<idx_t>(),
+	                          optional_idx first_needed = optional_idx());
 	//! The newest snapshot a chain reads, unset when it reads none
 	unique_ptr<DuckLakeSnapshot> GetHeadSnapshot(const DuckLakeBranchChain &chain);
 	//! Reads the commit a pick names by the branch and the id of its snapshot, false when the branch holds none

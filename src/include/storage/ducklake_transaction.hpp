@@ -273,10 +273,11 @@ public:
 	//! Whether the transaction has read its latest snapshot
 	bool HasLatestSnapshot();
 	//! Fails behind a read of the files of a snapshot once the snapshot is gone, as its expiry removes some of them
-	//! A change feed names the compactions of its range too
+	//! A change feed names the compactions of its range too, a feed of a branch side the first snapshot it needs
 	void VerifyReadSnapshot(const DuckLakeSnapshot &read_snapshot,
 	                        optional_ptr<const DuckLakeBranchChain> read_chain = nullptr,
-	                        const set<idx_t> &compaction_snapshots = set<idx_t>());
+	                        const set<idx_t> &compaction_snapshots = set<idx_t>(),
+	                        optional_idx first_needed = optional_idx());
 	//! VerifyReadSnapshot for a listing of the table, which depends on no snapshot when the transaction created it
 	void VerifyTableRead(TableIndex table_id, const DuckLakeSnapshot &read_snapshot);
 	//! Fails behind a read once the row of the attached branch is gone, allow_missing passes a dropped branch
