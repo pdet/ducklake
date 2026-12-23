@@ -1852,6 +1852,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.merged_inlined_target = [&](DuckLakeSnapshot &snapshot, TableIndex table_id, string &batch_query) {
 		return metadata_manager->MergedInlinedTarget(snapshot, table_id, batch_query);
 	};
+	context.move_inlined_tables = [&](const DuckLakeBranchMerge &merge) {
+		return metadata_manager->MoveInlinedTablesSql(merge);
+	};
 	context.list_inlined_tables = [&](const vector<idx_t> &branch_ids) {
 		return metadata_manager->ListInlinedTables(branch_ids);
 	};
@@ -2712,7 +2715,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 	for (const auto &snapshot : snapshots) {
 		conflicts = conflicts || !snapshot.conflict.empty();
 	}
-	if (!conflicts) {
+	if (!conflicts && !rebase) {
 		// behind the conflicts of the plan, which show a change of the columns by main as a conflict
 		DuckLakeTransactionState::CheckMergedInlinedColumns(
 		    merge, DuckLakeBranchChain::Resolve(branches, committed.branch_id), target_head,

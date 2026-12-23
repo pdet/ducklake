@@ -1211,6 +1211,8 @@ public:
 	static string MoveBranchSnapshotsSql(const DuckLakeBranchMerge &merge);
 	//! The statements that give it the other rows of the merged branch, the changes rows as copies
 	static string MoveBranchRowsSql(const DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables);
+	//! The statements that give the inlined data tables of a rebased branch to the branch that takes its rows
+	string MoveInlinedTablesSql(const DuckLakeBranchMerge &merge);
 	//! Whether the catalog holds any branch besides main, false before 2.0
 	bool HasBranches();
 	//! The resolved chain of every branch other than main, checks the attach that read no head or lost its row

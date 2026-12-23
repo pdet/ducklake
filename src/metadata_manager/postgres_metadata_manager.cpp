@@ -383,8 +383,8 @@ bool PostgresMetadataManager::IsRetryableCommitError(const string &message) cons
 string PostgresMetadataManager::CommitErrorHint(const string &message) const {
 	if (StringUtil::Contains(message, "canceling statement due to lock timeout")) {
 		return "Another transaction holds a lock that this commit needs, such as the lock of a reader on an inlined "
-		       "data table that the commit drops (see pg_stat_activity). End that transaction or run the statement "
-		       "again later.\n";
+		       "data table that the commit drops or renames (see pg_stat_activity). End that transaction or run the "
+		       "statement again later.\n";
 	}
 	return DuckLakeMetadataManager::CommitErrorHint(message);
 }
@@ -490,7 +490,7 @@ string PostgresMetadataManager::ConfigOptionLockSql() const {
 }
 
 string PostgresMetadataManager::BoundedLockWaitSql(const string &statements) const {
-	// DROP TABLE waits for every open transaction that read the table, so it gives up instead and the commit fails
+	// a drop or a rename waits for every open transaction that read the table, so it gives up and the commit fails
 	return "SET LOCAL lock_timeout = 1;\n" + statements + "SET LOCAL lock_timeout TO DEFAULT;\n";
 }
 
