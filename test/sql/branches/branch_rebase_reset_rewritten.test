@@ -57,12 +57,12 @@ INSERT INTO dl.o VALUES (1)
 statement error
 SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
 ----
-Cannot rebase branch "dev" yet, main has committed since snapshot 3, which the branch continues from, and snapshot 6 of the branch flushed inlined data or rewrote data files
+Cannot rebase branch "dev" yet, main has committed since snapshot 3, which the branch continues from, and snapshot 6 of the branch rewrote data files
 
 statement error
 CALL ducklake_rebase_branch('dl', 'dev')
 ----
-Cannot rebase branch "dev" yet, main has committed since snapshot 3, which the branch continues from, and snapshot 6 of the branch flushed inlined data or rewrote data files
+Cannot rebase branch "dev" yet, main has committed since snapshot 3, which the branch continues from, and snapshot 6 of the branch rewrote data files
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
