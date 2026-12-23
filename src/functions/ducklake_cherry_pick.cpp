@@ -29,19 +29,19 @@
 
 namespace duckdb {
 
-//! The row a pick returns for a table of the picked commit
+//! The row a pick or a revert returns for a table of the picked commit
 static vector<LogicalType> CherryPickResultTypes() {
 	return {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::BIGINT};
 }
 
-//! The columns of that row that count the rows a pick inserted, updated and deleted
+//! The columns of that row that count the rows a pick or a revert inserted, updated and deleted
 static constexpr idx_t ROWS_INSERTED_COLUMN = 2;
 static constexpr idx_t ROWS_UPDATED_COLUMN = 3;
 static constexpr idx_t ROWS_DELETED_COLUMN = 4;
 //! The column behind them in the row of a step, the count of the removed rows that the check of the table held
 static constexpr idx_t ROWS_CHECKED_COLUMN = 5;
 
-//! The row a step of a pick returns for its table
+//! The row a step of a pick or a revert returns for its table
 static vector<LogicalType> CherryPickStepTypes() {
 	auto types = CherryPickResultTypes();
 	types.push_back(LogicalType::BIGINT);
@@ -64,7 +64,7 @@ public:
 	idx_t offset = 0;
 };
 
-//! Collects the rows of the tables of a pick, fails where a delete missed a checked row, then records the pick
+//! Collects the rows of the tables of a pick or a revert, fails where a delete missed a checked row, then records it
 class DuckLakeCherryPick : public PhysicalOperator {
 public:
 	DuckLakeCherryPick(PhysicalPlan &physical_plan, const vector<LogicalType> &types, DuckLakeCatalog &catalog,
@@ -182,7 +182,7 @@ static vector<unique_ptr<Expression>> ColumnRefs(LogicalOperator &op) {
 	return refs;
 }
 
-//! A logical operator of a pick, it returns columns of the given types under a table index of its own
+//! A logical operator of a pick or a revert, it returns columns of the given types under a table index of its own
 class DuckLakeLogicalPickOperator : public LogicalExtensionOperator {
 public:
 	DuckLakeLogicalPickOperator(TableIndex table_index, vector<LogicalType> column_types_p)
