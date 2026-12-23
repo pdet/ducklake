@@ -990,6 +990,7 @@
         "test/sql/branches/branch_revert_concurrent_sqlite.test",
         "test/sql/branches/branch_revert_concurrent_open_sqlite.test",
         "test/sql/branches/branch_revert_concurrent_maintenance_sqlite.test",
+        "test/sql/branches/branch_revert_beside_merge_sqlite.test",
         "test/sql/data_inlining/postgres_inlined_end_stays_beside_version.test",
         "test/sql/data_inlining/postgres_inlined_end_waits_for_late_payload.test",
         "test/sql/branches/branch_add_files_concurrent_read_committed_postgres.test",
@@ -1522,6 +1523,7 @@
       "reason": "Reverts snapshots, which a REST client cannot",
       "paths": [
         "test/sql/branches/branch_revert.test",
+        "test/sql/branches/branch_revert_beside_merge.test",
         "test/sql/branches/branch_revert_call_reads.test",
         "test/sql/branches/branch_revert_commits.test",
         "test/sql/branches/branch_revert_concurrent.test",
