@@ -142,6 +142,7 @@
         "test/sql/branches/postgres_branch_drop_read_committed.test",
         "test/sql/branches/postgres_branch_head_read_committed.test",
         "test/sql/branches/postgres_branch_merge_held_call.test",
+        "test/sql/branches/postgres_branch_merge_flush_held_read.test",
         "test/sql/branches/postgres_branch_merge_held_listing.test",
         "test/sql/branches/postgres_branch_name_create_read_committed.test",
         "test/sql/branches/postgres_branch_name_drop_read_committed.test",
@@ -479,7 +480,8 @@
         "test/sql/branches/branch_merge_replay_data_files_retried.test",
         "test/sql/branches/branch_merge_replay_delete_files_retried.test",
         "test/sql/branches/branch_merge_inlined_retried.test",
-        "test/sql/branches/branch_rebase_inlined_retried.test"
+        "test/sql/branches/branch_rebase_inlined_retried.test",
+        "test/sql/branches/branch_merge_branch_flush_retried.test"
       ]
     },
     {
