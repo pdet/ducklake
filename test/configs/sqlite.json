@@ -287,7 +287,8 @@
         "test/sql/branches/branch_revert_concurrent.test",
         "test/sql/branches/branch_revert_concurrent_open.test",
         "test/sql/branches/branch_revert_concurrent_maintenance.test",
-        "test/sql/branches/branch_revert_beside_merge.test"
+        "test/sql/branches/branch_revert_beside_merge.test",
+        "test/sql/branches/branch_revert_expiry_ahead_of_call.test"
       ]
     },
     {

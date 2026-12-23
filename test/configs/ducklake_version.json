@@ -930,6 +930,7 @@
         "test/sql/branches/branch_revert_concurrent_maintenance.test",
         "test/sql/branches/branch_revert_concurrent_open.test",
         "test/sql/branches/branch_revert_expiry.test",
+        "test/sql/branches/branch_revert_expiry_ahead_of_call.test",
         "test/sql/branches/branch_revert_expiry_of_main.test",
         "test/sql/branches/branch_revert_expiry_of_main_statement.test",
         "test/sql/branches/branch_revert_failed_call_beside_pick.test",
