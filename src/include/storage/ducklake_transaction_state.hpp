@@ -532,6 +532,8 @@ public:
 	vector<DuckLakeBranchInfo> merged_branches;
 	//! The committed branches this transaction rebases onto the head of main
 	vector<DuckLakeBranchInfo> rebased_branches;
+	//! The names of the tags the call of the merge or the rebase listed as left out
+	case_insensitive_set_t listed_tags_left_out;
 	//! What the commit attempt read of the branches it merges or rebases
 	vector<DuckLakeBranchMerge> branch_merges;
 	//! The lineage of every branch the commit attempt merges or rebases, by the id of the branch

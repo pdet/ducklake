@@ -794,6 +794,12 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
 		merge.rebase = rebase;
 		PlanBranchMerge(merge, target_head, context.list_inlined_tables, context.conflict_query_executor);
 		ThrowMergeConflict(merge);
+		for (auto &name : merge.tags_left_out) {
+			// the call listed the changes of this tag as changes that land, or not at all
+			if (listed_tags_left_out.find(name) == listed_tags_left_out.end()) {
+				ThrowNameConflict(name, "leave out tag", "changed a tag with this name");
+			}
+		}
 		merges.push_back(std::move(merge));
 	};
 	for (auto &merged : merged_branches) {
@@ -1115,6 +1121,35 @@ string MergeSideKey(const MergeSideSnapshot &snapshot) {
 	auto tables = StringUtil::Join(snapshot.renamed_tables, ",", id);
 	auto views = StringUtil::Join(snapshot.renamed_views, ",", id);
 	return tables + ";" + views + ";" + snapshot.changes_made;
+}
+
+//! Leaves out what the branch did under every tag name that main changed too and that the branch no longer holds
+void LeaveTagsOut(DuckLakeBranchMerge &merge, vector<MergeSideSnapshot> &own, const vector<MergeSideSnapshot> &others) {
+	case_insensitive_set_t main_names;
+	for (auto &snapshot : others) {
+		auto &changes = snapshot.changes;
+		main_names.insert(changes.created_snapshot_tags.begin(), changes.created_snapshot_tags.end());
+		main_names.insert(changes.dropped_snapshot_tags.begin(), changes.dropped_snapshot_tags.end());
+	}
+	case_insensitive_set_t left_out;
+	for (auto &snapshot : own) {
+		for (auto &name : snapshot.changes.dropped_snapshot_tags) {
+			if (main_names.find(name) != main_names.end()) {
+				left_out.insert(name);
+			}
+		}
+		// a commit that lists both moved the tag, the branch holds it
+		for (auto &name : snapshot.changes.created_snapshot_tags) {
+			left_out.erase(name);
+		}
+	}
+	for (idx_t i = 0; i < own.size(); i++) {
+		auto &snapshot = merge.snapshots[i];
+		snapshot.changes_made =
+		    SnapshotChangeInformation::WithoutTags(snapshot.changes_made, left_out, snapshot.tags_left_out);
+		own[i].changes = SnapshotChangeInformation::ParseChangesMade(snapshot.changes_made);
+		merge.tags_left_out.insert(snapshot.tags_left_out.begin(), snapshot.tags_left_out.end());
+	}
 }
 
 //! What a snapshot of a merged branch changed, as the changes of a commit
@@ -1573,6 +1608,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		                                        changes.tables_rewrite_delete.end());
 		schemas_dropped = schemas_dropped || !changes.dropped_schemas.empty();
 	}
+	// a tag name main changed too stops the branch only while the branch holds a tag of it
+	LeaveTagsOut(merge, own, others);
 	auto own_file_rows = read(DuckLakeMetadataManager::MergedFileChangesQuery(source, fork, 0),
 	                          "the data files the branch deleted from");
 	for (auto &row : *own_file_rows) {
@@ -1748,9 +1785,17 @@ void DuckLakeTransactionState::ThrowMergeConflict(const DuckLakeBranchMerge &mer
 		if (snapshot.conflict.empty()) {
 			continue;
 		}
+		string tail;
+		// the action stands behind the snapshot of main, a table name can hold the words of a tag
+		auto action = snapshot.conflict.substr(snapshot.conflict.find(" - ") + 3);
+		if (StringUtil::StartsWith(action, "attempting to create tag with name ") ||
+		    StringUtil::StartsWith(action, "attempting to drop tag with name ")) {
+			// a drop of the tag on main does not end the conflict
+			tail = StringUtil::Format(". Drop the tag on the branch to %s it without that tag", merge.Verb());
+		}
 		throw TransactionException("Transaction conflict - attempting to %s branch \"%s\" - but its snapshot %d "
-		                           "meets %s",
-		                           merge.Verb(), merge.branch.name, snapshot.source_snapshot, snapshot.conflict);
+		                           "meets %s%s",
+		                           merge.Verb(), merge.branch.name, snapshot.source_snapshot, snapshot.conflict, tail);
 	}
 }
 

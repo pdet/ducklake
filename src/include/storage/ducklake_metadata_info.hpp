@@ -400,6 +400,8 @@ struct DuckLakeMergedSnapshot {
 	idx_t source_snapshot = 0;
 	idx_t snapshot = 0;
 	string changes_made;
+	//! The names of the tags the merge leaves out, whose changes are cut from the list
+	set<string> tags_left_out;
 	//! The first commit of the target since the fork that the snapshot cannot follow, empty without one
 	string conflict;
 	//! The files the snapshot added that the merge writes again, those that hold snapshot ids and those that name one
@@ -479,6 +481,8 @@ struct DuckLakeBranchMerge {
 	idx_t schema_version_offset = 0;
 	//! The snapshots the merge replays, oldest first
 	vector<DuckLakeMergedSnapshot> snapshots;
+	//! The names of the tags the merge leaves out, in every spelling the branch wrote
+	set<string> tags_left_out;
 	//! The delete files of the branch, read where the snapshots of the branch move
 	vector<DuckLakeMergedDeleteFile> delete_files;
 	//! The data files of the branch that hold snapshot ids

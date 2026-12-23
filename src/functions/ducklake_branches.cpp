@@ -189,7 +189,7 @@ static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_
 			vector<Value> row;
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.source_snapshot)));
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.snapshot)));
-			row.push_back(DuckLakeSnapshotsFunction::ChangesMadeToValue(snapshot.changes_made));
+			row.push_back(DuckLakeSnapshotsFunction::ChangesMadeToValue(snapshot.changes_made, snapshot.tags_left_out));
 			row.push_back(snapshot.conflict.empty() ? Value(LogicalType::VARCHAR) : Value(snapshot.conflict));
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.rewritten_files)));
 			state.rows.push_back(std::move(row));

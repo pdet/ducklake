@@ -182,6 +182,34 @@ bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, 
 	return false;
 }
 
+string SnapshotChangeInformation::WithoutTags(const string &changes_made, const case_insensitive_set_t &names,
+                                              set<string> &left_out) {
+	string result;
+	idx_t pos = 0;
+	while (pos < changes_made.size()) {
+		auto start = pos;
+		auto entry = ParseChangeEntry(changes_made, pos);
+		// empty for every other change, no tag has an empty name
+		string name;
+		if (entry.change_type == ChangeType::CREATED_SNAPSHOT_TAG ||
+		    entry.change_type == ChangeType::DROPPED_SNAPSHOT_TAG) {
+			idx_t name_pos = 0;
+			name = DuckLakeUtil::ParseQuotedValue(entry.change_value, name_pos);
+		}
+		if (names.find(name) != names.end()) {
+			left_out.insert(name);
+		} else {
+			if (!result.empty()) {
+				result += ",";
+			}
+			result += changes_made.substr(start, pos - start);
+		}
+		// the separator of the next entry
+		pos++;
+	}
+	return result;
+}
+
 SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const string &changes_made) {
 	auto change_list = ParseChangesList(changes_made);
 

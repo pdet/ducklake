@@ -2666,6 +2666,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		                            committed.name, verb);
 	}
 	replayed_branches.push_back(committed);
+	state->listed_tags_left_out.insert(merge.tags_left_out.begin(), merge.tags_left_out.end());
 	return snapshots;
 }
 

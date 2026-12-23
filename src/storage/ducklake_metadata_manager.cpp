@@ -2024,6 +2024,9 @@ string DuckLakeMetadataManager::MergedInlinedFileChangesQuery(const Identifier &
 	                          deletion_table, branch_id, after_snapshot);
 }
 
+//! The text as a literal, NULL for an empty one
+static string SQLStringOrNull(const string &str);
+
 //! The assignment that moves a snapshot column of a merged branch, a snapshot the two branches share stays
 static string MovedSnapshotColumn(const string &column, const DuckLakeBranchMerge &merge) {
 	if (merge.snapshot_offset == 0) {
@@ -2064,6 +2067,14 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 	auto source = merge.branch.branch_id;
 	auto fork = merge.branch.parent_branch_snapshot.GetIndex();
 	string result;
+	if (!merge.tags_left_out.empty()) {
+		// the rows and the ends the branch wrote for a tag left out do not move
+		auto names = StringUtil::Join(merge.tags_left_out, ", ", SQLString::ToString);
+		for (auto table : {"ducklake_snapshot_tag", "ducklake_snapshot_tag_visibility"}) {
+			result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND %s IN (%s);\n",
+			                             table, source, DuckLakeUtil::WithBinaryCollation("tag_name"), names);
+		}
+	}
 	for (auto &table : inlined_tables.deletion_tables) {
 		result += StringUtil::Format("UPDATE {METADATA_CATALOG}.%s SET branch_id = %llu%s WHERE branch_id = %llu;\n",
 		                             table, merge.moved_to, MovedSnapshotColumn("begin_snapshot", merge), source);
@@ -2105,12 +2116,13 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 		// a snapshot the branch expired is named by the id it would have behind the move
 		auto changes_made =
 		    SnapshotChangeInformation::MoveExpiredSnapshots(snapshot.changes_made, fork, merge.snapshot_offset);
-		if (changes_made == snapshot.changes_made) {
+		if (changes_made == snapshot.changes_made && snapshot.tags_left_out.empty()) {
 			continue;
 		}
+		// a list without an entry is NULL, an empty text breaks the list a commit reads of several snapshots
 		result += StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_snapshot_changes SET changes_made = %s WHERE "
 		                             "branch_id = %llu AND snapshot_id = %llu;\n",
-		                             SQLString(changes_made), merge.moved_to, snapshot.snapshot);
+		                             SQLStringOrNull(changes_made), merge.moved_to, snapshot.snapshot);
 	}
 	return result;
 }

@@ -102,7 +102,7 @@ static void PushNameChangeList(vector<Value> &change_keys, vector<Value> &change
 	change_values.push_back(Value::LIST(LogicalType::VARCHAR, std::move(list_values)));
 }
 
-Value DuckLakeSnapshotsFunction::ChangesMadeToValue(const string &changes_made) {
+Value DuckLakeSnapshotsFunction::ChangesMadeToValue(const string &changes_made, const set<string> &tags_left_out) {
 	auto other_changes = SnapshotChangeInformation::ParseChangesMade(changes_made);
 	vector<Value> change_keys;
 	vector<Value> change_values;
@@ -153,6 +153,8 @@ Value DuckLakeSnapshotsFunction::ChangesMadeToValue(const string &changes_made) 
 	PushIDChangeList(change_keys, change_values, other_changes.tables_compacted, "compacted_table");
 	PushNameChangeList(change_keys, change_values, other_changes.created_snapshot_tags, "tags_created");
 	PushNameChangeList(change_keys, change_values, other_changes.dropped_snapshot_tags, "tags_dropped");
+	case_insensitive_set_t left_out(tags_left_out.begin(), tags_left_out.end());
+	PushNameChangeList(change_keys, change_values, left_out, "tags_left_out");
 	PushNameChangeList(change_keys, change_values, other_changes.created_branches, "branches_created");
 	PushNameChangeList(change_keys, change_values, other_changes.dropped_branches, "branches_dropped");
 	PushNameChangeList(change_keys, change_values, other_changes.merged_branches, "branches_merged");

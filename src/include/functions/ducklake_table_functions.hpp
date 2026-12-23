@@ -127,8 +127,8 @@ public:
 
 	static void GetSnapshotTypes(vector<LogicalType> &return_types, vector<Identifier> &names);
 	static vector<Value> GetSnapshotValues(const DuckLakeSnapshotInfo &snapshot);
-	//! The change list of a snapshot as the snapshots function shows it
-	static Value ChangesMadeToValue(const string &changes_made);
+	//! The change list of a snapshot as the snapshots function shows it, with the names of the tags a merge leaves out
+	static Value ChangesMadeToValue(const string &changes_made, const set<string> &tags_left_out = set<string>());
 };
 
 class DuckLakeSnapshotsSinceFunction : public DuckLakeBaseMetadataFunction {

@@ -123,6 +123,8 @@ struct SnapshotChangeInformation {
 	case_insensitive_set_t merged_branches;
 	set<idx_t> expired_snapshots;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
+	//! The change list without the changes of the given tags, whose names are added to left_out as the list spells them
+	static string WithoutTags(const string &changes_made, const case_insensitive_set_t &names, set<string> &left_out);
 	//! Whether a change list holds an entry that a cherry pick does not take, the first such entry is returned
 	static bool FindChangeNotPicked(const string &changes_made, string &entry);
 	//! The change list with every expired snapshot above the given one moved by the offset
