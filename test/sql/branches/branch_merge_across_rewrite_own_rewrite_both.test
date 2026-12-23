@@ -61,12 +61,12 @@ query TIIII
 SELECT answers, snapshots, left_out_snapshots, left_out_data_files, left_out_delete_files
 FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-[both]	2	4	2	2
+[main, both]	2	4	2	2
 
-statement error
-CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+query I
+SELECT list(resolved) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
 ----
-table 1 cannot take main: snapshot 7 of the branch changed more than the rows of it
+[{main=[1]}, {main=[1]}, {main=[1]}, {main=[1]}]
 
 query IIIT
 SELECT source_snapshot, snapshot, rewritten_files, conflict

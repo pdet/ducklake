@@ -66,7 +66,7 @@ INSERT INTO dev.t VALUES (12)
 statement ok
 DETACH dev
 
-# main inserts into the table, a merge of files among the commits the reset kept leaves the answer both alone
+# main inserts into the table, the branch merged two files in a commit the reset kept
 statement ok
 INSERT INTO dl.t VALUES (4)
 
@@ -75,7 +75,7 @@ SELECT first_source_snapshot, main_snapshot, regexp_extract(rule, 'has (.*)', 1)
     left_out_data_files, left_out_delete_files, answers
 FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-3	5	inserted into it	6	2	1	[both]
+3	5	inserted into it	6	2	1	[main, both]
 
 query IIT
 SELECT source_snapshot, snapshot, resolved
