@@ -2052,6 +2052,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		    .files.emplace(DataFileIndex(row.GetValue<idx_t>(0)), TableIndex(row.GetValue<idx_t>(2)));
 	}
 	map<idx_t, idx_t> other_files;
+	// the data files main ended behind the fork, each with the snapshot of its end
+	map<idx_t, idx_t> other_ends;
 	// the newest delete file of main on each of them, with the newest deletion its row names
 	map<idx_t, pair<idx_t, optional_idx>> other_delete_files;
 	auto other_file_rows = read(DuckLakeMetadataManager::MergedFileChangesQuery(target, fork, fork_next_file_id),
@@ -2063,12 +2065,14 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		if (snapshot_id > fork && (entry->second <= fork || snapshot_id < entry->second)) {
 			entry->second = snapshot_id;
 		}
-		if (!row.IsNull(3)) {
-			auto &delete_file = other_delete_files[row.GetValue<idx_t>(0)];
-			if (row.GetValue<idx_t>(3) >= delete_file.first) {
-				delete_file.first = row.GetValue<idx_t>(3);
-				delete_file.second = row.IsNull(4) ? optional_idx() : optional_idx(row.GetValue<idx_t>(4));
-			}
+		if (row.IsNull(3)) {
+			other_ends.emplace(row.GetValue<idx_t>(0), snapshot_id);
+			continue;
+		}
+		auto &delete_file = other_delete_files[row.GetValue<idx_t>(0)];
+		if (row.GetValue<idx_t>(3) >= delete_file.first) {
+			delete_file.first = row.GetValue<idx_t>(3);
+			delete_file.second = row.IsNull(4) ? optional_idx() : optional_idx(row.GetValue<idx_t>(4));
 		}
 	}
 	// the next file id each snapshot of main above the fork recorded, read for a delete file that was dated back
@@ -2320,13 +2324,21 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			idx_t other_snapshot = target_head.snapshot_id;
 			optional_idx other_change;
 			if (other_file != other_files.end() && (deleted || compacted)) {
-				other_change = other_file->second;
-				if (other_file->second <= fork) {
-					other_change = optional_idx();
-					const auto &delete_file = other_delete_files[file.index];
-					// a dated back delete file without its date is read only where main listed a deletion
-					if (!delete_file.second.IsValid() && first_listed_deletion(table_id, delete_file.first).IsValid()) {
-						other_change = later_deletion(file.index);
+				if (other_file->second > fork) {
+					other_change = other_file->second;
+				}
+				// the end of a data file hides an older deletion in a dated back delete file, an answer names neither
+				auto other_end = other_ends.find(file.index);
+				bool hidden = other_end != other_ends.end() && other_end->second == other_file->second &&
+				              answered_tables.find(table_id) == answered_tables.end();
+				auto delete_file = other_delete_files.find(file.index);
+				// a dated back delete file without its date is read only where main listed a deletion
+				if ((hidden || !other_change.IsValid()) && delete_file != other_delete_files.end() &&
+				    !delete_file->second.second.IsValid() &&
+				    first_listed_deletion(table_id, delete_file->second.first).IsValid()) {
+					auto later = later_deletion(file.index);
+					if (later.IsValid()) {
+						other_change = later;
 					}
 				}
 			}
