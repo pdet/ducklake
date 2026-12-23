@@ -22,6 +22,8 @@ set variable stale_attempts 1
 
 include test/template/branch_cherry_pick_range_onto_branch_concurrent.test_template
 
+include test/template/branch_stored_files.test_template
+
 include test/template/branch_named_files.test_template
 
 include test/template/branch_write_invariants.test_template

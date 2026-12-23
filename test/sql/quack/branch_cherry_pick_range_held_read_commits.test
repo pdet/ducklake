@@ -811,6 +811,8 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 statement ok
 RESET default_transaction_invalidation_policy
 
+include test/template/branch_stored_files.test_template
+
 foreach attached other writer tgt lake
 
 statement ok

@@ -24,6 +24,8 @@ set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
 
 include test/template/branch_cherry_pick_range_beside_source.test_template
 
+include test/template/branch_stored_files.test_template
+
 include test/template/branch_named_files.test_template
 
 include test/template/branch_write_invariants.test_template
