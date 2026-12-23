@@ -2670,11 +2670,6 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &n
 		                              verb, committed.name);
 	}
 	auto parent_id = committed.parent_id.GetIndex();
-	if (rebase && parent_id != 0) {
-		throw NotImplementedException("Cannot %s branch \"%s\" yet, a branch is %s, on a DuckLake attached at main, "
-		                              "and it has to continue from main",
-		                              verb, committed.name, "rebased onto the head of main");
-	}
 	if (parent_id != 0) {
 		// a parent row that is gone and a row without its fork answer as a chain that does not resolve
 		DuckLakeBranchChain::Resolve(branches, committed.branch_id);
@@ -2698,23 +2693,29 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &n
 			                           "from snapshot %d of main and this transaction reads main at snapshot %d",
 			                           verb, committed.name, fork, target_head.snapshot_id);
 		}
-	} else {
-		merge.target_name = parent->name;
-		// the snapshot of the transaction is one of main, the head of the parent is read past it
-		auto result = GetMetadataManager().Query(DuckLakeMetadataManager::NewestOwnSnapshotRowQuery(parent_id));
-		result->ThrowIfError("Failed to get the newest snapshot of a branch from DuckLake: ");
-		auto parent_head = DuckLakeMetadataManager::ParseSnapshot(*result);
-		if (!parent_head) {
-			// the head is read behind the listing, a branch row that changed since then is told first
-			DuckLakeTransactionState::CheckMergedBranchRow(GetMetadataManager().LoadBranches(), committed,
-			                                               "merge branch", "dropped or merged it already");
-			DuckLakeTransactionState::ThrowMergeForkMissing(merge);
-		}
-		target_head = *parent_head;
 	}
-	DuckLakeTransactionState::PlanBranchMerge(
-	    merge, target_head, [&]() { return GetMetadataManager().ListInlinedTables(); },
-	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
+	try {
+		if (parent_id != 0) {
+			merge.target_name = parent->name;
+			// the snapshot of the transaction is one of main, the head of the parent is read past it
+			auto result = GetMetadataManager().Query(DuckLakeMetadataManager::NewestOwnSnapshotRowQuery(parent_id));
+			result->ThrowIfError("Failed to get the newest snapshot of a branch from DuckLake: ");
+			auto parent_head = DuckLakeMetadataManager::ParseSnapshot(*result);
+			if (!parent_head) {
+				DuckLakeTransactionState::ThrowMergeForkMissing(merge);
+			}
+			target_head = *parent_head;
+		}
+		DuckLakeTransactionState::PlanBranchMerge(
+		    merge, target_head, [&]() { return GetMetadataManager().ListInlinedTables(); },
+		    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
+	} catch (InvalidInputException &) {
+		// the plan reads behind the listing, a branch row that changed since then is told first
+		DuckLakeTransactionState::CheckMergedBranchRow(
+		    GetMetadataManager().LoadBranches(), committed, rebase ? "rebase branch" : "merge branch",
+		    rebase ? "dropped, merged or rebased it already" : "dropped or merged it already");
+		throw;
+	}
 	auto &snapshots = merge.snapshots;
 	if (dry_run) {
 		return snapshots;

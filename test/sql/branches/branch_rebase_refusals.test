@@ -127,7 +127,7 @@ Not implemented Error: Cannot rebase branch "dev" yet, branch "kid" continues fr
 statement error
 CALL ducklake_rebase_branch('dl', 'kid')
 ----
-Not implemented Error: Cannot rebase branch "kid" yet, a branch is rebased onto the head of main, on a DuckLake attached at main, and it has to continue from main
+Corrupt DuckLake - branch "kid" continues from snapshot 4, which branch "dev" does not hold
 
 statement ok
 DELETE FROM meta.ducklake_branch WHERE branch_id = 8

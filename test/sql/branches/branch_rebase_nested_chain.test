@@ -1,0 +1,206 @@
+# name: test/sql/branches/branch_rebase_nested_chain.test
+# description: in a chain of branches each is rebased onto the one above it, what the ones further up hold stays
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+# dev continues from snapshot 1 of main and tags its 2 at its 3, kid continues from there and low from snapshot 4 of kid
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_tag('at_dev', 'd1')
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'low')
+
+statement ok
+INSERT INTO at_low.t VALUES (30)
+
+# each branch above it commits since
+statement ok
+INSERT INTO at_kid.t VALUES (21)
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM at_dev.t),
+    (SELECT list(i ORDER BY i) FROM at_kid.t), (SELECT list(i ORDER BY i) FROM at_low.t)
+----
+[1, 2]	[1, 10, 11]	[1, 10, 20, 21]	[1, 10, 20, 30]
+
+statement ok
+DETACH at_low
+
+# low lands behind snapshot 6 of kid, not behind the head of dev or of main
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'low')
+----
+5	7
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'low')
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM at_dev.t),
+    (SELECT list(i ORDER BY i) FROM at_kid.t), (SELECT list(i ORDER BY i) FROM at_low.t)
+----
+[1, 2]	[1, 10, 11]	[1, 10, 20, 21]	[1, 10, 20, 21, 30]
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	1
+2	kid	1	3
+4	low	2	6
+
+statement ok
+DETACH at_low
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'low')
+----
+7	8
+
+statement ok
+DETACH at_kid
+
+# kid takes along the commit low gave it, the two snapshots that recorded low change nothing any more
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_rebase_branch('dl', 'kid')
+----
+4	6	{tables_inserted_into=[1]}	NULL
+5	7	{branches_created=[low]}	NULL
+6	8	{tables_inserted_into=[1]}	NULL
+7	9	{branches_created=[low]}	NULL
+8	10	{tables_inserted_into=[1]}	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM at_dev.t),
+    (SELECT list(i ORDER BY i) FROM at_kid.t)
+----
+[1, 2]	[1, 10, 11]	[1, 10, 11, 20, 21, 30]
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('at_kid') WHERE snapshot_id >= 2 ORDER BY snapshot_id
+----
+2	{tables_inserted_into=[1]}
+3	{tags_created=[d1]}
+4	{branches_created=[kid]}
+5	{tables_inserted_into=[1]}
+6	{tables_inserted_into=[1]}
+7	{}
+8	{tables_inserted_into=[1]}
+9	{}
+10	{tables_inserted_into=[1]}
+
+# a snapshot of low reads by the number it has now what it read there
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 8)),
+    (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 10))
+----
+[1, 10, 11, 20]	[1, 10, 11, 20, 21]	[1, 10, 11, 20, 21, 30]
+
+# below a branch that was rebased itself, next moves alone and the old numbers of kid stay listed
+statement ok
+CALL ducklake_create_branch('dl', 'next', from_branch => 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_next (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'next')
+
+statement ok
+INSERT INTO at_next.t VALUES (40)
+
+statement ok
+INSERT INTO at_kid.t VALUES (22)
+
+statement ok
+DETACH at_next
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'next')
+----
+11	13
+
+query IIII
+SELECT branch_id, old_branch_id, count(*), min(new_snapshot_id - old_snapshot_id)
+FROM meta.ducklake_snapshot_remap GROUP BY ALL ORDER BY ALL
+----
+5	2	5	2
+7	6	1	2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_next (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'next')
+
+# next reads every branch above it, by the tag of dev what dev held there
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_next.t), (SELECT list(i ORDER BY i) FROM at_next.t AT (VERSION => 'd1'))
+----
+[1, 10, 11, 20, 21, 22, 30, 40]	[1, 10]
+
+# the rebase of a branch without a commit of its own moves the snapshot it continues from
+statement ok
+CALL ducklake_create_branch('dl', 'idle', from_branch => 'dev')
+
+query I
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'idle')
+----
+0
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	1
+5	kid	1	5
+7	next	5	12
+9	idle	1	7
+
+include test/template/branch_write_invariants.test_template

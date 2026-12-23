@@ -424,7 +424,7 @@ public:
 	void ResetBranch(const string &name, const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
 	//! The snapshots a merge of the branch gives the branch it continues from, the commit merges unless it is a dry run
 	vector<DuckLakeMergedSnapshot> MergeBranch(const string &name, bool dry_run, bool changes_made);
-	//! The snapshots a rebase of the branch moves above the head of main, the commit rebases unless it is a dry run
+	//! The snapshots a rebase of the branch moves above the head of its parent, a dry run leaves the branch as it is
 	vector<DuckLakeMergedSnapshot> RebaseBranch(const string &name, bool dry_run, bool changes_made);
 	//! Whether the transaction changed or is to change anything besides the branches it merges or rebases
 	bool ChangesMadeBesidesMerges() const;

@@ -318,14 +318,16 @@ public:
 	void RecheckBranchConflicts(const DuckLakeCommitContext &context) const;
 	//! Fails when a new branch continues from a snapshot that was expired, or dropped with its branch, meanwhile
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
-	//! The newest snapshot row of each parent other than main, read for a new branch and for a merged branch
+	//! The newest snapshot row of each parent other than main, read for a new, a merged and a rebased branch
 	map<idx_t, unique_ptr<DuckLakeSnapshot>> ParentHeads(const DuckLakeCommitContext &context) const;
-	//! The next snapshot of each named parent a new branch continues from, with the counters of its newest snapshot row
+	//! The branches this commit creates or rebases under a parent, in the order of the calls
+	vector<reference<const DuckLakeBranchInfo>> BranchesUnder(idx_t parent_id) const;
+	//! The next snapshot of each named parent of such a branch, with the counters of its newest snapshot row
 	map<idx_t, DuckLakeSnapshot> ParentRecords(const vector<DuckLakeBranchInfo> &branches,
 	                                           const map<idx_t, unique_ptr<DuckLakeSnapshot>> &heads) const;
 	//! The snapshot rows of the batch for those snapshots
 	string WriteParentRecordSnapshots() const;
-	//! Their changes rows, each names the new branches under its parent in the order of the calls
+	//! Their changes rows, each names the branches under its parent
 	string WriteParentRecordChanges() const;
 	//! The id of the first branch this commit creates
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
@@ -535,7 +537,7 @@ public:
 	map<idx_t, idx_t> reset_branch_heads;
 	//! The committed branches this transaction merges, each into the branch it continues from
 	vector<DuckLakeBranchInfo> merged_branches;
-	//! The committed branches this transaction rebases onto the head of main
+	//! The committed branches this transaction rebases onto the head of the branch they continue from
 	vector<DuckLakeBranchInfo> rebased_branches;
 	//! What the commit attempt read of the branches it merges or rebases
 	vector<DuckLakeBranchMerge> branch_merges;
@@ -569,7 +571,7 @@ public:
 	set<idx_t> deleted_branches;
 	//! Whether the commit attempt read a snapshot of its own for a branch it drops
 	bool dropped_branch_holds_snapshot = false;
-	//! The snapshot the commit attempt writes on a named parent of a new branch, by the id of the parent
+	//! The snapshot the commit attempt writes on a named parent of a new or rebased branch, by the id of the parent
 	map<idx_t, DuckLakeSnapshot> parent_records;
 	//! The ids that the commit gave the tables and views the transaction created, by their transaction-local id
 	map<TableIndex, TableIndex> committed_tables;

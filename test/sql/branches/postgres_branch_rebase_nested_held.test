@@ -1,0 +1,123 @@
+# name: test/sql/branches/postgres_branch_rebase_nested_held.test
+# description: a rebase or a merge whose branch and parent are dropped between two reads of the call is told the drop
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_rebase_nested_held CASCADE')
+
+# every statement reads the rows of the moment
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_rebase_nested_held', METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED',
+    DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema branch_rebase_nested_held
+
+include test/template/branch_listing_gate.test_template
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+# a rebase waits at its listing of the branches first, then as a merge behind its read of the head of dev
+foreach call listing changes merge
+
+# dev continues from the head of main and kid from the head of dev
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA 'branch_rebase_nested_held', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (METADATA_SCHEMA 'branch_rebase_nested_held', BRANCH 'kid',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+DETACH at_kid
+
+# the first changes row that is read takes over the wait, the call reads that of kid behind the head of dev
+onlyif call=changes
+statement ok
+CALL postgres_execute('pg', 'DO $m$
+BEGIN
+    CREATE OR REPLACE VIEW {schema}.ducklake_branch AS SELECT * FROM {schema}.ducklake_branch_rows;
+    ALTER TABLE {schema}.ducklake_snapshot_changes RENAME TO ducklake_snapshot_changes_rows;
+    CREATE VIEW {schema}.ducklake_snapshot_changes AS
+        SELECT * FROM {schema}.ducklake_snapshot_changes_rows WHERE {schema}.hold_first_listing();
+END $m$')
+
+# the call lists kid and dev, then a drop of kid and a drop of dev land
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# the call finds no head or no fork on dev, lists the branches again and is told the drop of kid, no corrupt catalog
+skipif call=merge
+onlyif threadid=0
+statement error
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'kid')
+----
+attempting to rebase branch with name kid - but another transaction has dropped, merged or rebased it already
+
+onlyif call=merge
+onlyif threadid=0
+statement error
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+----
+attempting to merge branch with name kid - but another transaction has dropped or merged it already
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+
+endloop
+
+include test/template/branch_write_invariants.test_template

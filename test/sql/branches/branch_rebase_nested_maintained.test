@@ -1,0 +1,179 @@
+# name: test/sql/branches/branch_rebase_nested_maintained.test
+# description: a rebase under a branch that merged, expired and rewrote, and the maintenance of that branch behind it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+# dev continues from snapshot 2 of main and adds data file 0 at its 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10), (11), (12)
+
+# kid continues from snapshot 3 of dev, inserts at its 4 and 5 and merges the two files at its 6
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.u VALUES (20)
+
+statement ok
+INSERT INTO at_kid.u VALUES (21)
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('at_kid')
+----
+u	2	1
+
+statement ok
+DETACH at_kid
+
+# dev inserts at its 5 and 6, merges the two files at its 7 and expires the first of the two snapshots at its 8
+statement ok
+INSERT INTO at_dev.t VALUES (13)
+
+statement ok
+INSERT INTO at_dev.t VALUES (14)
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('at_dev')
+----
+t	2	1
+
+statement ok
+CALL ducklake_expire_snapshots('at_dev', versions => [5])
+
+# the merged file of kid holds snapshot ids and is written again
+query IITTI
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'kid')
+----
+4	9	{tables_inserted_into=[2]}	NULL	1
+5	10	{tables_inserted_into=[2]}	NULL	0
+6	11	{merge_adjacent=[2]}	NULL	0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM at_kid.t), (SELECT list(i ORDER BY i) FROM at_kid.u AT (VERSION => 9)),
+    (SELECT list(i ORDER BY i) FROM at_kid.u AT (VERSION => 10))
+----
+[10, 11, 12, 13, 14]	[20]	[20, 21]
+
+# kid reads the snapshots of dev up to its fork, without the one dev expired
+query II
+SELECT count(*), count(*) FILTER (WHERE snapshot_id = 5) FROM ducklake_snapshots('at_kid')
+----
+11	0
+
+# the snapshot kid continued from is free now, the one it continues from stays behind an expiry of dev
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_dev', older_than => now()) ORDER BY snapshot_id
+----
+3
+4
+6
+7
+
+query II
+SELECT branch_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'kid'
+----
+3	8
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_kid.t), (SELECT list(i ORDER BY i) FROM at_kid.u)
+----
+[10, 11, 12, 13, 14]	[20, 21]
+
+# a merge of files of dev leaves the two files kid reads by now and takes the two above its fork
+statement ok
+INSERT INTO at_dev.t VALUES (15)
+
+statement ok
+INSERT INTO at_dev.t VALUES (16)
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('at_dev')
+----
+t	2	1
+
+# dev deletes from data file 0, kid continues from that deletion behind another rebase and deletes from the file too
+statement ok
+DELETE FROM at_dev.t WHERE i = 11
+
+statement ok
+DETACH at_kid
+
+query II
+SELECT count(*), sum(rewritten_files) FROM ducklake_rebase_branch('dl', 'kid')
+----
+3	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 10
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t
+----
+[12, 13, 14, 15, 16]
+
+# dev writes that data file again without its deleted row, a rebase of kid meets the rewrite
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('at_dev', 't', delete_threshold => 0)
+----
+1	1
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_rebase_branch('dl', 'kid')
+----
+<REGEX>:.*Transaction conflict - attempting to rebase branch "kid" - but its snapshot 18 meets snapshot 16 of branch "dev" - attempting to delete from file with index "0" - but another transaction has compacted it.*
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_kid.t), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+[12, 13, 14, 15, 16]	[10, 12, 13, 14, 15, 16]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template

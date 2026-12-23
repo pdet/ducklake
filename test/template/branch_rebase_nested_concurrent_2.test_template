@@ -1,0 +1,272 @@
+# A rebase under a branch beside changes of the rebased branch, of the branches beside it and of the branch above it
+
+# up continues from main and commits twice, side continues from the head of up
+statement ok
+CALL ducklake_create_branch('dl', 'up')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_up (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'up')
+
+statement ok
+INSERT INTO at_up.t VALUES (100)
+
+statement ok
+SET VARIABLE up_first = (SELECT id FROM at_up.current_snapshot())
+
+statement ok
+INSERT INTO at_up.t VALUES (101)
+
+statement ok
+CALL ducklake_create_branch('dl', 'side', from_branch => 'up')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'side')
+
+statement ok
+INSERT INTO at_side.t VALUES (200)
+
+# a commit of side lands while a rebase of side is open, the rebase takes it along
+statement ok con_rebase
+BEGIN
+
+query I con_rebase
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'side')
+----
+1
+
+statement ok
+INSERT INTO at_side.t VALUES (201)
+
+statement ok con_rebase
+COMMIT
+
+statement ok
+DETACH at_side
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'side')
+
+query T
+SELECT list(i ORDER BY i) FROM at_side.t
+----
+[1, 100, 101, 200, 201]
+
+# a commit of side is open across a rebase of side and ends
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO at_side.t VALUES (202)
+
+query I
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'side')
+----
+2
+
+statement error con_writer
+COMMIT
+----
+The branch "side" that DuckLake "at_side" is attached at was dropped
+
+statement ok
+DETACH at_side
+
+foreach branch early_rebase early_merge early_drop late_merge late_drop
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', from_branch => 'up')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+statement ok
+INSERT INTO at_{branch}.p VALUES (300)
+
+statement ok
+DETACH at_{branch}
+
+endloop
+
+# a rebase is open across another rebase, a merge or a drop of its branch and ends
+foreach action rebase merge drop
+
+statement ok con_rebase
+BEGIN
+
+query I con_rebase
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'early_{action}')
+----
+1
+
+statement ok
+CALL ducklake_{action}_branch('dl', 'early_{action}')
+
+statement error con_rebase
+COMMIT
+----
+<REGEX>:.*attempting to rebase branch with name early_[a-z]+ - but another transaction has dropped, merged or rebased it already.*
+
+endloop
+
+# a merge or a drop is open across a rebase of its branch and ends
+foreach action merge drop
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+CALL ducklake_{action}_branch('dl', 'late_{action}')
+
+query I
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'late_{action}')
+----
+1
+
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*attempting to (merge|drop) branch with name late_[a-z]+ - but another transaction has (dropped or merged|dropped) it already.*
+
+endloop
+
+# the rebase of early_rebase and those of the two late branches landed, the merge gave up one row
+query TI
+SELECT list(branch_name ORDER BY branch_name), (SELECT count(*) FROM at_up.p)
+FROM ducklake_branches('dl') WHERE branch_name LIKE '%\_%' ESCAPE '\'
+----
+[early_rebase, late_drop, late_merge]	1
+
+# a rebase of side is open across a rebase and then a merge of another branch of up, side reads the merged rows
+foreach action rebase merge
+
+statement ok con_rebase
+BEGIN
+
+query I con_rebase
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'side')
+----
+2
+
+statement ok
+CALL ducklake_{action}_branch('dl', 'late_merge')
+
+statement ok con_rebase
+COMMIT
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'side')
+
+query TII
+SELECT (SELECT list(i ORDER BY i) FROM at_side.t), (SELECT count(*) FROM at_side.p), (SELECT count(*) FROM dl.p)
+----
+[1, 100, 101, 200, 201]	2	0
+
+statement ok
+DETACH at_side
+
+# a merge of another branch of up is open across a rebase of side, it lands behind the snapshot the rebase left on up
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+CALL ducklake_merge_branch('dl', 'late_drop')
+
+query I
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'side')
+----
+2
+
+statement ok con_writer
+COMMIT
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'up')
+ORDER BY snapshot_id DESC LIMIT 2
+----
+inserted_into_table:2
+created_branch:"side"
+
+# a branch is created from up while a rebase of side is open, each of the two leaves a snapshot on up
+statement ok con_rebase
+BEGIN
+
+query I con_rebase
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'side')
+----
+2
+
+statement ok
+CALL ducklake_create_branch('dl', 'beside', from_branch => 'up')
+
+statement ok con_rebase
+COMMIT
+
+query TIT
+SELECT branch_name, parent_branch_snapshot - min(parent_branch_snapshot) OVER (), changes_made
+FROM ducklake_branches('dl') b JOIN meta.ducklake_snapshot_changes c
+    ON c.branch_id = b.parent_id AND c.snapshot_id = b.parent_branch_snapshot + 1
+WHERE branch_name IN ('beside', 'side') ORDER BY branch_name
+----
+beside	0	created_branch:"beside"
+side	1	created_branch:"side"
+
+# a branch is created from side while a rebase of side is open, the rebase ends
+statement ok con_rebase
+BEGIN
+
+query I con_rebase
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'side')
+----
+2
+
+statement ok
+CALL ducklake_create_branch('dl', 'below', from_branch => 'side')
+
+statement error con_rebase
+COMMIT
+----
+attempting to rebase branch with name side - but another transaction has created a branch that continues from it
+
+# the snapshot the creation left on side stays behind the drop of the branch
+statement ok
+CALL ducklake_drop_branch('dl', 'below')
+
+# a reset of up lands while a rebase of side is open, the row that side continues from lost its name
+statement ok
+DETACH at_up
+
+statement ok con_rebase
+BEGIN
+
+query I con_rebase
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'side')
+----
+3
+
+statement ok
+CALL ducklake_reset_branch('dl', 'up', version => getvariable('up_first'))
+
+statement error con_rebase
+COMMIT
+----
+attempting to rebase branch with name side - but another transaction has removed the branch it continues from
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'side')
+
+query TII
+SELECT (SELECT list(i ORDER BY i) FROM at_side.t), (SELECT count(*) FROM at_side.p), (SELECT count(*) FROM dl.p)
+----
+[1, 100, 101, 200, 201]	3	0
+
+statement ok
+DETACH at_side

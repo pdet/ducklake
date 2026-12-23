@@ -71,16 +71,11 @@ SELECT source_snapshot FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
 ----
 Not implemented Error: Cannot rebase branch "dev" yet, branch "kid" continues from it
 
-# a branch that continues from a branch other than main is not rebased either, a rebase lands on the head of main
-statement error
-SELECT source_snapshot FROM ducklake_rebase_branch('dl', 'kid')
+# a branch that continues from dev is planned at the head of dev, its snapshot 4
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'kid', dry_run => true)
 ----
-Not implemented Error: Cannot rebase branch "kid" yet, a branch is rebased onto the head of main, on a DuckLake attached at main, and it has to continue from main
-
-statement error
-SELECT source_snapshot FROM ducklake_rebase_branch('dl', 'kid', dry_run => true)
-----
-Not implemented Error: Cannot rebase branch "kid" yet, a branch is rebased onto the head of main, on a DuckLake attached at main, and it has to continue from main
+4	5
 
 # inside a transaction that resets dev the rebase of kid answers for the row the reset leaves without a name
 statement ok
