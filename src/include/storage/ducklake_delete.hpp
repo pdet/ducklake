@@ -106,7 +106,7 @@ struct DuckLakeDeleteFileWriter {
 	static map<idx_t, optional_idx> ReadPositions(ClientContext &context, const DuckLakeMergedDeleteFile &delete_file);
 	//! The row ids a data file of a rewrite stores, by position, none for a file without them that needs none
 	static vector<idx_t> ReadStoredRowIds(ClientContext &context, const DuckLakeRewriteFile &file, bool required);
-	//! Write a committed delete file again for a merge, with its snapshots above the fork moved, without the
+	//! Write a committed delete file again, with its snapshots above the fork moved, without the
 	//! positions the target holds inlined and with the rows of the delete file of the target it stands for
 	static DuckLakeDeleteFile MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
 	                                        const DuckLakeMergedDeleteFile &delete_file, idx_t fork, idx_t offset,
@@ -247,7 +247,8 @@ private:
 	                              const DuckLakeScannedDeletes &scanned_deletes, const set<idx_t> &sorted_deletes,
 	                              DuckLakeDeleteFile &delete_file) const;
 	//! Try to drop a file if all rows are deleted. Returns true if the file was dropped.
-	bool TryDropFullyDeletedFile(DuckLakeTransaction &transaction, const DuckLakeDeleteFile &delete_file,
+	bool TryDropFullyDeletedFile(ClientContext &context, DuckLakeTransaction &transaction,
+	                             const DuckLakeDeleteFile &delete_file,
 	                             const DuckLakeFileListExtendedEntry &data_file_info, idx_t delete_count) const;
 };
 

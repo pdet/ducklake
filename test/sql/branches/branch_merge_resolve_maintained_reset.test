@@ -1,0 +1,132 @@
+# name: test/sql/branches/branch_merge_resolve_maintained_reset.test
+# description: the answer main leaves out the commits a reset kept, also a merge of files among them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the branch continues from snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes a row of main at 3 and merges the files of its snapshots 4 and 5 at 6, the reset undoes 7 alone
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+query I
+SELECT files_created FROM ducklake_merge_adjacent_files('dev')
+----
+1
+
+statement ok
+INSERT INTO dev.t VALUES (70)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# behind the reset it ends the merged file, which holds a row of snapshot 5 and is no file of main
+statement ok
+DELETE FROM dev.t WHERE i >= 10
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+DETACH dev
+
+# main inserts into the table, the branch merged files among the commits the reset kept
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+query IITIIIT
+SELECT first_source_snapshot, main_snapshot, regexp_extract(rule, 'has (.*)', 1), left_out_snapshots,
+    left_out_data_files, left_out_delete_files, answers
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+3	5	inserted into it	6	2	1	[main, both]
+
+query IITT
+SELECT source_snapshot, snapshot, changes, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+3	6	{}	{main=[1]}
+4	7	{}	{main=[1]}
+5	8	{}	{main=[1]}
+6	9	{}	{main=[1]}
+7	10	{}	{main=[1]}
+8	11	{}	{main=[1]}
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)
+----
+[1, 2, 3, 4]
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0 AND snapshot_id BETWEEN 6 AND 11 ORDER BY snapshot_id
+----
+6	NULL
+7	NULL
+8	NULL
+9	NULL
+10	NULL
+11	NULL
+
+# every file the branch wrote goes, also the ones of the snapshot the reset undid
+query II
+SELECT count(*), count(DISTINCT path) FROM meta.ducklake_files_scheduled_for_deletion
+----
+6	6
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file),
+    (SELECT count(*) FROM meta.ducklake_branch)
+----
+2	0	1
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id <> 0
+----
+0
+
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+4	8

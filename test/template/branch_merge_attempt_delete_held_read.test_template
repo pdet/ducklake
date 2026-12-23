@@ -1,7 +1,7 @@
-# A merge whose branch deletes from a data file main deleted from while the commit reads, needs a read gate and
-# {schema}, {head_reads}, {batches}
+# A merge or a rebase whose branch deletes from a data file main deleted from while the commit reads, needs a read
+# gate and {verb}, {schema}, {head_reads}, {batches}
 
-# the commit of a merge of dev has read the head of dev, then dev deletes from the data file as its snapshot 6
+# the commit has read the head of dev, then dev deletes from the data file as its snapshot 6
 concurrentloop threadid 0 2
 
 onlyif threadid=0
@@ -10,7 +10,7 @@ BEGIN
 
 onlyif threadid=0
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+SELECT source_snapshot, snapshot FROM ducklake_{verb}_branch('dl', 'dev')
 ----
 5	7
 

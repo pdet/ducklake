@@ -1,0 +1,119 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_two_reads_delete_file.test
+# description: both across a rewrite is refused where a later read misses the delete file an earlier one saw
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t and u are the tables 1 and 2 with the data files 0 and 2, main deletes five rows of each at 3 and 6
+foreach name t u
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.{name} WHERE i < 5
+
+endloop
+
+# the creation is snapshot 7, dev continues from 6 and deletes a row of each table at 7 and 8
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev.t WHERE i = 50
+
+statement ok
+DELETE FROM dev.u WHERE i = 50
+
+statement ok
+DETACH dev
+
+# main deletes a row of the data file of t at 8 and rewrites it at 9
+statement ok
+DELETE FROM dl.t WHERE i = 60
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+# it rewrites the data file of u at 10, deletes a row of the written file at 11 and rewrites that at 12
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'u', delete_threshold => 0)
+
+statement ok
+DELETE FROM dl.u WHERE i = 60
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'u', delete_threshold => 0)
+
+query IIIT
+SELECT table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	0	8	[main, both]
+2	2	11	[main, both]
+
+# by hand the read of a delete file that ended with its data file finds no row, as where main cleaned it up
+statement ok
+ALTER TABLE meta.ducklake_delete_file RENAME TO delete_file_rows
+
+statement ok
+CREATE VIEW meta.ducklake_delete_file AS
+SELECT * FROM meta.delete_file_rows WHERE NOT contains(current_query(), 'WHERE file.delete_file_id =')
+
+query IIIT
+SELECT table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	0	8	[main]
+2	2	11	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
+----
+Cannot merge branch "dev" yet, table 1 cannot take both: main holds the end of data file 0 since snapshot 6, which snapshot 7 of the branch deleted from
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both'})
+----
+Cannot merge branch "dev" yet, table 2 cannot take both: main holds the end of data file 2 since snapshot 6, which snapshot 8 of the branch deleted from
+
+statement ok
+DROP VIEW meta.ducklake_delete_file
+
+statement ok
+ALTER TABLE meta.delete_file_rows RENAME TO ducklake_delete_file
+
+# where every read sees the same rows the merge lands at 13 and 14
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+7	13	0	{both=[1]}
+8	14	0	{both=[2]}
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 't', 7, 14) ORDER BY ALL
+----
+8	60
+13	50
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 'u', 7, 14) ORDER BY ALL
+----
+11	60
+14	50

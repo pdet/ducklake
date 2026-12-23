@@ -1,0 +1,116 @@
+# name: test/sql/branches/branch_merge_across_rewrite_twice_foreign_end.test
+# description: a file whose end between two rewrites of main names another table ends the chain, no other file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t and u are the tables 1 and 2, the data files 0 and 1 of t at the snapshots 3 and 4, main deletes half of the first
+# and a row of the second at 5, two branches at 6 and 7
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+DELETE FROM dl.t WHERE i < 50 OR i = 100
+
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+# main rewrites the first file into the data file 4 at 8, deletes thirty rows of that file at 9 and rewrites it at 10,
+# at 11 it rewrites the second file
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.5)
+
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 50 AND 79
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.5)
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+# one deletes a row of the second file, two a row main deleted between its rewrites and one it kept
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM one.t WHERE i = 150
+
+statement ok
+DETACH one
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM two.t WHERE i IN (60, 90)
+
+statement ok
+DETACH two
+
+query IIIT
+SELECT table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'two')
+----
+1	0	9	[main, both]
+
+# by hand the end of the file between the two rewrites names the other table, so no chain leads from the first file
+statement ok
+UPDATE meta.ducklake_file_visibility SET table_id = 2 WHERE data_file_id = 4 AND is_delete::INTEGER = 1
+
+query IIIT
+SELECT table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'two')
+----
+1	0	8	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'two', resolve_tables => MAP {1: 'both'})
+----
+Cannot merge branch "two" yet, table 1 cannot take both: main holds the end of data file 0 since snapshot 6, which snapshot 7 of the branch deleted from
+
+# the second file follows its own rewrite all the same
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'one')
+----
+6	12	1	NULL
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET table_id = 1 WHERE data_file_id = 4 AND is_delete::INTEGER = 1
+
+# with the row as it was the chain is followed, the row main deleted between its rewrites keeps the date of main
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'two', resolve_tables => MAP {1: 'both'})
+----
+7	14	1	NULL
+
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 't', 9, 15) WHERE i IN (60, 90, 150)
+ORDER BY ALL
+----
+60	9	60
+90	14	90
+150	12	150

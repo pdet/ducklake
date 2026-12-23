@@ -1,0 +1,93 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_written_refused_file.test
+# description: a file that keeps both out leaves the answer to the other file of the same rewrite
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the data files 0 and 1 at the snapshots 2 and 3, the creation of the branch is snapshot 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main deletes a row of each file at 5, one rewrite takes both at 6 and main deletes a row of the written file at 7
+statement ok
+DELETE FROM dl.t WHERE i IN (30, 130)
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+2	1
+
+statement ok
+DELETE FROM dl.t WHERE i = 150
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev replaces the row that main deleted from the first file at 4 and deletes another row of the second at 5
+statement ok
+UPDATE dev.t SET i = 1030 WHERE i = 30
+
+statement ok
+DELETE FROM dev.t WHERE i = 160
+
+statement ok
+DETACH dev
+
+# the row dev replaced keeps both from the first file and from the table, not from the second file
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY unit, data_file_id
+----
+data file	1	0	5	[main]
+data file	1	1	5	[main, both]
+table	1	NULL	5	[main]
+
+# by hand the first file has no first row id: the list asks for no row id of a file that keeps both out already
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = NULL WHERE data_file_id = 0
+
+query IT
+SELECT data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') WHERE unit = 'data file' ORDER BY ALL
+----
+0	[main]
+1	[main, both]
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE data_file_id = 0
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+Cannot merge branch "dev", table 1 cannot take both: snapshot 4 of the branch and snapshot 5 of main both deleted position 30 of data file 0, and snapshot 4 of the branch also inserted into the table
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, resolved::VARCHAR
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+4	8	0	{main=[1]}
+5	9	0	{main=[1]}
+
+query III
+SELECT count(*), count(*) FILTER (i IN (30, 130, 150, 1030)), count(*) FILTER (i = 160) FROM dl.t
+----
+197	0	1

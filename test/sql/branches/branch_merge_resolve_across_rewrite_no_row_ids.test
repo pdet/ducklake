@@ -1,0 +1,100 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_no_row_ids.test
+# description: the answer both across a rewrite names an old file without row ids and a deletion of no row of it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the data file 0 at snapshot 2, main deletes five rows of it at 3, the creation of the branch is snapshot 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.t WHERE i < 5
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main rewrites the file at 5
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev.t WHERE i = 50
+
+statement ok
+DETACH dev
+
+# by hand the old file, which stores no row ids, has no first row id either
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = NULL WHERE data_file_id = 0
+
+# behind an update of main on the written file at 6 the plan needs the row ids
+statement ok
+UPDATE dl.t SET i = 1060 WHERE i = 60
+
+statement error
+SELECT * FROM ducklake_merge_conflicts('dl', 'dev')
+----
+<REGEX>:.*Cannot read the row ids of the data file .*ducklake-.*parquet, it stores none.*
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'}, dry_run => true)
+----
+<REGEX>:.*Cannot read the row ids of the data file .*ducklake-.*parquet, it stores none.*
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE data_file_id = 0
+
+# by hand the branch deleted at a position behind the last row of the old file, which is no row main can share
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_1 (file_id, row_id, begin_snapshot, branch_id) VALUES (0, 5000, 4, 1)
+
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY unit
+----
+data file	1	0	6	[main, both]
+table	1	NULL	6	[main, both]
+
+# the commit finds that row in no file
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+<REGEX>:.*Cannot merge a deletion from a data file of table 1 that main rewrote.*none of the 1 files .*row id 5000.*
+
+statement ok
+DELETE FROM meta.ducklake_inlined_delete_1 WHERE row_id = 5000
+
+# with the rows as they were the merge lands
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+4	7	0	NULL
+
+query III
+SELECT count(*), count(*) FILTER (i IN (50, 60)), count(*) FILTER (i = 1060) FROM dl.t
+----
+94	0	1
+
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 't', 7, 8)
+----
+50	7	50
