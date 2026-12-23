@@ -214,6 +214,15 @@ SELECT i, v FROM lake.u ORDER BY i
 1	new
 20	dev
 
+# a reset of src keeps 10 under the branch that committed it and undoes 11, the pick of 10 is met
+statement ok
+CALL ducklake_reset_branch('lake', 'src', version => 10)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'src', dry_run => true)
+----
+10	20	snapshot 11 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
+
 include test/template/branch_write_invariants.test_template
 
 statement ok
