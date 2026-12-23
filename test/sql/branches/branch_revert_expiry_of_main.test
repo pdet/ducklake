@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_revert_expiry_of_main.test
-# description: a revert beside an expiry of main of its snapshot or of the one before it lands whole or not at all
+# description: a revert beside an expiry of main of another snapshot, and one that another connection ends
 # group: [branches]
 
 require ducklake

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_revert_expiry_of_main_sqlite.test
-# description: on SQLite in WAL mode a revert beside an expiry of main of its snapshot lands whole or not at all
+# description: on SQLite in WAL mode a revert beside an expiry of main of another snapshot or connection
 # group: [branches]
 
 require ducklake
