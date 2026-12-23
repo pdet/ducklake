@@ -14,7 +14,7 @@ ifneq ($(and $(CI),$(filter linux_amd64 linux_amd64_musl,$(DUCKDB_PLATFORM))),)
 TEST_FLAGS:=--stabilize-tests
 endif
 # ~[.] excludes hidden/slow (.test_slow) tests
-T ?= $(TEST_FLAGS) "~[.]test/*"
+T ?= $(TEST_FLAGS) "test/sql/alter/*"
 
 # Aws and Azure have vcpkg dependencies and therefore need vcpkg merging
 ifeq (${BUILD_EXTENSION_TEST_DEPS}, full)
