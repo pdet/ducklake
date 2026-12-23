@@ -1662,6 +1662,27 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		auto &conflict = merge.snapshots[i].conflict;
 		idx_t conflict_snapshot = DConstants::INVALID_INDEX;
 		auto changes = MergedSnapshotChanges(snapshot);
+		// a commit of main that cherry picked the snapshot holds its changes already, it is named ahead of any other
+		auto snapshot_key = StringUtil::Format("%d.%d", source, snapshot.snapshot_id);
+		for (const MergeSideSnapshot &other : distinct_others) {
+			auto picked = other.changes.picked_snapshots.find(snapshot_key);
+			if (picked == other.changes.picked_snapshots.end()) {
+				continue;
+			}
+			try {
+				ConflictCheck(changes.tables_inserted_into, "insert into table",
+				              {{picked->second, "cherry picked this change already"}});
+				ConflictCheck(changes.tables_deleted_from, "delete from table",
+				              {{picked->second, "cherry picked this change already"}});
+			} catch (TransactionException &ex) {
+				conflict = describe(other.snapshot_id, ErrorData(ex));
+				break;
+			}
+		}
+		if (!conflict.empty()) {
+			conflicts = true;
+			continue;
+		}
 		for (const MergeSideSnapshot &other : distinct_others) {
 			DuckLakeConflictChecks checks;
 			checks.schemas = [&]() {
@@ -1876,6 +1897,26 @@ void AddChangeInfo(DuckLakeCommitState &commit_state, vector<string> &changes_ma
 	}
 }
 
+//! Adds the changes a cherry pick made again, each with the branch and the id of their snapshot behind the table
+void AddPickedChangeInfo(vector<string> &changes_made, const DuckLakePickedCommit &commit,
+                         const TransactionChangeInformation &changes) {
+	auto picked = SnapshotChangeInformation::ParseChangesMade(commit.changes_made);
+	auto add_tables = [&](const set<TableIndex> &picked_tables, const set<TableIndex> &tables,
+	                      const char *change_type) {
+		for (auto &table_id : picked_tables) {
+			// a table in which the commit keeps none of the changes is not in its list
+			if (tables.find(table_id) != tables.end()) {
+				changes_made.push_back(StringUtil::Format("%s:%d:%d.%d", change_type, table_id.index,
+				                                          commit.snapshot.branch_id, commit.snapshot.snapshot_id));
+			}
+		}
+	};
+	add_tables(picked.inserted_tables, changes.tables_inserted_into, "inserted_into_table");
+	add_tables(picked.inserted_tables, changes.tables_inserted_inlined, "inlined_insert");
+	add_tables(picked.tables_deleted_from, changes.tables_deleted_from, "deleted_from_table");
+	add_tables(picked.tables_deleted_from, changes.tables_deleted_inlined, "inlined_delete");
+}
+
 void AddCreatedChangeInfo(vector<string> &changes_made,
                           const case_insensitive_map_t<reference_set_t<CatalogEntry>> &created_entries,
                           const string &change_type) {
@@ -1931,6 +1972,9 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 	AddChangeInfo(commit_state, changes_made, changes.tables_inserted_inlined, "inlined_insert");
 	AddChangeInfo(commit_state, changes_made, changes.tables_deleted_inlined, "inlined_delete");
 	AddChangeInfo(commit_state, changes_made, changes.tables_flushed_inlined, "inline_flush");
+	for (auto &commit : picked_commits) {
+		AddPickedChangeInfo(changes_made, commit, changes);
+	}
 	bool has_compaction = !changes.tables_merge_adjacent.empty() || !changes.tables_rewrite_delete.empty();
 	if (has_compaction && !changes_made.empty()) {
 		throw InvalidInputException("Transactions can either make changes OR perform compaction - not both");

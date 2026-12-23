@@ -133,8 +133,8 @@ Cannot cherry pick snapshot 4 of branch "main": the attached branch holds it alr
 query IT
 FROM main_commits() ORDER BY snapshot_id
 ----
-5	inserted_into_table:1,deleted_from_table:1
-6	inserted_into_table:1
+5	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.4,deleted_from_table:1:1.4
+6	inserted_into_table:1,inserted_into_table:1:2.4
 
 query IIT
 SELECT rowid, i, v FROM lake.t ORDER BY rowid
@@ -168,9 +168,9 @@ COMMIT
 query IT
 FROM main_commits() ORDER BY snapshot_id
 ----
-5	inserted_into_table:1,deleted_from_table:1
-6	inserted_into_table:1
-7	inserted_into_table:1
+5	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.4,deleted_from_table:1:1.4
+6	inserted_into_table:1,inserted_into_table:1:2.4
+7	inserted_into_table:1,inserted_into_table:1:2.5
 
 # a transaction moves the alias to a branch and picks, the call is refused there as well
 statement ok
@@ -265,10 +265,10 @@ COMMIT
 query IT
 FROM main_commits() ORDER BY snapshot_id
 ----
-5	inserted_into_table:1,deleted_from_table:1
-6	inserted_into_table:1
-7	inserted_into_table:1
-8	inserted_into_table:1
+5	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.4,deleted_from_table:1:1.4
+6	inserted_into_table:1,inserted_into_table:1:2.4
+7	inserted_into_table:1,inserted_into_table:1:2.5
+8	inserted_into_table:1,inserted_into_table:1:1.5,inserted_into_table:1:2.5
 
 statement error con1
 CALL ducklake_cherry_pick('lake', 'other', 5)

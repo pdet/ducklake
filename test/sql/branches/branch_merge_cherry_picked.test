@@ -1,0 +1,246 @@
+# name: test/sql/branches/branch_merge_cherry_picked.test
+# description: a merge and a rebase of a branch are refused with the snapshot of main that cherry picked its commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 and u is table 2 with the rows 0 to 2 each, 2 is the head of main
+foreach name t u
+
+statement ok
+CREATE TABLE lake.{name} AS SELECT range::INTEGER AS i, 'main' AS v FROM range(3)
+
+endloop
+
+# dev is branch 1 and other is branch 2, both continue from snapshot 2 of main
+foreach name dev other
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# 3 of dev inserts into both tables, 4 updates u, 5 deletes from u and 6 inserts into t
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (10, 'dev')
+
+statement ok
+INSERT INTO dev.u VALUES (10, 'dev')
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE dev.u SET v = 'dev' WHERE i = 1
+
+statement ok
+DELETE FROM dev.u WHERE i = 2
+
+statement ok
+INSERT INTO dev.t VALUES (11, 'dev')
+
+# 3 of other inserts into t
+statement ok
+INSERT INTO other.t VALUES (20, 'other')
+
+# main picks 3, 4 and 5 of dev as its snapshots 5, 6 and 7
+loop k 3 6
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', {k})
+
+endloop
+
+# the list of a pick names the branch and the snapshot it took behind each table
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 4
+ORDER BY snapshot_id
+----
+5	inserted_into_table:1,inserted_into_table:2,inserted_into_table:1:1.3,inserted_into_table:2:1.3
+6	inserted_into_table:2,deleted_from_table:2,inserted_into_table:2:1.4,deleted_from_table:2:1.4
+7	deleted_from_table:2,deleted_from_table:2:1.5
+
+# an expiry of the snapshot of a pick keeps its list, it is snapshot 8
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [5])
+
+# each picked commit meets its pick ahead of the other commits of main, 6 was not picked
+foreach verb merge rebase
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_{verb}_branch('lake', 'dev', dry_run => true)
+----
+3	9	snapshot 5 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
+4	10	snapshot 6 of main - attempting to insert into table with index "2" - but another transaction has cherry picked this change already
+5	11	snapshot 7 of main - attempting to delete from table with index "2" - but another transaction has cherry picked this change already
+6	12	NULL
+
+statement error
+CALL ducklake_{verb}_branch('lake', 'dev')
+----
+<REGEX>:TransactionContext Error: Transaction conflict - attempting to (merge|rebase) branch "dev" - but its snapshot 3 meets snapshot 5 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already\n
+
+endloop
+
+# 3 of other is not the snapshot 3 that main took, the merge lands as 9 and 10
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'other')
+----
+3	9	NULL
+
+# the commit that is left is picked and dev is dropped with it, main holds each row once
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+
+statement ok
+CALL ducklake_drop_branch('lake', 'dev')
+
+statement ok
+COMMIT
+
+query IT
+SELECT i, v FROM lake.t ORDER BY i
+----
+0	main
+1	main
+2	main
+10	dev
+11	dev
+20	other
+
+query IT
+SELECT i, v FROM lake.u ORDER BY i
+----
+0	main
+1	dev
+10	dev
+
+# part is branch 3 and continues from snapshot 11, its 12 inserts into both tables and its 13 into t
+statement ok
+CALL ducklake_create_branch('lake', 'part')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS part (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'part', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO part.t VALUES (30, 'part')
+
+statement ok
+INSERT INTO part.u VALUES (30, 'part')
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO part.t VALUES (31, 'part'), (32, 'part')
+
+# its 14 deletes a row of 13 and its 15 rewrites the file, which a rebase does not move yet
+statement ok
+DELETE FROM part.t WHERE i = 32
+
+statement ok
+CALL ducklake_rewrite_data_files('part', 't', delete_threshold => 0)
+
+# main picks 12 twice, both transactions delete what they inserted into t and the second changes u itself
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'part', 12)
+
+statement ok
+DELETE FROM lake.t WHERE i = 30
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+loop k 12 14
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'part', {k})
+
+endloop
+
+statement ok
+DELETE FROM lake.t WHERE i >= 30
+
+statement ok
+DELETE FROM lake.u WHERE i = 0
+
+statement ok
+COMMIT
+
+# only a table in which main keeps a picked change names the commit
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
+ORDER BY snapshot_id
+----
+11	inserted_into_table:1,inserted_into_table:1:1.6,dropped_branch:"dev"
+12	created_branch:"part"
+13	inserted_into_table:2,inserted_into_table:2:3.12
+14	inserted_into_table:2,deleted_from_table:2,inserted_into_table:2:3.12
+
+# the older of the two picks is named, ahead of the rewrite
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('lake', 'part', dry_run => true)
+----
+12	15	snapshot 13 of main - attempting to insert into table with index "2" - but another transaction has cherry picked this change already
+13	16	NULL
+14	17	NULL
+15	18	NULL
+
+# a reset to the fork gives part a new id, so its next 12 is not the one main took
+statement ok
+CALL ducklake_reset_branch('lake', 'part', version => 11)
+
+statement ok
+DETACH part
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS part (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'part', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO part.t VALUES (33, 'part')
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'part')
+----
+12	16	NULL
+
+query IT
+SELECT i, v FROM lake.t WHERE i >= 30
+----
+33	part
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake

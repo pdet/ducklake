@@ -242,8 +242,15 @@ SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const stri
 		case ChangeType::EXPIRED_SNAPSHOT:
 			result.expired_snapshots.insert(StringUtil::ToUnsigned(entry.change_value));
 			break;
-		default:
-			ChangedTables(result, entry.change_type).insert(TableIndex(StringUtil::ToUnsigned(entry.change_value)));
+		default: {
+			TableIndex table_id(StringUtil::ToUnsigned(entry.change_value));
+			ChangedTables(result, entry.change_type).insert(table_id);
+			auto separator = entry.change_value.find(':');
+			if (separator != string::npos) {
+				// a cherry pick names the branch and the id of the snapshot it took behind the table
+				result.picked_snapshots[entry.change_value.substr(separator + 1)].insert(table_id);
+			}
+		}
 		}
 	}
 	return result;

@@ -135,9 +135,9 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 ORDER BY snapshot_id
 ----
 5	created_branch:"dev",dropped_branch:"dev"
-6	inserted_into_table:1
-7	inserted_into_table:1,deleted_from_table:1
-8	inserted_into_table:1
+6	inserted_into_table:1,inserted_into_table:1:1.3
+7	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.4,deleted_from_table:1:1.4
+8	inserted_into_table:1,inserted_into_table:1:3.5
 
 # no row id stands twice on any of the three and no refused pick left a file
 query III

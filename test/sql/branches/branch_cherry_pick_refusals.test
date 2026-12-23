@@ -1218,7 +1218,7 @@ main	n	1	0	0
 query I
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 1
 ----
-inserted_into_table:2
+inserted_into_table:2,inserted_into_table:2:1.8
 
 query I
 SELECT list(id ORDER BY id) FROM lake.t
