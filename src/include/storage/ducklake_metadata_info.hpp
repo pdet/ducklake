@@ -652,6 +652,8 @@ struct DuckLakeDeleteScanEntry {
 	DuckLakeFileData file;
 	DuckLakeFileData delete_file;
 	DuckLakeFileData previous_delete_file;
+	//! Whether the files before the delete file date the rows it copied, also where it holds dates of its own
+	bool dated_by_earlier_files = false;
 	//! The earlier files dating the rows an undated chosen file copied, read on a branch when it begins in the range
 	vector<DuckLakeEarlierDeleteFile> earlier_delete_files;
 	idx_t row_count;

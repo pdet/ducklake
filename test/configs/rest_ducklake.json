@@ -1546,7 +1546,8 @@
         "test/sql/branches/branch_revert_statement.test",
         "test/sql/branches/branch_revert_transaction.test",
         "test/sql/branches/branch_revert_twice.test",
-        "test/sql/branches/branch_revert_types.test"
+        "test/sql/branches/branch_revert_types.test",
+        "test/sql/branches/branch_revert_undated_cumulative.test"
       ]
     }
   ]

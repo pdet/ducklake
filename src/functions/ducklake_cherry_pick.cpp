@@ -485,6 +485,7 @@ static unique_ptr<LogicalOperator> ScanPickedChanges(ClientContext &context, Bin
 	read_info.snapshot = commit.snapshot;
 	read_info.start_snapshot = make_uniq<DuckLakeSnapshot>(commit.snapshot);
 	read_info.include_local_changes = false;
+	read_info.dated_by_earlier_files = commit.revert;
 	if (!commit.revert) {
 		// a revert leaves it unset, so its scans read the attached chain and list its inlined data tables
 		read_info.chain = make_uniq<DuckLakeBranchChain>(commit.chain);
