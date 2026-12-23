@@ -159,7 +159,12 @@ INSERT INTO at_dev.t VALUES (10)
 ----
 The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
 
-# so does the maintenance of a branch attach, a merge of its files, a rewrite, an expiry and a checkpoint
+# so does the maintenance of a branch attach, a flush, a merge of its files, a rewrite, an expiry and a checkpoint
+statement error
+CALL ducklake_flush_inlined_data('at_dev')
+----
+The branch "dev" that DuckLake "at_dev" is attached at was renamed to "feature": detach and attach it again
+
 statement error
 CALL ducklake_merge_adjacent_files('at_dev')
 ----
