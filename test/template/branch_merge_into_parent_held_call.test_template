@@ -473,6 +473,90 @@ query IIII
 9	kid	8	9
 10	dev	7	9
 
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+statement ok
+DETACH at_dev
+
+# dev inserts as its snapshot 10 under the id 10
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (13)
+
+# kid has the id 11, continues from snapshot 10 of dev and inserts as its snapshots 11 and 12
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (METADATA_SCHEMA '{schema}', BRANCH 'kid',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (24)
+
+statement ok
+INSERT INTO at_kid.t VALUES (25)
+
+statement ok
+DETACH at_kid
+
+# a reset of kid to its snapshot 11 gives it the id 12, the row of the id 11 keeps that snapshot without a name
+statement ok
+CALL ducklake_reset_branch('dl', 'kid', version => 11)
+
+# the creation of kid is snapshot 11 of dev, dev deletes as its snapshot 12, which the kept insert of kid meets
+statement ok
+DELETE FROM at_dev.t WHERE i = 13
+
+# the call of a merge of kid lists both rows of kid and dev, then a reset of dev to its snapshot 11 lands
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0&&level=rr
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+----
+attempting to merge branch "kid" - but its snapshot 11 meets snapshot 12 of branch "dev" - attempting to insert
+
+# the second listing is asked for the row of dev and not for the row kid continues from, the call is told the reset
+onlyif threadid=0&&level=rc
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+----
+attempting to merge branch with name kid - but another transaction has removed the branch it continues from
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('other', 'dev', version => 11)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+1	NULL	0	2
+5	NULL	1	5
+7	NULL	5	7
+10	NULL	7	9
+11	NULL	10	10
+12	kid	11	11
+13	dev	10	11
+
 # no call left anything on main
 query I
 SELECT list(i ORDER BY i) FROM dl.t
