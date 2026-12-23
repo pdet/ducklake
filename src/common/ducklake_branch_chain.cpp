@@ -77,6 +77,19 @@ DuckLakeBranchChain DuckLakeBranchChain::Resolve(const vector<DuckLakeBranchInfo
 	return DuckLakeBranchChain(std::move(segments));
 }
 
+optional_ptr<const DuckLakeBranchInfo> DuckLakeBranchChain::NamedParent(const vector<DuckLakeBranchInfo> &branches,
+                                                                        const DuckLakeBranchInfo &branch) {
+	auto parent_id = branch.parent_id;
+	for (idx_t step = 0; step < branches.size() && parent_id.IsValid(); step++) {
+		auto parent = FindBranch(branches, parent_id.GetIndex());
+		if (!parent || parent->branch_id == 0 || !parent->name.empty()) {
+			return parent;
+		}
+		parent_id = parent->parent_id;
+	}
+	return nullptr;
+}
+
 bool DuckLakeBranchChain::SharedSnapshot(const DuckLakeBranchChain &left, const DuckLakeBranchChain &right,
                                          optional_idx &snapshot_id) {
 	idx_t common = 0;

@@ -1,5 +1,5 @@
 # name: test/sql/branches/sqlite_wal_branch_merge_into_parent_beside_maintenance.test
-# description: on a SQLite catalog in WAL mode a merge of a branch beside maintenance of the branch it continues from
+# description: on a SQLite catalog in WAL mode a merge of a branch beside maintenance of that branch or of its parent
 # group: [branches]
 
 require ducklake

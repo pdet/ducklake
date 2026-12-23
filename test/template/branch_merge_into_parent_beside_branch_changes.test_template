@@ -636,7 +636,7 @@ CALL ducklake_drop_branch('dl', 'kid')
 statement error con1
 COMMIT
 ----
-attempting to merge branch with name kid - but another transaction has dropped or merged it already
+attempting to merge branch with name kid - but another transaction has dropped, merged, rebased or reset it already
 
 # kid has the id 20, continues from snapshot 41 of dev and commits its snapshot 42
 statement ok
@@ -778,7 +778,7 @@ SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
 statement error con1
 COMMIT
 ----
-attempting to merge branch with name kid - but another transaction has dropped or merged it already
+attempting to merge branch with name kid - but another transaction has dropped, merged, rebased or reset it already
 
 # kid has the id 25, continues from snapshot 48 of dev and commits its snapshot 49
 statement ok
@@ -849,3 +849,53 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 0	main	NULL	NULL
 12	(empty)	0	28
 27	dev	12	29
+
+# dev commits its snapshot 30 under the id 27, kid has the id 28, continues from it and commits its snapshot 31
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (60)
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (61)
+
+statement ok
+DETACH at_kid
+
+# a reset of kid to the snapshot it continues from lands while a merge of kid into dev is open, the merge ends
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+----
+31	32
+
+statement ok
+CALL ducklake_reset_branch('dl', 'kid', version => 30)
+
+statement error con1
+COMMIT
+----
+attempting to merge branch with name kid - but another transaction has dropped, merged, rebased or reset it already
+
+# the reset removed the row of the call, kid continues from snapshot 30 of dev under a new row
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+12	(empty)	0	28
+27	dev	12	29
+29	kid	27	30

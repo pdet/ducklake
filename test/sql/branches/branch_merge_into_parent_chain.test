@@ -485,8 +485,104 @@ SELECT list(i ORDER BY i) FROM at_dev.t
 ----
 [1, 10, 20, 30, 43, 44, 50]
 
-include test/template/branch_merge_named_files.test_template
+# kid has the id 9, continues from snapshot 26 of dev and inserts, deletes twice and rewrites at its snapshots 27 to 30
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (60), (61), (62), (63)
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 60
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 61
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('at_kid', 't', delete_threshold => 0)
+----
+1	1
+
+# gk has the id 10, continues from snapshot 30 of kid and deletes from the file of the rewrite at its snapshot 31
+statement ok
+CALL ducklake_create_branch('dl', 'gk', from_branch => 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_gk (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'gk')
+
+statement ok
+DELETE FROM at_gk.t WHERE i = 62
+
+statement ok
+DETACH at_gk
+
+statement ok
+DETACH at_kid
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'gk')
+----
+31	32
+
+# kid lands on dev with its rewrite and the delete of gk, its delete file that holds snapshot ids is written again
+query IITI
+SELECT source_snapshot, snapshot, changes, rewritten_files FROM ducklake_merge_branch('dl', 'kid')
+----
+27	28	{tables_inserted_into=[1]}	0
+28	29	{tables_deleted_from=[1]}	1
+29	30	{tables_deleted_from=[1]}	0
+30	31	{rewrite_delete=[1]}	0
+31	32	{branches_created=[gk]}	0
+32	33	{tables_deleted_from=[1]}	0
+
+statement ok
+DETACH at_dev
 
 include test/template/branch_named_files.test_template
+
+# dev lands on main with both, that delete file is written once more
+query IITI
+SELECT source_snapshot, snapshot, changes, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+25	34	{tables_inserted_into=[1]}	0
+26	35	{branches_created=[kid]}	0
+27	36	{branches_created=[kid]}	0
+28	37	{tables_inserted_into=[1]}	0
+29	38	{tables_deleted_from=[1]}	1
+30	39	{tables_deleted_from=[1]}	0
+31	40	{rewrite_delete=[1]}	0
+32	41	{}	0
+33	42	{tables_deleted_from=[1]}	0
+
+# on main it ends at the snapshot of the rewrite, the delete file of gk stands on the file of the rewrite
+statement ok
+CREATE OR REPLACE TEMP TABLE delete_file_events AS
+SELECT delete_file_id, snapshot_id, is_delete::BOOLEAN AS ended FROM meta.ducklake_delete_file_visibility
+WHERE snapshot_id > 33
+
+query III
+SELECT snapshot_id, ended, partial_max FROM delete_file_events JOIN meta.ducklake_delete_file USING (delete_file_id)
+ORDER BY snapshot_id
+----
+38	false	39
+40	true	39
+42	false	NULL
+
+# main reads the rows of kid from the snapshots their commits got, the rewrite changes none of them
+query IIIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 37) WHERE i > 50),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 38) WHERE i > 50),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 39) WHERE i > 50),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 40) WHERE i > 50),
+    (SELECT list(i ORDER BY i) FROM dl.t WHERE i > 50)
+----
+[60, 61, 62, 63]	[61, 62, 63]	[62, 63]	[62, 63]	[63]
+
+include test/template/branch_merge_named_files.test_template
 
 include test/template/branch_write_invariants.test_template

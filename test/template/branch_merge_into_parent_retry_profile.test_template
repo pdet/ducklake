@@ -82,18 +82,19 @@ CALL disable_logging()
 foreach catalog <variable:catalog_type>
 
 # where a transaction keeps one snapshot the first attempt lost its batch to the snapshot of dev, the second ended
+# the attempt the conflict ends lists the branches once more
 skipif catalog=quack
 query III
 SELECT listings, head_reads, snapshot_inserts FROM commit_log()
 ----
-2	2	1
+3	2	1
 
 # a Quack catalog shows the delete of dev to the first attempt, which ends ahead of its batch
 onlyif catalog=quack
 query III
 SELECT listings, head_reads, snapshot_inserts FROM commit_log()
 ----
-1	1	0
+2	1	0
 
 # a rule for the errors of a DuckDB metadata catalog retries a commit whose error holds the name dev
 onlyif catalog=duckdb
@@ -166,26 +167,27 @@ CALL disable_logging()
 foreach catalog <variable:catalog_type>
 
 # the first attempt, three retries and the look for a conflict behind them each listed the branches, one sent a batch
+# the four the conflict ended listed the branches once more
 skipif catalog=postgres
 skipif catalog=quack
 query III
 SELECT listings, head_reads, snapshot_inserts FROM commit_log()
 ----
-5	5	1
+9	5	1
 
 # no profile is registered for a PostgreSQL catalog, the second attempt ends the merge as it did without the rule
 onlyif catalog=postgres
 query III
 SELECT listings, head_reads, snapshot_inserts FROM commit_log()
 ----
-2	2	1
+3	2	1
 
 # none is registered for a Quack catalog either, the first attempt ends it
 onlyif catalog=quack
 query III
 SELECT listings, head_reads, snapshot_inserts FROM commit_log()
 ----
-1	1	0
+2	1	0
 
 endloop
 
