@@ -1,0 +1,84 @@
+# name: test/sql/branches/branch_rebase_across_rewrite_own_rewrite.test
+# description: a rebase across a rewrite of main stays refused for a branch that rewrote a file of its own
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the inherited data file at snapshot 2 with a delete file at 3, the branch continues from 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (0), (1), (2), (3), (4)
+
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch adds a file at 4, deletes from both files at 5 and 6 and rewrites its own file alone at 7
+statement ok
+INSERT INTO dev.t VALUES (10), (11), (12), (13)
+
+statement ok
+DELETE FROM dev.t WHERE i IN (1, 10)
+
+statement ok
+DELETE FROM dev.t WHERE i IN (2, 11)
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dev', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+DETACH dev
+
+# main rewrites the inherited file
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+snapshot 7 of the branch rewrote data files
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+snapshot 7 of the branch rewrote data files
+
+# the refused rebase wrote nothing, the merge stays open
+query III
+SELECT branch_id, max(snapshot_id), count(*) FROM meta.ducklake_snapshot GROUP BY branch_id ORDER BY branch_id
+----
+0	5	6
+1	7	4
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+3
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[3, 4, 12, 13]
