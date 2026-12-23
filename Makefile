@@ -9,8 +9,8 @@ DEFAULT_TEST_EXTENSION_DEPS=
 # For cloud testing we also need these extensions
 FULL_TEST_EXTENSION_DEPS=httpfs
 
-# Stabilize all tests in CI
-ifdef CI
+# Stabilize all tests in CI, on the platforms with the fastest runners
+ifneq ($(and $(CI),$(filter linux_amd64 linux_amd64_musl,$(DUCKDB_PLATFORM))),)
 TEST_FLAGS:=--stabilize-tests
 endif
 # ~[.] excludes hidden/slow (.test_slow) tests
