@@ -930,6 +930,7 @@
         "test/sql/branches/branch_revert_failed_call_beside_pick.test",
         "test/sql/branches/branch_revert_failed_call_files.test",
         "test/sql/branches/branch_revert_files.test",
+        "test/sql/branches/branch_revert_filter_query.test",
         "test/sql/branches/branch_revert_inlined.test",
         "test/sql/branches/branch_revert_inlined_attaches.test",
         "test/sql/branches/branch_revert_inlined_file_rows.test",
