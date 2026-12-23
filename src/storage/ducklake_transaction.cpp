@@ -3744,11 +3744,15 @@ bool DuckLakeTransaction::FileIsDropped(DataFileIndex file_id) const {
 	return state->dropped_files.find(file_id) != state->dropped_files.end();
 }
 
-void DuckLakeTransaction::DropEntry(ClientContext &context, CatalogEntry &entry) {
+void DuckLakeTransaction::VerifyDroppable(const CatalogEntry &entry) const {
 	if (ducklake_catalog.OnBranch() && entry.type == CatalogType::TABLE_ENTRY &&
 	    !IsTransactionLocal(entry.Cast<DuckLakeTableEntry>().GetTableId().index)) {
 		ducklake_catalog.ThrowUnsupportedOnBranch("schema changes");
 	}
+}
+
+void DuckLakeTransaction::DropEntry(ClientContext &context, CatalogEntry &entry) {
+	VerifyDroppable(entry);
 	catalog_version = ducklake_catalog.GetNewUncommittedCatalogVersion();
 	metadata_manager->OnDropEntry(entry);
 	switch (entry.type) {

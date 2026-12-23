@@ -290,6 +290,8 @@ public:
 	static DuckLakeTransaction &Get(ClientContext &context, Catalog &catalog);
 
 	void CreateEntry(unique_ptr<CatalogEntry> entry);
+	//! Fails where an attach of a branch cannot drop the entry, a table this transaction did not create
+	void VerifyDroppable(const CatalogEntry &entry) const;
 	void DropEntry(ClientContext &context, CatalogEntry &entry);
 	bool IsDeleted(CatalogEntry &entry);
 	bool IsRenamed(CatalogEntry &entry);
