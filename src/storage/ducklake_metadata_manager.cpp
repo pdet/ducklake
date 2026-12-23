@@ -6025,6 +6025,11 @@ FROM main_results
 			entry.end_snapshot = chain.SnapshotBound(current_segment, end_snapshot.snapshot_id);
 			if (previous_segment.IsValid()) {
 				entry.previous_delete_snapshot_max = chain.SegmentCap(previous_segment.GetIndex());
+				if (entry.dated_by_earlier_files && !entry.file_deleted) {
+					// the file before a listed delete file takes out only the rows it dates ahead of the range
+					entry.previous_delete_snapshot_max =
+					    chain.SnapshotBound(previous_segment, start_snapshot.snapshot_id - 1);
+				}
 			}
 			if (!entry.insert_snapshot.IsValid() && data_segment.IsValid() &&
 			    chain.SegmentCap(data_segment.GetIndex()).IsValid()) {
