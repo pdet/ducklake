@@ -1528,6 +1528,7 @@
         "test/sql/branches/branch_revert_call_reads.test",
         "test/sql/branches/branch_revert_commits.test",
         "test/sql/branches/branch_revert_concurrent.test",
+        "test/sql/branches/branch_revert_concurrent_inlined.test",
         "test/sql/branches/branch_revert_concurrent_maintenance.test",
         "test/sql/branches/branch_revert_concurrent_open.test",
         "test/sql/branches/branch_revert_expiry.test",
