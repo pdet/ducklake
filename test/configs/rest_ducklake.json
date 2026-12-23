@@ -1554,6 +1554,8 @@
         "test/sql/branches/branch_merge_reset_variant.test",
         "test/sql/branches/branch_merge_reset_version_texts.test",
         "test/sql/branches/branch_merge_resolve_reset.test",
+        "test/sql/branches/branch_merge_resolve_reset_both.test",
+        "test/sql/branches/branch_merge_resolve_reset_main.test",
         "test/sql/branches/branch_merge_resolve_reset_concurrent.test",
         "test/sql/branches/branch_merge_resolve_stats_ended_file.test",
         "test/sql/branches/branch_merge_resolve_stats_expired_inlined.test",
