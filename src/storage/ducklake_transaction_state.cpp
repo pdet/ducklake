@@ -922,11 +922,10 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
 		auto call = merge_calls.find(branch.branch_id);
 		if (call != merge_calls.end()) {
 			if (merge.head != call->second.head) {
-				throw TransactionException(
-				    "Transaction conflict - attempting to merge branch \"%s\" with answers - but "
-				    "the branch has committed since the call, its newest snapshot was %d and is "
-				    "%d. Run the dry run again, in a new transaction",
-				    merge.branch.name, call->second.head, merge.head);
+				throw TransactionException("Transaction conflict - attempting to %s branch \"%s\" with answers - but "
+				                           "the branch has committed since the call, its newest snapshot was %d and is "
+				                           "%d. Run the dry run again, in a new transaction",
+				                           merge.Verb(), merge.branch.name, call->second.head, merge.head);
 			}
 			// every attempt plans with the answers the call applied
 			merge.answers = call->second.answers;
@@ -1456,16 +1455,16 @@ string BothObstacleText(const MergeBothObstacle &obstacle, idx_t fork, bool ende
 	auto &name = merge.branch.name;
 	if (merge.commit_attempt) {
 		// the call took the answer, so a commit of main behind it keeps both from the table
-		throw TransactionException("Transaction conflict - attempting to merge branch \"%s\" with answers - but table "
+		throw TransactionException("Transaction conflict - attempting to %s branch \"%s\" with answers - but table "
 		                           "%d cannot take both any more: %s. Run the dry run again, in a new transaction",
-		                           name, table_id.index, reason);
+		                           merge.Verb(), name, table_id.index, reason);
 	}
 	if (yet) {
-		throw NotImplementedException("Cannot merge branch \"%s\" yet, table %d cannot take both: %s", name,
+		throw NotImplementedException("Cannot %s branch \"%s\" yet, table %d cannot take both: %s", merge.Verb(), name,
 		                              table_id.index, reason);
 	}
-	throw InvalidInputException("Cannot merge branch \"%s\", table %d cannot take both: %s", name, table_id.index,
-	                            reason);
+	throw InvalidInputException("Cannot %s branch \"%s\", table %d cannot take both: %s", merge.Verb(), name,
+	                            table_id.index, reason);
 }
 
 //! What the snapshots of a merged branch changed by table, kept for the answers of the conflicts
@@ -1606,10 +1605,10 @@ void CheckMergeAnswers(const DuckLakeBranchMerge &merge, const MergedTableChange
 			auto object = table_id == answer.first
 			                  ? string("it")
 			                  : StringUtil::Format("table %d, which is in the same snapshots", table_id.index);
-			throw NotImplementedException("Cannot merge branch \"%s\" yet, table %d cannot take main: snapshot %d of "
+			throw NotImplementedException("Cannot %s branch \"%s\" yet, table %d cannot take main: snapshot %d of "
 			                              "the branch %s %s",
-			                              name, answer.first.index, other->second.snapshot_id, other->second.action,
-			                              object);
+			                              merge.Verb(), name, answer.first.index, other->second.snapshot_id,
+			                              other->second.action, object);
 		}
 	}
 	for (auto &answer : merge.answers) {
@@ -1622,9 +1621,9 @@ void CheckMergeAnswers(const DuckLakeBranchMerge &merge, const MergedTableChange
 			}
 		}
 		if (!conflicts) {
-			throw InvalidInputException("Cannot merge branch \"%s\", resolve_tables names table %d, which has no "
-			                            "conflict in this merge",
-			                            name, answer.first.index);
+			throw InvalidInputException("Cannot %s branch \"%s\", resolve_tables names table %d, which has no "
+			                            "conflict in this %s",
+			                            merge.Verb(), name, answer.first.index, merge.Verb());
 		}
 	}
 	for (auto &answer : merge.answers) {
@@ -1635,9 +1634,9 @@ void CheckMergeAnswers(const DuckLakeBranchMerge &merge, const MergedTableChange
 		for (auto &snapshot_id : snapshots->second) {
 			for (auto &table_id : changes.tables.at(snapshot_id)) {
 				if (!takes_main(table_id)) {
-					throw InvalidInputException("Cannot merge branch \"%s\", table %d cannot take main alone: snapshot "
+					throw InvalidInputException("Cannot %s branch \"%s\", table %d cannot take main alone: snapshot "
 					                            "%d of the branch also changed table %d, which has no answer 'main'",
-					                            name, answer.first.index, snapshot_id, table_id.index);
+					                            merge.Verb(), name, answer.first.index, snapshot_id, table_id.index);
 				}
 			}
 		}
