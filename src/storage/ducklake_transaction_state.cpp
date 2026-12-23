@@ -804,7 +804,7 @@ void DuckLakeTransactionState::CheckMergedBranchRow(const vector<DuckLakeBranchI
 	auto parent_id = branch.parent_id.GetIndex();
 	auto parent = DuckLakeBranchChain::FindBranch(branches, parent_id);
 	if (parent_id != 0 && (!parent || parent->name.empty())) {
-		// the merge ends when the branch it lands on is gone or lost its name
+		// the merge ends when the branch it lands on is gone or holds a name no more, a renamed one passes
 		ThrowNameConflict(branch.name, action, "removed the branch it continues from");
 	}
 }
