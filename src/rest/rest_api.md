@@ -46,8 +46,9 @@ catalog. `ducklake_rest_stop` stops serving the catalog of a `listen_uri` with a
 without one (`http://localhost:8181`).
 A catalog that is attached at a branch is served like any other, under a prefix of its own, see [Branches](#branches).
 
-`ducklake_rest_request(listen_uri, method, path, body)` sends an HTTP request to a server and returns the status code,
-the response and its content type, which is useful to explore the API. The request asks for JSON; the `accept` option sets
+`ducklake_rest_request(listen_uri, method, path, body)` sends a GET or POST request (the method is case-insensitive)
+to a server and returns the status code, the response and its content type, which is useful to explore the API.
+The request asks for JSON; the `accept` option sets
 another `Accept` header, e.g. `multipart/mixed` for the [Arrow](#arrow) responses, which are a `BLOB`. The content type of
 the request is `application/json`; the `content_type` option sets another one, e.g. for a `multipart/mixed` request. A
 `BLOB` body is sent unchanged, other bodies are sent as their text:
@@ -144,6 +145,10 @@ prefix serves its branch again, unless one of its delete files fails the commit 
 [`DeleteFile`](#deletefile)). The server compares the id of the branch alone: a served catalog that is attached again at
 another DuckLake, at a branch with the id of the served one, answers on, also the commits of the clients that stayed
 attached.
+A rebase ends its branch as a reset does and the rebased branch is another branch: behind a rebase the head read and a
+scan under the prefix fail as behind a reset, with a `400` in place of an answer, and `snapshots/at` by the name of the
+branch fails with a `501` where no snapshot tag answers for the name; branches are rebased on the DuckLake that the
+server serves.
 
 Branches are merged and reset on the DuckLake that the server serves. A client of a catalog at `main` creates and drops
 branches with `ducklake_create_branch` and `ducklake_drop_branch`. They are changes of its transaction and travel in its
