@@ -115,6 +115,15 @@ SELECT nextval('meta.listings')
 
 endloop
 
+# so does the list of the conflicts of a merge
+statement ok
+CREATE OR REPLACE SEQUENCE meta.listings
+
+statement error
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+Transaction conflict - attempting to merge branch with name dev - but another transaction has renamed it
+
 # a change of case alone is a rename too
 statement ok
 CREATE OR REPLACE VIEW meta.ducklake_branch AS SELECT rows.branch_id,
