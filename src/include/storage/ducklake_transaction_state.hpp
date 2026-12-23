@@ -37,8 +37,6 @@ struct DuckLakeCommitContext {
 	std::function<DuckLakeInlinedTables(const vector<idx_t> &)> list_inlined_tables;
 	//! Whether a registered inlined data table exists
 	std::function<bool(const Identifier &)> registered_inlined_table_exists;
-	//! The attach through which a transaction of the client that has not ended read an inlined data table
-	std::function<string(const Identifier &)> inlined_table_reader;
 	//! The inlined data table of main that takes the inlined rows a merge moves for a table
 	std::function<Identifier(DuckLakeSnapshot &, TableIndex, string &)> merged_inlined_target;
 	//! The files that only the given branches name by an event, a branch drop removes them
@@ -363,9 +361,6 @@ public:
 	CheckMergedInlinedColumns(const DuckLakeBranchMerge &merge, const DuckLakeBranchChain &chain,
 	                          const DuckLakeSnapshot &target_snapshot, bool row_visibility,
 	                          const std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string)> &executor);
-	//! Refuses a merge that drops a table a transaction of the client read and has not ended
-	static void CheckMergedInlinedReads(const DuckLakeBranchMerge &merge,
-	                                    const std::function<string(const Identifier &)> &table_reader);
 	//! Fails on the first snapshot of a merge or a rebase that meets a conflict on main
 	static void ThrowMergeConflict(const DuckLakeBranchMerge &merge);
 	//! Whether the rows without a name under a branch hold commits a reset kept for it alone, down to main

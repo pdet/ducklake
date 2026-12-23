@@ -47,8 +47,6 @@ public:
 	void RollbackTransaction(ClientContext &context, Transaction &transaction) override;
 
 	void Checkpoint(ClientContext &context, bool force = false) override;
-	//! Calls the function for the open transactions of every DuckLake of the instance, their list is not locked then
-	void ForEachOpenTransaction(const std::function<void(DuckLakeTransaction &)> &callback);
 	//! Collects the files the open transactions of every DuckLake of the instance wrote
 	void GetWrittenFiles(vector<string> &result);
 

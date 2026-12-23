@@ -1985,7 +1985,8 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 		}
 		// only DuckLakes with the same metadata database share their metadata catalog
 		if (OwnsMetadataDatabase() && other.OwnsMetadataDatabase() &&
-		    other.MetadataDatabaseName() == MetadataDatabaseName() && !SharesMetadataDatabaseWith(other)) {
+		    other.MetadataDatabaseName() == MetadataDatabaseName() &&
+		    (other.MetadataType() != MetadataType() || other.MetadataPath() != MetadataPath())) {
 			throw BinderException("Failed to attach database: metadata catalog %s is already used by database %s",
 			                      MetadataDatabaseName(), other_name);
 		}

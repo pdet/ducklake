@@ -875,7 +875,6 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
 	state = make_uniq<DuckLakeTransactionState>(db, ducklake_catalog.IsCommitInfoRequired(), new_name_maps,
 	                                            ducklake_catalog.DataPath(), ducklake_catalog.Separator());
 	start_time = timestamp_tz_t(meta_transaction.start_timestamp);
-	meta_transaction_id = meta_transaction.global_transaction_id;
 	auto client = context.TryGetClientContext();
 	if (client) {
 		starting_context = client->shared_from_this();
@@ -1856,9 +1855,6 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.list_inlined_tables = [&](const vector<idx_t> &branch_ids) {
 		return metadata_manager->ListInlinedTables(branch_ids);
 	};
-	context.inlined_table_reader = [&](const Identifier &table_name) {
-		return BranchTableReader(table_name);
-	};
 	context.list_branch_files = [&](const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept) {
 		return metadata_manager->ListBranchFiles(branch_ids, kept);
 	};
@@ -2744,33 +2740,8 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		throw InvalidInputException("Cannot %s branch \"%s\", a branch is %sd in a transaction of its own", verb,
 		                            committed.name, verb);
 	}
-	// the commit drops the tables of the branch, which PostgreSQL lets wait for a read of this client without end
-	DuckLakeTransactionState::CheckMergedInlinedReads(
-	    merge, [&](const Identifier &table_name) { return BranchTableReader(table_name); });
 	replayed_branches.push_back(committed);
 	return snapshots;
-}
-
-string DuckLakeTransaction::BranchTableReader(const Identifier &table_name) const {
-	const auto &schema = ducklake_catalog.MetadataSchemaName().GetIdentifierName();
-	string attach;
-	manager.Cast<DuckLakeTransactionManager>().ForEachOpenTransaction([&](const DuckLakeTransaction &open) {
-		if (!attach.empty() || open.meta_transaction_id != meta_transaction_id) {
-			return;
-		}
-		// an attach that is being initialized has no read here and may hold no metadata schema yet
-		lock_guard<mutex> guard(open.branch_table_reads_lock);
-		if (open.branch_table_reads.find(table_name) == open.branch_table_reads.end()) {
-			return;
-		}
-		// the lake is told by the text of its ATTACH, a server tells schemas apart by their case
-		const auto &catalog = open.ducklake_catalog;
-		if (catalog.SharesMetadataDatabaseWith(ducklake_catalog) &&
-		    catalog.MetadataSchemaName().GetIdentifierName() == schema) {
-			attach = open.name_at_start.GetIdentifierName();
-		}
-	});
-	return attach;
 }
 
 void DuckLakeTransaction::ThrowCannotCherryPick(const DuckLakePickedCommit &commit, const string &reason) {
@@ -3576,11 +3547,6 @@ void DuckLakeTransaction::SetRequiresNewInlinedTable(bool requires_new) {
 
 bool DuckLakeTransaction::GetRequiresNewInlinedTable() const {
 	return requires_new_inlined_table;
-}
-
-void DuckLakeTransaction::NoteBranchTableRead(const Identifier &table_name) {
-	lock_guard<mutex> guard(branch_table_reads_lock);
-	branch_table_reads.insert(table_name);
 }
 
 void DuckLakeTransaction::AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name,

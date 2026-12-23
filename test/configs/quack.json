@@ -217,7 +217,6 @@
         "test/sql/branches/branch_write_inlined_statements_postgres.test",
         "test/sql/migration/postgres_branch_inlined_tables_concurrent_migration.test",
         "test/sql/partitioning/postgres_identity_partition_lookup.test",
-        "test/sql/branches/branch_merge_inlined_open_read_schema_case_postgres.test",
         "test/sql/branches/postgres_branch_merge_inlined_held_tables.test"
       ]
     },

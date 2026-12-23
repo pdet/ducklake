@@ -329,8 +329,6 @@ public:
 	void AppendInlinedData(ClientContext &context, TableIndex table_id, unique_ptr<DuckLakeInlinedData> collection);
 	void SetRequiresNewInlinedTable(bool requires_new);
 	bool GetRequiresNewInlinedTable() const;
-	//! Records a read of an inlined data table that a branch registered
-	void NoteBranchTableRead(const Identifier &table_name);
 	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name, set<idx_t> new_deletes);
 	void DeleteFromLocalInlinedData(ClientContext &context, DuckLakeTableEntry &table, set<idx_t> new_deletes);
 	void AddColumnToLocalInlinedData(ClientContext &context, TableIndex table_id, const LogicalType &new_column_type,
@@ -602,8 +600,6 @@ private:
 	                                                    const DuckLakeBranchInfo &committed,
 	                                                    const DuckLakeSnapshot &target_head, idx_t newest_snapshot_id,
 	                                                    bool dry_run, bool changes_made, bool rebase);
-	//! The attach through which a transaction of the client that has not ended read the inlined data table
-	string BranchTableReader(const Identifier &table_name) const;
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none
@@ -681,11 +677,6 @@ private:
 	bool removed_files_after_expiry = false;
 	//! The start of the transaction, which judges the expiry times of tags as now() does
 	timestamp_tz_t start_time;
-	//! The id of the transaction of the client, which spans the databases it uses
-	transaction_t meta_transaction_id;
-	//! The inlined data tables of branches this transaction read, its scans run in parallel
-	mutable mutex branch_table_reads_lock;
-	identifier_set_t branch_table_reads;
 	DuckLakeSnapshot GetLatestSnapshot();
 	//! The latest snapshot in DuckLake when the transaction first looked, the snapshot of the transaction unless the
 	//! catalog is opened at a fixed snapshot

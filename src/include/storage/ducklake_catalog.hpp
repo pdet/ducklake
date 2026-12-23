@@ -244,10 +244,6 @@ public:
 	}
 	//! Whether a DuckLake that is attached under its name has the metadata catalog of this one
 	bool SharesMetadataCatalog();
-	//! Whether the other DuckLake attaches the metadata database this one attaches
-	bool SharesMetadataDatabaseWith(const DuckLakeCatalog &other) const {
-		return other.MetadataType() == MetadataType() && other.MetadataPath() == MetadataPath();
-	}
 	bool IsInitialized() const {
 		return initialized;
 	}
