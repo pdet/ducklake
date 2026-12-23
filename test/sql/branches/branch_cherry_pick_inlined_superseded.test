@@ -139,11 +139,61 @@ FROM lake.u
 ----
 3	30
 
-statement ok
-DETACH low
+# main inlines a row into each of two tables behind the fork of later, then changes their columns and inlines again
+foreach change renamed dropped
 
 statement ok
-DETACH dev
+CREATE TABLE lake.{change} (i INTEGER, a INTEGER)
+
+endloop
 
 statement ok
-DETACH lake
+CALL ducklake_create_branch('lake', 'later')
+
+statement ok
+SET VARIABLE fork = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+
+statement ok
+INSERT INTO lake.renamed VALUES (1, 10)
+
+statement ok
+INSERT INTO lake.dropped VALUES (1, 10)
+
+statement ok
+ALTER TABLE lake.renamed RENAME COLUMN a TO b
+
+statement ok
+ALTER TABLE lake.dropped DROP COLUMN a
+
+statement ok
+INSERT INTO lake.renamed VALUES (2, 20)
+
+statement ok
+INSERT INTO lake.dropped VALUES (2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS later (METADATA_CATALOG 'meta', BRANCH 'later', DATA_INLINING_ROW_LIMIT 10)
+
+# a pick of the first two rows onto later leaves the inlined tables of the new columns out
+query TTIII
+CALL ducklake_cherry_pick('later', 'main', getvariable('fork') + 1)
+----
+main	renamed	1	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('later', 'main', getvariable('fork') + 2)
+----
+main	dropped	1	0	0
+
+query II
+FROM later.renamed UNION ALL FROM later.dropped
+----
+1	10
+1	10
+
+foreach branch later low dev lake
+
+statement ok
+DETACH {branch}
+
+endloop

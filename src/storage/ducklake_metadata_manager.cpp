@@ -4045,6 +4045,10 @@ WHERE idt.table_id = %d)",
 		DuckLakeInlinedTableInfo table;
 		table.table_name = row.GetValue<Identifier>(0);
 		table.schema_version = row.GetValue<idx_t>(1);
+		if (!chain.OnBranch() && table.schema_version > snapshot.schema_version) {
+			// main registered the table behind the read snapshot and may have changed the columns since
+			continue;
+		}
 		// the branch part of a name is its registrar, a name of two parts is a table of main
 		idx_t named_version;
 		optional_idx registrar;
