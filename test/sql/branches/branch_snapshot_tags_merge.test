@@ -448,7 +448,7 @@ FROM ducklake_merge_branch('dl', 'd2', dry_run => true)
 statement error
 CALL ducklake_merge_branch('dl', 'd2')
 ----
-its snapshot 24 meets snapshot 24 of main - attempting to create tag with name Both - but another transaction has
+its snapshot 24 meets snapshot 24 of main - attempting to create tag with name Both - but another transaction has created a tag with this name already
 
 # the refused merge wrote nothing, main holds one tag of the name and the branch keeps its rows
 query II
