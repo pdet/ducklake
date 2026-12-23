@@ -1,0 +1,132 @@
+# name: test/sql/branches/branch_snapshot_tags_rebase_left_out.test
+# description: a rebase leaves out the tags main changed too and the branch dropped, the branch then holds those of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# main holds 1 the table, 2 a row, 3 the tag moved on 2 and 4 the tag gone on 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_tag('dl', 'moved')
+
+statement ok
+CALL ducklake_create_tag('dl', 'gone')
+
+# the creation of dev is snapshot 5 of main, dev continues from 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main holds 6 a row, 7 the move of moved to 6 and 8 the drop of gone
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+CALL ducklake_replace_tag('dl', 'moved')
+
+statement ok
+CALL ducklake_drop_tag('dl', 'gone')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev holds 5 a row, 6 the drop of moved and 7 a tag moved of its own, so the rebase is refused at 6
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+CALL ducklake_drop_tag('dev', 'moved')
+
+statement ok
+CALL ducklake_create_tag('dev', 'moved')
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+its snapshot 6 meets snapshot 7 of main - attempting to drop tag with name moved - but another transaction has dropped it already. Drop the tag on the branch to rebase it without that tag
+
+# behind the drops of moved, 8, and of gone, 9, dev holds no tag of either name
+statement ok
+CALL ducklake_drop_tag('dev', 'moved')
+
+statement ok
+CALL ducklake_drop_tag('dev', 'gone')
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_rebase_branch('dl', 'dev')
+----
+5	9	{tables_inserted_into=[1]}	NULL
+6	10	{tags_left_out=[moved]}	NULL
+7	11	{tags_left_out=[moved]}	NULL
+8	12	{tags_left_out=[moved]}	NULL
+9	13	{tags_left_out=[gone]}	NULL
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev continues from 8 now and lists the tag main moved, not the one main dropped
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev')
+----
+moved	6	7
+
+# dev moves the tag to its snapshot 13, the rebase is snapshot 9 of main, so the merge of dev is 16
+statement ok
+CALL ducklake_replace_tag('dev', 'moved')
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+9	10	{tables_inserted_into=[1]}	NULL
+10	11	{}	NULL
+11	12	{}	NULL
+12	13	{}	NULL
+13	14	{}	NULL
+14	15	{tags_created=[moved], tags_dropped=[moved]}	NULL
+
+query IT
+SELECT (SELECT id FROM dl.current_snapshot()),
+       (SELECT list((tag_name, snapshot_id, created_snapshot_id)) FROM ducklake_tags('dl'))
+----
+16	[(moved, 14, 15)]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'moved')
+----
+[1, 2, 10]
+
+# each tag of main that ended has one end
+query ITIII
+SELECT branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_snapshot_tag_visibility
+ORDER BY end_snapshot
+----
+0	moved	0	3	7
+0	gone	0	4	8
+0	moved	0	7	15
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
