@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_revert.test
-# description: on Quack a revert refuses a commit that inlined rows by its kind and undoes a commit in files beside it
+# description: on Quack a revert refuses a commit that inlined rows and commits the inverse of files on its client
 # group: [quack]
 
 require ducklake
@@ -170,16 +170,35 @@ CALL ducklake_revert('inlining', 7)
 
 include test/template/branch_lake_state.test_template
 
-# the commits in files are reverted beside them
+# the calls of the commit function of the server and the commit batches of the client among the logged statements
+statement ok
+CREATE MACRO logged_commits() AS TABLE SELECT count(*) FILTER (WHERE contains(query, 'ducklake_commit(')) AS server,
+    count(*) FILTER (WHERE query LIKE '%BEGIN TRANSACTION;%COMMIT;%') AS client
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the commits in files are reverted beside them, each revert is committed by its client
 query TTIII
 CALL ducklake_revert('lake', 10)
 ----
 main	f	0	1	0
 
+query II
+FROM logged_commits()
+----
+0	1
+
 query TTIII
 CALL ducklake_revert('lake', 9)
 ----
 main	f	0	0	1
+
+query II
+FROM logged_commits()
+----
+0	2
 
 query IIT
 SELECT rowid, i, v FROM lake.f ORDER BY rowid
@@ -197,14 +216,31 @@ CALL ducklake_revert('inlining', 13)
 ----
 main	f	1	0	0
 
+statement ok
+CALL truncate_duckdb_logs()
+
 # snapshot 15 updates a row in files, the attach that inlines reverts it, ends the file and inlines the old version
 statement ok
 UPDATE lake.f SET v = 'B' WHERE i = 2
+
+# the update is committed by the server, its revert by the client
+query II
+FROM logged_commits()
+----
+1	0
 
 query TTIII
 CALL ducklake_revert('inlining', 15)
 ----
 main	f	0	1	0
+
+query II
+FROM logged_commits()
+----
+1	1
+
+statement ok
+CALL disable_logging()
 
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 10 ORDER BY snapshot_id
@@ -246,6 +282,44 @@ SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 
 statement ok
 DETACH inlining
+
+# 17 creates a table of four rows, 18 deletes them, a transaction reads its snapshot behind them
+statement ok
+CREATE TABLE lake.e AS FROM range(4) r(i)
+
+statement ok
+DELETE FROM lake.e
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.e
+----
+0
+
+# another connection expires the snapshot that wrote the file and removes the file
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [17])
+----
+17
+
+statement ok con2
+CALL ducklake_cleanup_old_files('lake', cleanup_all => true)
+
+# the call reads the expiry of that moment and is refused ahead of its first read of a file
+statement error con1
+CALL ducklake_revert('lake', 18)
+----
+Cannot revert snapshot 18 of branch "main": snapshot 17, the snapshot before it, was expired
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM lake.e
+----
+0
 
 statement ok
 DETACH lake
