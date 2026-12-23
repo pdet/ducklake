@@ -73,11 +73,10 @@ struct TransactionChangeInformation {
 		return ChangesNoCatalogEntry() && !HasRefChanges();
 	}
 
-	//! Whether the commit alters or drops no table, changes no branch and flushes only where admitted
+	//! Whether the commit drops no table, changes no branch and flushes only where admitted
 	bool OnlyWritesData(bool admits_flush = false) const {
-		return altered_tables.empty() && altered_tables_with_schema_version_changes.empty() && dropped_tables.empty() &&
-		       created_branches.empty() && dropped_branches.empty() && merged_branches.empty() &&
-		       tables_set_not_null.empty() && (admits_flush || tables_flushed_inlined.empty());
+		return dropped_tables.empty() && created_branches.empty() && dropped_branches.empty() &&
+		       merged_branches.empty() && (admits_flush || tables_flushed_inlined.empty());
 	}
 
 	//! The tables whose data or schema the transaction changes
