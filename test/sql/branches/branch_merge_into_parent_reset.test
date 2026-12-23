@@ -209,6 +209,51 @@ SELECT (SELECT count(*) FROM ducklake_branches('dl')), (SELECT count(*) FROM met
 ----
 1	2
 
+# a deletion that a reset of low keeps takes the place of the delete file side holds on the same data file
+statement ok
+CALL ducklake_create_branch('dl', 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'side')
+
+statement ok
+DELETE FROM at_side.t WHERE i = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'low')
+
+statement ok
+DELETE FROM at_low.t WHERE i = 3
+
+statement ok
+INSERT INTO at_low.t VALUES (30)
+
+statement ok
+DETACH at_low
+
+statement ok
+CALL ducklake_reset_branch('dl', 'low', version => 16)
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'low')
+----
+16	17
+
+query I
+SELECT list(i ORDER BY i) FROM at_side.t
+----
+[4, 5, 10, 13, 20]
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 5 AND NOT is_delete
+----
+1
+
 include test/template/branch_merge_named_files.test_template
 
 include test/template/branch_write_invariants.test_template
