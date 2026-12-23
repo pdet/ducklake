@@ -108,7 +108,7 @@ CALL ducklake_{action}_branch('dl', 'early_{action}')
 statement error con_rebase
 COMMIT
 ----
-<REGEX>:.*attempting to rebase branch with name early_[a-z]+ - but another transaction has dropped, merged or rebased it already.*
+<REGEX>:.*attempting to rebase branch with name early_[a-z]+ - but another transaction has dropped, merged, rebased or reset it already.*
 
 endloop
 
@@ -129,7 +129,7 @@ SELECT count(*) FROM ducklake_rebase_branch('dl', 'late_{action}')
 statement error con_writer
 COMMIT
 ----
-<REGEX>:.*attempting to (merge|drop) branch with name late_[a-z]+ - but another transaction has (dropped or merged|dropped) it already.*
+<REGEX>:.*attempting to (merge|drop) branch with name late_[a-z]+ - but another transaction has (dropped, merged, rebased or reset|dropped) it already.*
 
 endloop
 

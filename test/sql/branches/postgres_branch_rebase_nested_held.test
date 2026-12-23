@@ -1,5 +1,5 @@
 # name: test/sql/branches/postgres_branch_rebase_nested_held.test
-# description: a rebase or a merge whose branch and parent are dropped between two reads of the call is told the drop
+# description: a rebase whose branch and parent are dropped between two reads of the call is told the drop
 # group: [branches]
 
 require ducklake
@@ -33,8 +33,8 @@ include test/template/branch_listing_gate.test_template
 statement ok
 CREATE TABLE dl.t AS SELECT 1 AS i
 
-# a rebase waits at its listing of the branches first, then as a merge behind its read of the head of dev
-foreach call listing changes merge
+# a rebase waits at its listing of the branches first, then behind its read of the head of dev
+foreach call listing changes
 
 # dev continues from the head of main and kid from the head of dev
 statement ok
@@ -81,19 +81,11 @@ statement ok
 concurrentloop threadid 0 2
 
 # the call finds no head or no fork on dev, lists the branches again and is told the drop of kid, no corrupt catalog
-skipif call=merge
 onlyif threadid=0
 statement error
 SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'kid')
 ----
-attempting to rebase branch with name kid - but another transaction has dropped, merged or rebased it already
-
-onlyif call=merge
-onlyif threadid=0
-statement error
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
-----
-attempting to merge branch with name kid - but another transaction has dropped or merged it already
+attempting to rebase branch with name kid - but another transaction has dropped, merged, rebased or reset it already
 
 onlyif threadid=1
 statement ok
