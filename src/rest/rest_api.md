@@ -131,7 +131,7 @@ count a commit at a branch can fail after its retries while clients of `main` co
 the `ducklake_max_retry_count` setting. The server writes a delete file that carries snapshots again when the commit
 gets another snapshot than the client expected. Such a commit leaves the file that the server wrote whenever it then
 fails for good: for example when its retry count is used up at the id counters, or when a compaction, a drop, a reset,
-a merge or a rebase of its branch, or a delete of another writer on its data file, lands between two of its attempts.
+a merge, a rebase or a rename of its branch, or a delete of another writer on its data file, lands between two attempts.
 `ducklake_delete_orphaned_files` on an attachment of the DuckLake that the server serves, at `main` or at a branch,
 removes it once its time bound reaches the file.
 
@@ -157,7 +157,7 @@ A rebase ends its branch as a reset does and the rebased branch is another branc
 and a commit under the prefix fail as behind a reset, with a `400` in place of an answer, and `snapshots/at` by the name
 of the branch fails with a `501` where no snapshot tag answers for the name.
 
-Branches are merged, rebased and reset on the served DuckLake. A client of a catalog at `main` creates and drops
+Branches are merged, rebased, renamed and reset on the served DuckLake. A client at `main` creates and drops
 branches with `ducklake_create_branch` and `ducklake_drop_branch`. They are changes of its transaction and travel in its
 commit (`create_branch`, `drop_branch`). A client lists the branches with `ducklake_branches` (`GET /v1/branches`) and
 reads `main`, a snapshot tag or a branch by its name wherever it names a version. A client refuses a read by the name of
