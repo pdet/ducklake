@@ -5573,9 +5573,8 @@ FROM main_results
 	auto result = Query(end_snapshot, query);
 	result->ThrowIfError("Failed to get table deletion file list from DuckLake: ");
 
-	// a range that starts on main can meet delete files an older release filled with the rows of those before them
-	bool dates_copied_rows = read_chain && start_snapshot.snapshot_id < end_snapshot.snapshot_id &&
-	                         chain.OwnerOf(start_snapshot.snapshot_id) == 0;
+	// a pick that starts on main can meet delete files an older release filled with the rows of those before them
+	bool dates_copied_rows = read_chain && chain.OwnerOf(start_snapshot.snapshot_id) == 0;
 	// Build entries from the unified query result
 	vector<DuckLakeDeleteScanEntry> files;
 	vector<idx_t> copied_entries;

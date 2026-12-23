@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_range_undated_cumulative.test
-# description: a range of picks dates a removed row by the first of the undated cumulative delete files that hold it
+# description: a pick and a range of picks date a removed row by the first undated cumulative delete file that holds it
 # group: [branches]
 
 require ducklake
@@ -125,7 +125,27 @@ UPDATE dev.t SET v = 'C' WHERE i = 3
 
 foreach source,target main,two dev,three
 
-# a range from 8 on leaves the row alone that 7 updated
+# a pick of 8 leaves the row alone that 7 updated
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('{target}', '{source}', 8)
+----
+main	t	0	1	0
+
+query IIT
+SELECT rowid, i, v FROM {target}.t ORDER BY i
+----
+0	1	a
+1	2	B
+2	3	c
+3	4	d
+
+statement ok
+ROLLBACK
+
+# so does a range from 8 on
 statement ok
 BEGIN
 
