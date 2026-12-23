@@ -377,7 +377,7 @@ CALL ducklake_replace_tag('dl', 'base', version => 31)
 statement error con1
 COMMIT
 ----
-attempting to leave out tag with name base - but another transaction has changed a tag with this name
+attempting to merge branch with name dev - but another transaction has changed a tag with name base, so what the branch did with it would be left out
 
 # a new call lists the name as left out, so its commit takes another move of base, the snapshot 33 of main
 statement ok con1
@@ -433,7 +433,7 @@ CALL ducklake_drop_tag('dev', 'own')
 statement error con1
 COMMIT
 ----
-attempting to leave out tag with name own - but another transaction has changed a tag with this name
+attempting to merge branch with name dev - but another transaction has changed a tag with name own, so what the branch did with it would be left out
 
 # a writer of main tags its snapshot 38 in a transaction that stays open across the merge
 statement ok con2

@@ -797,7 +797,9 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
 		for (auto &name : merge.tags_left_out) {
 			// the call listed the changes of this tag as changes that land, or not at all
 			if (listed_tags_left_out.find(name) == listed_tags_left_out.end()) {
-				ThrowNameConflict(name, "leave out tag", "changed a tag with this name");
+				auto conflict = StringUtil::Format(
+				    "changed a tag with name %s, so what the branch did with it would be left out", name);
+				ThrowNameConflict(branch.name, rebase ? "rebase branch" : "merge branch", conflict.c_str());
 			}
 		}
 		merges.push_back(std::move(merge));
