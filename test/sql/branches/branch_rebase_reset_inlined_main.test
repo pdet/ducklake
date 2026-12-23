@@ -37,7 +37,7 @@ CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # the delete file of snapshot 5 of dev names the row main deleted too, a reset to 5 keeps it and undoes snapshot 6
 statement ok
@@ -54,7 +54,7 @@ CALL ducklake_reset_branch('dl', 'dev', version => 5)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev.t SELECT * FROM range(200, 240)
@@ -80,7 +80,7 @@ SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_del
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query III
 SELECT (SELECT id FROM dev.current_snapshot()), count(*), min(i) FROM dev.t
