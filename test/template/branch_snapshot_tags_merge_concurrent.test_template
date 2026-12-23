@@ -364,12 +364,12 @@ statement ok con1
 BEGIN
 
 query IIT con1
-SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'dev')
+SELECT source_snapshot, snapshot, changes FROM ducklake_rebase_branch('dl', 'dev')
 ----
 31	32	{tables_inserted_into=[1]}
 32	33	{tags_dropped=[base]}
 
-# main moves base between the call and the commit of the merge, as its snapshot 32
+# main moves base between the call and the commit of the rebase, as its snapshot 32
 statement ok
 CALL ducklake_replace_tag('dl', 'base', version => 31)
 
@@ -377,9 +377,9 @@ CALL ducklake_replace_tag('dl', 'base', version => 31)
 statement error con1
 COMMIT
 ----
-attempting to merge branch with name dev - but another transaction has changed a tag with name base, so what the branch did with it would be left out
+attempting to rebase branch with name dev - but another transaction has changed a tag with name base, so what the branch did with it would be left out
 
-# a new call lists the name as left out, so its commit takes another move of base, the snapshot 33 of main
+# a merge lists the name as left out, so its commit takes what both sides do under it since, in another case too
 statement ok con1
 BEGIN
 
@@ -388,6 +388,12 @@ SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'dev'
 ----
 31	33	{tables_inserted_into=[1]}
 32	34	{tags_left_out=[base]}
+
+statement ok con2
+CALL ducklake_create_tag('dev', 'BASE')
+
+statement ok con2
+CALL ducklake_drop_tag('dev', 'BASE')
 
 statement ok
 CALL ducklake_replace_tag('dl', 'base', version => 32)
@@ -399,12 +405,12 @@ query IT
 SELECT (SELECT id FROM dl.current_snapshot()),
        (SELECT list((snapshot_id, created_snapshot_id)) FROM ducklake_tags('dl') WHERE tag_name = 'base')
 ----
-36	[(32, 33)]
+38	[(32, 33)]
 
 statement ok
 DETACH dev
 
-# a ninth dev continues from 36 and holds 37 a row, main moves own as its snapshot 38
+# a ninth dev continues from 38 and holds 39 a row, main moves base as its snapshot 40
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
@@ -416,7 +422,7 @@ statement ok
 INSERT INTO dev.t VALUES (18)
 
 statement ok
-CALL ducklake_replace_tag('dl', 'own', version => 37)
+CALL ducklake_replace_tag('dl', 'base', version => 39)
 
 statement ok con1
 BEGIN
@@ -424,40 +430,38 @@ BEGIN
 query IIT con1
 SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'dev')
 ----
-37	39	{tables_inserted_into=[1]}
+39	41	{tables_inserted_into=[1]}
 
-# dev drops own between the call and the commit of the merge, a change the call did not list
+# dev drops base between the call and the commit of the merge, a change the call did not list
 statement ok con2
-CALL ducklake_drop_tag('dev', 'own')
+CALL ducklake_drop_tag('dev', 'base')
 
 statement error con1
 COMMIT
 ----
-attempting to merge branch with name dev - but another transaction has changed a tag with name own, so what the branch did with it would be left out
+attempting to merge branch with name dev - but another transaction has changed a tag with name base, so what the branch did with it would be left out
 
-# a writer of main tags its snapshot 38 in a transaction that stays open across the merge
+# a writer of main moves base to its snapshot 40 in a transaction that stays open across the merge
 statement ok con2
 BEGIN
 
 statement ok con2
-CALL ducklake_create_tag('dl', 'w')
+CALL ducklake_replace_tag('dl', 'base')
 
 query IIT
 SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'dev')
 ----
-37	39	{tables_inserted_into=[1]}
-38	40	{tags_left_out=[own]}
+39	41	{tables_inserted_into=[1]}
+40	42	{tags_left_out=[base]}
 
-# its commit reads the lists of the merge, the one of 40 names no change
+# its commit reads the lists of the merge, the one of 42 names no change of base
 statement ok con2
 COMMIT
 
 query TII
-SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl') WHERE tag_name IN ('own', 'w')
-ORDER BY tag_name
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl') WHERE tag_name = 'base'
 ----
-own	37	38
-w	38	42
+base	40	44
 
 statement ok
 DETACH dev

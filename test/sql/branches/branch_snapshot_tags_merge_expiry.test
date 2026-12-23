@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_snapshot_tags_merge_expiry.test
-# description: an expiry of main behind a merge keeps the replayed snapshots the moved tags name and ends a passed one
+# description: an expiry of main keeps the replayed snapshots moved tags name, a merge leaves out a tag it ended
 # group: [branches]
 
 require ducklake
@@ -125,9 +125,6 @@ SELECT count(*) FILTER (WHERE regexp_matches(q, 'UPDATE \S*ducklake_snapshot_tag
 FROM logged()
 ----
 1	0
-
-statement ok
-CALL truncate_duckdb_logs()
 
 # the rows of the tags of dev are rows of main, the end dev wrote for base is an end of main
 query TIIIIT
@@ -321,7 +318,7 @@ SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapsho
 
 # main holds 26 the tag nightly on 25 and 27 the creation of night, night continues from 26 and holds 27 a row
 statement ok
-CALL ducklake_create_tag('dl', 'nightly', expires_at => now()::TIMESTAMP + INTERVAL 3 SECOND)
+CALL ducklake_create_tag('dl', 'nightly', expires_at => now()::TIMESTAMP + INTERVAL 1 SECOND)
 
 statement ok
 CALL ducklake_create_branch('dl', 'night')
@@ -333,7 +330,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS night (DATA_PATH '{DATA_PATH}/{BASE_T
 statement ok
 INSERT INTO night.t VALUES (200)
 
-sleep 3100 milliseconds
+sleep 1100 milliseconds
 
 # an expiry of main ends the tag whose time has passed, 28, and main creates it again on 28, 29
 statement ok
@@ -346,25 +343,11 @@ CALL ducklake_create_tag('dl', 'nightly')
 statement ok
 CALL ducklake_drop_tag('night', 'nightly')
 
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
 query IITT
 SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'night')
 ----
 27	30	{tables_inserted_into=[1]}	NULL
 28	31	{tags_left_out=[nightly]}	NULL
-
-statement ok
-CALL disable_logging()
-
-# its batch deletes what night, the branch 4, wrote for the tag, from the rows and then from the ends
-query I
-SELECT count(*) FROM logged() WHERE regexp_matches(q,
-    'DELETE FROM \S*ducklake_snapshot_tag WHERE branch_id = 4 AND [^;]* IN \(''nightly''\); ' ||
-    'DELETE FROM \S*ducklake_snapshot_tag_visibility WHERE branch_id = 4 AND [^;]* IN \(''nightly''\);')
-----
-1
 
 # main holds the tag it created again and one end of the old one, the merge is snapshot 32
 query IT

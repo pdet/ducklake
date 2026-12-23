@@ -56,6 +56,9 @@ SELECT max(snapshot_id) FROM meta.ducklake_snapshot
 
 # the snapshots 3 to 20 become the commits of a branch that forks at 2
 statement ok
+CREATE TABLE dl."fresh - attempting to create tag with name x" (i INTEGER)
+
+statement ok
 INSERT INTO dl.ins_dropped VALUES (4)
 
 statement ok
@@ -72,9 +75,6 @@ ALTER TABLE dl.altered ADD COLUMN j INTEGER
 
 statement ok
 DROP TABLE dl.dropped
-
-statement ok
-CREATE TABLE dl.fresh (i INTEGER)
 
 statement ok
 CREATE TABLE dl.gone.inside (i INTEGER)
@@ -180,6 +180,9 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 
 # main commits the other half of each pair as its snapshots 3 to 19
 statement ok
+CREATE TABLE dl."fresh - attempting to create tag with name x" (i INTEGER)
+
+statement ok
 DROP TABLE dl.ins_dropped
 
 statement ok
@@ -196,9 +199,6 @@ ALTER TABLE dl.altered ADD COLUMN k INTEGER
 
 statement ok
 DROP TABLE dl.dropped
-
-statement ok
-CREATE TABLE dl.fresh (i INTEGER)
 
 statement ok
 DROP SCHEMA dl.gone
@@ -242,13 +242,13 @@ query IIT
 SELECT source_snapshot, snapshot, regexp_replace(conflict, 'index "\d+"', 'index "N"')
 FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-3	20	snapshot 3 of main - attempting to insert into table with index "N" - but another transaction has dropped it
-4	21	snapshot 4 of main - attempting to insert into table with index "N" - but another transaction has altered it
-5	22	snapshot 5 of main - attempting to insert into table with index "N" - but another transaction has deleted from it
-6	23	snapshot 6 of main - attempting to delete from table with index "N" - but another transaction has inserted into it
-7	24	snapshot 7 of main - attempting to alter table with index "N" - but another transaction has altered it
-8	25	snapshot 8 of main - attempting to drop table with index "N" - but another transaction has dropped it already
-9	26	snapshot 9 of main - attempting to create table "fresh" in schema "main" - but this table has been created by another transaction already
+3	20	snapshot 3 of main - attempting to create table "fresh - attempting to create tag with name x" in schema "main" - but this table has been created by another transaction already
+4	21	snapshot 4 of main - attempting to insert into table with index "N" - but another transaction has dropped it
+5	22	snapshot 5 of main - attempting to insert into table with index "N" - but another transaction has altered it
+6	23	snapshot 6 of main - attempting to insert into table with index "N" - but another transaction has deleted from it
+7	24	snapshot 7 of main - attempting to delete from table with index "N" - but another transaction has inserted into it
+8	25	snapshot 8 of main - attempting to alter table with index "N" - but another transaction has altered it
+9	26	snapshot 9 of main - attempting to drop table with index "N" - but another transaction has dropped it already
 10	27	snapshot 10 of main - attempting to create table "inside" in schema "gone" with index "N" - but another transaction has dropped this schema
 11	28	snapshot 11 of main - attempting to drop schema with name "kept" - but another transaction has created an entry in this schema
 12	29	snapshot 12 of main - attempting to rename table with index "N" - but another transaction has renamed it
@@ -261,11 +261,11 @@ FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 19	36	NULL
 20	37	NULL
 
-# the merge fails on the first of them and writes nothing
+# the merge fails on the first of them, a table whose name holds the words of a tag conflict, and writes nothing
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-<REGEX>:.*attempting to merge branch "dev" - but its snapshot 3 meets snapshot 3 of main - attempting to insert into table with index "\d+" - but another transaction has dropped it\n
+<REGEX>:.*attempting to merge branch "dev" - but its snapshot 3 meets snapshot 3 of main - attempting to create table "fresh - attempting to create tag with name x" in schema "main" - but this table has been created by another transaction already\n
 
 query II
 SELECT branch_id, max(snapshot_id) FROM meta.ducklake_snapshot GROUP BY branch_id ORDER BY 1

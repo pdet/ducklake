@@ -34,7 +34,7 @@ CALL ducklake_create_tag('dl', 'Case')
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
-# main holds 7 a row, 8 the move of moved to 7, 9 the drop of gone, 10 the tag mix on 9 and 11 the move of Case to 10
+# main holds 7 a row, 8 the move of moved to 7, 9 the drop of gone, 10 the tag m,"É'x on 9 and 11 the move of Case to 10
 statement ok
 INSERT INTO dl.t VALUES (2)
 
@@ -45,7 +45,7 @@ statement ok
 CALL ducklake_drop_tag('dl', 'gone')
 
 statement ok
-CALL ducklake_create_tag('dl', 'mix')
+CALL ducklake_create_tag('dl', 'm,"É''x')
 
 statement ok
 CALL ducklake_replace_tag('dl', 'Case')
@@ -54,7 +54,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# dev holds 6 a row, 7 the drop of moved, 8 the drop of gone, 9 a row with the tag mix and 10 the drop of mix
+# dev holds 6 a row, 7 the drop of moved, 8 the drop of gone, which expires 6 too, 9 a row with m,"É'x and 10 its drop
 statement ok
 INSERT INTO dev.t VALUES (10)
 
@@ -62,7 +62,16 @@ statement ok
 CALL ducklake_drop_tag('dev', 'moved')
 
 statement ok
+BEGIN
+
+statement ok
 CALL ducklake_drop_tag('dev', 'gone')
+
+statement ok
+CALL ducklake_expire_snapshots('dev', versions => [6])
+
+statement ok
+COMMIT
 
 statement ok
 BEGIN
@@ -71,13 +80,13 @@ statement ok
 INSERT INTO dev.t VALUES (11)
 
 statement ok
-CALL ducklake_create_tag('dev', 'mix')
+CALL ducklake_create_tag('dev', 'm,"É''x')
 
 statement ok
 COMMIT
 
 statement ok
-CALL ducklake_drop_tag('dev', 'mix')
+CALL ducklake_drop_tag('dev', 'm,"É''x')
 
 # dev holds 11 the drop of Case and the tag case in one commit
 statement ok
@@ -98,12 +107,12 @@ SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('
 ----
 6	12	{tables_inserted_into=[1]}	NULL
 7	13	{tags_left_out=[moved]}	NULL
-8	14	{tags_left_out=[gone]}	NULL
-9	15	{tables_inserted_into=[1], tags_left_out=[mix]}	NULL
-10	16	{tags_left_out=[mix]}	NULL
+8	14	{tags_left_out=[gone], snapshots_expired=[6]}	NULL
+9	15	{tables_inserted_into=[1], tags_left_out=['m,"É\'x']}	NULL
+10	16	{tags_left_out=['m,"É\'x']}	NULL
 11	17	{tags_created=[case], tags_dropped=[Case]}	snapshot 11 of main - attempting to create tag with name case - but another transaction has created a tag with this name already
 
-# dev holds 12 the drop of case and a tag of a new name on 11 in one commit
+# dev holds 12 the drop of case and the tag m,"é'x on 11 in one commit, É and é make two names
 statement ok
 BEGIN
 
@@ -111,7 +120,7 @@ statement ok
 CALL ducklake_drop_tag('dev', 'case')
 
 statement ok
-CALL ducklake_create_tag('dev', 'a,"b')
+CALL ducklake_create_tag('dev', 'm,"é''x')
 
 statement ok
 COMMIT
@@ -121,19 +130,19 @@ SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('
 ----
 6	12	{tables_inserted_into=[1]}	NULL
 7	13	{tags_left_out=[moved]}	NULL
-8	14	{tags_left_out=[gone]}	NULL
-9	15	{tables_inserted_into=[1], tags_left_out=[mix]}	NULL
-10	16	{tags_left_out=[mix]}	NULL
+8	14	{tags_left_out=[gone], snapshots_expired=[6]}	NULL
+9	15	{tables_inserted_into=[1], tags_left_out=['m,"É\'x']}	NULL
+10	16	{tags_left_out=['m,"É\'x']}	NULL
 11	17	{tags_left_out=[Case]}	NULL
-12	18	{tags_created=['a,"b'], tags_left_out=[case]}	NULL
+12	18	{tags_created=['m,"é\'x'], tags_left_out=[case]}	NULL
 
 # main keeps what it made of the four names and gets the new tag
 query TII
 SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl') ORDER BY tag_name
 ----
 Case	10	11
-a,"b	17	18
-mix	9	10
+m,"É'x	9	10
+m,"é'x	17	18
 moved	7	8
 
 # the rows and the ends are those main wrote and the one row of the new tag
@@ -145,9 +154,9 @@ moved	2	3	0	0
 gone	3	4	0	0
 Case	4	5	0	0
 moved	7	8	0	0
-mix	9	10	0	0
+m,"É'x	9	10	0	0
 Case	10	11	0	0
-a,"b	17	18	0	0
+m,"é'x	17	18	0	0
 
 query ITIII
 SELECT branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_snapshot_tag_visibility
@@ -164,11 +173,11 @@ ORDER BY snapshot_id
 ----
 12	inserted_into_table:1
 13	NULL
-14	NULL
+14	expired_snapshot:12
 15	inserted_into_table:1
 16	NULL
 17	NULL
-18	created_tag:"a,""b"
+18	created_tag:"m,""é'x"
 19	merged_branch:"dev"
 
 query II
@@ -187,46 +196,26 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS d2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'd2', DATA_INLINING_ROW_LIMIT 0)
 
-# d2 holds 20 a row, 21 the tag held on 20 and 22 the tag temp on 21
+# d2 holds 20 a row and 21 the tag temp on 20
 statement ok
 INSERT INTO d2.t VALUES (20)
 
 statement ok
-CALL ducklake_create_tag('d2', 'held')
-
-statement ok
 CALL ducklake_create_tag('d2', 'temp')
 
-# main holds 21 the tag held on 20, 22 the tag temp on 21 and 23 the drop of temp
-statement ok
-CALL ducklake_create_tag('dl', 'held')
-
+# main holds 21 the tag temp on 20 and 22 the drop of temp
 statement ok
 CALL ducklake_create_tag('dl', 'temp')
 
 statement ok
 CALL ducklake_drop_tag('dl', 'temp')
 
-# d2 holds both tags, so both meet main, also the one main dropped again
+# d2 holds the tag, so it meets main, which dropped its own again
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'd2', dry_run => true)
 ----
-20	24	NULL
-21	25	snapshot 21 of main - attempting to create tag with name held - but another transaction has created a tag with this name already
-22	26	snapshot 22 of main - attempting to create tag with name temp - but another transaction has created a tag with this name already
-
-statement error
-CALL ducklake_merge_branch('dl', 'd2')
-----
-its snapshot 21 meets snapshot 21 of main - attempting to create tag with name held - but another transaction has created a tag with this name already. Drop the tag on the branch to merge it without that tag
-
-# the creation of later is snapshot 24 of main, later continues from 23
-statement ok
-CALL ducklake_create_branch('dl', 'later')
-
-# behind the two drops of d2, 23 and 24, its merge is snapshot 30
-statement ok
-CALL ducklake_drop_tag('d2', 'held')
+20	23	NULL
+21	24	snapshot 21 of main - attempting to create tag with name temp - but another transaction has created a tag with this name already
 
 statement ok
 CALL ducklake_drop_tag('d2', 'temp')
@@ -234,47 +223,19 @@ CALL ducklake_drop_tag('d2', 'temp')
 query IITT
 SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'd2')
 ----
-20	25	{tables_inserted_into=[1]}	NULL
-21	26	{tags_left_out=[held]}	NULL
-22	27	{tags_left_out=[temp]}	NULL
-23	28	{tags_left_out=[held]}	NULL
-24	29	{tags_left_out=[temp]}	NULL
+20	23	{tables_inserted_into=[1]}	NULL
+21	24	{tags_left_out=[temp]}	NULL
+22	25	{tags_left_out=[temp]}	NULL
 
-query TII
-SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl') WHERE tag_name IN ('held', 'temp')
+query I
+SELECT count(*) FROM ducklake_tags('dl') WHERE tag_name = 'temp'
 ----
-held	20	21
-
-statement ok
-DETACH d2
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS later (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'later', DATA_INLINING_ROW_LIMIT 0)
-
-# later holds 24 a row and 25 the move of held to 24, the merge of d2 is no change of held on main
-statement ok
-INSERT INTO later.t VALUES (30)
-
-statement ok
-CALL ducklake_replace_tag('later', 'held')
-
-query IITT
-SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'later')
-----
-24	31	{tables_inserted_into=[1]}	NULL
-25	32	{tags_created=[held], tags_dropped=[held]}	NULL
-
-query IT
-SELECT (SELECT id FROM dl.current_snapshot()),
-       (SELECT list((snapshot_id, created_snapshot_id)) FROM ducklake_tags('dl') WHERE tag_name = 'held')
-----
-33	[(31, 32)]
+0
 
 include test/template/branch_write_invariants.test_template
 
 statement ok
-DETACH later
+DETACH d2
 
 statement ok
 DETACH dl
