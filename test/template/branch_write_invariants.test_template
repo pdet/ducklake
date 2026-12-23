@@ -174,3 +174,19 @@ SELECT (SELECT count(*) FROM (SELECT branch_id, begin_snapshot AS snapshot_id FR
         ON r.kind = e.kind AND r.id = e.id AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot)
 ----
 0	0
+
+# Counts registrations whose commit inlines nothing into the table, those above its version and numbers that do not rise
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables r WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_snapshot_changes c
+            WHERE c.branch_id = r.branch_id AND c.snapshot_id = r.begin_snapshot
+              AND regexp_matches(c.changes_made, '(^|,)inlined_insert:' || r.table_id || '(,|$)'))),
+       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables r
+        JOIN meta.ducklake_snapshot s ON s.branch_id = r.branch_id AND s.snapshot_id = r.begin_snapshot
+        WHERE r.schema_version > s.schema_version),
+       (SELECT count(*) FROM (SELECT schema_version, lag(schema_version) OVER (PARTITION BY branch_id, table_id
+                                  ORDER BY begin_snapshot) AS v
+                              FROM meta.ducklake_branch_inlined_data_tables)
+        WHERE v IS NOT NULL AND schema_version <= v)
+----
+0	0	0
