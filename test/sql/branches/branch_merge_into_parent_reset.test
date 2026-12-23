@@ -321,6 +321,72 @@ SELECT (SELECT list(i ORDER BY i) FROM at_side.t AT (VERSION => 19) WHERE i > 30
 ----
 [40, 41, 42]	[41, 42]	[42]
 
+# undone deletes twice from the file it inserted, a reset keeps the first delete and the file that holds both
+statement ok
+CALL ducklake_create_branch('dl', 'undone', from_branch => 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_undone (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'undone')
+
+statement ok
+INSERT INTO at_undone.t VALUES (50), (51), (52)
+
+statement ok
+DELETE FROM at_undone.t WHERE i = 50
+
+statement ok
+DELETE FROM at_undone.t WHERE i = 51
+
+statement ok
+DETACH at_undone
+
+statement ok
+CALL ducklake_reset_branch('dl', 'undone', version => 24)
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'undone')
+----
+Cannot merge branch "undone" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
+
+# twice deletes from the file it inserted, a reset keeps this, and deletes from that file again behind the reset
+statement ok
+CALL ducklake_create_branch('dl', 'twice', from_branch => 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_twice (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'twice')
+
+statement ok
+INSERT INTO at_twice.t VALUES (60), (61), (62)
+
+statement ok
+DELETE FROM at_twice.t WHERE i = 60
+
+statement ok
+INSERT INTO at_twice.t VALUES (63)
+
+statement ok
+DETACH at_twice
+
+statement ok
+CALL ducklake_reset_branch('dl', 'twice', version => 25)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_twice (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'twice')
+
+statement ok
+DELETE FROM at_twice.t WHERE i = 61
+
+statement ok
+DETACH at_twice
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'twice')
+----
+Cannot merge branch "twice" yet, it deleted from a data file before and behind the snapshot it was reset to
+
 include test/template/branch_merge_named_files.test_template
 
 include test/template/branch_write_invariants.test_template
