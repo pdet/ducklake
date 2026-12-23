@@ -516,9 +516,7 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 bool DuckLakeMultiFileReader::GetInlinedTableColumns(DuckLakeFunctionInfo &read_info, optional_idx schema_version,
                                                      idx_t registrar, vector<MultiFileColumnDefinition> &columns) {
 	reference<DuckLakeTableEntry> schema_table = read_info.table;
-	if (read_info.chain) {
-		// a read with a chain lists the inlined data tables that hold the columns of its table entry
-	} else if (schema_version.IsValid()) {
+	if (schema_version.IsValid()) {
 		// read the table at the specified version
 		auto transaction = read_info.GetTransaction();
 		auto &catalog = transaction->GetCatalog();
@@ -530,9 +528,9 @@ bool DuckLakeMultiFileReader::GetInlinedTableColumns(DuckLakeFunctionInfo &read_
 			// LCOV_EXCL_STOP
 		}
 		schema_table = *entry;
-	} else {
+	} else if (!read_info.chain) {
 		// the inlined data is in the schema of the table at the snapshot of the scan, without the changes of the
-		// transaction
+		// transaction, a read with a chain is given that schema with its table entry
 		auto transaction = read_info.GetTransaction();
 		auto entry =
 		    transaction->GetCatalog().GetEntryById(*transaction, read_info.snapshot, read_info.table.GetTableId());

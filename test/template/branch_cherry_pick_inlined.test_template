@@ -266,18 +266,42 @@ SELECT (SELECT min(row_id) FROM feed_dev_t WHERE x = 12), (SELECT max(row_id) FR
 ----
 32	61	75	104
 
-# an end of snapshot 17 of dev on the row of the superseded table, by hand, as no statement of a branch writes it
-statement ok
-INSERT INTO meta.ducklake_inlined_data_visibility (table_id, row_id, row_branch_id, row_snapshot, branch_id,
-    end_snapshot) VALUES (2, 30, 0, 6, 1, 17)
-
-# the commit over s lands beside that end and the end main wrote before the fork, the superseded table is left out
+# the commit over s lands, the rows of the superseded table are no rows of it
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 15)
 ----
 main	s	30	0	12
 
-# so does 16, the end main wrote on the row of the superseded table under that number is no end of dev
+# snapshot 16 of dev ends the row of the superseded table in place of main, by hand
+statement ok
+UPDATE meta.ducklake_inlined_data_visibility SET branch_id = 1 WHERE table_id = 2 AND row_id = 30
+
+query IIT
+SELECT rowid, i, vv FROM lake.s WHERE i = 50
+----
+30	50	old layout
+
+statement ok
+BEGIN
+
+# the pick removes the row it reads under the columns the superseded table has
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 16)
+----
+main	s	0	12	1
+
+query IIII
+SELECT count(*), sum(i), count(*) FILTER (vv = 'upd'), count(*) FILTER (rowid = 30) FROM lake.s
+----
+51	6963	12	0
+
+statement ok
+ROLLBACK
+
+statement ok
+UPDATE meta.ducklake_inlined_data_visibility SET branch_id = 0 WHERE table_id = 2 AND row_id = 30
+
+# the end main wrote on the row of the superseded table under the number 16 is no end of dev
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 16)
 ----
@@ -288,29 +312,26 @@ SELECT count(*), sum(i), count(*) FILTER (vv = 'upd'), count(*) FILTER (i IN (50
 ----
 51	6963	12	0
 
-# the pick of 17 is refused whole, the columns of main do not read the table that holds the row its end names
-statement error
-CALL ducklake_cherry_pick('lake', 'dev', 17)
-----
-snapshot 17 of branch "dev": its rows of table "s" lie in an inlined data table of another schema version
-
-query I
-SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
-----
-22
-
-statement ok
-DELETE FROM meta.ducklake_inlined_data_visibility WHERE table_id = 2 AND branch_id = 1 AND end_snapshot = 17
-
-# a version of dev born at 17 in the superseded table, by hand as well, refuses the pick the same way
+# a version of dev born at 17 in the superseded table, by hand as well, lands with the other rows of its commit
 statement ok
 INSERT INTO meta.ducklake_inlined_data_2_2 (_ducklake_row_id, _ducklake_begin_snapshot, i, v, _ducklake_branch_id)
     VALUES (900, 17, 60, 'born at 17', 1)
 
-statement error
+statement ok
+BEGIN
+
+query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 17)
 ----
-snapshot 17 of branch "dev": its rows of table "s" lie in an inlined data table of another schema version
+main	s	31	0	0
+
+query ITI
+SELECT i, vv, w FROM lake.s WHERE i = 60
+----
+60	born at 17	NULL
+
+statement ok
+ROLLBACK
 
 statement ok
 DELETE FROM meta.ducklake_inlined_data_2_2 WHERE _ducklake_row_id = 900
@@ -344,34 +365,32 @@ main	s	30	0	0
 statement ok
 CALL disable_logging()
 
-# the pick lists the registrations of the chain of dev once ahead of its scan and once for it
+# the pick lists the registrations of the chain of dev once for its scan
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE contains(query, 'ducklake_branch_inlined_data_tables r') AND contains(query, 'last_schema_change')
 ----
-2
+1
 
 # its statements that name an inlined data table of s in the view of the chain of dev
 statement ok
-CREATE TABLE chain_reads AS SELECT regexp_extract(query, 'ducklake_inlined_data_2_\d+(_\d+)?') AS table_name,
-    contains(query, 'COUNT(*)') AS asks_for_a_row
+CREATE TABLE chain_reads AS SELECT regexp_extract(query, 'ducklake_inlined_data_2_\d+(_\d+)?') AS table_name
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, '_ducklake_branch_id = 1')
 
-# the superseded table is asked once for a row of the commit, the tables main and dev hold for the new column are read
-query TII
-SELECT table_name, count(*) FILTER (asks_for_a_row), count(*) FILTER (NOT asks_for_a_row) FROM chain_reads
+# the superseded table is read once, like the tables main and dev hold for the new column
+query TI
+SELECT table_name, count(*) FROM chain_reads
 WHERE table_name <> 'ducklake_inlined_data_2_3' GROUP BY ALL ORDER BY ALL
 ----
-ducklake_inlined_data_2_2	1	0
-ducklake_inlined_data_2_4	0	1
-ducklake_inlined_data_2_4_1	0	1
+ducklake_inlined_data_2_2	1
+ducklake_inlined_data_2_4	1
+ducklake_inlined_data_2_4_1	1
 
 # the empty table of the rename costs one such statement where the catalog keeps it registered and none elsewhere
-query II
-SELECT count(*) = getvariable('superseded') - 1, count(*) FILTER (NOT asks_for_a_row) FROM chain_reads
-WHERE table_name = 'ducklake_inlined_data_2_3'
+query I
+SELECT count(*) = getvariable('superseded') - 1 FROM chain_reads WHERE table_name = 'ducklake_inlined_data_2_3'
 ----
-true	0
+true
 
 statement ok
 CALL truncate_duckdb_logs()

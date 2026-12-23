@@ -573,7 +573,7 @@ statement ok
 
 endloop
 
-# the pick asked the superseded table of s, a flush of main gives up on its drop and lands beside the transaction
+# the pick read the superseded table of s, a flush of main gives up on its drop and lands beside the transaction
 statement ok
 {rearm}
 
@@ -629,7 +629,7 @@ SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE table_name 
 statement ok
 FROM on_server(hold_reads('ducklake_branch_inlined_data_tables'))
 
-# the next flush drops it inside the listing of the tables of s, the listing named it and the pick asks it
+# the next flush drops it inside the listing that names it, the read of it or a scan beside that read ends the call
 statement ok
 FROM on_server(arm_read(1))
 
@@ -643,7 +643,7 @@ onlyif threadid=0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 20)
 ----
-<REGEX>:.*Failed to read inlined data from DuckLake.*relation "public.ducklake_inlined_data_2_2" does not exist.*
+<REGEX>:.*(relation "public.ducklake_inlined_data_2_2" does not exist|[Cc]urrent transaction is aborted).*
 
 onlyif threadid=0
 statement ok
@@ -787,7 +787,7 @@ FROM on_server(hold_reads('ducklake_branch_inlined_data_tables'))
 
 # dev10 flushes inside the last listing of its inlined data tables, ahead of every read of the rows the listing named
 statement ok
-FROM on_server(arm_read(8))
+FROM on_server(arm_read(7))
 
 concurrentloop threadid 0 2
 

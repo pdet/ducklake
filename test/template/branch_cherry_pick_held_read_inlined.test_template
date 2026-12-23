@@ -270,11 +270,11 @@ main	t	0	2	0
 statement ok
 ROLLBACK
 
-# once for the table and once for each of the seven scans
+# once for each of the seven scans
 query I
 SELECT reads_begun() - getvariable('reads_before')
 ----
-8
+7
 
 # main deletes row 41 inside the first listing, the old value of that row stands inlined on main
 statement ok
@@ -316,7 +316,7 @@ endloop
 
 # main updates row 42 inside the listing of the scan that deletes
 statement ok
-FROM on_server(arm_read(4))
+FROM on_server(arm_read(3))
 
 concurrentloop threadid 0 2
 
@@ -354,7 +354,7 @@ endloop
 
 # dev inlines a row inside the last listing, ahead of every read of the rows
 statement ok
-FROM on_server(arm_read(8))
+FROM on_server(arm_read(7))
 
 concurrentloop threadid 0 2
 
@@ -388,7 +388,7 @@ endloop
 
 # dev deletes a row its picked commit wrote inside the listing of the first scan
 statement ok
-FROM on_server(arm_read(2))
+FROM on_server(arm_read(1))
 
 concurrentloop threadid 0 2
 
@@ -424,7 +424,7 @@ endloop
 
 # main flushes its inlined rows of t inside the last listing, the old value of row 40 among them
 statement ok
-FROM on_server(arm_read(8))
+FROM on_server(arm_read(7))
 
 concurrentloop threadid 0 2
 

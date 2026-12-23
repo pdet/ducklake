@@ -622,7 +622,7 @@ void DuckLakeMultiFileList::AddInlinedDataTables(DuckLakeTransaction &transactio
 	if (read_info.chain) {
 		// a read with a chain lists the registrations of its chain, the table entry holds those of the attached chain
 		inlined_data_tables = transaction.GetMetadataManager().ListInlinedDataTables(
-		    read_info.table_id, read_info.snapshot, *read_info.chain, false);
+		    read_info.table_id, read_info.snapshot, *read_info.chain);
 	} else {
 		inlined_data_tables =
 		    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);

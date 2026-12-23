@@ -35,23 +35,34 @@ CALL ducklake_cherry_pick('lake', 'dev', 18)
 ----
 main	s	0	1	0
 
-# an end of snapshot 19 of dev on the row of the superseded table, by hand, refuses that inlined commit whole
+# snapshot 19 of dev ends the row of the superseded table in place of main, by hand, the inlined commit removes it
 statement ok
-INSERT INTO meta.ducklake_inlined_data_visibility (table_id, row_id, row_branch_id, row_snapshot, branch_id,
-    end_snapshot) VALUES (2, 30, 0, 6, 1, 19)
+UPDATE meta.ducklake_inlined_data_visibility SET branch_id = 1, end_snapshot = 19 WHERE table_id = 2 AND row_id = 30
 
-statement error
+statement ok
+BEGIN
+
+query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 19)
 ----
-snapshot 19 of branch "dev": its rows of table "s" lie in an inlined data table of another schema version
+main	s	0	1	1
 
-query I
-SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+query IIT
+SELECT rowid, i, vv FROM lake.s WHERE i IN (25, 50)
 ----
-26
+25	25	second
 
 statement ok
-DELETE FROM meta.ducklake_inlined_data_visibility WHERE table_id = 2 AND row_id = 30 AND branch_id = 1
+ROLLBACK
+
+query IIT
+SELECT rowid, i, vv FROM lake.s WHERE i IN (25, 50) ORDER BY i
+----
+25	25	first
+30	50	old layout
+
+statement ok
+UPDATE meta.ducklake_inlined_data_visibility SET branch_id = 0, end_snapshot = 16 WHERE table_id = 2 AND row_id = 30
 
 # without it the second change of the row lands, its end stands on a version in the table of dev and on no other row
 query TTIII
@@ -316,15 +327,14 @@ main	t	30	0	0
 statement ok
 CALL disable_logging()
 
-# a change of main behind the fork supersedes no table in the view of the chain of dev, the pick asks none for a row
-query TII
-SELECT regexp_extract(query, 'ducklake_inlined_data_1_\d+(_\d+)?') AS table_name,
-    count(*) FILTER (contains(query, 'COUNT(*)')), count(*) FILTER (NOT contains(query, 'COUNT(*)'))
+# a change of main behind the fork supersedes no table in the view of the chain of dev, the pick reads each once
+query TI
+SELECT regexp_extract(query, 'ducklake_inlined_data_1_\d+(_\d+)?') AS table_name, count(*)
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, '_ducklake_branch_id = 1')
 GROUP BY ALL ORDER BY ALL
 ----
-ducklake_inlined_data_1_1	0	1
-ducklake_inlined_data_1_5_1	0	1
+ducklake_inlined_data_1_1	1
+ducklake_inlined_data_1_5_1	1
 
 statement ok
 CALL truncate_duckdb_logs()

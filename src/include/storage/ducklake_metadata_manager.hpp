@@ -646,12 +646,9 @@ public:
 	//! the tables that another attach dropped
 	virtual vector<DuckLakeInlinedTableInfo> GetInlinedDataTables(const DuckLakeTableEntry &table,
 	                                                              DuckLakeSnapshot snapshot);
-	//! The inlined data tables of a table in the view of a chain, those a schema change superseded or the others
+	//! The inlined data tables of a table in the view of a chain, only the superseded ones come with a schema version
 	vector<DuckLakeInlinedTableInfo> ListInlinedDataTables(TableIndex table_id, DuckLakeSnapshot snapshot,
-	                                                       const DuckLakeBranchChain &chain, bool superseded);
-	//! Whether the view of a chain holds a version of the inlined data table that was born or ended at the snapshot
-	bool InlinedTableChangedAt(const Identifier &inlined_table_name, DuckLakeSnapshot snapshot,
-	                           const DuckLakeBranchChain &chain);
+	                                                       const DuckLakeBranchChain &chain);
 	//! The files scheduled for deletion before an ISO 8601 timestamp (all of them if it is empty)
 	virtual vector<DuckLakeFileForCleanup> GetOldFilesForCleanup(ClientContext &context, const string &older_than);
 	//! The files in the data path that are not referenced by the metadata

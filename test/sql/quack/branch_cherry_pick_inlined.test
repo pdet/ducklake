@@ -237,15 +237,14 @@ main	t	30	0	0
 statement ok
 CALL disable_logging()
 
-# a change of main behind the fork supersedes no table in the view of the chain of dev, the pick asks none for a row
-query TII
-SELECT regexp_extract(query, 'ducklake_inlined_data_1_\d+(_\d+)?') AS table_name,
-    count(*) FILTER (contains(query, 'COUNT(*)')), count(*) FILTER (NOT contains(query, 'COUNT(*)'))
+# a change of main behind the fork supersedes no table in the view of the chain of dev, the pick reads each once
+query TI
+SELECT regexp_extract(query, 'ducklake_inlined_data_1_\d+(_\d+)?') AS table_name, count(*)
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, '_ducklake_branch_id = 1')
 GROUP BY ALL ORDER BY ALL
 ----
-ducklake_inlined_data_1_1	0	1
-ducklake_inlined_data_1_5_1	0	1
+ducklake_inlined_data_1_1	1
+ducklake_inlined_data_1_5_1	1
 
 statement ok
 CALL truncate_duckdb_logs()

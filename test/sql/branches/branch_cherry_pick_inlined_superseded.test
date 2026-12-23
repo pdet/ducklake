@@ -1,0 +1,149 @@
+# name: test/sql/branches/branch_cherry_pick_inlined_superseded.test
+# description: a cherry pick reads the rows a branch changed in inlined tables that schema changes superseded
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# main inlines two rows ahead of each schema change of t and two behind the last, each pair in a table of its own
+statement ok
+CREATE TABLE lake.t (i INTEGER, a INTEGER, s STRUCT(x INTEGER))
+
+statement ok
+INSERT INTO lake.t VALUES (0, 0, {'x': 0}), (1, 1, {'x': 1})
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN b INTEGER DEFAULT 7
+
+statement ok
+INSERT INTO lake.t VALUES (2, 2, {'x': 2}, 2), (3, 3, {'x': 3}, 3)
+
+statement ok
+ALTER TABLE lake.t DROP COLUMN a
+
+statement ok
+INSERT INTO lake.t VALUES (4, {'x': 4}, 4), (5, {'x': 5}, 5)
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN b TO c
+
+statement ok
+INSERT INTO lake.t VALUES (6, {'x': 6}, 6), (7, {'x': 7}, 7)
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN i TYPE BIGINT
+
+statement ok
+INSERT INTO lake.t VALUES (8, {'x': 8}, 8), (9, {'x': 9}, 9)
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN s.y INTEGER DEFAULT 8
+
+statement ok
+INSERT INTO lake.t VALUES (10, {'x': 10, 'y': 10}, 10), (11, {'x': 11, 'y': 11}, 11)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# snapshot 13 of dev updates every odd row and deletes every even one, its row ids and its ends are written by hand
+statement ok
+INSERT INTO dev.t SELECT k, {'x': 100 + k, 'y': k}, 10 * k FROM range(1, 12, 2) r(k)
+
+statement ok
+UPDATE meta.ducklake_inlined_data_1_6_1 SET _ducklake_row_id = i
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility (table_id, row_id, row_branch_id, row_snapshot, branch_id,
+    end_snapshot) SELECT 1, k, 0, k - k % 2 + 2, 1, 13 FROM range(12) r(k)
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inlined_insert:1,inlined_delete:1' WHERE branch_id = 1
+
+# a row that main changed since refuses the commit
+statement ok
+UPDATE lake.t SET c = 100 WHERE i = 1
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 13)
+----
+snapshot 13 of branch "dev": it updates row 1 of table "t", which the attached branch holds with other values
+
+# with its old value the commit lands, each removed row is read under the columns of the inlined table that holds it
+statement ok
+UPDATE lake.t SET c = 7 WHERE i = 1
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 13)
+----
+main	t	0	6	6
+
+query IITI
+SELECT rowid, i, s, c FROM lake.t ORDER BY rowid
+----
+1	1	{'x': 101, 'y': 1}	10
+3	3	{'x': 103, 'y': 3}	30
+5	5	{'x': 105, 'y': 5}	50
+7	7	{'x': 107, 'y': 7}	70
+9	9	{'x': 109, 'y': 9}	90
+11	11	{'x': 111, 'y': 11}	110
+
+# main changes u ahead of the fork of low and behind it, its version rows share the begin of the first as 1.x wrote them
+statement ok
+CREATE TABLE lake.u (a INTEGER)
+
+statement ok
+ALTER TABLE lake.u ADD COLUMN b INTEGER
+
+statement ok
+CALL ducklake_create_branch('lake', 'low')
+
+statement ok
+ALTER TABLE lake.u SET PARTITIONED BY (a)
+
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 17 WHERE table_id = 2
+
+query II
+SELECT begin_snapshot, schema_version FROM meta.ducklake_schema_versions WHERE table_id = 2 ORDER BY ALL
+----
+17	7
+17	8
+17	9
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO low.u VALUES (3, 30)
+
+# the change behind the fork supersedes no table of low, its row is read with both columns
+query TTIII
+CALL ducklake_cherry_pick('lake', 'low', 19)
+----
+main	u	1	0	0
+
+query II
+FROM lake.u
+----
+3	30
+
+statement ok
+DETACH low
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

@@ -1352,6 +1352,7 @@
         "test/sql/branches/branch_cherry_pick_inlined_kinds.test",
         "test/sql/branches/branch_cherry_pick_inlined_limits.test",
         "test/sql/branches/branch_cherry_pick_inlined_refusal.test",
+        "test/sql/branches/branch_cherry_pick_inlined_superseded.test",
         "test/sql/branches/branch_cherry_pick_maintained_branch.test",
         "test/sql/branches/branch_cherry_pick_orphan_cleanup.test",
         "test/sql/branches/branch_cherry_pick_reset_chains.test",

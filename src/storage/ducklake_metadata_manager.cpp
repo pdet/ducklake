@@ -3804,7 +3804,7 @@ static string LastSchemaChangeSql(TableIndex table_id, bool row_visibility, cons
 	FROM {METADATA_CATALOG}.ducklake_schema_versions sv
 	WHERE sv.table_id = %d AND sv.begin_snapshot <= {SNAPSHOT_ID}%s
 ))",
-	                          table_id.index, BirthChainFilter(row_visibility, chain, "sv"));
+	                          table_id.index, row_visibility ? " AND " + VersionRowsInLineage(chain, "sv") : string());
 }
 
 string DuckLakeMetadataManager::GetInlinedTablesBeforeSchemaChangeSql(TableIndex table_id, bool row_visibility,
@@ -3932,8 +3932,7 @@ identifier_set_t DuckLakeMetadataManager::GetInlinedTableNames(TableIndex table_
 
 vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::ListInlinedDataTables(TableIndex table_id,
                                                                                 DuckLakeSnapshot snapshot,
-                                                                                const DuckLakeBranchChain &chain,
-                                                                                bool superseded) {
+                                                                                const DuckLakeBranchChain &chain) {
 	bool row_visibility = transaction.GetCatalog().SupportsRowVisibility();
 	// each registration of the chain comes with the last schema change of the table in the view of the chain
 	auto result = Query(snapshot, StringUtil::Format(R"(
@@ -3957,9 +3956,11 @@ WHERE idt.table_id = %d)",
 			table.branch_id = registrar.GetIndex();
 		}
 		VerifyInlinedTableName(table.table_name, table_id, table.branch_id, table.schema_version);
-		if (DuckLakeTableEntry::IsCurrentInlinedDataTable(table.schema_version, OptIdx(row, 2)) != superseded) {
-			tables.push_back(std::move(table));
+		if (DuckLakeTableEntry::IsCurrentInlinedDataTable(table.schema_version, OptIdx(row, 2))) {
+			// the table entry of the reader holds the columns of a current table
+			table.schema_version = DConstants::INVALID_INDEX;
 		}
+		tables.push_back(std::move(table));
 	}
 	return tables;
 }
@@ -8253,33 +8254,6 @@ FROM (SELECT inlined_data.*, inlined_data_end.end_snapshot AS %s
 	}
 	return ReadInlinedDataChanges(start_snapshot, end_snapshot, inlined_table_name, columns_to_read,
 	                              col_names.end_snapshot);
-}
-
-bool DuckLakeMetadataManager::InlinedTableChangedAt(const Identifier &inlined_table_name, DuckLakeSnapshot snapshot,
-                                                    const DuckLakeBranchChain &chain) {
-	auto col_names = InlinedColNames();
-	auto kind = InlinedRowKind(inlined_table_name, col_names);
-	// the versions of the view born at the snapshot and those an end of the view closes at it
-	auto result = Query(
-	    snapshot, StringUtil::Format(R"(
-SELECT COUNT(*)
-FROM {METADATA_CATALOG}.%s inlined_data
-WHERE %s AND (inlined_data.%s >= {SNAPSHOT_ID} OR EXISTS (
-	SELECT 1
-	FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility inlined_data_end
-	WHERE %s AND inlined_data_end.row_branch_id = inlined_data.%s
-	      AND inlined_data_end.row_snapshot = inlined_data.%s
-	      AND %s AND inlined_data_end.end_snapshot >= {SNAPSHOT_ID}));)",
-	                                 inlined_table_name, InlinedBirthView(chain, col_names), col_names.begin_snapshot,
-	                                 KeyMatches(kind, "inlined_data_end", "inlined_data"), col_names.branch_id,
-	                                 col_names.begin_snapshot,
-	                                 ChainView(chain, "inlined_data_end", "end_snapshot", "{SNAPSHOT_ID}")));
-	CheckInlinedDataReadError(*result, inlined_table_name);
-	idx_t changed_versions = 0;
-	for (auto &row : *result) {
-		changed_versions = row.GetValue<idx_t>(0);
-	}
-	return changed_versions > 0;
 }
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::ReadAllInlinedDataForFlush(DuckLakeSnapshot snapshot,
