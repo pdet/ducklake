@@ -29,8 +29,8 @@ CALL ducklake_create_branch('dl', 'other')
 statement ok
 INSERT INTO dl.t VALUES (2)
 
-# a creation behind a rename of its transaction is refused ahead of every lookup, whatever its name
-loop scene 0 4
+# a creation behind a rename of its transaction is refused ahead of every lookup, whatever its name and its source
+loop scene 0 7
 
 statement ok
 BEGIN
@@ -62,6 +62,26 @@ statement error
 CALL ducklake_create_branch('dl', 'third')
 ----
 Cannot create branch "third", a rename is the only branch change of its transaction
+
+# so is a creation from the renamed branch by either of its names
+onlyif scene=4
+statement error
+CALL ducklake_create_branch('dl', 'third', from_branch => 'dev')
+----
+Cannot create branch "third", a rename is the only branch change of its transaction
+
+onlyif scene=5
+statement error
+CALL ducklake_create_branch('dl', 'third', from_branch => 'feature')
+----
+Cannot create branch "third", a rename is the only branch change of its transaction
+
+# and one from another branch that takes the new name of the rename
+onlyif scene=6
+statement error
+CALL ducklake_create_branch('dl', 'feature', from_branch => 'other')
+----
+Cannot create branch "feature", a rename is the only branch change of its transaction
 
 # the refusal ended the transaction and the rename with it
 onlyif scene=3
