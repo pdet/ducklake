@@ -130,5 +130,11 @@ FROM main_files()
 ----
 1	1
 
+# that delete file holds the row main deleted and the two rows of the revert
+query I
+SELECT list(delete_count ORDER BY delete_count) FROM meta.ducklake_delete_file
+----
+[3]
+
 statement ok
 DETACH lake
