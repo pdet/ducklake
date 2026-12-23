@@ -73,6 +73,8 @@ struct FlushedInlinedTableInfo {
 	bool wrote_files = true;
 	//! The ends of other branches on the moved versions, rehomed as deletion rows of the written files
 	vector<DuckLakeRehomedEnd> rehomed_ends;
+	//! Every end of another branch the flush read
+	DuckLakeRehomedRowEnds read_ends;
 };
 
 //! The inlined file deletions of a table that a flush moved to delete files
@@ -365,7 +367,7 @@ public:
 	void MarkCatalogMigrated();
 	//! Marks the inlined data flushed up to the snapshot, the commit deletes its rows and the rehomed ends
 	void MarkInlinedDataForDeletion(DuckLakeInlinedTableInfo inlined_table, idx_t flush_snapshot_id, bool wrote_files,
-	                                vector<DuckLakeRehomedEnd> rehomed_ends);
+	                                vector<DuckLakeRehomedEnd> rehomed_ends, DuckLakeRehomedRowEnds read_ends);
 	bool InlinedTableFlushed(const Identifier &table_name);
 	//! Marks the inlined file deletions of the table flushed up to the snapshot, on a branch those of the data files
 	void MarkInlinedFileDeletionsFlushed(TableIndex table_id, idx_t flush_snapshot_id,

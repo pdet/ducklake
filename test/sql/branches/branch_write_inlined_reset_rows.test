@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_inlined_reset_rows.test
-# description: behind a reset a branch attach is refused on the inlined rows of the retired row and on a reset it calls
+# description: behind a reset a branch changes the inlined rows of the retired row, a reset it calls is refused
 # group: [branches]
 
 require ducklake
@@ -89,31 +89,84 @@ SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
 ----
 1	2	1	ducklake_inlined_data_1_2_1	2
 
-# a delete, an update, a merge and a truncate of such a row are refused, the flush the text names needs a named branch
-statement error
+# a delete, an update, a merge and a truncate of such a row, each is rolled back
+statement ok
+BEGIN
+
+query I
 DELETE FROM dev.t WHERE i = 1
 ----
-flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
+1
 
-statement error
+query II
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*) FROM dev.t
+----
+[2]	21
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query I
 UPDATE dev.t SET i = 10 WHERE i = 1
 ----
-flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
+1
 
-statement error
+query II
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*) FROM dev.t
+----
+[2, 10]	22
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query I
 MERGE INTO dev.t USING (SELECT 1 AS i) src ON t.i = src.i WHEN MATCHED THEN DELETE
 ----
-flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
+1
 
-statement error
+query II
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*) FROM dev.t
+----
+[2]	21
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query I
 MERGE INTO dev.t USING (SELECT 1 AS i) src ON t.i = src.i WHEN MATCHED THEN UPDATE SET i = 10
 ----
-flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
+1
 
-statement error
-TRUNCATE dev.t
+query II
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*) FROM dev.t
 ----
-flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
+[2, 10]	22
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+TRUNCATE dev.t
+
+query II
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*) FROM dev.t
+----
+NULL	0
+
+statement ok
+ROLLBACK
 
 # a flush through the name moves no row of the row without a name, which no attach reaches
 query TTI
@@ -124,10 +177,21 @@ CALL ducklake_flush_inlined_data('dev')
 statement ok
 CALL ducklake_flush_inlined_data('dl')
 
-statement error
+statement ok
+BEGIN
+
+query I
 DELETE FROM dev.t WHERE i = 1
 ----
-flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
+1
+
+query II
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*) FROM dev.t
+----
+[2]	21
+
+statement ok
+ROLLBACK
 
 # side continues from snapshot 3 of main, its reset through the attach of dev is refused where it commits
 statement ok
@@ -138,7 +202,7 @@ CALL ducklake_reset_branch('dev', 'side', version => 2)
 ----
 A DuckLake attached at a branch does not support this change yet
 
-# nothing of the refused statements landed, the head of the name is the reset snapshot
+# nothing of these statements landed, the head of the name is the reset snapshot
 query I
 SELECT id FROM dev.current_snapshot()
 ----

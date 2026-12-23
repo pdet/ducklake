@@ -2123,6 +2123,8 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.publishes_with_batch = metadata_manager->CommitsEachStatement();
 	context.catalog_version = ducklake_catalog.GetDuckLakeVersion();
 	context.commit_chain = ducklake_catalog.AttachedChain();
+	context.reads_later_commits =
+	    metadata_manager->CommitsEachStatement() || metadata_manager->MetadataCatalogIsReadCommitted();
 	if (ducklake_catalog.OnBranch()) {
 		// the superseded inlined tables are tables of main, which a commit of a branch leaves
 		context.skip_drop_empty_inlined = true;
@@ -3119,10 +3121,11 @@ void DuckLakeTransaction::MarkCatalogMigrated() {
 }
 
 void DuckLakeTransaction::MarkInlinedDataForDeletion(DuckLakeInlinedTableInfo inlined_table, idx_t flush_snapshot_id,
-                                                     bool wrote_files, vector<DuckLakeRehomedEnd> rehomed_ends) {
+                                                     bool wrote_files, vector<DuckLakeRehomedEnd> rehomed_ends,
+                                                     DuckLakeRehomedRowEnds read_ends) {
 	lock_guard<mutex> guard(flushed_inlined_lock);
 	state->flushed_inlined_tables.push_back(
-	    {std::move(inlined_table), flush_snapshot_id, wrote_files, std::move(rehomed_ends)});
+	    {std::move(inlined_table), flush_snapshot_id, wrote_files, std::move(rehomed_ends), std::move(read_ends)});
 }
 
 bool DuckLakeTransaction::InlinedTableFlushed(const Identifier &table_name) {

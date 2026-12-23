@@ -1,0 +1,161 @@
+# name: test/sql/branches/branch_write_inherited_rows_replay.test
+# description: a merge and a rebase move the ends of a branch on inlined rows of main or name the commit they meet
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.other (i INTEGER)
+
+# the tables 2 to 5 with a branch each, which ends two rows of main in its first commit and one in its second
+foreach tbl merged rebased both flushed
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (1), (2), (3), (4), (5), (6)
+
+statement ok
+CALL ducklake_create_branch('dl', 'on_{tbl}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS on_{tbl} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'on_{tbl}', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+DELETE FROM on_{tbl}.{tbl} WHERE i <= 2
+----
+2
+
+query I
+DELETE FROM on_{tbl}.{tbl} WHERE i = 3
+----
+1
+
+endloop
+
+# behind the forks main writes a row of another table, deletes a row of one table and flushes one
+statement ok
+INSERT INTO dl.other VALUES (1)
+
+statement ok
+DELETE FROM dl.both WHERE i = 2
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'flushed')
+
+query I
+SELECT list(i ORDER BY i) FROM on_flushed.flushed
+----
+[4, 5, 6]
+
+# a pick refuses such a commit as it refuses every inlined delete
+statement error
+CALL ducklake_cherry_pick('dl', 'on_merged', 4)
+----
+Cannot cherry pick snapshot 4 of branch "on_merged": it holds the change inlined_delete:2
+
+statement ok
+DETACH on_merged
+
+query IITT
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict FROM ducklake_merge_branch('dl', 'on_merged')
+ORDER BY source_snapshot
+----
+4	17	{inlined_delete=[2]}	NULL
+5	18	{inlined_delete=[2]}	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM dl.merged
+----
+[4, 5, 6]
+
+query ITT
+SELECT snapshot_id, change_type, list(i ORDER BY i) FROM ducklake_table_changes('dl', 'main', 'merged', 4, 18)
+GROUP BY ALL ORDER BY ALL
+----
+17	delete	[1, 2]
+18	delete	[3]
+
+# the ends are rows of main at the snapshots the merge gave them
+query IIIII
+SELECT row_id, row_branch_id, row_snapshot, branch_id, end_snapshot FROM meta.ducklake_inlined_data_visibility
+WHERE table_id = 2 ORDER BY ALL
+----
+0	0	3	0	17
+1	0	3	0	17
+2	0	3	0	18
+
+statement ok
+DETACH on_rebased
+
+query IITT
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict FROM ducklake_rebase_branch('dl', 'on_rebased')
+ORDER BY source_snapshot
+----
+7	20	{inlined_delete=[3]}	NULL
+8	21	{inlined_delete=[3]}	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS on_rebased (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'on_rebased', DATA_INLINING_ROW_LIMIT 10)
+
+# a flush of main behind the rebase takes the moved ends along
+foreach step rebased flushed
+
+onlyif step=flushed
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'rebased')
+
+query I
+SELECT list(i ORDER BY i) FROM on_rebased.rebased
+----
+[4, 5, 6]
+
+query I
+SELECT list(i ORDER BY i) FROM on_rebased.rebased AT (VERSION => 20)
+----
+[3, 4, 5, 6]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.rebased
+----
+[1, 2, 3, 4, 5, 6]
+
+endloop
+
+# main deleted a row the branch deleted, or flushed the table since the fork
+foreach function merge rebase
+
+statement error
+CALL ducklake_{function}_branch('dl', 'on_both')
+----
+attempting to delete from table with index "4" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_{function}_branch('dl', 'on_flushed')
+----
+attempting to delete from table with index "5" - but another transaction has flushed the inlined data
+
+endloop
+
+query I
+SELECT list(i ORDER BY i) FROM on_both.both
+----
+[4, 5, 6]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.both
+----
+[1, 3, 4, 5, 6]

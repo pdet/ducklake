@@ -2281,6 +2281,95 @@ DuckLakeTransactionState::GetNewInlinedDeletes(DuckLakeCommitState &commit_state
 	return result;
 }
 
+void DuckLakeTransactionState::CheckEndedInheritedRows(const DuckLakeCommitContext &context, bool &read_failed) const {
+	auto &chain = context.commit_chain;
+	for (auto &entry : local_changes.Changes()) {
+		for (auto &delete_entry : entry.second.new_inlined_data_deletes) {
+			auto &table_name = delete_entry.first;
+			auto &ended_rows = delete_entry.second->rows;
+			if (ended_rows.empty() || !DuckLakeMetadataManager::HoldsInheritedRows(chain, table_name)) {
+				continue;
+			}
+			unordered_set<idx_t> standing_rows;
+			// a flush drops the table it emptied once a newer one replaced it
+			auto registration = context.query_metadata(DuckLakeMetadataManager::RegisteredInlinedTableSql(table_name));
+			registration->ThrowIfError("Failed to look up the inlined data table of inherited rows in DuckLake: ");
+			if (registration->begin() != registration->end()) {
+				auto rows = context.query_metadata(DuckLakeMetadataManager::InlinedRowIdsSql(
+				    table_name, context.InlinedColNames(), chain, *ended_rows.begin(), *ended_rows.rbegin()));
+				read_failed = rows->HasError();
+				rows->ThrowIfError("Failed to look up inherited inlined rows in DuckLake: ");
+				for (auto &row : *rows) {
+					standing_rows.insert(row.GetValue<idx_t>(0));
+				}
+			}
+			for (auto &row_id : ended_rows) {
+				if (standing_rows.find(row_id) == standing_rows.end()) {
+					// the rows a branch wrote before a reset go with the branch
+					context.verify_commit_chain();
+					ThrowConflict(entry.first, "delete from table", "flushed the inlined data");
+				}
+			}
+		}
+	}
+}
+
+void DuckLakeTransactionState::CheckEndsOfFlushedRows(const DuckLakeCommitContext &context, bool &read_failed) const {
+	vector<Identifier> moved_tables;
+	for (auto &flushed : flushed_inlined_tables) {
+		if (flushed.wrote_files) {
+			moved_tables.push_back(flushed.inlined_table.table_name);
+		}
+	}
+	if (moved_tables.empty()) {
+		return;
+	}
+	auto branch_id = context.commit_chain.BranchId();
+	auto tables = context.query_metadata(
+	    DuckLakeMetadataManager::InlinedTablesWithEndsOfOtherBranchesSql(moved_tables, branch_id));
+	tables->ThrowIfError("Failed to look up the ends of other branches on flushed inlined rows in DuckLake: ");
+	identifier_set_t ended_tables;
+	for (auto &row : *tables) {
+		ended_tables.insert(row.GetValue<Identifier>(0));
+	}
+	for (auto &flushed : flushed_inlined_tables) {
+		auto &table_name = flushed.inlined_table.table_name;
+		if (!flushed.wrote_files || ended_tables.find(table_name) == ended_tables.end()) {
+			continue;
+		}
+		auto ends = context.query_metadata(DuckLakeMetadataManager::EndsOfOtherBranchesSql(
+		    table_name, context.InlinedColNames(), branch_id, flushed.flush_snapshot_id));
+		read_failed = ends->HasError();
+		ends->ThrowIfError("Failed to read the ends of other branches on flushed inlined rows from DuckLake: ");
+		TableIndex table_id(DuckLakeMetadataManager::InlinedTableId(table_name));
+		auto deletes = local_changes.GetInlinedDeletes(table_id, table_name);
+		for (auto &row : *ends) {
+			if (deletes && row.IsNull(4) && deletes->rows.count(row.GetValue<idx_t>(0))) {
+				// the live version of a row that this transaction deleted is not flushed
+				continue;
+			}
+			auto read_ends = flushed.read_ends.find(make_pair(row.GetValue<int64_t>(0), row.GetValue<int64_t>(1)));
+			auto ending_branch = row.GetValue<idx_t>(2);
+			auto end_snapshot = row.GetValue<idx_t>(3);
+			if (read_ends == flushed.read_ends.end() ||
+			    std::none_of(read_ends->second.begin(), read_ends->second.end(), [&](const DuckLakeRehomedRowEnd &end) {
+				    return end.branch_id == ending_branch && end.snapshot_id == end_snapshot;
+			    })) {
+				ThrowConflict(table_id, "flush inline data", "deleted from it");
+			}
+		}
+	}
+}
+
+void DuckLakeTransactionState::CheckInlinedRowsAcrossBranches(const DuckLakeCommitContext &context,
+                                                              bool &read_failed) const {
+	if (!context.SupportsRowVisibility()) {
+		return;
+	}
+	CheckEndedInheritedRows(context, read_failed);
+	CheckEndsOfFlushedRows(context, read_failed);
+}
+
 vector<DuckLakeInlinedFileDeletionInfo>
 DuckLakeTransactionState::GetNewInlinedFileDeletes(DuckLakeCommitState &commit_state) {
 	vector<DuckLakeInlinedFileDeletionInfo> result;
@@ -4411,9 +4500,14 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		for (auto &entry : inlined_deletes) {
 			context.verify_inlined_table_name(entry.table_name);
 			deleted_payloads.insert(entry.table_name);
+			if (!commit_state.took_file_id &&
+			    DuckLakeMetadataManager::HoldsInheritedRows(context.commit_chain, entry.table_name)) {
+				// the end of an inherited row meets a flush of its owner on the id counter
+				commit_state.TakeFileId();
+			}
 		}
-		batch_queries += DuckLakeMetadataManager::WriteNewInlinedDeletes(inlined_deletes, context.InlinedColNames(),
-		                                                                 context.SupportsRowVisibility());
+		batch_queries += DuckLakeMetadataManager::WriteNewInlinedDeletes(
+		    inlined_deletes, context.InlinedColNames(), context.SupportsRowVisibility(), context.commit_chain);
 
 		// write new inlined file deletes (for parquet files)
 		auto inlined_file_deletes = GetNewInlinedFileDeletes(commit_state);
@@ -4824,7 +4918,8 @@ static void RollbackKeepingError(const DuckLakeCommitContext &context) {
 }
 
 bool DuckLakeTransactionState::FindConflictWithOtherCommits(const TransactionChangeInformation &changes,
-                                                            const DuckLakeCommitContext &context, ErrorData &error) {
+                                                            const DuckLakeCommitContext &context, ErrorData &error,
+                                                            bool read_failed) {
 	try {
 		context.prepare_retry();
 	} catch (std::exception &) { // NOLINT
@@ -4832,9 +4927,11 @@ bool DuckLakeTransactionState::FindConflictWithOtherCommits(const TransactionCha
 		return false;
 	}
 	bool found_conflict = false;
+	bool look_failed = false;
 	try {
 		CheckForConflicts(changes, context);
 		CheckColumnCounters(context);
+		CheckInlinedRowsAcrossBranches(context, look_failed);
 	} catch (std::exception &ex) {
 		ErrorData conflict(ex);
 		if (conflict.Type() == ExceptionType::TRANSACTION &&
@@ -4856,6 +4953,10 @@ bool DuckLakeTransactionState::FindConflictWithOtherCommits(const TransactionCha
 		}
 	}
 	RollbackKeepingError(context);
+	if (!found_conflict && look_failed && !read_failed) {
+		// a table that a flush dropped between two reads is not registered in the next look
+		return FindConflictWithOtherCommits(changes, context, error, true);
+	}
 	return found_conflict;
 }
 
@@ -4961,6 +5062,8 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		bool commit_sent = false;
 		// the cast of a guarded counter fails in the commit batch and nowhere else
 		bool batch_failed = false;
+		// a conflict can be behind the failed read of an inlined data table
+		bool read_failed = false;
 		auto attempt_changes = transaction_changes;
 		auto attempt_dropped_file_stats = dropped_file_stats;
 		try {
@@ -5043,6 +5146,12 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			if (wrote_snapshot) {
 				// the changes take the ids of the commit, so they are rendered before the batch names its counters
 				auto changes = CommitChanges(commit_state, attempt_changes, stats, context, attempt_dropped_file_stats);
+				if (i > 0 || files_owned_by_client || context.reads_later_commits) {
+					// no retry resolves a conflict it finds, a later commit moves the id counter that the batch guards
+					can_retry = false;
+					CheckInlinedRowsAcrossBranches(context, read_failed);
+					can_retry = true;
+				}
 				// write the new snapshot
 				batch_queries = DuckLakeMetadataManager::InsertSnapshotSql(context.SupportsBranching());
 				for (const auto &merge : branch_merges) {
@@ -5126,8 +5235,9 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			// We perform one initial attempt plus up to max_retry_count retries. Since i is the
 			// zero-based attempt index, we are done retrying once i reaches max_retry_count.
 			bool finished_retrying = i >= retry_config.max_retry_count;
-			if (retry_on_error && finished_retrying &&
-			    FindConflictWithOtherCommits(transaction_changes, context, error)) {
+			// no attempt follows a failed read of an inlined data table
+			bool find_conflict = retry_on_error ? finished_retrying : read_failed;
+			if (find_conflict && FindConflictWithOtherCommits(transaction_changes, context, error, read_failed)) {
 				retry_on_error = false;
 			}
 			if (!retry_on_error || finished_retrying) {
