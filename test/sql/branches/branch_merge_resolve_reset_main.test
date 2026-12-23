@@ -96,8 +96,8 @@ SELECT unit, data_file_id, first_source_snapshot, main_snapshot, left_out_snapsh
     left_out_delete_files, answers
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY unit
 ----
-data file	0	6	7	5	2	2	[main]
-table	NULL	4	7	5	2	2	[main]
+data file	0	6	7	5	2	2	[main, both]
+table	NULL	4	7	5	2	2	[main, both]
 
 query IITT
 SELECT source_snapshot, snapshot, changes, resolved

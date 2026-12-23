@@ -71,8 +71,8 @@ DELETE FROM dl.t WHERE i = 2
 query TIIT
 SELECT unit, table_id, data_file_id, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
 ----
-data file	1	0	[main]
-table	1	NULL	[main]
+data file	1	0	[main, both]
+table	1	NULL	[main, both]
 
 statement ok
 CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')

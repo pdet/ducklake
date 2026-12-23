@@ -88,18 +88,14 @@ FROM ducklake_merge_branch('dl', 'late', dry_run => true)
 ----
 6	11	snapshot 6 of main - attempting to delete from file with index "N" - but another transaction has deleted from it
 
-# a deletion the file holds behind the fork refuses the answer both
-statement error
-SELECT * FROM ducklake_merge_branch('dl', 'early', dry_run => true, resolve_tables => MAP {1: 'both'})
+# the answer both takes the deletion of the branch beside those the file holds behind the fork
+query IIT
+SELECT source_snapshot, snapshot, resolved
+FROM ducklake_merge_branch('dl', 'early', resolve_tables => MAP {1: 'both'})
 ----
-<REGEX>:.*Cannot merge branch "early" yet, table 1 cannot take both: main holds a delete file added since snapshot 4 on data file \d+, which snapshot 5 of the branch deleted from.*
-
-statement error
-CALL ducklake_merge_branch('dl', 'early', resolve_tables => MAP {1: 'both'})
-----
-<REGEX>:.*Cannot merge branch "early" yet, table 1 cannot take both: main holds a delete file added since snapshot 4 on data file \d+, which snapshot 5 of the branch deleted from.*
+5	11	{both=[1]}
 
 query II
 SELECT (SELECT count(*) FROM dl.t), (SELECT id FROM dl.current_snapshot())
 ----
-20	10
+19	12
