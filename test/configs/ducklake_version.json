@@ -1142,7 +1142,21 @@
         "test/sql/branches/branch_ddl_table_conflict.test",
         "test/sql/branches/sqlite_wal_branch_ddl_table_conflict.test",
         "test/sql/branches/branch_drop_ddl_writer.test",
-        "test/sql/branches/sqlite_wal_branch_drop_ddl_writer.test"
+        "test/sql/branches/sqlite_wal_branch_drop_ddl_writer.test",
+        "test/sql/branches/branch_ddl_alter_inherited.test",
+        "test/sql/branches/branch_ddl_alter_fields.test",
+        "test/sql/branches/branch_ddl_type_changes.test",
+        "test/sql/branches/branch_ddl_specs_defaults.test",
+        "test/sql/branches/branch_ddl_column_ids.test",
+        "test/sql/branches/branch_ddl_dropped_column_ids.test",
+        "test/sql/branches/branch_ddl_no_table_stats.test",
+        "test/sql/branches/branch_ddl_schema_versions.test",
+        "test/sql/branches/branch_ddl_inlined_child.test",
+        "test/sql/branches/branch_ddl_flush_altered.test",
+        "test/sql/branches/branch_ddl_retried_insert.test",
+        "test/sql/branches/sqlite_wal_branch_ddl_retried_insert.test",
+        "test/sql/branches/branch_ddl_dropped_column_merge.test",
+        "test/sql/branches/branch_ddl_replaced_key_merge.test"
       ]
     }
   ]

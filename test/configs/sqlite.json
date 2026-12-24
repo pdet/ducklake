@@ -436,7 +436,8 @@
         "test/sql/branches/branch_ddl_conflict.test",
         "test/sql/branches/branch_ddl_beside_main.test",
         "test/sql/branches/branch_ddl_table_conflict.test",
-        "test/sql/branches/branch_drop_ddl_writer.test"
+        "test/sql/branches/branch_drop_ddl_writer.test",
+        "test/sql/branches/branch_ddl_retried_insert.test"
       ]
     }
   ]
