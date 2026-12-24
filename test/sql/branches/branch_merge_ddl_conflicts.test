@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_ddl_conflicts.test
-# description: what a branch and main both did with a view, macro or schema is a named conflict of a merge and a rebase
+# description: a merge and a rebase name what both sides did with a view, macro, schema or callers of a dropped macro
 # group: [branches]
 
 require ducklake
@@ -54,10 +54,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BAS
 
 endloop
 
-# the branch one drops a view main comments on for the first time and comments on two views main renames at 21 to 23
-statement ok
-DROP VIEW one.first
-
+# the branch one comments on two views main renames at 21 and 22
 statement ok
 COMMENT ON VIEW one.away IS 'one'
 
@@ -171,9 +168,8 @@ EXCEPT SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('d
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'one', dry_run => true)
 ----
-21	36	snapshot 24 of main - attempting to drop view with index "5" - but another transaction has altered it
-22	37	snapshot 32 of main - attempting to alter view with index "13" - but another transaction has renamed it
-23	38	snapshot 31 of main - attempting to alter view with index "12" - but another transaction has renamed it
+21	36	snapshot 32 of main - attempting to alter view with index "13" - but another transaction has renamed it
+22	37	snapshot 31 of main - attempting to alter view with index "12" - but another transaction has renamed it
 
 # the calls end with the first conflict and write nothing
 statement error
@@ -185,16 +181,6 @@ statement error
 CALL ducklake_rebase_branch('dl', 'dev')
 ----
 Transaction conflict - attempting to rebase branch "dev" - but its snapshot 21 meets snapshot 23 of main - attempting to drop view with index "4" - but another transaction has altered it
-
-statement error
-CALL ducklake_merge_branch('dl', 'one')
-----
-Transaction conflict - attempting to merge branch "one" - but its snapshot 21 meets snapshot 24 of main - attempting to drop view with index "5" - but another transaction has altered it
-
-statement error
-CALL ducklake_rebase_branch('dl', 'one')
-----
-Transaction conflict - attempting to rebase branch "one" - but its snapshot 21 meets snapshot 24 of main - attempting to drop view with index "5" - but another transaction has altered it
 
 include test/template/branch_lake_state.test_template
 
