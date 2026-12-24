@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_ddl_conflicts.test
-# description: a view, macro or schema that a branch and main both changed is a named conflict of a merge and a rebase
+# description: what a branch and main both did with a view, macro or schema is a named conflict of a merge and a rebase
 # group: [branches]
 
 require ducklake
@@ -54,9 +54,15 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BAS
 
 endloop
 
-# the branch one drops a view at 21 that main comments on for the first time
+# the branch one drops a view main comments on for the first time and comments on two views main renames at 21 to 23
 statement ok
 DROP VIEW one.first
+
+statement ok
+COMMENT ON VIEW one.away IS 'one'
+
+statement ok
+COMMENT ON COLUMN one.twice.x IS 'one'
 
 # the commits of dev at 21 to 34, the drop of free meets nothing
 foreach name second first on_col
@@ -166,6 +172,8 @@ query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'one', dry_run => true)
 ----
 21	36	snapshot 24 of main - attempting to drop view with index "5" - but another transaction has altered it
+22	37	snapshot 32 of main - attempting to alter view with index "13" - but another transaction has renamed it
+23	38	snapshot 31 of main - attempting to alter view with index "12" - but another transaction has renamed it
 
 # the calls end with the first conflict and write nothing
 statement error
@@ -256,5 +264,133 @@ comment	9	again	0	38	NULL	NULL
 view	4	second	0	4	0	39
 view	9	both	0	9	NULL	NULL
 view	14	free	0	14	0	40
+
+# main begins to call a macro that a branch drops, gives and keeps fork from main at 48
+foreach name f g k
+
+statement ok
+CREATE MACRO dl.{name}(x) AS x + 1
+
+endloop
+
+statement ok
+CREATE SCHEMA dl.sm
+
+statement ok
+CREATE MACRO dl.sm.h(x) AS x * 2
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.a (i INTEGER, j INTEGER DEFAULT dl.k(1))
+
+foreach branch gives keeps
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 48)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DROP MACRO {branch}.f
+
+statement ok
+CREATE OR REPLACE MACRO {branch}.g(x) AS x
+
+statement ok
+DROP MACRO {branch}.g
+
+statement ok
+DROP SCHEMA {branch}.sm CASCADE
+
+endloop
+
+# no default can call a table macro
+statement ok
+CREATE MACRO gives.f(x) AS TABLE SELECT x AS y
+
+# the branch keeps makes its macros again, one with another parameter and one with its schema
+statement ok
+CREATE MACRO keeps.f(x, y := 10) AS x + y
+
+statement ok
+CREATE MACRO keeps.g(x) AS x
+
+statement ok
+CREATE SCHEMA keeps.sm
+
+statement ok
+CREATE MACRO keeps.sm.h(x) AS x * 3
+
+# it drops a macro of its own that has the name of a function, and one that it took out of a default itself
+statement ok
+CREATE MACRO keeps.upper(x) AS x
+
+statement ok
+DROP MACRO keeps.upper
+
+statement ok
+ALTER TABLE keeps.a ALTER j DROP DEFAULT
+
+statement ok
+DROP MACRO keeps.k
+
+# the commits of main at 51 to 53
+statement ok
+CREATE TABLE dl.u (i INTEGER, j INTEGER DEFAULT dl.f(41), l VARCHAR DEFAULT upper('a'), m INTEGER DEFAULT dl.sm.h(2))
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (dl.g(i))
+
+statement ok
+ALTER TABLE dl.a RENAME TO b
+
+statement ok
+DETACH gives
+
+statement ok
+DETACH keeps
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'gives', dry_run => true)
+----
+49	54	snapshot 51 of main - Cannot drop macro "f" because the default of column "j" of table "u" calls it
+50	55	NULL
+51	56	snapshot 52 of main - Cannot drop macro "g" because the sort key of table "t" calls it
+52	57	snapshot 51 of main - Cannot drop macro "h" because the default of column "m" of table "u" calls it
+53	58	NULL
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'gives', dry_run => true)
+EXCEPT SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'gives', dry_run => true)
+----
+
+foreach verb merge rebase
+
+statement error
+CALL ducklake_{verb}_branch('dl', 'gives')
+----
+branch "gives" - but its snapshot 49 meets snapshot 51 of main - Cannot drop macro "f" because the default of column "j" of table "u" calls it
+
+endloop
+
+# the macros of keeps answer for the tables of main behind the merge
+statement ok
+CALL ducklake_merge_branch('dl', 'keeps')
+
+foreach table u t b
+
+statement ok
+INSERT INTO dl.{table} (i) VALUES (1)
+
+endloop
+
+query IITII
+SELECT u.*, b.j FROM dl.u, dl.b
+----
+1	51	A	6	NULL
 
 include test/template/branch_write_invariants.test_template

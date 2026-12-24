@@ -2142,6 +2142,16 @@ string DuckLakeMetadataManager::SchemaPathsQuery() {
 	return "SELECT schema_id, schema_name, parent_schema_id FROM {METADATA_CATALOG}.ducklake_schema;";
 }
 
+string DuckLakeMetadataManager::MergedScalarMacrosQuery(const DuckLakeBranchChain &rows,
+                                                        const set<MacroIndex> &dropped_macros) {
+	return StringUtil::Format(R"(
+SELECT macro_id, schema_id, macro_name, begin_snapshot FROM {METADATA_CATALOG}.ducklake_macro
+WHERE macro_id IN (SELECT macro_id FROM {METADATA_CATALOG}.ducklake_macro_impl WHERE type = 'scalar')
+  AND (macro_id IN (%s) OR %s)
+ORDER BY begin_snapshot DESC;)",
+	                          GenerateIDList(dropped_macros), ChainConjunct(rows, "", "begin_snapshot"));
+}
+
 string DuckLakeMetadataManager::MergedFileChangesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot,
                                                        idx_t next_file_id) {
 	auto events = ChainConjunct(rows, "event", "snapshot_id");
@@ -4083,10 +4093,13 @@ static string BranchInlinedTableRegistrations(const DuckLakeBranchChain &chain) 
 
 DuckLakeCatalogInfo DuckLakeMetadataManager::GetCatalogForSnapshot(DuckLakeSnapshot snapshot) {
 	auto &ducklake_catalog = transaction.GetCatalog();
-	return BuildCatalogForSnapshot(
+	auto result = BuildCatalogForSnapshot(
 	    snapshot, [this](DuckLakeSnapshot s, string q) { return Query(s, q); }, ducklake_catalog.DataPath(),
 	    ducklake_catalog.Separator(), ducklake_catalog.SupportsV1_1Metadata(), ducklake_catalog.SupportsRowVisibility(),
 	    ducklake_catalog.AttachedChain());
+	// a set read while the attached branch ended can hold the rows of main, no caller gets it
+	transaction.VerifyAttachedBranchRow();
+	return result;
 }
 
 DuckLakeCatalogInfo DuckLakeMetadataManager::BuildCatalogForSnapshot(
