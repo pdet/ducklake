@@ -612,7 +612,8 @@
         "test/sql/branches/branch_revert_inlined_files.test",
         "test/sql/branches/branch_revert_inlined_flush.test",
         "test/sql/branches/branch_revert_inlined_later_commits.test",
-        "test/sql/branches/branch_revert_inlined_superseded.test"
+        "test/sql/branches/branch_revert_inlined_superseded.test",
+        "test/sql/branches/branch_revert_undated_cumulative.test"
       ]
     },
     {
