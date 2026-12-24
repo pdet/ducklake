@@ -238,7 +238,7 @@ RESET default_transaction_invalidation_policy
 
 # the held listing spans the flush, the four of d and c stand before it, the nine of the read in the transaction behind
 query T
-SELECT reads_beside('tgt', 'other', 'SELECT DISTINCT idt\.table_name')
+SELECT reads_beside('tgt', 'other', 'SELECT DISTINCT (idt\.)?table_name')
 ----
 4 before 1 around 9 behind
 
