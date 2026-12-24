@@ -23,6 +23,8 @@ SELECT * FROM sqlite_query('meta', 'PRAGMA journal_mode')
 ----
 wal
 
+include test/template/branch_revert_nine_snapshots.test_template
+
 include test/template/branch_revert_expiry_of_main.test_template
 
 statement ok
