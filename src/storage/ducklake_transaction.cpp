@@ -2709,14 +2709,21 @@ vector<DuckLakeBranchMerge> DuckLakeTransaction::ReplayBranch(const string &name
 			};
 			if (DuckLakeTransactionState::TryListBranches(executor, rows)) {
 				DuckLakeTransactionState::CheckMergedBranchRow(rows, listed, rebase, parent_named);
+				if (DuckLakeTransactionState::MovedBranchLeft(branches, rows, committed.branch_id, rebase)) {
+					// a branch that moves along left its row, the branches are listed and planned again
+					return ReplayBranch(name, collect_conflicts, queue, changes_made, target_head, answers, rebase);
+				}
 			}
 		}
 		throw;
 	}
 	if (collect_conflicts && merges[0].conflicts.empty()) {
 		// a list without a conflict needs the branch rows of the moment, a failed listing of them fails it
-		DuckLakeTransactionState::CheckMergedBranchRow(GetMetadataManager().LoadBranches(), listed, rebase,
-		                                               parent_named);
+		auto rows = GetMetadataManager().LoadBranches();
+		DuckLakeTransactionState::CheckMergedBranchRow(rows, listed, rebase, parent_named);
+		if (DuckLakeTransactionState::MovedBranchLeft(branches, rows, committed.branch_id, rebase)) {
+			return ReplayBranch(name, collect_conflicts, queue, changes_made, target_head, answers, rebase);
+		}
 	}
 	return merges;
 }
