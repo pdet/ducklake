@@ -2021,19 +2021,11 @@ void DuckLakeCatalog::FindMetadataCatalog() {
 		bool same_name = other.MetadataDatabaseName() == MetadataDatabaseName();
 		// a DETACH takes the registry lock and a rollback drops the name, each before it closes the database
 		auto database = other.metadata_database.lock();
-		if (!database || !(same_name || options.hide_metadata_catalog) ||
+		// a file that is attached READ_ONLY is not shared, DuckDB opens it again for each READ_ONLY ATTACH
+		if (!database || !(same_name || (options.hide_metadata_catalog && !database->IsReadOnly())) ||
 		    DatabaseManager::Get(GetDatabase()).GetDatabase(other.MetadataDatabaseName()) != database ||
 		    !DuckLakeInitializer::IsMetadataDatabase(*this, *database)) {
 			continue;
-		}
-		if (!same_name && database->IsReadOnly()) {
-			// DuckDB opens the file again for each READ_ONLY ATTACH, as that of a remote file is by default
-			if (options.access_mode == AccessMode::READ_ONLY || DuckLakeUtil::IsRemotePath(database->StoredPath())) {
-				continue;
-			}
-			throw ResourceInUseException("Failed to attach database: database %s has the metadata file attached "
-			                             "READ_ONLY - attach this one READ_ONLY too or detach the READ_ONLY ones first",
-			                             other.GetAttached().GetName());
 		}
 		if (!same_name) {
 			TakeMetadataCatalog(other);

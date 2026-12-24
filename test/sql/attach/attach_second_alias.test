@@ -86,7 +86,7 @@ ATTACH 'ducklake:{TEST_DIR}/./{BASE_TEST_NAME}.db' AS named (READ_ONLY, METADATA
 statement error
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS third
 ----
-Resource In Use Error: Failed to attach database: database "lake" has the metadata file attached READ_ONLY - attach this one READ_ONLY too or detach the READ_ONLY ones first
+Unique file handle conflict
 
 # beside the DuckLake of another METADATA_SCHEMA none is created unasked
 statement ok

@@ -701,7 +701,7 @@ private:
 	QueryCallback query_callback;
 	//! Set once this DuckLake is registered
 	shared_ptr<DuckLakeAttachedCatalogs> attached_catalogs;
-	//! The metadata database if it is a DuckDB file and what attached it, guarded by the lock of attached_catalogs
+	//! The metadata database of DuckDB, the options and the transaction of its first DuckLake, locked by attached_catalogs
 	weak_ptr<AttachedDatabase> metadata_database;
 	case_insensitive_map_t<Value> attached_parameters;
 	weak_ptr<DuckLakeTransaction> attaching_transaction;
