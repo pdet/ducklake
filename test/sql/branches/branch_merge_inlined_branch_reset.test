@@ -93,7 +93,7 @@ SELECT * FROM meta.ducklake_branch_inlined_data_tables
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'back', dry_run => true)
 ----
-Cannot merge branch "back" yet, the commits its reset kept hold an inlined data table
+Cannot merge branch "back" yet, the commits its reset kept hold inlined rows
 
 statement error
 CALL ducklake_merge_branch('dl', 'back')
