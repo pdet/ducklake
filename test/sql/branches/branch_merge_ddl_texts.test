@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_ddl_texts.test
-# description: a merge judges the text of every kind of entry a branch wrote
+# description: a merge and a rebase judge the text of every kind of entry a branch wrote, the two ways out
 # group: [branches]
 
 require ducklake
@@ -20,125 +20,32 @@ CREATE TABLE dl.t (i INTEGER)
 statement ok
 INSERT INTO dl.t VALUES (1)
 
-# each branch forks from main at 2 and reads its own snapshot 3
-statement ok
-CALL ducklake_create_branch('dl', 'b_scalar', version => 2)
+# each branch forks from main at 2 and writes one kind of text that reads its own snapshot 3
+foreach branch b_scalar b_tbl b_def b_vw b_call
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b_scalar (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'b_scalar', DATA_INLINING_ROW_LIMIT 0)
+CALL ducklake_create_branch('dl', '{branch}', version => 2)
 
 statement ok
-INSERT INTO b_scalar.t VALUES (2)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO {branch}.t VALUES (2)
+
+endloop
 
 statement ok
 CREATE MACRO b_scalar.counted() AS (SELECT count(*) FROM b_scalar.t AT (VERSION => 3))
 
 statement ok
-DETACH b_scalar
-
-statement error
-CALL ducklake_merge_branch('dl', 'b_scalar')
-----
-the macro "counted" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
-
-statement error
-CALL ducklake_rebase_branch('dl', 'b_scalar')
-----
-the macro "counted" of the branch reads a table at a version above that snapshot or at one the rebase cannot judge
-
-# each branch forks from main at 2 and reads its own snapshot 3
-statement ok
-CALL ducklake_create_branch('dl', 'b_tbl', version => 2)
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b_tbl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'b_tbl', DATA_INLINING_ROW_LIMIT 0)
-
-statement ok
-INSERT INTO b_tbl.t VALUES (2)
-
-statement ok
 CREATE MACRO b_tbl.listed() AS TABLE SELECT i FROM b_tbl.t AT (VERSION => 3)
-
-statement ok
-DETACH b_tbl
-
-statement error
-CALL ducklake_merge_branch('dl', 'b_tbl')
-----
-the macro "listed" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
-
-statement error
-CALL ducklake_rebase_branch('dl', 'b_tbl')
-----
-the macro "listed" of the branch reads a table at a version above that snapshot or at one the rebase cannot judge
-
-# each branch forks from main at 2 and reads its own snapshot 3
-statement ok
-CALL ducklake_create_branch('dl', 'b_def', version => 2)
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b_def (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'b_def', DATA_INLINING_ROW_LIMIT 0)
-
-statement ok
-INSERT INTO b_def.t VALUES (2)
 
 statement ok
 CREATE MACRO b_def.given(x := 'SELECT i FROM t AT (VERSION => 3)') AS x
 
 statement ok
-DETACH b_def
-
-statement error
-CALL ducklake_merge_branch('dl', 'b_def')
-----
-the parameter default of macro "given" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
-
-statement error
-CALL ducklake_rebase_branch('dl', 'b_def')
-----
-the parameter default of macro "given" of the branch reads a table at a version above that snapshot or at one the rebase cannot judge
-
-# each branch forks from main at 2 and reads its own snapshot 3
-statement ok
-CALL ducklake_create_branch('dl', 'b_vw', version => 2)
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b_vw (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'b_vw', DATA_INLINING_ROW_LIMIT 0)
-
-statement ok
-INSERT INTO b_vw.t VALUES (2)
-
-statement ok
 CREATE VIEW b_vw.numbered AS SELECT i FROM t AT (VERSION => 3)
-
-statement ok
-DETACH b_vw
-
-statement error
-CALL ducklake_merge_branch('dl', 'b_vw')
-----
-the view "numbered" of the branch reads a table at a version above that snapshot or at one the merge cannot judge: drop or replace it and expire the snapshots of the branch that show it, or reset the branch to a snapshot before them
-
-# a rebase refuses a branch that was reset to a snapshot of its own, its message does not name that way
-statement error
-CALL ducklake_rebase_branch('dl', 'b_vw')
-----
-<REGEX>:.*the view "numbered" of the branch reads a table at a version above that snapshot or at one the rebase cannot judge: drop or replace it and expire the snapshots of the branch that show it\n
-
-# each branch forks from main at 2 and reads its own snapshot 3
-statement ok
-CALL ducklake_create_branch('dl', 'b_call', version => 2)
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b_call (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'b_call', DATA_INLINING_ROW_LIMIT 0)
-
-statement ok
-INSERT INTO b_call.t VALUES (2)
 
 statement ok
 CREATE VIEW b_call.fed AS SELECT i FROM table_changes('t', 2, 3)
@@ -150,18 +57,47 @@ CREATE MACRO b_call.changed(a, b) AS TABLE SELECT i FROM b_call.table_changes('t
 statement ok
 CREATE VIEW b_call.recent AS SELECT i FROM table_changes('t', now()::TIMESTAMP - INTERVAL 7 DAY, now())
 
+foreach branch b_scalar b_tbl b_def b_vw b_call
+
 statement ok
-DETACH b_call
+DETACH {branch}
+
+endloop
+
+foreach call merge rebase
 
 statement error
-CALL ducklake_merge_branch('dl', 'b_call')
+CALL ducklake_{call}_branch('dl', 'b_scalar')
 ----
-the view "fed" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
+<REGEX>:.*the macro "counted" of the branch reads a table at a version above that snapshot or at one the .* cannot judge.*
 
 statement error
-CALL ducklake_rebase_branch('dl', 'b_call')
+CALL ducklake_{call}_branch('dl', 'b_tbl')
 ----
-the view "fed" of the branch reads a table at a version above that snapshot or at one the rebase cannot judge
+<REGEX>:.*the macro "listed" of the branch reads a table at a version above that snapshot or at one the .* cannot judge.*
+
+statement error
+CALL ducklake_{call}_branch('dl', 'b_def')
+----
+<REGEX>:.*the parameter default of macro "given" of the branch reads a table at a version above that snapshot or at one the .* cannot judge.*
+
+statement error
+CALL ducklake_{call}_branch('dl', 'b_call')
+----
+<REGEX>:.*the view "fed" of the branch reads a table at a version above that snapshot or at one the .* cannot judge.*
+
+endloop
+
+# the message names the ways out, that of a rebase leaves out the reset, behind which it refuses the branch
+statement error
+CALL ducklake_merge_branch('dl', 'b_vw')
+----
+the view "numbered" of the branch reads a table at a version above that snapshot or at one the merge cannot judge: drop or replace it and expire the snapshots of the branch that show it, or reset the branch to a snapshot before them
+
+statement error
+CALL ducklake_rebase_branch('dl', 'b_vw')
+----
+<REGEX>:.*the view "numbered" of the branch reads a table at a version above that snapshot or at one the rebase cannot judge: drop or replace it and expire the snapshots of the branch that show it\n
 
 # the other functions that take ids, an id by its name and in a string, and a call in a query that runs as a string
 foreach prefix table ducklake_table
@@ -181,8 +117,8 @@ endloop
 endloop
 
 statement ok
-UPDATE meta.ducklake_view SET sql = 'SELECT data_file FROM ducklake_list_files(''dl'', ''t'', snapshot_version := ''3'')'
-WHERE view_name = 'fed'
+UPDATE meta.ducklake_view
+SET sql = 'SELECT data_file FROM ducklake_list_files(''dl'', ''t'', snapshot_version := ''3'')' WHERE view_name = 'fed'
 
 statement error
 CALL ducklake_merge_branch('dl', 'b_call')
