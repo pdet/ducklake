@@ -186,7 +186,7 @@ ROLLBACK
 endloop
 
 # a merge behind a rename of its transaction is refused ahead of its lookup, by the new name
-loop scene 0 2
+loop scene 0 3
 
 statement ok
 BEGIN
@@ -207,13 +207,20 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
 Cannot merge branch "dev", a rename is the only branch change of its transaction
 
+# and one of another branch
+onlyif scene=2
+statement error
+CALL ducklake_merge_branch('dl', 'other')
+----
+Cannot merge branch "other", a rename is the only branch change of its transaction
+
 statement ok
 ROLLBACK
 
 endloop
 
 # a rebase behind a rename of its transaction is refused ahead of its lookup, by the new name
-loop scene 0 2
+loop scene 0 3
 
 statement ok
 BEGIN
@@ -233,6 +240,13 @@ statement error
 SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
 ----
 Cannot rebase branch "dev", a rename is the only branch change of its transaction
+
+# and one of another branch
+onlyif scene=2
+statement error
+CALL ducklake_rebase_branch('dl', 'other')
+----
+Cannot rebase branch "other", a rename is the only branch change of its transaction
 
 statement ok
 ROLLBACK
@@ -306,35 +320,57 @@ Cannot rename branch "dev", a rename is the only branch change of its transactio
 statement ok
 ROLLBACK
 
-# a rename behind a merge of its transaction is refused
+# a rename behind a merge of its transaction is refused, of the same branch or of another
+loop scene 0 2
+
 statement ok
 BEGIN
 
 statement ok
 CALL ducklake_merge_branch('dl', 'dev')
 
+onlyif scene=0
 statement error
 CALL ducklake_rename_branch('dl', 'dev', 'feature')
 ----
 Cannot rename branch "dev", a rename is the only branch change of its transaction
 
+onlyif scene=1
+statement error
+CALL ducklake_rename_branch('dl', 'other', 'feature')
+----
+Cannot rename branch "other", a rename is the only branch change of its transaction
+
 statement ok
 ROLLBACK
 
-# a rename behind a rebase of its transaction is refused
+endloop
+
+# a rename behind a rebase of its transaction is refused, of the same branch or of another
+loop scene 0 2
+
 statement ok
 BEGIN
 
 statement ok
 CALL ducklake_rebase_branch('dl', 'dev')
 
+onlyif scene=0
 statement error
 CALL ducklake_rename_branch('dl', 'dev', 'feature')
 ----
 Cannot rename branch "dev", a rename is the only branch change of its transaction
 
+onlyif scene=1
+statement error
+CALL ducklake_rename_branch('dl', 'other', 'feature')
+----
+Cannot rename branch "other", a rename is the only branch change of its transaction
+
 statement ok
 ROLLBACK
+
+endloop
 
 # no refused transaction wrote a snapshot or changed a row
 query I
