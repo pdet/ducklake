@@ -221,11 +221,11 @@ Cannot rebase branch "kid" yet, a branch is rebased onto the head of main, on a 
 statement ok
 CALL disable_logging()
 
-# a rebase of a branch that continues from dev is refused ahead of its plan and lists a second time as well
+# a rebase of a branch that continues from dev is refused behind the read of its head and lists a second time as well
 query III
 SELECT * FROM merge_reads()
 ----
-2	0	0
+2	1	0
 
 include test/template/branch_lake_state.test_template
 
