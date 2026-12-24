@@ -870,11 +870,9 @@ struct DuckLakePickedCommit {
 	string changes_made;
 	DuckLakeSnapshotCommit commit_info;
 
-	//! The function that holds the commit, as its texts name it
 	const char *FunctionName() const {
 		return revert ? "ducklake_revert" : "ducklake_cherry_pick";
 	}
-	//! What that function does with the commit, as its texts name it
 	const char *Operation() const {
 		return revert ? "revert" : "cherry pick";
 	}
