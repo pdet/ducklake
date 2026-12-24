@@ -61,10 +61,10 @@ statement ok
 INSERT INTO dev.w VALUES (1)
 
 # front forks from dev in front of the added column, behind behind it and created behind the new table
-statement ok
-INSERT INTO meta.ducklake_branch VALUES (2, 'front', 1, 3), (3, 'behind', 1, 5), (4, 'created', 1, 9)
+foreach child,version front,3 behind,5 created,9
 
-foreach child front behind created
+statement ok
+CALL ducklake_create_branch('dl', '{child}', from_branch => 'dev', version => {version})
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {child} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -72,7 +72,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {child} (DATA_PATH '{DATA_PATH}/{BASE
 
 endloop
 
-# front changes the table itself at 4, both go on inlining up to 9, the head of dev, and created up to 11
+# front changes the table itself at 4, both go on inlining up to 9, the last insert of dev, and created up to 11
 statement ok
 ALTER TABLE front.t ADD COLUMN e VARCHAR
 

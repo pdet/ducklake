@@ -76,7 +76,7 @@ ALTER TABLE dev.{name} ADD COLUMN z INTEGER
 endloop
 
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 6)
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',

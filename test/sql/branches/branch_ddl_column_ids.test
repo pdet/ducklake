@@ -108,9 +108,9 @@ COMMIT
 statement ok
 ALTER TABLE dev.b ADD COLUMN k INTEGER
 
-# kid forks from dev at 13, the function creates no child of a branch, both add a column of one name to that table
+# kid forks from dev at 13, which holds its creation at 14, both add a column of one name to that table
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 13)
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
@@ -136,7 +136,7 @@ ORDER BY table_id, column_id
 2	2	1	j	11
 2	3	1	k	13
 2	4	2	l	14
-2	5	1	l	14
+2	5	1	l	15
 3	1	1	i	12
 3	2	1	j	12
 3	3	1	k	12
