@@ -104,7 +104,7 @@ FROM meta.ducklake_table_stats WHERE table_id = 2
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 11
 ----
-inserted_into_table:2,reverted_snapshot:6
+inserted_into_table:2,inserted_into_table:2:-0.6,reverted_snapshot:6
 
 query IIIT
 SELECT rowid, id, a, s FROM lake.k2 ORDER BY rowid

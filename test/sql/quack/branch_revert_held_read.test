@@ -1052,14 +1052,14 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snaps
 41	merge_adjacent:12
 42	merge_adjacent:9
 43	rewrite_delete:4
-44	inserted_into_table:4,reverted_snapshot:19
+44	inserted_into_table:4,inserted_into_table:4:-0.19,reverted_snapshot:19
 45	inserted_into_table:11,deleted_from_table:11
 46	inserted_into_table:6
-47	inserted_into_table:6,reverted_snapshot:21
+47	inserted_into_table:6,inserted_into_table:6:-0.21,reverted_snapshot:21
 48	deleted_from_table:8
 49	deleted_from_table:13
 50	inserted_into_table:7
-51	inserted_into_table:7,reverted_snapshot:22
+51	inserted_into_table:7,inserted_into_table:7:-0.22,reverted_snapshot:22
 
 # the feed of each revert that landed is the inverse of the feed of its commit, row for row
 query IIIII

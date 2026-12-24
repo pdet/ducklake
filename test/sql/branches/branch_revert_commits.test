@@ -193,7 +193,7 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 ORDER BY snapshot_id
 ----
 7	deleted_from_table:1,reverted_snapshot:6
-8	inserted_into_table:1,reverted_snapshot:7
+8	inserted_into_table:1,inserted_into_table:1:-0.7,reverted_snapshot:7
 9	created_branch:"dev"
 10	inserted_into_table:1,inserted_into_table:1:1.9
 11	deleted_from_table:1,reverted_snapshot:10

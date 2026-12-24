@@ -93,7 +93,7 @@ main	k2	2	0	0
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 11
 ----
-inlined_insert:2,reverted_snapshot:6
+inlined_insert:2,inlined_insert:2:-0.6,reverted_snapshot:6
 
 query III
 SELECT next_row_id, record_count, (SELECT next_file_id FROM meta.ducklake_id_counter)

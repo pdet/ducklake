@@ -219,7 +219,7 @@ query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 15 ORDER BY snapshot_id
 ----
 16	created_tag:"held"
-17	inserted_into_table:1,dropped_tag:"held",reverted_snapshot:15
+17	inserted_into_table:1,inserted_into_table:1:-0.15,dropped_tag:"held",reverted_snapshot:15
 
 query I
 SELECT snapshot_id FROM ducklake_snapshots('lake') ORDER BY snapshot_id
