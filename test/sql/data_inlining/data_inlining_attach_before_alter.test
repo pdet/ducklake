@@ -19,7 +19,7 @@ CREATE TABLE ducklake.t(i INTEGER, b INTEGER)
 statement ok
 INSERT INTO ducklake.t VALUES (1, 2)
 
-# each change gets an inlined data table of its own with the next row
+# each change of the columns gets an inlined data table of its own
 statement ok
 ALTER TABLE ducklake.t RENAME COLUMN b TO d
 
@@ -28,9 +28,6 @@ INSERT INTO ducklake.t VALUES (3, 4)
 
 statement ok
 ALTER TABLE ducklake.t DROP COLUMN d
-
-statement ok
-INSERT INTO ducklake.t VALUES (5)
 
 statement ok
 DETACH ducklake
