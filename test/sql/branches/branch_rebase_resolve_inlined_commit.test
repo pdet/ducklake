@@ -1,0 +1,13 @@
+# name: test/sql/branches/branch_rebase_resolve_inlined_commit.test
+# description: a rebase with answers for tables with inlined rows beside an ALTER of main between its call and its commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_rebase_resolve_inlined_commit.test_template

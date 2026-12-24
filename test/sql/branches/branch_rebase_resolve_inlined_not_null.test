@@ -1,0 +1,202 @@
+# name: test/sql/branches/branch_rebase_resolve_inlined_not_null.test
+# description: a rebase refuses the answer both where an inlined row holds a NULL in a column main set NOT NULL
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the tables have the ids 1 to 4, dev continues from snapshot 4
+foreach name filled held ended added
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.filled VALUES (1, 10), (2, 20)
+
+foreach name held ended added
+
+statement ok
+INSERT INTO dev.{name} VALUES (1, NULL), (2, 20)
+
+endloop
+
+# the row with the NULL is gone at the head of the branch, a merge or a rebase replays the snapshot that has it
+statement ok
+DELETE FROM dev.ended WHERE i = 1
+
+statement ok
+DETACH dev
+
+foreach name filled held ended
+
+statement ok
+ALTER TABLE dl.{name} RENAME COLUMN j TO k
+
+statement ok
+ALTER TABLE dl.{name} ALTER COLUMN k SET NOT NULL
+
+endloop
+
+# a row of the branch has no value for this column
+statement ok
+ALTER TABLE dl.added ADD COLUMN k INTEGER
+
+statement ok
+ALTER TABLE dl.added ALTER COLUMN k SET NOT NULL
+
+foreach table_id 2 3 4
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => map_concat(MAP {1: 'both', 2: 'main', 3: 'main', 4: 'main'}, MAP {{table_id}: 'both'}))
+----
+<REGEX>:.*Cannot rebase branch "dev", table [234] cannot take both: main set column "k" NOT NULL since snapshot 4, and an inlined row of the branch holds a NULL in it.*
+
+endloop
+
+# nothing of the branch has moved
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
+----
+1	5	1	ducklake_inlined_data_1_5_1	5
+1	6	2	ducklake_inlined_data_2_6_1	6
+1	7	3	ducklake_inlined_data_3_7_1	7
+1	8	4	ducklake_inlined_data_4_8_1	8
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved FROM ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'main', 3: 'main', 4: 'main'})
+----
+5	14	NULL	{both=[1]}
+6	15	NULL	{main=[2]}
+7	16	NULL	{main=[3]}
+8	17	NULL	{main=[4]}
+9	18	NULL	{main=[3]}
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
+----
+2	4	1	ducklake_inlined_data_1_4_2	4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the branch has the columns of main now
+statement error
+INSERT INTO dev.filled VALUES (3, NULL)
+----
+NOT NULL constraint failed: filled.k
+
+query II
+SELECT i, k FROM dev.filled ORDER BY i
+----
+1	10
+2	20
+
+query I
+SELECT (SELECT count(*) FROM dev.held) + (SELECT count(*) FROM dev.ended) + (SELECT count(*) FROM dev.added)
+----
+0
+
+statement ok
+DETACH dev
+
+# the rows were checked by the rebase, main altering another column asks for the answer again
+statement ok
+ALTER TABLE dl.filled ALTER COLUMN i SET NOT NULL
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+14	16	NULL	{both=[1]}
+15	17	NULL	{}
+16	18	NULL	{}
+17	19	NULL	{}
+18	20	NULL	{}
+
+query II
+SELECT i, k FROM dl.filled ORDER BY i
+----
+1	10
+2	20
+
+# main renames or adds a column in front of a rebase and sets it NOT NULL behind it
+foreach name renamed widened
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'later')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS later (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'later', DATA_INLINING_ROW_LIMIT 10)
+
+foreach name renamed widened
+
+statement ok
+INSERT INTO later.{name} VALUES (1, NULL)
+
+endloop
+
+statement ok
+DETACH later
+
+statement ok
+ALTER TABLE dl.renamed RENAME COLUMN j TO k
+
+statement ok
+ALTER TABLE dl.widened ADD COLUMN k INTEGER
+
+query T
+SELECT resolved FROM ducklake_rebase_branch('dl', 'later', resolve_tables => MAP {5: 'both', 6: 'both'})
+----
+{both=[5]}
+{both=[6]}
+
+foreach name renamed widened
+
+statement ok
+ALTER TABLE dl.{name} ALTER COLUMN k SET NOT NULL
+
+endloop
+
+foreach call rebase merge
+
+foreach table_id 5 6
+
+statement error
+CALL ducklake_{call}_branch('dl', 'later',
+    resolve_tables => map_concat(MAP {5: 'main', 6: 'main'}, MAP {{table_id}: 'both'}))
+----
+<REGEX>:.*Cannot (merge|rebase) branch "later", table [56] cannot take both: main set column "k" NOT NULL since snapshot 26, and an inlined row of the branch holds a NULL in it.*
+
+endloop
+
+endloop

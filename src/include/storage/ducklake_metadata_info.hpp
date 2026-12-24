@@ -609,6 +609,8 @@ struct DuckLakeMergedInlinedTable {
 	idx_t schema_version = 0;
 	//! Whether the table holds a row, a table without one goes with the branch
 	bool holds_rows = false;
+	//! The begin of its registration, a snapshot of the target when a rebase kept the columns the target had there
+	idx_t begin_snapshot = DConstants::INVALID_INDEX;
 };
 
 //! How a merge or a rebase answers the conflicts of a table: main leaves out what the branch did to it, both keeps it
@@ -722,15 +724,32 @@ struct DuckLakeBranchMerge {
 		return TablesWithAnswer(DuckLakeMergeAnswer::MAIN);
 	}
 
+	//! Whether a table takes main, which leaves out what the branch did to it
+	bool LeavesOut(TableIndex table_id) const {
+		auto answer = answers.find(table_id);
+		return answer != answers.end() && answer->second == DuckLakeMergeAnswer::MAIN;
+	}
+
 	//! Whether the merge moves the rows of an inlined data table of the branch, a table that takes main keeps none
 	bool MovesInlinedRows(const DuckLakeMergedInlinedTable &table) const {
-		auto answer = answers.find(table.table_id);
-		return table.holds_rows && (answer == answers.end() || answer->second != DuckLakeMergeAnswer::MAIN);
+		return table.holds_rows && !LeavesOut(table.table_id);
 	}
 
 	//! Whether the target altered a table since the fork that keeps the rows of both sides
 	bool TargetAltered(TableIndex table_id) const {
 		return target_altered_tables.find(table_id) != target_altered_tables.end();
+	}
+
+	//! Whether the target altered the table since the branch wrote its inlined rows, also before an earlier rebase
+	bool HasOlderColumns(const DuckLakeMergedInlinedTable &table) const {
+		return TargetAltered(table.table_id) || table.begin_snapshot <= branch.parent_branch_snapshot.GetIndex();
+	}
+
+	//! The snapshot of the target that has the columns of an inlined data table of the branch
+	DuckLakeSnapshot ColumnsSnapshot(const DuckLakeMergedInlinedTable &table) const {
+		auto fork = branch.parent_branch_snapshot.GetIndex();
+		return table.begin_snapshot <= fork ? DuckLakeSnapshot(table.begin_snapshot, table.schema_version, 0, 0)
+		                                    : DuckLakeSnapshot(fork, fork_schema_version, 0, 0);
 	}
 
 	//! The verb that names the operation in the texts of its refusals

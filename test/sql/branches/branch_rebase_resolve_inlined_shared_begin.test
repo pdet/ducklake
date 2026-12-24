@@ -1,0 +1,123 @@
+# name: test/sql/branches/branch_rebase_resolve_inlined_shared_begin.test
+# description: a rebase keeps the columns of inlined rows where the version rows of their table share a begin
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# renamed is table 1 and filled table 2, both have the columns a and b at the fork, snapshot 5
+foreach name renamed filled
+
+statement ok
+CREATE TABLE dl.{name} (a INTEGER)
+
+statement ok
+ALTER TABLE dl.{name} ADD COLUMN b INTEGER
+
+endloop
+
+# no table of main has the version of the fork
+statement ok
+CREATE TABLE dl.other (a INTEGER)
+
+statement ok
+ALTER TABLE dl.renamed RENAME COLUMN b TO c
+
+statement ok
+ALTER TABLE dl.filled ALTER COLUMN b SET NOT NULL
+
+# the version rows of the later changes share their begin with the creation, as a migration writes them
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = CASE WHEN table_id = 1 THEN 1 ELSE 3 END WHERE table_id < 3
+
+foreach branch dev direct undone
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 10)
+
+foreach name filled renamed
+
+statement ok
+INSERT INTO {branch}.{name} VALUES (2, 20)
+
+endloop
+
+statement ok
+DETACH {branch}
+
+endloop
+
+foreach branch dev undone
+
+query T
+SELECT resolved FROM ducklake_rebase_branch('dl', '{branch}', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+{both=[2]}
+{both=[1]}
+
+endloop
+
+# a table kept below a change of main is registered at the fork, where its columns are
+query IITI
+SELECT begin_snapshot, table_id, table_name, schema_version
+FROM meta.ducklake_inlined_data_tables
+WHERE branch_id = (SELECT branch_id FROM meta.ducklake_branch WHERE branch_name = 'dev')
+ORDER BY table_id
+----
+5	1	ducklake_inlined_data_1_5_4	5
+5	2	ducklake_inlined_data_2_5_4	5
+
+# behind a reset the branch has a new id, the rows it keeps stay in the table registered before
+statement ok
+CALL ducklake_reset_branch('dl', 'undone', version => 12)
+
+foreach branch dev undone
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT b FROM {branch}.filled
+----
+20
+
+statement ok
+DETACH {branch}
+
+endloop
+
+query I
+SELECT count(conflict) FROM ducklake_merge_branch('dl', 'dev')
+----
+0
+
+# a merge of a branch that was not rebased finds the value in the column that main set NOT NULL
+query I
+SELECT count(conflict) FROM ducklake_merge_branch('dl', 'direct', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+0
+
+# main stores the rows of both branches with the columns of the fork
+foreach name 1_2 2_4
+
+query II
+SELECT a, b FROM meta.ducklake_inlined_data_{name}
+----
+2	20
+2	20
+
+endloop

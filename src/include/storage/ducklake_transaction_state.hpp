@@ -430,7 +430,10 @@ public:
 	static void ReadMergedInlinedTables(DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables,
 	                                    const std::function<bool(const Identifier &)> &table_exists,
 	                                    const std::function<unique_ptr<QueryResult>(string)> &executor);
-	//! Refuses inlined rows with other columns than main has, at the fork for an altered table, or a NULL it forbids
+	//! Refuses an attempt where an inlined row of the branch holds a NULL that main allows no more
+	static void CheckMergedInlinedNulls(const DuckLakeBranchMerge &merge, idx_t target_head,
+	                                    const std::function<unique_ptr<QueryResult>(string)> &executor);
+	//! Refuses a merge of inlined rows where main reads other columns and lists no change of the table
 	static void
 	CheckMergedInlinedColumns(const DuckLakeBranchMerge &merge, const DuckLakeBranchChain &chain,
 	                          const DuckLakeSnapshot &target_snapshot, bool row_visibility,

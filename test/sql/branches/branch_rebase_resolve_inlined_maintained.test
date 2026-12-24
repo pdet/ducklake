@@ -1,0 +1,139 @@
+# name: test/sql/branches/branch_rebase_resolve_inlined_maintained.test
+# description: a rebase answers a table with inlined rows of the branch that main flushed, rewrote or dropped
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# each table holds a file with twenty rows and three inlined rows
+foreach table flushed rewritten dropped
+
+statement ok
+CREATE TABLE dl.{table} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{table} FROM range(20)
+
+statement ok
+INSERT INTO dl.{table} FROM range(40, 43)
+
+endloop
+
+foreach answer both main
+
+statement ok
+CALL ducklake_create_branch('dl', 'with_{answer}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'with_{answer}', DATA_INLINING_ROW_LIMIT 10)
+
+foreach table flushed rewritten dropped
+
+statement ok
+DELETE FROM dev.{table} WHERE i = 1
+
+statement ok
+INSERT INTO dev.{table} VALUES (50), (51)
+
+statement ok
+DELETE FROM dev.{table} WHERE i = 51
+
+endloop
+
+statement ok
+DETACH dev
+
+endloop
+
+# main deletes from the same files, so each table has a conflict
+foreach table flushed rewritten
+
+statement ok
+DELETE FROM dl.{table} WHERE i = 2
+
+endloop
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'flushed')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'rewritten', delete_threshold => 0)
+
+statement ok
+DROP TABLE dl.dropped
+
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'with_both') ORDER BY ALL
+----
+1	[main, both]
+2	[main, both]
+3	[main]
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'with_both', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'main'})
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'with_main', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main'})
+
+# a table that takes main keeps no inlined table of the branch, one that main dropped neither
+query II
+SELECT b.branch_name, t.table_id
+FROM meta.ducklake_inlined_data_tables t JOIN meta.ducklake_branch b USING (branch_id)
+WHERE branch_id <> 0
+ORDER BY ALL
+----
+with_both	1
+with_both	2
+
+# both branches read 22 rows of each table, dev deleted 1 and 51 and inserted 50
+foreach branch,own with_both,1 with_main,0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 10)
+
+foreach table flushed rewritten
+
+query IIIII
+SELECT count(*), count(*) FILTER (i = 1) = 1 - {own}, count(*) FILTER (i = 2), count(*) FILTER (i = 50) = {own},
+    count(*) FILTER (i = 51)
+FROM dev.{table}
+----
+22	true	0	true	0
+
+endloop
+
+statement error
+FROM dev.dropped
+----
+does not exist
+
+statement ok
+DETACH dev
+
+endloop
+
+query I
+SELECT count(conflict) FROM ducklake_merge_branch('dl', 'with_both')
+----
+0
+
+foreach table flushed rewritten
+
+query IIIII
+SELECT count(*), count(*) FILTER (i = 1), count(*) FILTER (i = 2), count(*) FILTER (i = 50), count(*) FILTER (i = 51)
+FROM dl.{table}
+----
+22	0	0	1	0
+
+endloop
