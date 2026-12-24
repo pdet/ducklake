@@ -106,7 +106,7 @@ main	t	0	0	2
 statement error con2
 COMMIT
 ----
-attempting to merge branch "late" - but its snapshot 5 meets snapshot 10 of main - attempting to insert into table
+<REGEX>:.*merge branch "late".*5 meets snapshot 10 of main.*insert into table with index "1".*has deleted from it\n
 
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'late', dry_run => true)
@@ -195,7 +195,7 @@ main	t	0	0	2
 statement error con2
 COMMIT
 ----
-attempting to rebase branch "old" - but its snapshot 15 meets snapshot 17 of main - attempting to insert into table
+<REGEX>:.*rebase branch "old".*15 meets snapshot 17 of main.*insert into table with index "1".*has deleted from it\n
 
 query T
 SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('lake')
