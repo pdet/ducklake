@@ -360,12 +360,14 @@ dev	14	18
 dev	15	19
 kid	15	19
 
+# the commits the reset of kid kept stay on a row without a name
 query IIII
 {branch_rows}
 ----
 0	main	NULL	NULL
 15	dev	0	17
-16	kid	15	18
+16	NULL	15	18
+17	kid	16	19
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (METADATA_SCHEMA '{schema}', BRANCH 'kid')
