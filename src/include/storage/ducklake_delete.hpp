@@ -39,6 +39,15 @@ inline idx_t MaxSnapshotId(const set<PositionWithSnapshot> &positions) {
 	return result;
 }
 
+//! The oldest snapshot of the positions, which are not empty
+inline idx_t MinSnapshotId(const set<PositionWithSnapshot> &positions) {
+	auto result = positions.begin()->snapshot_id;
+	for (auto &pos : positions) {
+		result = MinValue(result, pos.snapshot_id);
+	}
+	return NumericCast<idx_t>(result);
+}
+
 template <class T>
 void MergeDeletesWithSnapshots(const T &deletes, idx_t fallback_snapshot, set<PositionWithSnapshot> &result) {
 	bool has_snapshots = !deletes.snapshot_ids.empty();

@@ -455,8 +455,8 @@ struct DuckLakeMovedInlinedDeletion {
 
 //! What the target deleted from a data file a rewrite wrote, since that rewrite
 struct DuckLakeWrittenFileDeletions {
-	//! The positions it deleted inlined, which stay inlined
-	set<idx_t> inlined_positions;
+	//! The rows it deleted inlined by position, each with its snapshot, which stay inlined
+	map<idx_t, idx_t> inlined_positions;
 	//! The rows of its delete file on the written file, each with its snapshot
 	map<idx_t, idx_t> file_positions;
 	//! That delete file, whose rows a delete file of the merge on the written file takes in
@@ -485,7 +485,7 @@ struct DuckLakeMergedRewrite {
 	map<DataFileIndex, DuckLakeWrittenFileDeletions> target_deletions;
 	//! The delete files the merge wrote for the written files, one for each that keeps a deletion of the branch
 	vector<DuckLakeDeleteFile> delete_files;
-	//! The written files whose delete file of the target went into the one the merge wrote
+	//! The written files whose delete file of the target went into the one the merge wrote, a rebase replaces none
 	set<DataFileIndex> replaced_outputs;
 	//! The written files no row is left of, each with the snapshot that ends it on the target
 	map<DataFileIndex, idx_t> ended_outputs;
@@ -527,9 +527,11 @@ struct DuckLakeMergedDeleteFile {
 	bool data_file_moved = false;
 	//! The positions the target deleted inlined as well, the target keeps them and the file gives them up
 	set<idx_t> shared_positions;
-	//! The rows of the delete file of the target that changed since the fork, each with its snapshot: the successor
-	//! holds them as well and stands for both files
+	//! The rows the target deleted that the successor holds as well, each with its snapshot: those of its delete file
+	//! and for a rebase its inlined ones
 	map<idx_t, idx_t> merged_positions;
+	//! Whether the target deleted every row that the file of a rebased branch holds, the file then goes
+	bool covered = false;
 	//! Whether the target ended the data file since the fork: the file then goes whole and none takes its place
 	bool data_file_ended = false;
 	//! The rewrite of the target that ended the data file, by its place among the rewrites of the merge
@@ -545,12 +547,13 @@ struct DuckLakeMergedDeleteFile {
 	}
 	//! Whether the merge writes the file again
 	bool IsWrittenAgain() const {
-		return !data_file_ended && (HoldsSnapshots() || data_file_moved || !shared_positions.empty());
+		return !data_file_ended && !covered &&
+		       (HoldsSnapshots() || data_file_moved || !shared_positions.empty() || !merged_positions.empty());
 	}
-	//! Whether the file goes without a successor: it gave up every position it held, or its data file ended
+	//! Whether the file goes without a successor: it gave up every position it held, is covered or its data file ended
 	bool IsEmptied() const {
 		return rewritten.file_name.empty() &&
-		       (data_file_ended || (!shared_positions.empty() && merged_positions.empty()));
+		       (data_file_ended || covered || (!shared_positions.empty() && merged_positions.empty()));
 	}
 	//! Whether a rewrite of the target ended the data file, the deletions then follow their rows
 	bool FollowsRewrite() const {

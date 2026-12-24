@@ -546,10 +546,17 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 		if (positions.empty()) {
 			continue;
 		}
-		if (touched && !target->second.file_positions.empty()) {
+		// the event of the file of a rebased branch stands at the first deletion of the branch
+		auto begin_snapshot = MinSnapshotId(positions);
+		if (touched && rewrite.rebase) {
+			// the branch reads one delete file on a data file, which takes in what the target deleted and keeps
+			MergeDatedDeletes(target->second.inlined_positions, positions);
+			MergeDatedDeletes(target->second.file_positions, positions);
+		} else if (touched && !target->second.file_positions.empty()) {
 			// one delete file holds what both sides deleted from the written file, the one of the target goes
 			MergeDatedDeletes(target->second.file_positions, positions);
 			rewrite.replaced_outputs.insert(output.data_file_id);
+			begin_snapshot = MinSnapshotId(positions);
 		}
 		// the file goes where the delete files of the branch on the table stand, beside the data file without one
 		auto &written_like = delete_files.empty() ? output.path : delete_files[0].path;
@@ -558,14 +565,8 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 		DuckLakeOptionScope table_scope(rewrite.schema_id, rewrite.table_id);
 		bool use_deletion_vectors = delete_files.empty() ? transaction.GetCatalog().WriteDeletionVectors(table_scope)
 		                                                 : delete_files[0].format == DeleteFileFormat::PUFFIN;
-		auto first_snapshot = positions.begin()->snapshot_id;
-		bool dated = false;
-		for (const auto &position : positions) {
-			dated = dated || position.snapshot_id != first_snapshot;
-			first_snapshot = MinValue(first_snapshot, position.snapshot_id);
-		}
 		DuckLakeDeleteFile written_file;
-		if (dated) {
+		if (MinSnapshotId(positions) != MaxSnapshotId(positions)) {
 			WriteDeleteFileWithSnapshotsInput input {
 			    context,        transaction, fs,        StringUtil::GetFilePath(written_like),
 			    encryption_key, output.path, positions, DeleteFileSource::REGULAR,
@@ -582,7 +583,7 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 			written_file = Write(input, use_deletion_vectors);
 		}
 		written_file.data_file_id = output.data_file_id;
-		written_file.begin_snapshot = NumericCast<idx_t>(first_snapshot);
+		written_file.begin_snapshot = begin_snapshot;
 		rewrite.delete_files.push_back(std::move(written_file));
 	}
 	// the row ids of the rows the target deleted from the files it rewrote again, read for a row no file holds

@@ -1176,7 +1176,7 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 		// the paths of a delete file and of its data file are stored against their table
 		set<TableIndex> tables;
 		for (const auto &file : merge.delete_files) {
-			if (file.HoldsSnapshots() || !file.shared_positions.empty() || file.FollowsRewrite()) {
+			if (file.IsWrittenAgain() || file.FollowsRewrite()) {
 				tables.insert(file.table_id);
 			}
 		}
@@ -3319,8 +3319,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				bool own_file = !own_rows_alone && holds_delete_file(file.first);
 				auto own_end = own_rows_alone || !has_row ? optional_idx() : ended_at(source.BranchId(), file.first);
 				bool own_end_alone = own_end.IsValid() && own_delete_files.find(file.first) == own_delete_files.end();
-				// a rebase writes no file yet that holds what both sides deleted
-				bool stands = !merge.rebase && (own_rows_alone || own_file || own_end_alone);
+				bool stands = own_rows_alone || own_file || own_end_alone;
 				auto other_end = stands && with_file ? ended_at(target, file.first) : optional_idx();
 				bool rewritten = stands && deleted_and_rewritten.find(file.first) != deleted_and_rewritten.end();
 				if (stands && (!other_end.IsValid() || rewritten || deleted_by_main(other_end.GetIndex()))) {
@@ -3603,6 +3602,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		bool shared = false;
 		map<DataFileIndex, set<idx_t>> shared_file_deletions;
 		map<DataFileIndex, set<idx_t>> shared_positions;
+		// the data files whose delete file of the branch holds a row that main did not delete
+		set<DataFileIndex> files_with_own_rows;
 		// the rows both sides deleted from a data file main then rewrote: the rewrite wrote them to no file
 		map<DataFileIndex, set<idx_t>> shared_rewritten;
 		for (auto in_delete_file : {false, true}) {
@@ -3647,6 +3648,9 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				}
 				if ((copied || !other_snapshots.empty()) && rewritten_pairs.find(file) != rewritten_pairs.end()) {
 					shared_rewritten[file].insert(own_deletion.first.second);
+				}
+				if (in_delete_file && !copied && other_snapshots.empty()) {
+					files_with_own_rows.insert(file);
 				}
 				for (const auto &other_snapshot : other_snapshots) {
 					if (!in_doubt(file, own_deletion.first.second, own_deletion.second, in_delete_file,
@@ -3924,7 +3928,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				auto &deletions = merge.rewrites[place].target_deletions[written.first];
 				for (auto row = other_deletions.lower_bound(make_pair(written.first.index, idx_t(0)));
 				     row != other_deletions.end() && row->first.first == written.first.index; row++) {
-					deletions.inlined_positions.insert(row->first.second);
+					deletions.inlined_positions.emplace(row->first.second, row->second.front());
 				}
 				auto delete_file = written_delete_files.find(written.first);
 				if (delete_file == written_delete_files.end()) {
@@ -3957,22 +3961,31 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				if (delete_file.data_file_ended || delete_file.FollowsRewrite()) {
 					continue;
 				}
+				bool counted = delete_file.IsWrittenAgain();
 				auto merged_rows = other_file_deletions.find(file.index);
 				if (merged_rows != other_file_deletions.end()) {
 					// the successor stands for the delete file of main as well
 					delete_file.merged_positions = std::move(merged_rows->second);
 				}
+				bool written = counted;
 				auto shared_rows = shared_positions.find(file);
-				if (shared_rows == shared_positions.end()) {
-					continue;
+				if (merge.rebase) {
+					// the branch reads one delete file on a data file, which holds the deletions of main up to its fork
+					for (auto row = other_deletions.lower_bound(make_pair(file.index, idx_t(0)));
+					     row != other_deletions.end() && row->first.first == file.index; row++) {
+						delete_file.merged_positions.emplace(row->first.second, row->second.front());
+					}
+					delete_file.covered = files_with_own_rows.find(file) == files_with_own_rows.end();
+					written = !delete_file.covered;
+				} else if (shared_rows != shared_positions.end()) {
+					// a file that gives up every row has no successor unless it takes in the rows of the file of main
+					written = shared_rows->second.size() < own_file_positions.at(file) ||
+					          !delete_file.merged_positions.empty();
+					delete_file.shared_positions = std::move(shared_rows->second);
 				}
-				// a file that gives up every row has no successor unless it takes in the rows of the file of main
-				bool written =
-				    shared_rows->second.size() < own_file_positions.at(file) || !delete_file.merged_positions.empty();
-				if (delete_file.IsWrittenAgain() != written) {
+				if (counted != written) {
 					count_rewritten_file(delete_file.begin_snapshot, written);
 				}
-				delete_file.shared_positions = std::move(shared_rows->second);
 			}
 		}
 		return obstacle;
