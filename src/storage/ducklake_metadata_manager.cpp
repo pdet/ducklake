@@ -1849,9 +1849,22 @@ vector<DuckLakeMergedSnapshot> DuckLakeMetadataManager::ReadMergedSnapshots(Quer
 }
 
 string DuckLakeMetadataManager::MovedSnapshotsQuery(const set<idx_t> &old_branch_ids) {
-	return StringUtil::Format("SELECT old_branch_id, old_snapshot_id, branch_id, new_snapshot_id FROM "
-	                          "{METADATA_CATALOG}.ducklake_snapshot_remap WHERE old_branch_id IN (%s);",
-	                          GenerateIDList(old_branch_ids));
+	auto branch_ids = GenerateIDList(old_branch_ids);
+	// a merge records a commit that a reset kept under the last id of its branch, an equal change list finds it
+	return StringUtil::Format(R"(SELECT old_branch_id, old_snapshot_id, branch_id, new_snapshot_id
+FROM {METADATA_CATALOG}.ducklake_snapshot_remap WHERE old_branch_id IN (%s)
+UNION ALL
+SELECT kept.branch_id, kept.snapshot_id, moved.branch_id, moved.new_snapshot_id
+FROM {METADATA_CATALOG}.ducklake_snapshot_changes kept
+JOIN {METADATA_CATALOG}.ducklake_snapshot_remap moved
+  ON moved.old_snapshot_id = kept.snapshot_id AND moved.old_branch_id > kept.branch_id
+JOIN {METADATA_CATALOG}.ducklake_snapshot_changes landed
+  ON landed.branch_id = moved.branch_id AND landed.snapshot_id = moved.new_snapshot_id
+WHERE kept.branch_id IN (%s) AND landed.changes_made = kept.changes_made
+  AND NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_branch b WHERE b.branch_id = kept.branch_id)
+  AND NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes own
+                  WHERE own.branch_id = moved.old_branch_id AND own.snapshot_id = moved.old_snapshot_id);)",
+	                          branch_ids, branch_ids);
 }
 
 string DuckLakeMetadataManager::MergedDeleteFilesQuery(const DuckLakeBranchChain &rows) {

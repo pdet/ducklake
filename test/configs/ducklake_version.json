@@ -480,6 +480,7 @@
         "test/sql/branches/branch_merge_cherry_picked_concurrent.test",
         "test/sql/branches/branch_merge_picked_onto_branch.test",
         "test/sql/branches/branch_merge_picked_third_branch.test",
+        "test/sql/branches/branch_merge_picked_kept_commit.test",
         "test/sql/branches/branch_cherry_pick_branch_attach.test",
         "test/sql/branches/branch_cherry_pick_branch_change_written.test",
         "test/sql/branches/branch_cherry_pick_delete_attempted.test",

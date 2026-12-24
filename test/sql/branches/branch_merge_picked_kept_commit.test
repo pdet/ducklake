@@ -1,0 +1,98 @@
+# name: test/sql/branches/branch_merge_picked_kept_commit.test
+# description: a merge meets the commit of a third branch that a reset of that branch kept and its merge gave to main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 and u is table 2, 2 is the head of main
+foreach name t u
+
+statement ok
+CREATE TABLE lake.{name} AS SELECT range::INTEGER AS i FROM range(3)
+
+endloop
+
+# the branches get the ids 1 to 5 and continue from snapshot 2 of main
+foreach name kept landed open other dev
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# 3 of kept, of landed and of open have equal lists, 3 of other inserts into u and kept has a 4
+foreach table kept.t landed.t open.t other.u kept.t
+
+statement ok
+INSERT INTO {table} VALUES (10)
+
+endloop
+
+# dev picks 3 of kept, of open and of other as its 3 to 5
+foreach name kept open other
+
+statement ok
+CALL ducklake_cherry_pick('dev', '{name}', 3)
+
+endloop
+
+statement ok
+CALL ducklake_drop_branch('lake', 'other')
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('lake', 'landed')
+----
+3	9
+
+# a reset of kept to its 3 gives it the id 6, late gets the id 7
+statement ok
+CALL ducklake_reset_branch('lake', 'kept', version => 3)
+
+statement ok
+CALL ducklake_create_branch('lake', 'late', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO late.t VALUES (10)
+
+statement ok
+CALL ducklake_cherry_pick('dev', 'late', 3)
+
+statement ok
+CALL ducklake_drop_branch('lake', 'late')
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('lake', 'kept')
+----
+3	14
+
+# 14 of main is met by the pick of 3 of kept and by no pick of another branch
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'dev', dry_run => true)
+----
+3	16	snapshot 14 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked
+4	17	NULL
+5	18	NULL
+6	19	NULL
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake
