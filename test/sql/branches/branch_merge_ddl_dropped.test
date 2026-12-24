@@ -165,75 +165,34 @@ WHERE branch_id = 0 AND snapshot_id > 11 ORDER BY snapshot_id
 25	17	merged_branch:"dev"
 
 # main reads its tables up to the drop that landed on them and those of dev behind it
-statement ok
-CREATE TEMP TABLE reads (name VARCHAR, version BIGINT, value VARCHAR)
+set variable lineage main
 
 loop version 10 26
 
-skipif version=15
-statement ok
-INSERT INTO reads SELECT 'a', {version}, list(a ORDER BY a)::VARCHAR FROM dl.a AT (VERSION => {version})
-
-onlyif version=15
-statement error
-SELECT count(*) FROM dl.a AT (VERSION => {version})
-----
-Table with name a does not exist
-
-onlyif version<23
-statement ok
-INSERT INTO reads SELECT 'r', {version}, list(r ORDER BY r)::VARCHAR FROM dl.r AT (VERSION => {version})
-
-onlyif version>=23
-statement error
-SELECT count(*) FROM dl.r AT (VERSION => {version})
-----
-Table with name r does not exist
-
-statement ok
-INSERT INTO reads SELECT 'q', {version}, list(q ORDER BY q)::VARCHAR FROM dl.q AT (VERSION => {version})
-
-skipif version=22
-skipif version=23
-statement ok
-INSERT INTO reads SELECT 's.x', {version}, list(x ORDER BY x)::VARCHAR FROM dl.s.x AT (VERSION => {version})
-
-onlyif version>=22
-onlyif version<24
-statement error
-SELECT count(*) FROM dl.s.x AT (VERSION => {version})
-----
-does not exist
-
-onlyif version=21
-statement ok
-INSERT INTO reads SELECT 's.y', {version}, list(y ORDER BY y)::VARCHAR FROM dl.s.y AT (VERSION => {version})
-
-skipif version=21
-statement error
-SELECT count(*) FROM dl.s.y AT (VERSION => {version})
-----
-does not exist
+include test/template/branch_table_reads.test_template
 
 endloop
 
-query TIIT
-SELECT name, min(version), max(version), value FROM reads GROUP BY name, value ORDER BY 1, 2
+query TIIIT
+SELECT name, min(version), max(version), count(*), value FROM table_reads GROUP BY name, value ORDER BY 1, 2
 ----
-a	10	12	[{'i': 1, 'j': 10}, {'i': 1, 'j': 20}]
-a	13	13	[{'i': 1, 'j': 10}, {'i': 1, 'j': 20}, {'i': 1, 'j': 30}]
-a	14	14	[{'i': 1, 'j': 20}, {'i': 1, 'j': 30}]
-a	16	16	NULL
-a	17	25	[{'k': x}]
-q	10	19	[{'i': 1}, {'i': 2}]
-q	20	25	[{'i': 2}, {'i': 4}]
-r	10	17	[{'i': 1}, {'i': 2}]
-r	18	18	NULL
-r	19	22	[{'i': 3, 'j': 4}]
-s.x	10	10	[{'i': 1}]
-s.x	11	21	[{'i': 1}, {'i': 2}]
-s.x	24	25	[{'i': 6}]
-s.y	21	21	[{'i': 5}]
+a	10	12	3	[{'i': 1, 'j': 10}, {'i': 1, 'j': 20}]
+a	13	13	1	[{'i': 1, 'j': 10}, {'i': 1, 'j': 20}, {'i': 1, 'j': 30}]
+a	14	14	1	[{'i': 1, 'j': 20}, {'i': 1, 'j': 30}]
+a	16	16	1	NULL
+a	17	25	9	[{'k': x}]
+o	10	10	1	NULL
+o	11	11	1	[{'i': 1}]
+o	12	25	14	[{'i': 1, 'x': 7}]
+q	10	19	10	[{'i': 1}, {'i': 2}]
+q	20	25	6	[{'i': 2}, {'i': 4}]
+r	10	17	8	[{'i': 1}, {'i': 2}]
+r	18	18	1	NULL
+r	19	22	4	[{'i': 3, 'j': 4}]
+s.x	10	10	1	[{'i': 1}]
+s.x	11	21	11	[{'i': 1}, {'i': 2}]
+s.x	24	25	2	[{'i': 6}]
+s.y	21	21	1	[{'i': 5}]
 
 # everything a dropped table held has ended under main where the drop landed
 include test/template/branch_table_row_ends.test_template
@@ -270,28 +229,22 @@ table	11	0	q	0	20	NULL	NULL
 table	12	0	y	0	21	0	22
 table	14	0	x	0	24	NULL	NULL
 
-query TIIII
-SELECT 'data', b.table_id, b.snapshot_id, e.branch_id, e.snapshot_id
-FROM (FROM meta.ducklake_file_visibility WHERE NOT is_delete) b
-LEFT JOIN (FROM meta.ducklake_file_visibility WHERE is_delete) e USING (data_file_id)
-UNION ALL
-SELECT 'delete', b.table_id, b.snapshot_id, e.branch_id, e.snapshot_id
-FROM (FROM meta.ducklake_delete_file_visibility WHERE NOT is_delete) b
-LEFT JOIN (FROM meta.ducklake_delete_file_visibility WHERE is_delete) e USING (delete_file_id) ORDER BY ALL
+include test/template/branch_file_spans.test_template
+
+query TIT
+FROM file_spans ORDER BY kind, table_id
 ----
-data	1	9	0	15
-data	1	13	0	15
-data	4	9	0	18
-data	5	9	0	20
-data	7	9	0	22
-data	7	11	0	22
-data	8	11	NULL	NULL
-data	9	17	NULL	NULL
-data	10	19	0	23
-data	11	20	NULL	NULL
-data	12	21	0	22
-data	14	24	NULL	NULL
-delete	1	14	0	15
+data	1	main 9 to main 15, main 13 to main 15
+data	4	main 9 to main 18
+data	5	main 9 to main 20
+data	7	main 9 to main 22, main 11 to main 22
+data	8	main 11 to now
+data	9	main 17 to now
+data	10	main 19 to main 23
+data	11	main 20 to now
+data	12	main 21 to main 22
+data	14	main 24 to now
+delete	1	main 14 to main 15
 
 include test/template/branch_write_invariants.test_template
 

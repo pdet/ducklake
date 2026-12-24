@@ -12,9 +12,9 @@ test-env DATA_PATH {TEST_DIR}
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    DATA_INLINING_ROW_LIMIT 10)
+    DATA_INLINING_ROW_LIMIT 2)
 
-# the tables take the ids 1 to 4 at 1 to 4 and the files of twenty rows the ids 0 to 3 at 5 to 8
+# the tables take the ids 1 to 4 at 1 to 4 and the files of three rows the ids 0 to 3 at 5 to 8
 foreach name shared apart inserted flushed
 
 statement ok
@@ -22,10 +22,10 @@ CREATE TABLE dl.{name} (i INTEGER)
 
 endloop
 
-foreach name,first shared,0 apart,0 apart,20 inserted,0
+foreach name,first shared,1 apart,1 apart,4 inserted,1
 
 statement ok
-INSERT INTO dl.{name} SELECT {first} + i FROM range(20) r(i)
+INSERT INTO dl.{name} SELECT {first} + i FROM range(3) r(i)
 
 endloop
 
@@ -40,7 +40,7 @@ CALL ducklake_create_branch('dl', '{branch}', version => 9)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 10)
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 2)
 
 endloop
 
@@ -70,7 +70,7 @@ endloop
 
 # main deletes from the second file at 12 and from the file one deleted from at 13, it inlines two rows at 14
 statement ok
-DELETE FROM dl.apart WHERE i = 22
+DELETE FROM dl.apart WHERE i = 5
 
 statement ok
 DELETE FROM dl.shared WHERE i = 1
@@ -138,34 +138,27 @@ SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 statement ok
 CALL ducklake_rebase_branch('dl', 'dev')
 
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+set variable lineage dev
 
-query TTT
-SELECT (SELECT list(i ORDER BY i) FROM dev.apart AT (VERSION => 15) WHERE i IN (2, 3, 22, 23)),
-       (SELECT list(i ORDER BY i) FROM dev.inserted AT (VERSION => 16) WHERE i > 18),
-       (SELECT list(i ORDER BY i) FROM dev.flushed AT (VERSION => 17))
-----
-[2, 3, 23]	[19, 100, 101]	[1, 2]
+loop version 15 19
 
-foreach name,version apart,16 apart,18 inserted,17 flushed,18
-
-statement error
-SELECT count(*) FROM dev.{name} AT (VERSION => {version})
-----
-does not exist
+include test/template/branch_table_reads.test_template
 
 endloop
 
-include test/template/branch_write_invariants.test_template
+query TIIT
+SELECT name, min(version), max(version), value FROM table_reads GROUP BY name, value ORDER BY ALL
+----
+apart	15	15	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}, {'i': 6}]
+flushed	15	17	[{'i': 1}, {'i': 2}]
+inserted	15	16	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 100}, {'i': 101}]
+shared	15	18	[{'i': 2}, {'i': 3}]
 
-statement ok
-DETACH dev
+include test/template/branch_write_invariants.test_template
 
 # main deletes from the second file once more at 17 and inlines another row at 18, dev lands at 19 to 21
 statement ok
-DELETE FROM dl.apart WHERE i = 23
+DELETE FROM dl.apart WHERE i = 6
 
 statement ok
 INSERT INTO dl.inserted VALUES (102)
@@ -180,67 +173,38 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev
 statement ok
 CALL ducklake_merge_branch('dl', 'dev')
 
-# the rows main lacks of the first table and those it inlined or flushed in the others, up to the landed drops
-statement ok
-CREATE TEMP TABLE reads (name VARCHAR, version BIGINT, value VARCHAR)
+# main reads the rows it deleted, inlined or flushed up to the landed drops
+set variable lineage main
 
 loop version 9 23
 
-onlyif version<19
-statement ok
-INSERT INTO reads SELECT 'apart', {version}, list(r ORDER BY r)::VARCHAR FROM range(40) t(r)
-WHERE r NOT IN (SELECT i FROM dl.apart AT (VERSION => {version}))
-
-onlyif version>=19
-statement error
-SELECT count(*) FROM dl.apart AT (VERSION => {version})
-----
-does not exist
-
-onlyif version<20
-statement ok
-INSERT INTO reads SELECT 'inserted', {version}, list(i ORDER BY i)::VARCHAR
-FROM dl.inserted AT (VERSION => {version}) WHERE i > 18
-
-onlyif version>=20
-statement error
-SELECT count(*) FROM dl.inserted AT (VERSION => {version})
-----
-does not exist
-
-onlyif version<21
-statement ok
-INSERT INTO reads SELECT 'flushed', {version}, list(i ORDER BY i)::VARCHAR FROM dl.flushed AT (VERSION => {version})
-
-onlyif version>=21
-statement error
-SELECT count(*) FROM dl.flushed AT (VERSION => {version})
-----
-does not exist
+include test/template/branch_table_reads.test_template
 
 endloop
 
-query TIIT
-SELECT name, min(version), max(version), value FROM reads GROUP BY name, value ORDER BY 1, 2
+query TIIIT
+SELECT name, min(version), max(version), count(*), value FROM table_reads WHERE lineage = 'main'
+GROUP BY name, value ORDER BY 1, 2
 ----
-apart	9	11	NULL
-apart	12	16	[22]
-apart	17	18	[22, 23]
-flushed	9	20	[1, 2]
-inserted	9	13	[19]
-inserted	14	17	[19, 100, 101]
-inserted	18	19	[19, 100, 101, 102]
+apart	9	11	3	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}, {'i': 5}, {'i': 6}]
+apart	12	16	5	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}, {'i': 6}]
+apart	17	18	2	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+flushed	9	20	12	[{'i': 1}, {'i': 2}]
+inserted	9	13	5	[{'i': 1}, {'i': 2}, {'i': 3}]
+inserted	14	17	4	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 100}, {'i': 101}]
+inserted	18	19	2	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 100}, {'i': 101}, {'i': 102}]
+shared	9	12	4	[{'i': 1}, {'i': 2}, {'i': 3}]
+shared	13	22	10	[{'i': 2}, {'i': 3}]
 
-query IIII
-SELECT b.table_id, b.snapshot_id, e.branch_id, e.snapshot_id
-FROM (FROM meta.ducklake_file_visibility WHERE NOT is_delete) b
-LEFT JOIN (FROM meta.ducklake_file_visibility WHERE is_delete AND branch_id = 0) e USING (data_file_id) ORDER BY ALL
+include test/template/branch_file_spans.test_template
+
+query TIT
+FROM file_spans ORDER BY kind, table_id
 ----
-1	5	NULL	NULL
-2	6	0	19
-2	7	0	19
-3	8	0	20
-4	9	0	21
+data	1	main 5 to one 10
+data	2	main 6 to main 19, main 7 to main 19
+data	3	main 8 to main 20
+data	4	main 9 to main 21
 
 include test/template/branch_write_invariants.test_template
 
@@ -276,4 +240,4 @@ endloop
 query I
 SELECT count(*) FROM dl.shared
 ----
-19
+2

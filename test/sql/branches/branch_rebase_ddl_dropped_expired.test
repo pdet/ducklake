@@ -79,15 +79,13 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 10	expired_snapshot:7
 
 # the drop ends the files of main that stand at 6 at the place of the expired snapshot, one keeps the end of main
-query IIIII
-SELECT b.table_id, b.branch_id, b.snapshot_id, e.branch_id, e.snapshot_id
-FROM (FROM meta.ducklake_file_visibility WHERE NOT is_delete) b
-LEFT JOIN (FROM meta.ducklake_file_visibility WHERE is_delete) e USING (data_file_id) ORDER BY ALL
+include test/template/branch_file_spans.test_template
+
+query TIT
+FROM file_spans ORDER BY kind, table_id
 ----
-1	0	2	2	7
-1	0	3	0	5
-1	0	6	2	7
-2	2	9	NULL	NULL
+data	1	main 2 to dev 7, main 3 to main 5, main 6 to dev 7
+data	2	dev 9 to now
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
@@ -126,46 +124,37 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev
 statement ok
 CALL ducklake_merge_branch('dl', 'dev')
 
-statement ok
-CREATE TEMP TABLE reads (version BIGINT, value VARCHAR)
+set variable lineage main
 
-loop version 3 14
+# the expired snapshot of the drop is no version of main
+foreach version 3 4 5 6 7 8 10 11 12 13
 
-onlyif version<9
-statement ok
-INSERT INTO reads SELECT {version}, list(i ORDER BY i)::VARCHAR FROM dl.t AT (VERSION => {version})
-
-onlyif version>9
-statement error
-SELECT count(*) FROM dl.t AT (VERSION => {version})
-----
-Table with name t does not exist
+include test/template/branch_table_reads.test_template
 
 endloop
 
-query IIT
-SELECT min(version), max(version), value FROM reads GROUP BY value ORDER BY 1
+query TIIIT
+SELECT name, min(version), max(version), count(*), value FROM table_reads GROUP BY name, value ORDER BY 1, 2
 ----
-3	4	[1, 2, 3, 4]
-5	5	[1, 2]
-6	7	[1, 2, 7]
-8	8	[1, 2, 7, 8]
+t	3	4	2	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+t	5	5	1	[{'i': 1}, {'i': 2}]
+t	6	7	2	[{'i': 1}, {'i': 2}, {'i': 7}]
+t	8	8	1	[{'i': 1}, {'i': 2}, {'i': 7}, {'i': 8}]
+u	10	10	1	NULL
+u	11	13	3	[{'j': 1}]
 
 query TT
 SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')), (SELECT list(j) FROM dl.u)
 ----
 [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13]	[1]
 
-query IIIII
-SELECT b.table_id, b.branch_id, b.snapshot_id, e.branch_id, e.snapshot_id
-FROM (FROM meta.ducklake_file_visibility WHERE NOT is_delete) b
-LEFT JOIN (FROM meta.ducklake_file_visibility WHERE is_delete) e USING (data_file_id) ORDER BY ALL
+include test/template/branch_file_spans.test_template
+
+query TIT
+FROM file_spans ORDER BY kind, table_id
 ----
-1	0	2	0	9
-1	0	3	0	5
-1	0	6	0	9
-1	0	8	0	9
-2	0	11	NULL	NULL
+data	1	main 2 to main 9, main 3 to main 5, main 6 to main 9, main 8 to main 9
+data	2	main 11 to now
 
 # an expiry leaves the table of dev alone in the catalog and on disk
 statement ok
