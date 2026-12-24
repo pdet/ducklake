@@ -164,5 +164,11 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
 12	18	{}	NULL	0	{main=[3, 4]}
 13	19	{}	NULL	0	{main=[5]}
 
+# the call is refused by the same conflict
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'main', 5: 'main'})
+----
+attempting to merge branch "dev" - but its snapshot 10 meets snapshot 15 of main - attempting to create tag with name t1 - but another transaction has created a tag with this name already
+
 statement ok
 DETACH dl

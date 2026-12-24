@@ -373,6 +373,11 @@ GROUP BY ALL
 ----
 5	false
 
+query TI
+SELECT answers, count(*) FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 2 GROUP BY answers
+----
+[]	5
+
 endloop
 
 # nor for a table in the same snapshots as such a table: stock, which goes with lines through orders; both leaves
@@ -414,6 +419,14 @@ GROUP BY ALL
 ----
 4	true
 
+query TT
+SELECT main_change, answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 1 ORDER BY main_change
+----
+altered_table	[main]
+deleted_from_table	[main, both]
+dropped_table	[main]
+inlined_delete	[main, both]
+
 foreach change created_schema:"s" dropped_schema:77 created_view:"main"."v" altered_view:77 dropped_view:77 created_scalar_macro:"main"."m" created_table_macro:"main"."m" dropped_scalar_macro:77 dropped_table_macro:77
 
 statement ok
@@ -425,6 +438,14 @@ SELECT count(*), list_contains(answers, 'main') FROM ducklake_merge_conflicts('d
 GROUP BY ALL
 ----
 4	false
+
+query TT
+SELECT main_change, answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 1 ORDER BY main_change
+----
+altered_table	[]
+deleted_from_table	[both]
+dropped_table	[]
+inlined_delete	[both]
 
 endloop
 

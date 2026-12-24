@@ -120,6 +120,11 @@ SELECT count(*) FROM (SELECT * FROM meta.ducklake_table_stats EXCEPT SELECT * FR
 ----
 0
 
+query I
+SELECT count(*) FROM (SELECT * FROM stats_before EXCEPT SELECT * FROM meta.ducklake_table_stats)
+----
+0
+
 # the feed over the merge holds the deletion of main alone
 query IITI
 SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('t', 4, 7) ORDER BY ALL

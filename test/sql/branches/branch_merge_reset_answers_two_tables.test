@@ -1,0 +1,128 @@
+# name: test/sql/branches/branch_merge_reset_answers_two_tables.test
+# description: main for one table and both for another on a reset branch, a commit of the new row changed both
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t and u have the ids 1 and 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+statement ok
+INSERT INTO dl.u VALUES (10), (20), (30), (40)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev deletes from t at its snapshot 5, from u at 6 and once more from u at 7
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DELETE FROM dev.u WHERE i = 10
+
+statement ok
+DELETE FROM dev.u WHERE i = 40
+
+statement ok
+DETACH dev
+
+# main inserts into t and deletes another row of u, the reset keeps snapshot 6
+statement ok
+INSERT INTO dl.t VALUES (9)
+
+statement ok
+DELETE FROM dl.u WHERE i = 30
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+# the new row deletes from both tables in one commit, its snapshot 7
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+DELETE FROM dev.u WHERE i = 20
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dev
+
+query IIIIT
+SELECT table_id, first_source_snapshot, main_snapshot, snapshots, answers
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
+----
+1	5	6	2	[main, both]
+2	6	7	2	[main, both]
+
+# the commit of the new row changed both tables, the undone commit of its number is not the one named
+statement error
+SELECT source_snapshot, snapshot, changes, resolved FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'both'})
+----
+Cannot merge branch "dev", table 1 cannot take main alone: snapshot 7 of the branch also changed table 2, which has no answer 'main'
+
+query IITT
+SELECT source_snapshot, snapshot, changes, resolved FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'main'})
+----
+5	9	{}	{main=[1]}
+6	10	{}	{main=[2]}
+7	11	{}	{main=[1, 2]}
+
+query IITT
+SELECT source_snapshot, snapshot, changes, resolved FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+5	9	{tables_deleted_from=[1]}	{both=[1]}
+6	10	{tables_deleted_from=[2]}	{both=[2]}
+7	11	{tables_deleted_from=[1, 2]}	{both=[1, 2]}
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
+
+query ITT
+SELECT (SELECT id FROM dl.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+12	[3, 4, 9]	[2, 3, 4]
+
+# the delete of 40 the reset undid lands nowhere
+query TT
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.u
+----
+[40]	[3]
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 8
+ORDER BY snapshot_id
+----
+9	deleted_from_table:1
+10	deleted_from_table:2
+11	deleted_from_table:1,deleted_from_table:2
+12	merged_branch:"dev",resolved_both:1,resolved_both:2

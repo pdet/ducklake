@@ -102,6 +102,16 @@ SELECT count(*) FROM (SELECT * FROM meta.ducklake_table_stats WHERE table_id = 2
 ----
 0
 
+query I
+SELECT count(*) FROM (SELECT * FROM g_stats_before EXCEPT SELECT * FROM meta.ducklake_table_stats WHERE table_id = 2)
+----
+0
+
+query T
+SELECT list(i ORDER BY i) FROM dl.g
+----
+[200]
+
 # an insert of main fills the rows: every column has its bounds
 statement ok
 INSERT INTO dl.d VALUES (5, 'x', {'a': 7, 'b': 'y'}, [9], 7)

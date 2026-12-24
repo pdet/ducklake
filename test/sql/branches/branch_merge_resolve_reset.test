@@ -98,28 +98,53 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 1	(empty)	0	3
 2	dev	1	4
 
-# the list of a reset branch names its conflict and no answer, a merge of it takes no answer yet
-query ITTIT
-SELECT table_id, regexp_extract(rule, 'has (.*)', 1), branch_change, first_source_snapshot, answers
+# the commit the reset kept conflicts and takes an answer as one of the branch itself
+query IITIIIT
+SELECT first_source_snapshot, main_snapshot, regexp_extract(rule, 'has (.*)', 1), left_out_snapshots,
+    left_out_data_files, left_out_delete_files, answers
 FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-1	inserted into it	deleted_from_table	4	[]
+4	5	inserted into it	1	0	1	[main, both]
+
+query ITT
+SELECT source_snapshot, changes, resolved
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+----
+4	{}	{main=[1]}
+
+statement ok
+BEGIN
+
+query ITT
+SELECT source_snapshot, changes, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+4	{tables_deleted_from=[1]}	{both=[1]}
+
+statement ok
+ROLLBACK
+
+# a branch that reads the retired row too, written by hand, refuses all three
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (9, 'kid', 1, 4)
+
+statement error
+SELECT * FROM ducklake_merge_conflicts('dl', 'dev')
+----
+Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
 
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
 ----
-Cannot merge branch "dev" with answers yet, it continues from the commits a reset kept
+Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
 ----
-Cannot merge branch "dev" with answers yet, it continues from the commits a reset kept
+Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
 
-# without an answer the merge of the reset branch ends with its conflict
-statement error
-CALL ducklake_merge_branch('dl', 'dev')
-----
-attempting to delete from table with index "1" - but another transaction has inserted into it
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 9
 
 # a reset to the fork leaves no row without a name and schedules the two files the rows held
 statement ok

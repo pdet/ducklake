@@ -81,7 +81,7 @@ struct DuckLakeInsertPipeline {
 	//! Whether the sort keys depend on the session, like getvariable()
 	bool sort_requires_rebind = false;
 
-	PhysicalOperator &AttachInsert(PhysicalOperator &insert, PhysicalOperator &copy);
+	PhysicalOperator &AttachInsert(PhysicalPlanGenerator &planner, PhysicalOperator &insert, PhysicalOperator &copy);
 };
 
 class DuckLakeInsert : public PhysicalOperator {
@@ -162,8 +162,6 @@ public:
 	                                                 idx_t data_inlining_row_limit);
 	static PhysicalOperator &PlanCopyForInsert(ClientContext &context, PhysicalPlanGenerator &planner,
 	                                           DuckLakeCopyInput &copy_input, optional_ptr<PhysicalOperator> plan);
-	//! Makes the copy write sorted input in order, even when it rotates files
-	static void PreserveSortedOrder(PhysicalCopyToFile &physical_copy);
 	static PhysicalOperator &PlanInsert(ClientContext &context, PhysicalPlanGenerator &planner,
 	                                    DuckLakeTableEntry &table, string encryption_key);
 	static void RemoveEmptyFiles(ClientContext &context, DuckLakeInsertGlobalState &gstate);

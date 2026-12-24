@@ -997,20 +997,11 @@ PhysicalOperator &DuckLakeInsert::PlanCopyForInsert(ClientContext &context, Phys
 
 	copy.SetEstimatedCardinality(1);
 	copy.ResolveOperatorTypes();
-	auto &physical_copy = planner.CreatePlan(copy, *plan).Cast<PhysicalCopyToFile>();
-	if (copy_input.ordered_input) {
-		PreserveSortedOrder(physical_copy);
+	if (copy_input.ordered_input && !copy.partition_output && !copy.per_thread_output) {
+		// the rows are sorted: the copy keeps their order across the files it rotates
+		copy.preserve_order = PreserveOrderType::PRESERVE_ORDER;
 	}
-	return physical_copy;
-}
-
-void DuckLakeInsert::PreserveSortedOrder(PhysicalCopyToFile &physical_copy) {
-	if (!physical_copy.function.execution_mode) {
-		return;
-	}
-	// the rows are sorted and the batch copy operator does not rotate files by size
-	auto execution_mode = physical_copy.function.execution_mode(true, false);
-	physical_copy.parallel = execution_mode == CopyFunctionExecutionMode::PARALLEL_COPY_TO_FILE;
+	return planner.CreatePlan(copy, *plan);
 }
 
 PhysicalOperator &DuckLakeInsert::PlanInsert(ClientContext &context, PhysicalPlanGenerator &planner,
@@ -1095,7 +1086,7 @@ static void PlanInsertSort(ClientContext &context, PhysicalPlanGenerator &planne
 	// the sort keys are bound after the statement, so the statement cannot know that they need a rebind
 	if (binder->GetStatementProperties().always_require_rebind) {
 		pipeline.sort_requires_rebind = true;
-		context.registered_state->GetOrCreate<DuckLakeSortRebindState>(DuckLakeSortRebindState::KEY);
+		context.GetContext().GetRegisteredState().GetOrCreate<DuckLakeSortRebindState>(DuckLakeSortRebindState::KEY);
 	}
 
 	// Convert BoundColumnRefExpression to BoundReferenceExpression for physical plan
@@ -1135,9 +1126,14 @@ DuckLakeInsertPipeline DuckLakeInsert::PlanInsertPipeline(ClientContext &context
 	return result;
 }
 
-PhysicalOperator &DuckLakeInsertPipeline::AttachInsert(PhysicalOperator &insert, PhysicalOperator &copy) {
+PhysicalOperator &DuckLakeInsertPipeline::AttachInsert(PhysicalPlanGenerator &planner, PhysicalOperator &insert,
+                                                       PhysicalOperator &copy) {
 	if (inline_data) {
 		inline_data->insert = insert.Cast<DuckLakeInsert>();
+		// a batch copy and a sorted table keep the order of the rows, unless a sort follows this operator
+		if (&root.get() == inline_data.get() && (sorted || copy.RequiredPartitionInfo().RequiresBatchIndex())) {
+			inline_data->PreserveOrder(planner);
+		}
 	}
 	insert.Cast<DuckLakeInsert>().sort_requires_rebind = sort_requires_rebind;
 	insert.children.push_back(copy);
@@ -1205,7 +1201,7 @@ PhysicalOperator &DuckLakeCatalog::PlanInsert(ClientContext &context, PhysicalPl
 	copy_input.ordered_input = pipeline.sorted;
 	auto &physical_copy = DuckLakeInsert::PlanCopyForInsert(context, planner, copy_input, pipeline.root.get());
 	auto &insert = DuckLakeInsert::PlanInsert(context, planner, ducklake_table, std::move(copy_input.encryption_key));
-	return pipeline.AttachInsert(insert, physical_copy);
+	return pipeline.AttachInsert(planner, insert, physical_copy);
 }
 
 PhysicalOperator &DuckLakeCatalog::PlanCreateTableAs(ClientContext &context, PhysicalPlanGenerator &planner,
@@ -1223,8 +1219,8 @@ PhysicalOperator &DuckLakeCatalog::PlanCreateTableAs(ClientContext &context, Phy
 	auto field_data = DuckLakeFieldData::FromColumns(columns, context);
 	unique_ptr<DuckLakePartition> partition_data;
 	if (!create_info.partition_keys.empty()) {
-		partition_data =
-		    DuckLakeTableEntry::BuildPartitionData(duck_transaction, columns, *field_data, create_info.partition_keys);
+		partition_data = DuckLakeTableEntry::BuildPartitionData(context, duck_transaction, columns, *field_data,
+		                                                        create_info.partition_keys);
 	}
 	auto sort_data = DuckLakeTableEntry::BuildSortData(duck_transaction, columns, create_info.sort_keys);
 	auto table_options = DuckLakeTableEntry::ParseTableOptions(
@@ -1250,7 +1246,7 @@ PhysicalOperator &DuckLakeCatalog::PlanCreateTableAs(ClientContext &context, Phy
 	    planner.Make<DuckLakeInsert>(op.types, op.schema, std::move(op.info), std::move(table_uuid),
 	                                 std::move(table_data_path), std::move(partition_data), std::move(sort_data),
 	                                 std::move(table_options), std::move(copy_input.encryption_key));
-	return pipeline.AttachInsert(insert, physical_copy);
+	return pipeline.AttachInsert(planner, insert, physical_copy);
 }
 
 } // namespace duckdb
