@@ -1,0 +1,78 @@
+# name: test/sql/data_inlining/data_inlining_attach_before_alter.test
+# description: an attach at a snapshot reads a table whose columns a later snapshot renamed and dropped
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'ducklake_metadata', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE ducklake.t(i INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO ducklake.t VALUES (1, 2)
+
+# each change gets an inlined data table of its own with the next row
+statement ok
+ALTER TABLE ducklake.t RENAME COLUMN b TO d
+
+statement ok
+INSERT INTO ducklake.t VALUES (3, 4)
+
+statement ok
+ALTER TABLE ducklake.t DROP COLUMN d
+
+statement ok
+INSERT INTO ducklake.t VALUES (5)
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta_2', SNAPSHOT_VERSION 2)
+
+query II
+SELECT i, b FROM at_2.t
+----
+1	2
+
+statement ok
+DETACH at_2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_4 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta_4', SNAPSHOT_VERSION 4)
+
+query II
+SELECT i, d FROM at_4.t ORDER BY ALL
+----
+1	2
+3	4
+
+statement ok
+DETACH at_4
+
+# a flush keeps the inlined data table of the last change, it is empty then
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'ducklake_metadata')
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_4 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta_4', SNAPSHOT_VERSION 4)
+
+query II
+SELECT i, d FROM at_4.t ORDER BY ALL
+----
+1	2
+3	4

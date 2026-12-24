@@ -576,9 +576,13 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 		// a table without a version row above the version is the table of the transaction's snapshot
 		auto last_change = GetTableSchemaVersions(transaction, table_id).last_change;
 		if (last_change.IsValid() && last_change.GetIndex() <= schema_version) {
-			auto current = GetEntryById(transaction, transaction.GetSnapshot(), table_id);
-			if (current) {
-				return &current->Cast<DuckLakeTableEntry>();
+			auto current_snapshot = transaction.GetSnapshot();
+			// above the version of the snapshot the table can have changed again
+			if (schema_version <= current_snapshot.schema_version) {
+				auto current = GetEntryById(transaction, current_snapshot, table_id);
+				if (current) {
+					return &current->Cast<DuckLakeTableEntry>();
+				}
 			}
 		}
 	}
