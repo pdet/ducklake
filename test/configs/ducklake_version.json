@@ -1113,6 +1113,7 @@
         "test/sql/branches/branch_write_flush_recursive_member.test",
         "test/sql/branches/branch_write_flush_second_connection.test",
         "test/sql/branches/branch_write_flush_beside_delete_file.test",
+        "test/sql/branches/branch_write_flush_view.test",
         "test/sql/branches/branch_write_inherited_rows.test",
         "test/sql/branches/branch_write_inherited_rows_flush.test",
         "test/sql/branches/branch_write_inherited_rows_lineage.test",
