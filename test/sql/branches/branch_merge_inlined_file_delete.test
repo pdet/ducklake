@@ -94,7 +94,7 @@ SELECT row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_2" O
 7	9	0
 
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 0
 
