@@ -57,6 +57,10 @@ SET enable_external_file_cache = false
 statement ok
 SET allowed_directories = ['{DATA_PATH}/{BASE_TEST_NAME}_files/main/']
 
+# the insert into s asks for the directory of s when the call starts, which the session may read without its files
+statement ok
+SET allowed_paths = ['{DATA_PATH}/{BASE_TEST_NAME}_files/far/s']
+
 statement ok
 SET enable_external_access = false
 
