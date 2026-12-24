@@ -299,3 +299,56 @@ SELECT snapshot_id, changes_made FROM meta_own.ducklake_snapshot_changes WHERE s
 ----
 9	inlined_delete:1
 10	inserted_into_table:1
+
+# a branch attached at READ COMMITTED is attached read only, which answers ahead of the level
+statement ok
+CALL ducklake_create_branch('own', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_reader (METADATA_CATALOG 'meta_reader', BRANCH 'dev',
+    META_ISOLATION_LEVEL 'READ COMMITTED')
+
+statement error
+CALL ducklake_revert('dev_reader', 10)
+----
+Invalid Input Error: Cannot write to "dev_reader", which is attached in read-only mode
+
+# dev is attached to write and commits its snapshot 11, then its metadata catalog is attached again at READ COMMITTED
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta_dev', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (20, 'dev')
+
+statement ok
+DETACH meta_dev
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta_dev (ISOLATION_LEVEL 'READ COMMITTED')
+
+foreach snapshot NULL 11
+
+statement error
+CALL ducklake_revert('dev', {snapshot})
+----
+<REGEX>:.*snapshots yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to revert\n
+
+endloop
+
+# at the default level the revert is a commit of the branch
+statement ok
+DETACH meta_dev
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta_dev
+
+query TTIII
+CALL ducklake_revert('dev', 11)
+----
+main	t	0	0	1
+
+query IT
+SELECT snapshot_id, changes_made FROM meta_own.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+11	inserted_into_table:1
+12	deleted_from_table:1
