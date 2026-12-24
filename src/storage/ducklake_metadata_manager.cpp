@@ -11655,6 +11655,20 @@ WHERE table_id IN (%s);)",
 			tables_to_delete_from.push_back("ducklake_inlined_data_visibility");
 			tables_to_delete_from.push_back("ducklake_column_id_counter");
 		}
+		if (transaction.GetCatalog().OnBranch()) {
+			// a branch registers the inlined data tables it made apart from those of main
+			tables_to_delete_from.push_back("ducklake_branch_inlined_data_tables");
+			for (auto &registration : ReadBranchRegistrations(branch_id)) {
+				auto &table_id = registration.first;
+				if (std::find(cleanup_tables.begin(), cleanup_tables.end(), table_id) == cleanup_tables.end()) {
+					continue;
+				}
+				auto &inlined_table = registration.second;
+				// the drop below takes the table by this name, so the name has to carry its row
+				VerifyInlinedTableName(inlined_table.table_name, table_id, branch_id, inlined_table.schema_version);
+				inlined_tables_to_drop.push_back(std::move(inlined_table.table_name));
+			}
+		}
 		for (auto &delete_tbl : tables_to_delete_from) {
 			auto result = Execute(StringUtil::Format(R"(
 DELETE FROM {METADATA_CATALOG}.%s
