@@ -1,0 +1,163 @@
+# name: test/sql/branches/branch_merge_reset_data_file_later_date_deleted.test
+# description: a deletion of a row that leaves a data file a reset kept leaves with the row at the merge
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with three inlined rows of main
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev flushes the rows of its snapshots 3 to 5 into one file and those of 7 and 8 into a second one
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+INSERT INTO dev.t VALUES (21)
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+DETACH dev
+
+# dev deletes two rows of the first file and one of the second at its snapshot 10, which a reset keeps
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i IN (11, 12, 20)
+
+statement ok
+INSERT INTO dev.t VALUES (30)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 10)
+
+# by hand a deleted row of the first file and both rows of the second are dated behind the reset, no writer dates a row
+# behind its deletion
+statement ok
+SET VARIABLE file_id = (SELECT data_file_id FROM meta.ducklake_file_visibility WHERE snapshot_id = 3)
+
+statement ok
+SET VARIABLE old_file = '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' ||
+    (SELECT path FROM meta.ducklake_data_file WHERE data_file_id = getvariable('file_id'))
+
+statement ok
+COPY (SELECT i, _ducklake_internal_row_id, CASE i WHEN 11 THEN 90 ELSE _ducklake_internal_snapshot_id END AS _ducklake_internal_snapshot_id
+    FROM read_parquet(getvariable('old_file')) ORDER BY _ducklake_internal_row_id)
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/later.parquet'
+(FIELD_IDS {i: 1, _ducklake_internal_row_id: 2147483540, _ducklake_internal_snapshot_id: 2147483539})
+
+statement ok
+SET VARIABLE new_size = (SELECT size FROM read_blob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/later.parquet'))
+
+statement ok
+UPDATE meta.ducklake_data_file SET path = 'later.parquet', path_is_relative = true, footer_size = NULL, partial_max = 90,
+    file_size_bytes = getvariable('new_size')
+WHERE data_file_id = getvariable('file_id')
+
+statement ok
+SET VARIABLE file_id = (SELECT data_file_id FROM meta.ducklake_file_visibility WHERE snapshot_id = 7)
+
+statement ok
+SET VARIABLE old_file = '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' ||
+    (SELECT path FROM meta.ducklake_data_file WHERE data_file_id = getvariable('file_id'))
+
+statement ok
+COPY (SELECT i, _ducklake_internal_row_id, 90::BIGINT AS _ducklake_internal_snapshot_id
+    FROM read_parquet(getvariable('old_file')) ORDER BY _ducklake_internal_row_id)
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/all_later.parquet'
+(FIELD_IDS {i: 1, _ducklake_internal_row_id: 2147483540, _ducklake_internal_snapshot_id: 2147483539})
+
+statement ok
+SET VARIABLE new_size = (SELECT size FROM read_blob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/all_later.parquet'))
+
+statement ok
+UPDATE meta.ducklake_data_file SET path = 'all_later.parquet', path_is_relative = true, footer_size = NULL, partial_max = 90,
+    file_size_bytes = getvariable('new_size')
+WHERE data_file_id = getvariable('file_id')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 10]	[0, 1, 2, 3]
+
+statement ok
+INSERT INTO dev.t VALUES (40)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# the first file holds the rows of 10 and 12 and the deletion of 12, the second went with its delete file
+query III
+SELECT record_count, row_id_start, partial_max FROM meta.ducklake_data_file ORDER BY ALL
+----
+1	9	NULL
+2	3	7
+
+query II
+SELECT delete_count, partial_max FROM meta.ducklake_delete_file
+----
+1	NULL
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 11)
+----
+[1, 2, 3, 10, 12]	[0, 1, 2, 3, 5]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 10, 40]	[0, 1, 2, 3, 9]
+
+# the two files that were replaced by hand are the only ones no row names
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', dry_run => true, cleanup_all => true)
+----
+2
+
+include test/template/branch_write_invariants.test_template

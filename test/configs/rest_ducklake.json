@@ -1757,6 +1757,7 @@
         "test/sql/branches/branch_merge_reset_data_file_encrypted.test",
         "test/sql/branches/branch_merge_reset_data_file_ended.test",
         "test/sql/branches/branch_merge_reset_data_file_flushed_delete.test",
+        "test/sql/branches/branch_merge_reset_data_file_later_date_deleted.test",
         "test/sql/branches/branch_merge_reset_data_file_merged.test",
         "test/sql/branches/branch_merge_reset_data_file_no_offset.test",
         "test/sql/branches/branch_merge_reset_data_file_no_row.test",
