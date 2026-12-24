@@ -365,3 +365,20 @@ SELECT list(a ORDER BY rowid) FROM {branch}.u WHERE a BETWEEN 30 AND 39
 [30, 31, 32, 33, 34, 35, 36, 37, 38, 39]
 
 endloop
+
+# the rows of sib keep their order too, on PostgreSQL an update by hand moves the first one behind the others
+statement ok
+INSERT INTO sib.t VALUES (50, NULL, NULL, NULL), (51, NULL, NULL, NULL), (52, NULL, NULL, NULL)
+
+statement ok
+UPDATE meta.ducklake_inlined_data_1_3_3 SET a = 50 WHERE id = 50
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'sib', 7)
+----
+main	t	3	0	0
+
+query T
+SELECT list((id, a) ORDER BY rowid) FROM dev.t WHERE id BETWEEN 50 AND 52
+----
+[(50, 50), (51, NULL), (52, NULL)]

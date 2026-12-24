@@ -8336,18 +8336,18 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataInsertions(
     const vector<string> &columns_to_read, optional_ptr<const DuckLakeBranchChain> read_chain) {
 	auto &chain = ReadChain(read_chain);
 	auto col_names = InlinedColNames();
+	// a cherry pick writes the rows in the order it reads them
+	auto order = read_chain ? StringUtil::Format("\nORDER BY inlined_data.%s ASC", col_names.row_id) : string();
 	if (chain.OnBranch()) {
 		// the versions born in the view from the start snapshot on, ended ones included
 		return Query(end_snapshot, StringUtil::Format(R"(
 SELECT %s
 FROM {METADATA_CATALOG}.%s inlined_data
-WHERE %s AND inlined_data.%s >= %d;)",
+WHERE %s AND inlined_data.%s >= %d%s;)",
 		                                              GetProjection(columns_to_read), inlined_table_name,
 		                                              InlinedBirthView(chain, col_names), col_names.begin_snapshot,
-		                                              start_snapshot.snapshot_id));
+		                                              start_snapshot.snapshot_id, order));
 	}
-	// a cherry pick writes the rows in the order it reads them, the join with their ends keeps none
-	auto order = read_chain ? StringUtil::Format("\nORDER BY inlined_data.%s ASC", col_names.row_id) : string();
 	return ReadInlinedDataChanges(start_snapshot, end_snapshot, inlined_table_name, columns_to_read,
 	                              col_names.begin_snapshot, order);
 }
