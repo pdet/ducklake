@@ -247,6 +247,7 @@ static DuckLakeBranchSide BranchSideFromNames(ClientContext &context, DuckLakeCa
 	// the base can continue from a branch this transaction resets, which the listing leaves out
 	auto dropped = transaction.GetDroppedBranches();
 	branches.insert(branches.end(), dropped.begin(), dropped.end());
+	transaction.VerifyAttachedBranchRowIn(branches);
 	auto chain = catalog.AttachedChain();
 	bool attached = described_id == catalog.AttachedBranchId();
 	if (!attached) {
