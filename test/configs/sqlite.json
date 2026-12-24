@@ -286,6 +286,7 @@
         "test/sql/branches/branch_revert_open_transaction.test",
         "test/sql/branches/branch_revert_expiry_of_main.test",
         "test/sql/branches/branch_revert_concurrent.test",
+        "test/sql/branches/branch_revert_concurrent_flush.test",
         "test/sql/branches/branch_revert_concurrent_open.test",
         "test/sql/branches/branch_revert_concurrent_maintenance.test",
         "test/sql/branches/branch_revert_beside_merge.test",

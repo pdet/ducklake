@@ -433,6 +433,22 @@ static DuckLakeTableEntry &GetPickedTable(DuckLakeTransaction &transaction, cons
 	return table;
 }
 
+//! Fails where the entry of the table lacks an inlined data table of the transaction, its scans would miss the rows
+static void CheckInlinedDataTables(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
+                                   const DuckLakeTableEntry &table) {
+	// an entry loaded behind a flush or an ALTER of another transaction lacks the inlined data tables it dropped
+	auto missing_tables = transaction.GetMetadataManager().GetInlinedTableNames(table.GetTableId());
+	for (auto &inlined_table : table.GetInlinedDataTables()) {
+		missing_tables.erase(inlined_table.table_name);
+	}
+	if (!missing_tables.empty()) {
+		DuckLakeTransaction::ThrowCannotCherryPick(
+		    commit, StringUtil::Format("another transaction has flushed or altered table \"%s\", call it again in a "
+		                               "new transaction",
+		                               table.name.GetIdentifierName()));
+	}
+}
+
 //! A scan of the table that returns its columns when asked for them and the given virtual columns behind them
 static unique_ptr<LogicalOperator> PlanScan(Binder &binder, DuckLakeTableEntry &table, TableFunction scan_function,
                                             unique_ptr<FunctionData> bind_data, bool table_columns,
@@ -713,6 +729,9 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	vector<unique_ptr<LogicalOperator>> steps;
 	for (auto &table_id : tables) {
 		auto &table = GetPickedTable(transaction, *commit, table_id);
+		if (changes.tables_inserted_inlined.count(table_id) > 0 || changes.tables_deleted_inlined.count(table_id) > 0) {
+			CheckInlinedDataTables(transaction, *commit, table);
+		}
 		PlanPickedTable(context, binder, transaction, commit, table, written_tables.count(table_id) > 0,
 		                removed_tables.count(table_id) > 0, steps);
 	}
