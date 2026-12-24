@@ -121,12 +121,12 @@ DETACH b_vw
 statement error
 CALL ducklake_merge_branch('dl', 'b_vw')
 ----
-the view "numbered" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
+the view "numbered" of the branch reads a table at a version above that snapshot or at one the merge cannot judge, drop or replace it and expire the snapshots of the branch that show it, or reset the branch in front of them
 
 statement error
 CALL ducklake_rebase_branch('dl', 'b_vw')
 ----
-the view "numbered" of the branch reads a table at a version above that snapshot or at one the rebase cannot judge
+the view "numbered" of the branch reads a table at a version above that snapshot or at one the rebase cannot judge, drop or replace it and expire the snapshots of the branch that show it
 
 # each branch forks from main at 2 and reads its own snapshot 3
 statement ok
@@ -224,3 +224,30 @@ SELECT i FROM dl.recent ORDER BY i
 ----
 1
 2
+
+# a way out, the view is replaced and the snapshot that shows its text expires
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b_vw (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'b_vw', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE OR REPLACE VIEW b_vw.numbered AS SELECT i FROM t
+
+statement ok
+CALL ducklake_expire_snapshots('b_vw', versions => [4])
+
+statement ok
+DETACH b_vw
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'b_vw')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'b_vw')
+
+# the other, the branch is reset to the snapshot in front of the macro
+statement ok
+CALL ducklake_reset_branch('dl', 'b_tbl', version => 3)
+
+statement ok
+CALL ducklake_merge_branch('dl', 'b_tbl')
