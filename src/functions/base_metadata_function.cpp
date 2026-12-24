@@ -229,7 +229,7 @@ static idx_t BranchIdFromName(DuckLakeTransaction &transaction, const vector<Duc
 	return branch->branch_id;
 }
 
-//! Refuses a branch whose row a listing behind the reads of the call no longer holds
+//! Refuses a branch whose row is gone from the listing
 static void VerifyBranchRow(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id, const string &name) {
 	if (DuckLakeBranchChain::FindBranch(branches, branch_id)) {
 		return;

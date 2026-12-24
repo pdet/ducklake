@@ -1286,7 +1286,7 @@ SELECT list(snapshot_id) FROM ducklake_snapshots_since('dev', 'low', branch => '
 statement ok
 CALL disable_logging()
 
-# a call that names another branch lists the row of that branch alone behind its steps, on every catalog
+# a call that names another branch lists that branch and its base once more behind its steps, on every catalog
 query I
 FROM logged_steps(2)
 ----
