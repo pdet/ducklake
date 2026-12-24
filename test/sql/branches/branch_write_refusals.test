@@ -66,28 +66,6 @@ A DuckLake attached at a branch does not support schema changes yet
 include test/template/branch_lake_state.test_template
 
 statement error
-CREATE OR REPLACE TABLE dev.t (i INTEGER)
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-# a replacement that reads the table it replaces
-statement error
-CREATE OR REPLACE TABLE dev.t AS SELECT i + 1 AS i, j FROM dev.t
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-DROP TABLE dev.t
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
 ALTER TABLE dev.t RENAME TO t2
 ----
 A DuckLake attached at a branch does not support schema changes yet
@@ -659,7 +637,7 @@ include test/template/branch_lake_state.test_template
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
-52	1
+49	1
 
 # a refused statement leaves the attach writable, the commit message lands in the changes row of the branch
 statement ok

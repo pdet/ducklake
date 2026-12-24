@@ -6698,7 +6698,7 @@ string DuckLakeMetadataManager::DropTables(const set<TableIndex> &ids, bool rena
 	if (renamed) {
 		return batch_query;
 	}
-	// the rows a table owns are named by its id, a drop commits on main alone
+	// the rows a table owns are named by its id
 	batch_query += EndRowsById(chain, "partition", "table_id", ids, row_visibility);
 	batch_query += EndRowsById(chain, "column", "table_id", ids, row_visibility);
 	batch_query += EndRowsById(chain, "column_tag", "table_id", ids, row_visibility);

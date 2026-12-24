@@ -1679,12 +1679,12 @@ void DuckLakeTransaction::FlushChanges(ClientContext &context) {
 	auto retry_config = DuckLakeRetryConfig::FromContext(context);
 	auto transaction_changes = GetTransactionChanges();
 	if (ducklake_catalog.OnBranch()) {
-		// a commit on a branch drops no table and changes no branch or option
+		// a commit on a branch changes no branch or option
 		bool holds_flush = HoldsBranchFlush();
 		bool flushed_nothing = GetFlushedInlinedTables().empty() && GetFlushedInlinedFileDeletions().empty();
-		bool data_changes_alone = transaction_changes.OnlyWritesData(holds_flush) && (holds_flush || flushed_nothing) &&
-		                          ConfigOptionLockSql().empty();
-		if (!data_changes_alone) {
+		bool allowed = transaction_changes.AllowedOnBranch(holds_flush) && (holds_flush || flushed_nothing) &&
+		               ConfigOptionLockSql().empty();
+		if (!allowed) {
 			// LCOV_EXCL_START
 			CleanupFiles();
 			ducklake_catalog.ThrowUnsupportedOnBranch("this change");
@@ -3752,15 +3752,7 @@ bool DuckLakeTransaction::FileIsDropped(DataFileIndex file_id) const {
 	return state->dropped_files.find(file_id) != state->dropped_files.end();
 }
 
-void DuckLakeTransaction::VerifyDroppable(const CatalogEntry &entry) const {
-	if (ducklake_catalog.OnBranch() && entry.type == CatalogType::TABLE_ENTRY &&
-	    !IsTransactionLocal(entry.Cast<DuckLakeTableEntry>().GetTableId().index)) {
-		ducklake_catalog.ThrowUnsupportedOnBranch("schema changes");
-	}
-}
-
 void DuckLakeTransaction::DropEntry(ClientContext &context, CatalogEntry &entry) {
-	VerifyDroppable(entry);
 	catalog_version = ducklake_catalog.GetNewUncommittedCatalogVersion();
 	metadata_manager->OnDropEntry(entry);
 	switch (entry.type) {

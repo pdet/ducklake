@@ -107,25 +107,16 @@ Cannot drop entry "a" because there are entries that depend on it
 
 include test/template/branch_lake_state.test_template
 
-# with CASCADE the drop reaches the table, which a branch does not drop yet
-statement error
-DROP SCHEMA dev.s CASCADE
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-query III
-SELECT count(*), count(DISTINCT meta), count(DISTINCT files) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
-----
-2	1	1
-
 # dev and kid drop the inherited schema with what each of them holds in it
 statement ok
 DROP SCHEMA dev.a CASCADE
 
 statement ok
 DROP SCHEMA kid.a CASCADE
+
+# the drop of dev reaches the table in s as well
+statement ok
+DROP SCHEMA dev.s CASCADE
 
 include test/template/branch_lake_state.test_template
 
@@ -134,7 +125,7 @@ query II
 SELECT count(*), list(main_before = main ORDER BY capture) FROM (
     SELECT rowid AS capture, main, lag(main) OVER (ORDER BY rowid) AS main_before FROM lake_state)
 ----
-6	[NULL, true, false, true, true, true]
+5	[NULL, true, false, true, true]
 
 include test/template/branch_write_invariants.test_template
 
@@ -151,6 +142,7 @@ WHERE branch_id > 0 OR changes_made LIKE '%dropped%' ORDER BY branch_id, snapsho
 1	13	dropped_schema:7
 1	14	dropped_schema:8
 1	15	dropped_schema:1,dropped_schema:2,dropped_schema:9,dropped_view:3,dropped_view:10,dropped_scalar_macro:4
+1	16	dropped_schema:5,dropped_table:6
 2	12	created_schema:"k"
 2	13	dropped_schema:1,dropped_schema:2,dropped_schema:9,dropped_view:3,dropped_view:10,dropped_scalar_macro:4
 
@@ -180,7 +172,7 @@ schema	1	a	0	1	2	13
 schema	2	b	0	2	0	10
 schema	2	b	0	2	1	15
 schema	2	b	0	2	2	13
-schema	5	s	0	5	NULL	NULL
+schema	5	s	0	5	1	16
 schema	7	e	0	7	0	12
 schema	7	e	0	7	1	13
 schema	8	f	0	8	1	14
@@ -195,7 +187,7 @@ view	10	w	1	10	1	15
 view	10	w	1	10	2	13
 
 # main commits up to the last snapshot of dev
-loop i 0 3
+loop i 0 4
 
 statement ok
 INSERT INTO dl.s.t VALUES ({i})
@@ -205,14 +197,14 @@ endloop
 query II
 SELECT branch_id, max(snapshot_id) FROM meta.ducklake_snapshot GROUP BY branch_id ORDER BY branch_id
 ----
-0	15
-1	15
+0	16
+1	16
 2	13
 
 # main reads its own changes from the fork on
 foreach lineage main
 
-loop version 8 16
+loop version 8 17
 
 include test/template/branch_catalog_reads.test_template
 
@@ -231,11 +223,12 @@ main	12	f main s	NULL	NULL
 main	13	f main s	NULL	NULL
 main	14	f main s	NULL	NULL
 main	15	f main s	NULL	NULL
+main	16	f main s	NULL	NULL
 
 query II
 SELECT (SELECT count(*) FROM dl.f.u), (SELECT list(i ORDER BY i) FROM dl.s.t)
 ----
-0	[0, 1, 2]
+0	[0, 1, 2, 3]
 
 # an expiry and a cleanup of main leave what the branches read, main keeps the fork, its head and the expiry
 statement ok
@@ -247,14 +240,14 @@ CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
 ----
-[8, 15, 16]
+[8, 16, 17]
 
 statement ok
 TRUNCATE catalog_reads
 
 foreach lineage dev
 
-loop version 8 16
+loop version 8 17
 
 include test/template/branch_catalog_reads.test_template
 
@@ -283,6 +276,7 @@ dev	12	a a.b a.c e f main s	b.v(1 AS x) c.w(2 AS x)	b.m((x + 1))
 dev	13	a a.b a.c f main s	b.v(1 AS x) c.w(2 AS x)	b.m((x + 1))
 dev	14	a a.b a.c main s	b.v(1 AS x) c.w(2 AS x)	b.m((x + 1))
 dev	15	main s	NULL	NULL
+dev	16	main	NULL	NULL
 kid	11	a a.b a.c e f main own s	b.v(1 AS x) c.w(2 AS x)	b.m((x + 1))
 kid	12	a a.b a.c e f k main own s	b.v(1 AS x) c.w(2 AS x)	b.m((x + 1))
 kid	13	e f k main own s	NULL	NULL
@@ -292,11 +286,11 @@ query II
 SELECT database_name, string_agg(schema_name, ' ' ORDER BY schema_name) FROM duckdb_schemas()
 WHERE database_name IN ('dl', 'dev', 'kid') GROUP BY database_name ORDER BY database_name
 ----
-dev	main s
+dev	main
 dl	f main s
 kid	e f k main own s
 
 query II
-SELECT (SELECT count(*) FROM dev.s.t), (SELECT count(*) FROM kid.s.t)
+SELECT (SELECT count(*) FROM dev.s.t AT (VERSION => 15)), (SELECT count(*) FROM kid.s.t)
 ----
 0	0
