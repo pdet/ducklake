@@ -26,6 +26,10 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 ----
 8	inlined_insert:1,inlined_delete:1
 
+# a cached file is read without being opened, so the cache is off and the read of a closed file is refused
+statement ok
+SET enable_external_file_cache = false
+
 # from here the session opens the files of the schema main alone, a read of the file of s ends with a permission error
 statement ok
 SET allowed_directories = ['{DATA_PATH}/{BASE_TEST_NAME}_files/main/']

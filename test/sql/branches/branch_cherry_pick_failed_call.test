@@ -49,6 +49,10 @@ CREATE MACRO new_files() AS (
 statement ok
 SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/**'))
 
+# a cached file is read without being opened, so the cache is off and the read of a closed file is refused
+statement ok
+SET enable_external_file_cache = false
+
 # from here the session opens the files of the schema main alone, a read of the file of s ends with a permission error
 statement ok
 SET allowed_directories = ['{DATA_PATH}/{BASE_TEST_NAME}_files/main/']
