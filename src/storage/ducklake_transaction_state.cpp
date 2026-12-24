@@ -1521,7 +1521,11 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 			continue;
 		}
 		// the successor is a file of the target from the oldest date it holds
-		auto begin_snapshot = file.begin_snapshot + merge.snapshot_offset;
+		auto begin_snapshot = file.begin_snapshot;
+		if (file.superseded_begin_snapshot.IsValid()) {
+			begin_snapshot = MinValue(begin_snapshot, file.superseded_begin_snapshot.GetIndex());
+		}
+		begin_snapshot += merge.snapshot_offset;
 		if (written_file.begin_snapshot.IsValid() && written_file.begin_snapshot.GetIndex() >= first_date) {
 			begin_snapshot = written_file.begin_snapshot.GetIndex();
 		}
