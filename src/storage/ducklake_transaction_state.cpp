@@ -1123,7 +1123,7 @@ struct MergeSideSnapshot {
 	//! The tables in which a column lost its NULL values and those whose inlined rows were ended
 	set<TableIndex> tables_set_not_null;
 	set<TableIndex> tables_deleted_inlined_rows;
-	//! The data files that were deleted from or rewritten, and those that ended, also with their table
+	//! The data files that were deleted from or rewritten, and those that ended
 	set<DataFileIndex> files;
 	set<DataFileIndex> ended_files;
 	//! Whether the other side deleted from or compacted a table this snapshot deleted from
