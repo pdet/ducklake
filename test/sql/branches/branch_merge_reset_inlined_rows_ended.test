@@ -1,0 +1,99 @@
+# name: test/sql/branches/branch_merge_reset_inlined_rows_ended.test
+# description: an inlined row a kept commit inserted and a later kept commit deleted is no row of main to a flush of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t and u have the ids 1 and 2, main inlines two rows of t at its snapshot 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev inlines 50 at its snapshot 4, deletes it at 5 and inlines 51 at 6, the reset keeps snapshot 5
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (50)
+
+statement ok
+DELETE FROM dev.t WHERE i = 50
+
+statement ok
+INSERT INTO dev.t VALUES (51)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.u VALUES (11)
+
+query IT
+SELECT (SELECT id FROM dev.current_snapshot()), list(i ORDER BY i) FROM dev.t
+----
+6	[1, 2]
+
+statement ok
+DETACH dev
+
+# main flushes its two rows as its snapshot 6, the end of the row the branch inserted itself meets nothing
+query TTI
+CALL ducklake_flush_inlined_data('dl')
+----
+main	t	2
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+query IIT
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+4	7	{inlined_insert=[1]}
+5	8	{inlined_delete=[1]}
+6	9	{inlined_insert=[2]}
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query ITT
+SELECT (SELECT id FROM dl.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+10	[1, 2]	[0, 1]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)
+----
+[1, 2, 50]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.u
+----
+[11]

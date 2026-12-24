@@ -33,10 +33,12 @@
     {
       "reason": "Puts a view with a DuckDB function in the place of a metadata table, which only a DuckDB catalog runs",
       "paths": [
+        "test/sql/branches/branch_merge_conflicts_failed_listing.test",
         "test/sql/branches/branch_merge_failed_listing.test",
         "test/sql/branches/branch_merge_inlined_rows_left.test",
         "test/sql/branches/branch_merge_failed_read.test",
-        "test/sql/branches/branch_merge_into_parent_failed_listing.test"
+        "test/sql/branches/branch_merge_into_parent_failed_listing.test",
+        "test/sql/branches/branch_merge_resolve_both_two_reads.test"
       ]
     },
     {
@@ -67,6 +69,9 @@
         "test/sql/remove_orphans/metadata_in_data_path.test",
         "test/sql/branches/branch_merge_unknown_publication_files.test",
         "test/sql/branches/branch_rebase_unknown_publication_files.test",
+        "test/sql/branches/branch_merge_dated_back_delete_file_read_failed.test",
+        "test/sql/branches/branch_merge_dated_back_delete_file_read_retry.test",
+        "test/sql/branches/branch_merge_look_own_mark.test",
         "test/sql/transaction/commit_unknown_publication_fatal_error.test",
         "test/sql/transaction/commit_unknown_publication_files.test",
         "test/sql/transaction/commit_unknown_publication_conflict_words.test",

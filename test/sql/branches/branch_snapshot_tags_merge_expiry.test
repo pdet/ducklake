@@ -100,11 +100,11 @@ query IITTIT
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true) WHERE changes::VARCHAR LIKE '%tags_%'
 ORDER BY source_snapshot
 ----
-7	11	{tags_created=[v1]}	NULL	0	dev
-9	13	{tags_created=[brief]}	NULL	0	dev
-11	15	{tags_created=[moved]}	NULL	0	dev
-13	17	{tags_created=[moved], tags_dropped=[moved]}	NULL	0	dev
-14	18	{tags_dropped=[base]}	NULL	0	dev
+7	11	{tags_created=[v1]}	NULL	0	{}	dev
+9	13	{tags_created=[brief]}	NULL	0	{}	dev
+11	15	{tags_created=[moved]}	NULL	0	{}	dev
+13	17	{tags_created=[moved], tags_dropped=[moved]}	NULL	0	{}	dev
+14	18	{tags_dropped=[base]}	NULL	0	{}	dev
 
 query I
 SELECT count(*) FROM ducklake_merge_branch('dl', 'dev')

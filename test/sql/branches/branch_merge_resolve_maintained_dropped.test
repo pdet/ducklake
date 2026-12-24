@@ -1,0 +1,129 @@
+# name: test/sql/branches/branch_merge_resolve_maintained_dropped.test
+# description: a flush, a rewrite or a merge of files of a branch on a table main dropped is a conflict of that table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# a to d are the tables 1 to 4, the creation of the branch is snapshot 5
+statement ok
+CREATE TABLE dl.a (i INTEGER)
+
+statement ok
+CREATE TABLE dl.b (i INTEGER)
+
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+statement ok
+CREATE TABLE dl.d (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+# the branch inlines a row of a and of d and flushes both, rewrites a file of b and merges two files of c
+statement ok
+INSERT INTO dev.a VALUES (1)
+
+statement ok
+INSERT INTO dev.d VALUES (4)
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+INSERT INTO dev.b SELECT range FROM range(50)
+
+statement ok
+DELETE FROM dev.b WHERE i < 30
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dev', 'b', delete_threshold => 0)
+----
+1	1
+
+statement ok
+INSERT INTO dev.c SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dev.c SELECT range FROM range(20, 40)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dev', 'c')
+----
+2	1
+
+statement ok
+DETACH dev
+
+# main drops a, b and c
+statement ok
+DROP TABLE dl.a
+
+statement ok
+DROP TABLE dl.b
+
+statement ok
+DROP TABLE dl.c
+
+# each call of the branch meets the drop of its table as the rows do, and takes main
+query TITTIT
+SELECT unit, table_id, branch_change, main_change, first_source_snapshot, answers::VARCHAR
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id, first_source_snapshot, branch_change
+----
+table	1	inlined_insert	dropped_table	5	[main]
+table	1	inline_flush	dropped_table	7	[main]
+table	2	inserted_into_table	dropped_table	8	[main]
+table	2	deleted_from_table	dropped_table	9	[main]
+table	2	rewrite_delete	dropped_table	10	[main]
+table	3	inserted_into_table	dropped_table	11	[main]
+table	3	merge_adjacent	dropped_table	13	[main]
+
+query ITT
+SELECT source_snapshot, changes::VARCHAR, resolved::VARCHAR
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main'})
+----
+5	{}	{main=[1]}
+6	{inlined_insert=[4]}	{}
+7	{flushed_inlined=[4]}	{main=[1]}
+8	{}	{main=[2]}
+9	{}	{main=[2]}
+10	{}	{main=[2]}
+11	{}	{main=[3]}
+12	{}	{main=[3]}
+13	{}	{main=[3]}
+
+# the row of d and its flush land, nothing of the dropped tables does
+query I
+SELECT i FROM dl.d
+----
+4
+
+query II
+SELECT table_id, count(*) FROM meta.ducklake_data_file GROUP BY ALL ORDER BY ALL
+----
+4	1
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+statement ok
+DETACH dl

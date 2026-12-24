@@ -1,0 +1,30 @@
+# The state for a merge whose branch deletes from a data file of main inside a commit attempt, needs {schema}
+
+# t has the id 1 and forty rows in one data file, u has the id 2 and one inlined row, snapshots 1 to 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(40)
+
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (0)
+
+# dev has the id 1 and continues from snapshot 4 of main, its creation is snapshot 5 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# dev writes a data file of u as its snapshot 5
+statement ok
+INSERT INTO at_dev.u SELECT range FROM range(20)
+
+# main deletes fifteen rows of t as its snapshot 6, the first delete file on the data file
+statement ok
+DELETE FROM dl.t WHERE i < 15

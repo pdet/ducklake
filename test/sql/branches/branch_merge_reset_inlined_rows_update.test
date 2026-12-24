@@ -1,0 +1,118 @@
+# name: test/sql/branches/branch_merge_reset_inlined_rows_update.test
+# description: the versions of an inlined row a reset branch updated before and behind the snapshot it was reset to
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with three inlined rows of main
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the branch inlines 10 and updates it twice, the reset keeps the first update
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+UPDATE dev.t SET i = 100 WHERE i = 10
+
+statement ok
+UPDATE dev.t SET i = 1000 WHERE i = 100
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 20, 100]	[0, 1, 2, 4, 3]
+
+statement ok
+DETACH dev
+
+# the table of the old row holds the three versions of the row, the visibility table the end of each update
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_2_1 ORDER BY ALL
+----
+3	3	10	1
+3	4	100	1
+3	5	1000	1
+
+query IIIIII
+SELECT * FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
+----
+1	3	1	3	1	4
+1	3	1	4	1	5
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 5)
+----
+[1, 2, 3, 10]	[0, 1, 2, 3]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 6)
+----
+[1, 2, 3, 100]	[0, 1, 2, 3]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 7)
+----
+[1, 2, 3, 20, 100]	[0, 1, 2, 4, 3]
+
+# the two kept versions and the kept end landed, the version and the end of the undone update did not
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_1 ORDER BY ALL
+----
+0	2	1	0
+1	2	2	0
+2	2	3	0
+3	5	10	0
+3	6	100	0
+4	7	20	0
+
+query IIIIII
+SELECT * FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
+----
+1	3	0	5	0	6
+
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+6	5
+
+query TT
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 1
+----
+1	100

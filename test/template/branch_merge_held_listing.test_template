@@ -1,4 +1,4 @@
-# Merges whose branch leaves or is reset behind the listing of their commit, needs the listing gate and {batches}
+# Merges whose branch leaves or is reset behind the listing of their commit, needs the listing gate, {listings} and {batches}
 
 # t has the id 1
 statement ok
@@ -99,7 +99,7 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the commit read the head of the branch once and no attempt followed the refusal
+# the commit read the head of the branch once
 query II
 SELECT count(*) FILTER (WHERE regexp_matches(query,
         'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id = 1;')),
@@ -221,7 +221,7 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the commit listed the branches twice and read the head of own once, no attempt followed the refusal
+# the commit read the head of own once, how often it listed the branches depends on the level
 query III
 SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
     count(*) FILTER (WHERE regexp_matches(query,
@@ -229,7 +229,7 @@ SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FR
     count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
 ----
-2	1	{batches}
+{listings}	1	{batches}
 
 statement ok
 DETACH at_own

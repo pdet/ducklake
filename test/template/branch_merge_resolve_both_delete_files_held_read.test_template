@@ -1,0 +1,102 @@
+# A merge with both whose main writes its delete file again between two reads of it in the commit, needs the
+# statement gate, {schema} and {batches}
+
+# the commit of a merge with both for t has read the delete files of the branch with the file of main each stands
+# for, then main writes its file again as its snapshot 5
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both'})
+----
+3	5	NULL	{both=[1]}
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_1.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv', 1, {wait})
+
+endloop
+
+# the attempt that met the commit of main is tried again, and the next one writes one file from the two it reads
+onlyif threadid=0
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_1.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+CALL truncate_duckdb_logs()
+
+onlyif threadid=1
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 40 AND 54
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# an attempt that read one state sent its batch and lost it on a key, one that saw two files of main sent none
+query I
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')) = {batches}
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+true
+
+# the merge landed above the commit of main: one delete file with the thirty rows of main and ten of the branch
+query III
+SELECT * FROM postgres_query('pg', 'SELECT data_file_id, delete_count, partial_max FROM {schema}.ducklake_delete_file')
+----
+0	40	6
+
+query II
+SELECT * FROM postgres_query('pg', 'SELECT snapshot_id, branch_id FROM {schema}.ducklake_delete_file_visibility')
+----
+4	0
+
+query IITI
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t),
+    (SELECT list(i ORDER BY i) FROM dl.t WHERE i < 40), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+7	20	[25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]	1
+
+statement ok
+DETACH dl

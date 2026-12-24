@@ -1,0 +1,163 @@
+# What a merge with answers of a branch that flushed or rewrote does at its commit behind another commit
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a commit behind a commit of main is tried again, the default number of retries is set here
+statement ok
+SET ducklake_max_retry_count = 10
+
+# t and u are the tables 1 and 2, each with one data file of 20 rows, snapshots 1 to 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(20)
+
+# flushed continues from 4, inlines two rows of t and flushes them, main deletes a row of t
+statement ok
+CALL ducklake_create_branch('dl', 'flushed')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS flushed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'flushed', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO flushed.t VALUES (100), (101)
+
+statement ok
+CALL ducklake_flush_inlined_data('flushed')
+
+statement ok
+DETACH flushed
+
+statement ok
+DELETE FROM dl.t WHERE i = 9
+
+statement ok con1
+BEGIN
+
+query IIT con1
+SELECT source_snapshot, snapshot, resolved::VARCHAR
+FROM ducklake_merge_branch('dl', 'flushed', resolve_tables => MAP {1: 'both'})
+----
+5	7	{both=[1]}
+6	8	{both=[1]}
+
+# main deletes another row behind the call, the attempt behind it plans the merge again and lands
+statement ok con2
+DELETE FROM dl.t WHERE i = 10
+
+statement ok con1
+COMMIT
+
+query IIT
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t),
+    (SELECT list(i ORDER BY i)::VARCHAR FROM dl.t WHERE i IN (9, 10, 100, 101))
+----
+10	20	[100, 101]
+
+# rewrote writes a file of 20 rows of u, deletes fifteen of them and rewrites the file, main deletes a row of u
+statement ok
+CALL ducklake_create_branch('dl', 'rewrote')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rewrote (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'rewrote', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO rewrote.u SELECT range FROM range(100, 120)
+
+statement ok
+DELETE FROM rewrote.u WHERE i BETWEEN 100 AND 114
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('rewrote', 'u', delete_threshold => 0)
+----
+1	1
+
+statement ok
+DETACH rewrote
+
+statement ok
+DELETE FROM dl.u WHERE i = 9
+
+statement ok con1
+BEGIN
+
+query IIT con1
+SELECT source_snapshot, snapshot, resolved::VARCHAR
+FROM ducklake_merge_branch('dl', 'rewrote', resolve_tables => MAP {2: 'main'})
+----
+11	13	{main=[2]}
+12	14	{main=[2]}
+13	15	{main=[2]}
+
+# main inserts into u behind the call, the attempt behind it leaves the three snapshots of the branch out again
+statement ok con2
+INSERT INTO dl.u VALUES (200)
+
+statement ok con1
+COMMIT
+
+query III
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.u),
+    (SELECT count(*) FROM dl.u WHERE i BETWEEN 100 AND 119)
+----
+17	20	0
+
+# moved inlines a row of t, main deletes a row of t
+statement ok
+CALL ducklake_create_branch('dl', 'moved')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS moved (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'moved', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO moved.t VALUES (300)
+
+statement ok
+DELETE FROM dl.t WHERE i = 11
+
+statement ok con1
+BEGIN
+
+query IIT con1
+SELECT source_snapshot, snapshot, resolved::VARCHAR
+FROM ducklake_merge_branch('dl', 'moved', resolve_tables => MAP {1: 'both'})
+----
+18	20	{both=[1]}
+
+# the branch flushes behind the call: the answers of the call did not see that snapshot
+statement ok con2
+CALL ducklake_flush_inlined_data('moved')
+
+statement error con1
+COMMIT
+----
+with answers - but the branch has committed since the call, its newest snapshot was 18 and is 19
+
+# main and the branch stay as they were
+query II
+SELECT (SELECT count(*) FROM ducklake_branches('dl')), (SELECT count(*) FROM dl.t WHERE i = 300)
+----
+2	0
+
+query I
+SELECT count(*) FROM moved.t WHERE i = 300
+----
+1
+
+statement ok
+DETACH moved
+
+statement ok
+DETACH dl

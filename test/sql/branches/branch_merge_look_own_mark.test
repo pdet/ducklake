@@ -1,0 +1,70 @@
+# name: test/sql/branches/branch_merge_look_own_mark.test
+# description: the look behind the last attempt of a merge that a commit met judges what its own reads find
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(40)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the branch deletes a row inlined, main writes a delete file on the same data file
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DETACH dev
+
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 20 AND 34
+
+statement ok con1
+SET ducklake_max_retry_count = 0
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+
+# main replaces its delete file behind the call and removes the one the call read
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 2 AND 16
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+# by hand the statement that lists the delete files of main fails from here on
+statement ok
+ALTER TABLE meta.ducklake_delete_file RENAME TO delete_file_rows
+
+statement ok
+CREATE VIEW meta.ducklake_delete_file AS
+SELECT * REPLACE (CASE WHEN contains(current_query(), 'ORDER BY file.delete_file_id;')
+    THEN CAST('row read probe' AS INTEGER)::VARCHAR ELSE format END AS format)
+FROM meta.delete_file_rows
+
+# the attempt met the removed file and a commit of main, the look met a failed statement: the commit of main is told
+statement error con1
+COMMIT
+----
+<REGEX>:.*Exceeded the maximum retry count of 0 (.|\n)*has committed on main while the merge was planned.*

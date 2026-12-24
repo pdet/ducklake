@@ -156,15 +156,10 @@ DETACH br
 statement ok
 CALL ducklake_reset_branch('dl', 'held', version => 13)
 
-statement error
-SELECT * FROM ducklake_merge_branch('dl', 'held', dry_run => true)
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'held', dry_run => true)
 ----
-Cannot merge branch "held" yet, the commits its reset kept hold inlined rows
-
-statement error
-CALL ducklake_merge_branch('dl', 'held')
-----
-Cannot merge branch "held" yet, the commits its reset kept hold inlined rows
+13	15
 
 query IT
 SELECT (SELECT count(*) FROM ducklake_branches('dl')), (SELECT list(i ORDER BY i) FROM dl.t)

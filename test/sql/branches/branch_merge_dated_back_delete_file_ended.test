@@ -1,0 +1,62 @@
+# name: test/sql/branches/branch_merge_dated_back_delete_file_ended.test
+# description: a branch that ended a data file takes both beside a delete file of main that a flush dated back
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a data file at snapshot 2, main deletes a row of it at 3, before the branch
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+# the creation is snapshot 4, the flush of main writes that deletion into a delete file at 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch ends the data file, main inserts a row at 6
+statement ok
+DELETE FROM dev.t
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.t VALUES (100)
+
+# the delete file holds no deletion behind the fork, so the end of the file meets no change of main on it
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
+----
+4	7	NULL	{both=[1]}
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+
+# the row that main inserted behind the fork stays alone
+query III
+SELECT count(*), min(i), max(i) FROM dl.t
+----
+1	100	100

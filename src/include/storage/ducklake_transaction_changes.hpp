@@ -51,6 +51,9 @@ struct TransactionChangeInformation {
 	case_insensitive_set_t created_branches;
 	case_insensitive_set_t dropped_branches;
 	case_insensitive_set_t merged_branches;
+	//! The tables a merge of the commit leaves out by the answer main, and those whose conflicts it passes by both
+	set<TableIndex> tables_resolved_main;
+	set<TableIndex> tables_resolved_both;
 	//! The snapshots the commit expires, read in each commit attempt
 	set<idx_t> expired_snapshots;
 
@@ -121,12 +124,18 @@ struct SnapshotChangeInformation {
 	case_insensitive_set_t created_branches;
 	case_insensitive_set_t dropped_branches;
 	case_insensitive_set_t merged_branches;
+	//! The tables a merge left out by the answer main or passed by the answer both, no rule of a commit reads them
+	set<TableIndex> tables_resolved_main;
+	set<TableIndex> tables_resolved_both;
 	set<idx_t> expired_snapshots;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
 	//! Whether a change list holds an entry that a cherry pick does not take, the first such entry is returned
 	static bool FindChangeNotPicked(const string &changes_made, string &entry);
 	//! The change list without created branches, every expired snapshot above the given one moved
 	static string MoveExpiredSnapshots(const string &changes_made, idx_t after_snapshot, idx_t offset);
+	//! The change list without what it names for the rows of the given tables, in files and inlined, and without
+	//! their flushes, rewrites and merges of files
+	static string WithoutRowChanges(const string &changes_made, const set<TableIndex> &tables);
 };
 
 } // namespace duckdb

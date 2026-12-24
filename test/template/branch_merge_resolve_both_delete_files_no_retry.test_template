@@ -1,0 +1,107 @@
+# A merge with both whose main writes its delete file again between two reads of it in a commit without a retry,
+# needs the statement gate and {schema}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+SET ducklake_max_retry_count = 0
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both'})
+----
+3	5	NULL	{both=[1]}
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_1.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv', 1, {wait})
+
+endloop
+
+# the attempt that met the commit of main has no retry left and tells that main committed while it planned
+onlyif threadid=0
+statement error
+COMMIT
+----
+another transaction has committed on main while the merge was planned
+
+onlyif threadid=0
+statement ok
+RESET ducklake_max_retry_count
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_1.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+CALL truncate_duckdb_logs()
+
+onlyif threadid=1
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 40 AND 54
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# no batch was sent
+query I
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+0
+
+# nothing of the merge landed: the file of the branch stands beside the file main wrote again
+query III
+SELECT * FROM postgres_query('pg', 'SELECT delete_count, partial_max, branch_id FROM {schema}.ducklake_delete_file
+    JOIN {schema}.ducklake_delete_file_visibility USING (delete_file_id) ORDER BY delete_count')
+----
+15	NULL	1
+30	5	0
+
+query III
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t),
+    (SELECT count(*) FROM ducklake_branches('dl'))
+----
+5	30	2
+
+statement ok
+DETACH dl

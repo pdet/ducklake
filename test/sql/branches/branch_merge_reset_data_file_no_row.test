@@ -1,0 +1,155 @@
+# name: test/sql/branches/branch_merge_reset_data_file_no_row.test
+# description: a data file a reset kept that holds no row of a kept commit does not reach main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with three inlined rows of main
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev flushes the row of its snapshot 3, then the rows of its snapshots 5 and 6 into a second file
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('dev')
+----
+1
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('dev')
+----
+2
+
+statement ok
+DETACH dev
+
+query I
+SELECT snapshot_id FROM meta.ducklake_file_visibility ORDER BY ALL
+----
+3
+5
+
+# by hand, the second file begins at snapshot 3 as an output of a merge of files does that holds the newer rows alone
+statement ok
+UPDATE meta.ducklake_file_visibility SET snapshot_id = 3 WHERE snapshot_id = 5
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 10]	[0, 1, 2, 3]
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+DETACH dev
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	5	2
+4	6	0
+5	7	0
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# main holds the first file alone, the second went with its event and its stats
+query III
+SELECT record_count, row_id_start, partial_max FROM meta.ducklake_data_file
+----
+1	3	5
+
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_file_visibility
+----
+0	5
+
+query I
+SELECT count(*) FROM meta.ducklake_file_column_stats
+----
+1
+
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats
+----
+5	7
+
+# both old files wait for their deletion, the file written without a row is gone
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+2
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', dry_run => true, cleanup_all => true)
+----
+0
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => 6)
+----
+[1, 2, 3, 10]	[0, 1, 2, 3]
+
+query III
+SELECT (SELECT id FROM dl.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+8	[1, 2, 3, 10, 20]	[0, 1, 2, 3, 6]
+
+query I
+SELECT i FROM ducklake_table_insertions('dl', 'main', 't', 5, 8) ORDER BY i
+----
+10
+20
+
+# main flushes and merges its files, no row of the undone commits comes back
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 10, 20]	[0, 1, 2, 3, 6]
+
+query I
+SELECT count(*) FROM dl.t WHERE i IN (11, 12)
+----
+0

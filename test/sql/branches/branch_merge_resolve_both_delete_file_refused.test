@@ -1,0 +1,184 @@
+# name: test/sql/branches/branch_merge_resolve_both_delete_file_refused.test
+# description: both stays refused beside inlined deletions of main where the branch ended the data file of its delete file, holds two on it or its file cannot carry the deletions of main before the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a, b, c and d are the tables 1 to 4 with the data files 0 to 3 of 40 rows, snapshots 1 to 8
+foreach name a b c d
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name a b c d
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(40)
+
+endloop
+
+# c gets a second data file, 4, at snapshot 9
+statement ok
+INSERT INTO dl.c SELECT 100 + range FROM range(40)
+
+# the creation is snapshot 10, dev continues from 9
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev at 10 writes a delete file on the data file of a and at 11 ends that data file, whose delete file stays
+statement ok
+DELETE FROM dev.a WHERE i < 15
+
+statement ok
+DELETE FROM dev.a
+
+# dev at 12 writes a delete file on the data file of b, at 13 and 14 one on each data file of c
+statement ok
+DELETE FROM dev.b WHERE i < 15
+
+statement ok
+DELETE FROM dev.c WHERE i < 15
+
+statement ok
+DELETE FROM dev.c WHERE i >= 125
+
+# dev at 15 writes a delete file of eleven rows on the data file of d and at 16 writes it again with eleven more
+statement ok
+DELETE FROM dev.d WHERE i <= 10
+
+statement ok
+DELETE FROM dev.d WHERE i BETWEEN 20 AND 30
+
+statement ok
+DETACH dev
+
+query IIII
+SELECT delete_file_id, data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file ORDER BY delete_file_id
+----
+5	0	15	NULL
+6	1	15	NULL
+7	2	15	NULL
+8	4	15	NULL
+10	3	22	16
+
+# main at 11 to 13 deletes one row of a, b and c inlined, at 14 to 16 every row of d that dev deleted
+statement ok
+DELETE FROM dl.a WHERE i = 20
+
+statement ok
+DELETE FROM dl.b WHERE i = 5
+
+statement ok
+DELETE FROM dl.c WHERE i = 5
+
+statement ok
+DELETE FROM dl.d WHERE i <= 9
+
+statement ok
+DELETE FROM dl.d WHERE i = 10 OR i BETWEEN 20 AND 28
+
+statement ok
+DELETE FROM dl.d WHERE i IN (29, 30)
+
+query TIIT
+SELECT unit, table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY table_id
+----
+data file	1	0	[main, both]
+data file	2	1	[main, both]
+data file	3	2	[main, both]
+data file	4	3	[main, both]
+
+# the end of a data file by the branch lands above its delete file and the deletion of main
+query IIT
+SELECT source_snapshot, snapshot, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'both', 2: 'main', 3: 'main', 4: 'main'}) WHERE source_snapshot IN (10, 11)
+----
+10	17	{both=[1]}
+11	18	{both=[1]}
+
+# by hand: an inlined deletion of main on the data file of b from before the fork, which the file of dev, written
+# without snapshots, cannot carry
+statement ok
+INSERT INTO meta."ducklake_inlined_delete_2" (file_id, row_id, begin_snapshot, branch_id) VALUES (1, 39, 9, 0)
+
+query TIIT
+SELECT unit, table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 2
+----
+data file	2	1	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both', 3: 'main', 4: 'main'})
+----
+Cannot merge branch "dev" yet, table 2 cannot take both: main holds an inlined deletion made since snapshot 9 on data file 1, which snapshot 12 of the branch deleted from
+
+statement ok
+DELETE FROM meta."ducklake_inlined_delete_2" WHERE begin_snapshot = 9
+
+# by hand: the second delete file of c names its first data file, two delete files of dev on one data file are a
+# state no writer leaves
+statement ok
+UPDATE meta.ducklake_delete_file SET data_file_id = 2 WHERE delete_file_id = 8
+
+query TIIT
+SELECT unit, table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 3
+----
+data file	3	2	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both', 4: 'main'})
+----
+Cannot merge branch "dev" yet, table 3 cannot take both: main holds an inlined deletion made since snapshot 9 on data file 2, which snapshot 13 of the branch deleted from
+
+statement ok
+UPDATE meta.ducklake_delete_file SET data_file_id = 4 WHERE delete_file_id = 8
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+16	2
+
+# b, c and d take both: the file of d gave up every row and is not written again
+query IIITT
+SELECT source_snapshot, snapshot, rewritten_files, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main', 2: 'both', 3: 'both', 4: 'both'})
+----
+10	17	0	NULL	{main=[1]}
+11	18	0	NULL	{main=[1]}
+12	19	1	NULL	{both=[2]}
+13	20	1	NULL	{both=[3]}
+14	21	0	NULL	{both=[3]}
+15	22	0	NULL	{both=[4]}
+16	23	0	NULL	{both=[4]}
+
+query III
+SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file ORDER BY data_file_id
+----
+1	14	NULL
+2	14	NULL
+4	15	NULL
+
+query IIII
+SELECT (SELECT count(*) FROM dl.a), (SELECT count(*) FROM dl.b), (SELECT count(*) FROM dl.c),
+    (SELECT count(*) FROM dl.d)
+----
+39	25	50	18
+
+statement ok
+DETACH dl

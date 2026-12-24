@@ -1,0 +1,138 @@
+# name: test/sql/branches/branch_merge_resolve_both_delete_files_doubt.test
+# description: both is refused for a row the delete files of both sides hold where one of the commits is not known to have only deleted it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a, b and c are the tables 1 to 3 with the data files 0 to 2 of 40 rows, snapshots 1 to 6
+foreach name a b c
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name a b c
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(40)
+
+endloop
+
+# the creation is snapshot 7, dev continues from 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev at 7 replaces fifteen rows of a, at 8 and 9 it deletes fifteen rows of b and of c
+statement ok
+UPDATE dev.a SET i = i + 100 WHERE i < 15
+
+statement ok
+DELETE FROM dev.b WHERE i < 15
+
+statement ok
+DELETE FROM dev.c WHERE i < 15
+
+statement ok
+DETACH dev
+
+# main at 8 deletes fifteen rows of a, at 9 replaces fifteen of b, at 10 deletes fifteen of c: five of each are rows
+# dev deleted or replaced, and each commit writes a delete file
+statement ok
+DELETE FROM dl.a WHERE i BETWEEN 10 AND 24
+
+statement ok
+UPDATE dl.b SET i = i + 200 WHERE i BETWEEN 10 AND 24
+
+statement ok
+DELETE FROM dl.c WHERE i BETWEEN 10 AND 24
+
+# main at 11 inserts a row into c, which a rule sets against the delete of the branch
+statement ok
+INSERT INTO dl.c VALUES (500)
+
+query II
+SELECT data_file_id, count(*) FROM meta.ducklake_delete_file GROUP BY ALL ORDER BY ALL
+----
+0	2
+1	2
+2	2
+
+# only the data file of c takes both: its two commits each only deleted the rows
+query TIIIIT
+SELECT unit, table_id, data_file_id, first_source_snapshot, main_snapshot, answers::VARCHAR
+FROM ducklake_merge_conflicts('dl', 'dev') WHERE unit = 'data file' ORDER BY table_id
+----
+data file	1	0	7	8	[main]
+data file	2	1	8	9	[main]
+data file	3	2	9	10	[main, both]
+
+# the branch replaced the rows main deleted
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main', 3: 'both'})
+----
+Cannot merge branch "dev", table 1 cannot take both: snapshot 7 of the branch and snapshot 8 of main both deleted position 10 of data file 0, and snapshot 7 of the branch also inserted into the table
+
+# main replaced the rows the branch deleted
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both', 3: 'both'})
+----
+Cannot merge branch "dev", table 2 cannot take both: snapshot 8 of the branch and snapshot 9 of main both deleted position 10 of data file 1, and snapshot 9 of main also inserted into the table
+
+# a list of main that names no deletion does not tell what its commit did: emptied by hand, the insert of main keeps
+# a conflict on the table
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = NULL WHERE branch_id = 0 AND snapshot_id = 10
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both'})
+----
+Cannot merge branch "dev", table 3 cannot take both: snapshot 9 of the branch and snapshot 10 of main both deleted position 10 of data file 2, and snapshot 10 of main lists no deletion from the table
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:3' WHERE branch_id = 0 AND snapshot_id = 10
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+11	2
+
+# the two tables take main, c takes both
+query IIITT
+SELECT source_snapshot, snapshot, rewritten_files, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both'})
+----
+7	12	0	NULL	{main=[1]}
+8	13	0	NULL	{main=[2]}
+9	14	1	NULL	{both=[3]}
+
+# the one file on the data file of c holds the rows of main and the ten of dev that main did not delete
+query III
+SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file ORDER BY data_file_id
+----
+0	15	NULL
+1	15	NULL
+2	25	14
+
+query IIIII
+SELECT (SELECT count(*) FROM dl.a), (SELECT count(*) FROM dl.a WHERE i >= 100), (SELECT count(*) FROM dl.b),
+    (SELECT count(*) FROM dl.b WHERE i >= 200), (SELECT count(*) FROM dl.c)
+----
+25	0	40	15	16
+
+statement ok
+DETACH dl

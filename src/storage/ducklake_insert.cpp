@@ -16,6 +16,7 @@
 #include "storage/ducklake_transaction.hpp"
 #include "common/ducklake_util.hpp"
 #include "common/parquet_file_scanner.hpp"
+#include "storage/ducklake_multi_file_reader.hpp"
 #include "storage/ducklake_scan.hpp"
 #include "storage/ducklake_inline_data.hpp"
 #include "storage/ducklake_geo_stats.hpp"
@@ -148,6 +149,17 @@ DuckLakeColumnStats DuckLakeInsert::ParseColumnStats(const LogicalType &type, co
 	return column_stats;
 }
 
+DuckLakeColumnStats DuckLakeInsert::WrittenColumnStats(const LogicalType &type, const vector<Value> &col_stats,
+                                                       idx_t row_count) {
+	auto column_stats = ParseColumnStats(type, col_stats);
+	if (row_count > 0 && column_stats.has_num_values && column_stats.num_values == 0) {
+		// the writer only counts the values of columns it collects statistics for
+		column_stats.has_num_values = false;
+		column_stats.has_null_count = false;
+	}
+	return column_stats;
+}
+
 static bool IsLeafColumnStats(const vector<Value> &col_stats) {
 	// only leaf columns report a size
 	for (auto &stat : col_stats) {
@@ -244,12 +256,7 @@ void DuckLakeInsert::AddWrittenFiles(DuckLakeInsertGlobalState &global_state, Da
 			if (field_id.Type().id() == LogicalTypeId::VARIANT) {
 				throw InvalidInputException("Top-level variant cannot have stats");
 			}
-			auto column_stats = ParseColumnStats(field_id.Type(), col_stats);
-			if (data_file.row_count > 0 && column_stats.has_num_values && column_stats.num_values == 0) {
-				// the writer only counts the values of columns it collects statistics for
-				column_stats.has_num_values = false;
-				column_stats.has_null_count = false;
-			}
+			auto column_stats = WrittenColumnStats(field_id.Type(), col_stats, data_file.row_count);
 			if (column_stats.null_count > 0 && column_names.size() == 1) {
 				// we wrote NULL values to a base column - verify NOT NULL constraint
 				Identifier column_name(column_names[0]);
@@ -617,16 +624,16 @@ static Value FileFieldIds(const LogicalType &type, const MultiFileColumnDefiniti
 	return Value::STRUCT(std::move(values));
 }
 
-//! The field of a file that a statistics name of the parquet writer leads to, with where the fields of a variant begin
-static idx_t FindStatsField(const vector<string> &path, const vector<Identifier> &names,
-                            const vector<LogicalType> &types, const vector<MultiFileColumnDefinition> &columns,
-                            LogicalType &field_type, optional_idx &variant_offset) {
+//! The field ids along a statistics name of the parquet writer, with where the fields of a variant begin
+static vector<idx_t> FindStatsFields(const vector<string> &path, const vector<Identifier> &names,
+                                     const vector<LogicalType> &types, const vector<MultiFileColumnDefinition> &columns,
+                                     LogicalType &field_type, optional_idx &variant_offset) {
 	reference<const vector<MultiFileColumnDefinition>> level(columns);
 	child_list_t<LogicalType> level_types;
 	for (idx_t col_idx = 0; col_idx < names.size(); col_idx++) {
 		level_types.emplace_back(names[col_idx], types[col_idx]);
 	}
-	optional_idx field_id;
+	vector<idx_t> fields;
 	for (idx_t depth = 0; depth < path.size() && !variant_offset.IsValid(); depth++) {
 		optional_idx child_idx;
 		for (idx_t idx = 0; idx < level_types.size(); idx++) {
@@ -637,7 +644,7 @@ static idx_t FindStatsField(const vector<string> &path, const vector<Identifier>
 		}
 		// the writer names the fields it was given, each of them passed FileFieldIds
 		auto &column = level.get()[child_idx.GetIndex()];
-		field_id = column.identifier.DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
+		fields.push_back(column.identifier.DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>());
 		field_type = level_types[child_idx.GetIndex()].second;
 		if (field_type.id() == LogicalTypeId::VARIANT) {
 			variant_offset = depth + 1;
@@ -649,11 +656,11 @@ static idx_t FindStatsField(const vector<string> &path, const vector<Identifier>
 			}
 		}
 	}
-	return field_id.GetIndex();
+	return fields;
 }
 
 DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
-                                               const DuckLakeMergedDataFile &data_file, idx_t fork, idx_t offset,
+                                               DuckLakeMergedDataFile &data_file, idx_t fork, idx_t offset,
                                                const std::function<void(const string &)> &on_create) {
 	DuckLakeFileData committed_file;
 	committed_file.path = data_file.path;
@@ -668,15 +675,20 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 	child_list_t<Value> field_ids;
 	vector<LogicalType> written_types;
 	optional_idx snapshot_column;
+	bool stores_row_ids = false;
 	for (idx_t col_idx = 0; col_idx < columns.size(); col_idx++) {
 		auto &column = columns[col_idx];
 		LogicalType written_type;
 		field_ids.emplace_back(names[col_idx], FileFieldIds(types[col_idx], column, data_file, written_type));
 		written_types.push_back(std::move(written_type));
-		if (types[col_idx].id() == LogicalTypeId::BIGINT &&
-		    column.identifier.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>() ==
-		        MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID) {
+		if (types[col_idx].id() != LogicalTypeId::BIGINT) {
+			continue;
+		}
+		auto field_id = column.identifier.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>();
+		if (field_id == MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID) {
 			snapshot_column = col_idx;
+		} else if (field_id == MultiFileReader::ROW_ID_FIELD_ID) {
+			stores_row_ids = true;
 		}
 	}
 	if (!snapshot_column.IsValid()) {
@@ -715,6 +727,11 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 
 	auto fork_snapshot = NumericCast<int64_t>(fork);
 	auto snapshot_offset = NumericCast<int64_t>(offset);
+	auto &kept_cap = data_file.kept_cap;
+	auto &left_out = data_file.left_out_positions;
+	left_out.clear();
+	int64_t newest_snapshot = 0;
+	idx_t first_position = 0;
 	DataChunk chunk;
 	chunk.Initialize(context, types);
 	DataChunk written_chunk;
@@ -724,10 +741,32 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 		snapshot_vector.Flatten();
 		auto snapshot_ids = FlatVector::GetDataMutable<int64_t>(snapshot_vector);
 		auto &validity = FlatVector::Validity(snapshot_vector);
+		SelectionVector kept_rows(chunk.size());
+		idx_t kept_count = 0;
 		for (idx_t row_idx = 0; row_idx < chunk.size(); row_idx++) {
-			if (validity.RowIsValid(row_idx) && snapshot_ids[row_idx] > fork_snapshot) {
+			bool dated = validity.RowIsValid(row_idx);
+			if (kept_cap.IsValid() && (!dated || snapshot_ids[row_idx] > NumericCast<int64_t>(kept_cap.GetIndex()))) {
+				// a row the reader of the branch leaves out by its date
+				left_out.push_back(first_position + row_idx);
+				continue;
+			}
+			if (dated && snapshot_ids[row_idx] > fork_snapshot) {
 				snapshot_ids[row_idx] += snapshot_offset;
 			}
+			if (dated) {
+				newest_snapshot = MaxValue(newest_snapshot, snapshot_ids[row_idx]);
+			}
+			if (!left_out.empty() && !stores_row_ids) {
+				// the row id of such a row is its position, which the rows that left would move
+				throw InvalidInputException("Cannot write the data file %s again, it stores no row ids and holds a "
+				                            "row behind a row of a commit a reset undid",
+				                            data_file.path);
+			}
+			kept_rows.set_index(kept_count++, row_idx);
+		}
+		first_position += chunk.size();
+		if (kept_count < chunk.size()) {
+			chunk.Slice(kept_rows, kept_count);
 		}
 		written_chunk.Reset();
 		for (idx_t col_idx = 0; col_idx < types.size(); col_idx++) {
@@ -773,6 +812,9 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 		written_file.row_group_count = row_group_count->second.GetValue<idx_t>();
 	}
 	written_file.encryption_key = data_file.encryption_key;
+	if (kept_cap.IsValid()) {
+		written_file.max_partial_file_snapshot = NumericCast<idx_t>(newest_snapshot);
+	}
 	// the catalog holds the size of each column in its file and the fields a variant is shredded into
 	set<string> stats_names;
 	for (auto &entry : stats.column_statistics) {
@@ -789,12 +831,13 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 		LogicalType field_type;
 		optional_idx variant_offset;
 		auto path = DuckLakeUtil::ParseQuotedList(stats_name, '.');
-		auto field_id = FindStatsField(path, names, written_types, columns, field_type, variant_offset);
+		auto fields = FindStatsFields(path, names, written_types, columns, field_type, variant_offset);
+		auto field_id = fields.back();
 		if (field_id == MultiFileReader::ROW_ID_FIELD_ID ||
 		    field_id == MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID) {
 			continue;
 		}
-		if (!variant_offset.IsValid()) {
+		if (!variant_offset.IsValid() && left_out.empty()) {
 			DuckLakeColumnStats field_stats(field_type);
 			field_stats.column_size_bytes = StringUtil::ToUnsigned(column_size->second.ToString());
 			written_file.column_stats.emplace(FieldIndex(field_id), std::move(field_stats));
@@ -804,12 +847,55 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 		for (auto &stat : column_stats) {
 			stats_list.push_back(Value::STRUCT({{"key", Value(stat.first)}, {"value", Value(stat.second.ToString())}}));
 		}
+		if (!variant_offset.IsValid()) {
+			auto field_stats = WrittenColumnStats(field_type, stats_list, written_file.row_count);
+			auto skips_stats = [&](idx_t field) {
+				return data_file.skipped_stats_fields.count(FieldIndex(field)) > 0;
+			};
+			if (std::any_of(fields.begin(), fields.end(), skips_stats)) {
+				field_stats.ClearBounds();
+			}
+			written_file.column_stats.emplace(FieldIndex(field_id), std::move(field_stats));
+			continue;
+		}
 		variant_stats[field_id].ParseVariantStats(path, variant_offset.GetIndex(), stats_list);
 	}
 	for (auto &entry : variant_stats) {
 		written_file.column_stats.emplace(FieldIndex(entry.first), entry.second.Finalize());
 	}
 	return written_file;
+}
+
+void DuckLakeInsert::ScanStoredRowIds(ClientContext &context, const DuckLakeFileData &data_file,
+                                      const std::function<void(idx_t, idx_t)> &read_row) {
+	if (!TryScanStoredRowIds(context, data_file, read_row)) {
+		throw InvalidInputException("Cannot read the row ids of the data file %s, it stores none", data_file.path);
+	}
+}
+
+bool DuckLakeInsert::TryScanStoredRowIds(ClientContext &context, const DuckLakeFileData &data_file,
+                                         const std::function<void(idx_t, idx_t)> &read_row) {
+	ParquetFileScanner scanner(context, data_file, true);
+	auto row_id_column =
+	    DuckLakeMultiFileReader::FindColumnByFieldId(scanner.GetColumns(), MultiFileReader::ROW_ID_FIELD_ID);
+	if (!row_id_column.IsValid() || scanner.GetTypes()[row_id_column.GetIndex()].id() != LogicalTypeId::BIGINT) {
+		return false;
+	}
+	scanner.SetColumnIds({row_id_column.GetIndex()});
+	DataChunk chunk;
+	chunk.Initialize(context, {LogicalType::BIGINT});
+	idx_t position = 0;
+	while (scanner.Scan(chunk)) {
+		auto row_ids = chunk.data[0].Values<int64_t>();
+		for (idx_t row_idx = 0; row_idx < chunk.size(); row_idx++, position++) {
+			if (!row_ids[row_idx].IsValid() || row_ids[row_idx].GetValue() < 0) {
+				throw InvalidInputException("Cannot read the row ids of the data file %s, a row stores none",
+				                            data_file.path);
+			}
+			read_row(position, NumericCast<idx_t>(row_ids[row_idx].GetValue()));
+		}
+	}
+	return true;
 }
 
 DuckLakeCopyOptions DuckLakeInsert::GetCopyOptions(ClientContext &context, DuckLakeCopyInput &copy_input) {

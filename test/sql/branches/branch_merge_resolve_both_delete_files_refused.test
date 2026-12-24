@@ -1,0 +1,205 @@
+# name: test/sql/branches/branch_merge_resolve_both_delete_files_refused.test
+# description: both stays refused beside a delete file of main where a side ended the data file, the branch holds two delete files on it or its file cannot carry the inlined deletions of main before the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a, b, c and d are the tables 1 to 4 with the data files 0 to 3 of 40 rows, snapshots 1 to 8
+foreach name a b c d
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name a b c d
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(40)
+
+endloop
+
+# c gets a second data file, 4, at snapshot 9
+statement ok
+INSERT INTO dl.c SELECT 100 + range FROM range(40)
+
+# the creation is snapshot 10, dev continues from 9
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev at 10 writes a delete file on the data file of a, at 11 one on that of b and at 12 it ends the data file of b
+statement ok
+DELETE FROM dev.a WHERE i < 15
+
+statement ok
+DELETE FROM dev.b WHERE i < 15
+
+statement ok
+DELETE FROM dev.b
+
+# dev at 13 and 14 writes a delete file on each data file of c, at 15 one on that of d
+statement ok
+DELETE FROM dev.c WHERE i < 15
+
+statement ok
+DELETE FROM dev.c WHERE i >= 125
+
+statement ok
+DELETE FROM dev.d WHERE i < 15
+
+statement ok
+DETACH dev
+
+# main at 11 writes a delete file on the data file of a and at 12 ends that data file
+statement ok
+DELETE FROM dl.a WHERE i BETWEEN 10 AND 24
+
+statement ok
+DELETE FROM dl.a
+
+# main at 13 to 15 writes a delete file on the data file of b, the first of c and that of d, at 16 it deletes one
+# more row of d inlined
+foreach name b c d
+
+statement ok
+DELETE FROM dl.{name} WHERE i BETWEEN 10 AND 24
+
+endloop
+
+statement ok
+DELETE FROM dl.d WHERE i = 39
+
+query IIII
+SELECT delete_file_id, data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file ORDER BY delete_file_id
+----
+5	0	15	NULL
+6	1	15	NULL
+7	2	15	NULL
+8	4	15	NULL
+9	3	15	NULL
+10	0	15	NULL
+11	1	15	NULL
+12	2	15	NULL
+13	3	15	NULL
+
+query TIIT
+SELECT unit, table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY table_id
+----
+data file	1	0	[main, both]
+data file	2	1	[main, both]
+data file	3	2	[main, both]
+data file	4	3	[main, both]
+
+# main ended the data file both sides hold a delete file on, its end stands
+query IIT
+SELECT source_snapshot, snapshot, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'both', 2: 'main', 3: 'main', 4: 'main'}) WHERE source_snapshot = 10
+----
+10	17	{both=[1]}
+
+# the branch ended the data file, its end lands above the one file of both sides
+query IIT
+SELECT source_snapshot, snapshot, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'main', 2: 'both', 3: 'main', 4: 'main'}) WHERE source_snapshot IN (11, 12)
+----
+11	18	{both=[2]}
+12	19	{both=[2]}
+
+# by hand: the second delete file of c names its first data file, two delete files of dev on one data file are a
+# state no writer leaves
+statement ok
+UPDATE meta.ducklake_delete_file SET data_file_id = 2 WHERE delete_file_id = 8
+
+query TIIT
+SELECT unit, table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 3
+----
+data file	3	2	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both', 4: 'main'})
+----
+Cannot merge branch "dev" yet, table 3 cannot take both: main holds a delete file added since snapshot 9 on data file 2, which snapshot 13 of the branch deleted from
+
+# by hand: an end of that data file by the branch stands above one delete file, not above two
+statement ok
+INSERT INTO meta.ducklake_file_visibility (branch_id, table_id, data_file_id, snapshot_id, is_delete)
+VALUES (1, 3, 2, 14, true)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both', 4: 'main'})
+----
+Cannot merge branch "dev" yet, table 3 cannot take both: main holds a delete file added since snapshot 9 on data file 2, which snapshot 13 of the branch deleted from
+
+statement ok
+DELETE FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND data_file_id = 2 AND CAST(is_delete AS BOOLEAN)
+
+statement ok
+UPDATE meta.ducklake_delete_file SET data_file_id = 4 WHERE delete_file_id = 8
+
+# by hand: an inlined deletion of main on the data file of d from before the fork, which the file of dev, written
+# without snapshots, cannot carry
+statement ok
+INSERT INTO meta."ducklake_inlined_delete_4" (file_id, row_id, begin_snapshot, branch_id) VALUES (3, 38, 9, 0)
+
+query TIIT
+SELECT unit, table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 4
+----
+data file	4	3	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'both'})
+----
+Cannot merge branch "dev" yet, table 4 cannot take both: main holds a delete file added since snapshot 9 on data file 3, which snapshot 15 of the branch deleted from
+
+statement ok
+DELETE FROM meta."ducklake_inlined_delete_4" WHERE begin_snapshot = 9
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+16	2
+
+# c and d take both
+query IIITT
+SELECT source_snapshot, snapshot, rewritten_files, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both', 4: 'both'})
+----
+10	17	0	NULL	{main=[1]}
+11	18	0	NULL	{main=[2]}
+12	19	0	NULL	{main=[2]}
+13	20	1	NULL	{both=[3]}
+14	21	0	NULL	{both=[3]}
+15	22	1	NULL	{both=[4]}
+
+query III
+SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file ORDER BY data_file_id
+----
+0	15	NULL
+1	15	NULL
+2	25	20
+3	25	22
+4	15	NULL
+
+query IIII
+SELECT (SELECT count(*) FROM dl.a), (SELECT count(*) FROM dl.b), (SELECT count(*) FROM dl.c),
+    (SELECT count(*) FROM dl.d)
+----
+0	25	40	14
+
+statement ok
+DETACH dl

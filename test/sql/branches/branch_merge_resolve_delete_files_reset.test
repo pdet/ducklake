@@ -1,0 +1,176 @@
+# name: test/sql/branches/branch_merge_resolve_delete_files_reset.test
+# description: the answer both replays the deletions of the commits a reset kept from a file main deleted from
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the tables t and u have the ids 1 and 2, the branch continues from snapshot 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the reset keeps two data files and the delete file of snapshot 6, it undoes two data files and a delete file
+statement ok
+INSERT INTO dev.t VALUES (4)
+
+statement ok
+INSERT INTO dev.t VALUES (5), (6)
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+INSERT INTO dev.t VALUES (60)
+
+statement ok
+DELETE FROM dev.t WHERE i = 6
+
+statement ok
+INSERT INTO dev.u VALUES (70)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# a second reset keeps the end of the first data file at snapshot 7 and undoes the data file of 8
+statement ok
+DELETE FROM dev.t WHERE i = 4
+
+statement ok
+INSERT INTO dev.t VALUES (61)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 7)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# behind it the branch writes a delete file for the second data file at 8 and inserts into u at 9
+statement ok
+DELETE FROM dev.t WHERE i = 5
+
+statement ok
+INSERT INTO dev.u VALUES (8)
+
+statement ok
+DETACH dev
+
+# main deletes from the data file the kept commit deleted from
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+query TIIIIIIT
+SELECT unit, data_file_id, first_source_snapshot, main_snapshot, left_out_snapshots, left_out_data_files,
+    left_out_delete_files, answers
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY unit
+----
+data file	0	6	7	5	2	2	[main, both]
+table	NULL	4	7	5	2	2	[main, both]
+
+query IITT
+SELECT source_snapshot, snapshot, changes, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+4	8	{tables_inserted_into=[1]}	{both=[1]}
+5	9	{tables_inserted_into=[1]}	{both=[1]}
+6	10	{tables_deleted_from=[1]}	{both=[1]}
+7	11	{tables_deleted_from=[1]}	{both=[1]}
+8	12	{tables_deleted_from=[1]}	{both=[1]}
+9	13	{tables_inserted_into=[2]}	{}
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[3, 6]	[8]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 8)
+----
+[1, 3, 4]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 9)
+----
+[1, 3, 4, 5, 6]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 10)
+----
+[3, 4, 5, 6]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 11)
+----
+[3, 5, 6]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 12)
+----
+[3, 6]
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0 AND snapshot_id BETWEEN 8 AND 13 ORDER BY snapshot_id
+----
+8	inserted_into_table:1
+9	inserted_into_table:1
+10	deleted_from_table:1
+11	deleted_from_table:1
+12	deleted_from_table:1
+13	inserted_into_table:2
+
+query II
+SELECT table_id, count(*) FROM meta.ducklake_data_file GROUP BY table_id ORDER BY table_id
+----
+1	3
+2	1
+
+# one delete file holds the deletions of both sides from the file of main
+query II
+SELECT data_file_id, delete_count FROM meta.ducklake_delete_file ORDER BY data_file_id
+----
+0	2
+2	1
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id <> 0
+----
+0
+
+# the live data files hold five rows
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+5	8

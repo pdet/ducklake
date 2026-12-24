@@ -55,10 +55,20 @@ struct DuckLakeCommitContext {
 	    };
 	//! Whether expiring snapshots is the only change of the transaction
 	bool only_expires_snapshots = false;
+	//! Reads the positions of a committed delete file at its resolved path, each with the snapshot stored for it
+	std::function<map<idx_t, optional_idx>(const DuckLakeMergedDeleteFile &)> read_merged_delete_file;
 	//! Writes a delete file of a merged or rebased branch again with its snapshots above the fork moved by the offset
 	std::function<DuckLakeDeleteFile(const DuckLakeMergedDeleteFile &, idx_t, idx_t)> rewrite_merged_delete_file;
+	//! Writes the deletions of a merged branch for the files a rewrite of main wrote for their data files
+	std::function<void(DuckLakeMergedRewrite &, const vector<DuckLakeMergedDeleteFile> &, idx_t, idx_t)> follow_rewrite;
+	//! The oldest deletion a delete file of main holds above a snapshot, read from the file through the executor
+	std::function<optional_idx(const std::function<unique_ptr<QueryResult>(string)> &, idx_t, idx_t)>
+	    first_deletion_after;
+	//! The positions a branch deleted from a data file by its delete files, read from the files through the executor
+	std::function<set<idx_t>(const std::function<unique_ptr<QueryResult>(string)> &, idx_t, DataFileIndex)>
+	    deleted_positions;
 	//! Writes a data file of a merged or rebased branch again with its row snapshots above the fork moved by the offset
-	std::function<DuckLakeDataFile(const DuckLakeMergedDataFile &, idx_t, idx_t)> rewrite_merged_data_file;
+	std::function<DuckLakeDataFile(DuckLakeMergedDataFile &, idx_t, idx_t)> rewrite_merged_data_file;
 	//! Rewrites the delete files whose new deletes are not dated to the commit snapshot.
 	std::function<void(idx_t)> set_delete_commit_snapshot = [](idx_t) {
 	};
@@ -241,6 +251,8 @@ struct DuckLakeConflictChecks {
 	set<TableIndex> tables_deleted_inlined_rows;
 	//! Whether a flush by another commit meets every inlined delete, as for a commit, or the tables above alone
 	bool flush_meets_every_inlined_delete = true;
+	//! Whether a flush of a table meets the inlined deletes and the flushes of another commit on that table
+	bool flush_meets_inlined_writers = true;
 	//! Whether a branch created meanwhile can read the files a compaction merged
 	bool branches_read_merged_files = true;
 };
@@ -337,6 +349,8 @@ public:
 	                          const map<idx_t, optional_ptr<const DuckLakeBranchInfo>> &continuing) const;
 	//! Checks the branch changes again by the branch rows as they stand now, for a refusal that rests on later reads
 	void RecheckBranchConflicts(const DuckLakeCommitContext &context) const;
+	//! The conflict of a merge or a rebase where main or the branch committed since the attempt read its head
+	string MergeMetCommit(const DuckLakeCommitContext &context) const;
 	//! Fails when a new branch continues from a snapshot that was expired, or dropped with its branch, meanwhile
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
 	//! The newest snapshot row of each parent other than main, read for a new, a merged and a rebased branch
@@ -354,6 +368,11 @@ public:
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
 	//! The statements that remove the files only the deleted branches name, when one of them can hold a snapshot
 	string WriteDroppedBranchFiles(const DuckLakeCommitContext &context) const;
+	//! The statements that delete the rows of the listed files and schedule each under its path in the data path
+	string DropBranchFilesSql(const DuckLakeBranchFiles &files, const DuckLakeCommitContext &context) const;
+	//! The statements that take what a merged branch wrote for the tables that take main out of the catalog
+	string LeftOutTablesSql(const DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables,
+	                        const DuckLakeCommitContext &context) const;
 	//! The next key of each dropped branch, whether a deleted one committed, fails behind a commit a reset did not read
 	map<idx_t, idx_t> DroppedBranchKeys(const DuckLakeCommitContext &context,
 	                                    const vector<DuckLakeBranchInfo> &branches, const set<idx_t> &deleted_ids,
@@ -362,12 +381,21 @@ public:
 	vector<DuckLakeBranchMerge> ReadBranchMerges(const DuckLakeCommitContext &context,
 	                                             const vector<DuckLakeBranchInfo> &branches,
 	                                             const DuckLakeSnapshot &main_head,
-	                                             const map<idx_t, unique_ptr<DuckLakeSnapshot>> &parent_heads) const;
+	                                             const map<idx_t, unique_ptr<DuckLakeSnapshot>> &parent_heads);
 	//! Reads the snapshots a merge or a rebase replays, how far they move and the conflict each meets on its target
-	static void PlanBranchMerge(DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head,
-	                            const vector<DuckLakeBranchMerge> &merges,
-	                            const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
-	                            const std::function<unique_ptr<QueryResult>(string)> &executor);
+	static void
+	PlanBranchMerge(DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head,
+	                const vector<DuckLakeBranchMerge> &merges,
+	                const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
+	                const std::function<unique_ptr<QueryResult>(string)> &executor,
+	                const std::function<map<idx_t, optional_idx>(const DuckLakeMergedDeleteFile &)> &read_delete_file,
+	                const std::function<optional_idx(idx_t, idx_t)> &first_deletion_after,
+	                const std::function<set<idx_t>(idx_t, DataFileIndex)> &deleted_positions);
+	//! The path a reader takes for a file of a table, from the path its row stores
+	static string StoredFilePath(TableIndex table_id, const DuckLakePath &path,
+	                             const std::function<string(TableIndex)> &known_path,
+	                             const std::function<unique_ptr<QueryResult>(string)> &executor,
+	                             const string &data_path, const string &separator);
 	//! Reads the inlined data tables a replayed branch registered and refuses the rows its merge or rebase leaves
 	static void ReadMergedInlinedTables(DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables,
 	                                    const std::function<bool(const Identifier &)> &table_exists,
@@ -388,11 +416,13 @@ public:
 	[[noreturn]] static void ThrowMergeForkMissing(const DuckLakeBranchMerge &merge, const string &parent);
 	//! The snapshots this commit takes over from the branches it merges
 	idx_t MergedSnapshotCount() const;
-	//! The delete files a merged or rebased branch added, each with what the target holds on its data file
+	//! The delete files a merged or rebased branch added, each with what the target holds on its data file,
+	//! superseded ones apart
 	static vector<DuckLakeMergedDeleteFile>
 	ReadMergedDeleteFiles(const DuckLakeBranchMerge &merge,
 	                      const std::function<bool(TableIndex)> &deletion_table_exists,
-	                      const std::function<unique_ptr<QueryResult>(string)> &executor);
+	                      const std::function<unique_ptr<QueryResult>(string)> &executor,
+	                      vector<DuckLakeMergedDeleteFile> &superseded, const map<idx_t, idx_t> &next_file_ids);
 	//! The statements that move the rows of a merged or rebased branch, the statements of a drop then end the branch
 	string WriteBranchMerge(const DuckLakeBranchMerge &merge, optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
 	                        const DuckLakeCommitContext &context, const DuckLakeInlinedTables &inlined_tables,
@@ -420,6 +450,9 @@ public:
 	string MergedStatsSql(const DuckLakeBranchMerge &merge, optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
 	                      const DuckLakeCommitContext &context, const DuckLakeInlinedTables &inlined_tables,
 	                      DuckLakeCommitState &commit_state);
+	//! The column stats rows a left out table without a row of main lacks, whose stats row a branch wrote
+	string LeftOutStatsSql(TableIndex table_id, optional_ptr<DuckLakeStats> dl_stats,
+	                       const set<TableIndex> &inlined_table_ids, const DuckLakeCommitContext &context);
 	//! The ids of the snapshots the tags point at, as a SQL list
 	static string TaggedSnapshotIdList(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &tags);
 	void CheckFileConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
@@ -583,6 +616,8 @@ public:
 	map<idx_t, idx_t> reset_branch_heads;
 	//! The committed branches this transaction merges, the parent fields of each name the branch it lands on
 	vector<DuckLakeBranchInfo> merged_branches;
+	//! What the call of a merge with answers kept, by the id of its branch
+	map<idx_t, DuckLakeMergeCall> merge_calls;
 	//! The committed branches this transaction rebases onto the head of the branch they continue from
 	vector<DuckLakeBranchInfo> rebased_branches;
 	//! What the commit attempt read of the branches it merges or rebases
@@ -595,6 +630,8 @@ public:
 	set<TableIndex> merged_stats_tables;
 	//! The inlined data tables of main that took the rows the merges of the attempt moved, by their data table
 	map<TableIndex, vector<Identifier>> merged_inlined_targets;
+	//! The tables a merge of the commit attempt left out and wrote column stats rows for
+	set<TableIndex> left_out_stats_tables;
 	//! The files the commit attempt wrote for the merged and rebased branches, which a retry or CleanupFiles removes
 	vector<string> merged_files;
 	//! Guards the list against the listing of written files by another transaction
@@ -603,6 +640,9 @@ public:
 	optional_idx merged_schema_version;
 	//! Whether the commit attempt ended with a refusal of a merge or a rebase, a text that no rule for a retry reads
 	bool merge_refused = false;
+	//! The newest snapshot of the target and of each replayed branch as the commit attempt read it with the words that
+	//! name the branch, by its id
+	map<idx_t, pair<idx_t, string>> merge_heads;
 	//! The commits of branches this transaction picked
 	vector<DuckLakePickedCommit> picked_commits;
 	//! The cherry picks whose steps began to run and that this transaction has not recorded

@@ -1,0 +1,84 @@
+# name: test/sql/branches/branch_merge_reset_inlined_rows_types.test
+# description: the stats of a table behind the merge of a reset branch whose two rows inlined nested values and NULLs
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with a list column, main inlines one row
+statement ok
+CREATE TABLE dl.t (i INTEGER, l INTEGER[], s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, [1], 'a')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# each row of the branch keeps a row, the old row an undone one too
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (10, [10, 11], 'k')
+
+statement ok
+INSERT INTO dev.t VALUES (99, [99], 'z')
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (NULL, NULL, NULL), (20, [], 'b')
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query ITT
+SELECT * FROM dl.t ORDER BY i
+----
+1	[1]	a
+10	[10, 11]	k
+20	[]	b
+NULL	NULL	NULL
+
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+4	5
+
+# a list column has no bounds to fold, so the table keeps none
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 1
+----
+0
+
+query I
+SELECT count(*) FROM dl.t WHERE i > 15
+----
+1
+
+query I
+SELECT count(*) FROM dl.t WHERE s = 'z'
+----
+0

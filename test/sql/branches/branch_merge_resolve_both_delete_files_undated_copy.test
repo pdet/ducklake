@@ -1,0 +1,98 @@
+# name: test/sql/branches/branch_merge_resolve_both_delete_files_undated_copy.test
+# description: both for a delete file of the branch without snapshots that holds a copy of a deletion main made before the fork, beside the file main wrote again
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t(i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2), (3), (4)
+
+statement ok
+DELETE FROM lake.t WHERE i = 1
+
+# by hand, a state no writer of this tree leaves: dev forks main at 3 and at its 4 replaces the delete file of main
+# with one without snapshots that names the rows 0 and 1, the row main deleted and its own
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 4, NOW(), schema_version, 1000, 1001, 1 FROM meta.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = 3
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, 'deleted_from_table:1', NULL, NULL, NULL, 1)
+
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, p::BIGINT AS pos FROM (VALUES (0),
+    (1)) v(p)) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_delete.parquet' (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes) SELECT 1000, 1, 0, '{TEST_DIR}/{BASE_TEST_NAME}_dev_delete.parquet', false,
+    'parquet', 2, file_size_bytes FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_delete.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility SELECT 1, 1, delete_file_id, 4,
+    true FROM meta.ducklake_delete_file WHERE delete_file_id <> 1000
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility VALUES (1, 1, 1000, 4, false)
+
+# main at 4 deletes another row: it writes its delete file again, with the snapshot of each of its two rows
+statement ok
+DELETE FROM lake.t WHERE i = 3
+
+query II
+SELECT delete_count, partial_max FROM meta.ducklake_delete_file WHERE delete_file_id <> 1000
+----
+2	4
+
+# the row both files hold is the deletion main made before the fork, no deletion of the branch: both is an answer
+query TIIT
+SELECT unit, table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('lake', 'dev')
+----
+data file	1	0	[main, both]
+
+query IIITT
+SELECT source_snapshot, snapshot, rewritten_files, conflict, resolved::VARCHAR FROM ducklake_merge_branch('lake',
+    'dev', resolve_tables => MAP {1: 'both'})
+----
+4	5	1	NULL	{both=[1]}
+
+# one file holds the three rows, the copy with the date of main
+query II
+SELECT delete_count, partial_max FROM meta.ducklake_delete_file
+----
+3	5
+
+query II
+SELECT snapshot_id, branch_id FROM meta.ducklake_delete_file_visibility
+----
+3	0
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM lake.t), (SELECT list(i ORDER BY i) FROM lake.t AT (VERSION => 3)),
+    (SELECT list(i ORDER BY i) FROM lake.t AT (VERSION => 4)), (SELECT list(i ORDER BY i) FROM lake.t AT (VERSION => 5))
+----
+[4]	[2, 3, 4]	[2, 4]	[4]
+
+query III
+SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('lake', 'main', 't', 3, 5) ORDER BY snapshot_id
+----
+3	0	1
+4	2	3
+5	1	2
+
+statement ok
+DETACH lake

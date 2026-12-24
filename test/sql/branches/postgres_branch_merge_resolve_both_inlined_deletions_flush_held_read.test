@@ -1,0 +1,91 @@
+# name: test/sql/branches/postgres_branch_merge_resolve_both_inlined_deletions_flush_held_read.test
+# description: a merge with both beside a flush of main between two reads of its inlined deletions inside the commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+include test/template/gate_wait.test_template
+
+# a plan asks which data files the branch deleted from still have a row between its read of the files main deleted
+# inlined from and its read of the inlined deletions of both sides
+set variable gated ducklake_data_file
+
+# the text the scanner sends for that statement, an underscore of the pattern stands for any character
+set variable held_statement %SELECT_"data_file_id"_FROM_%ducklake_data_file"_WHERE_"data_file_id"_=_%
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_both_flush_held_read_rr CASCADE')
+
+# the catalog at the isolation level of its attach, which is repeatable read: the attempt reads one state
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_merge_both_flush_held_read_rr', DATA_INLINING_ROW_LIMIT 10)
+
+set variable schema branch_merge_both_flush_held_read_rr
+
+set variable batches 2
+
+include test/template/branch_merge_resolve_both_inlined_deletions_flush_setup.test_template
+
+include test/template/branch_read_gate_statement.test_template
+
+include test/template/branch_merge_resolve_both_inlined_deletions_flush_held_read.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_both_flush_held_read_rr CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_both_flush_held_read_rc CASCADE')
+
+# every statement reads the rows of the moment: the read of the deletions finds those of main gone, the attempt
+# reads the head of main again and is tried again
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_read_committed_files',
+    METADATA_SCHEMA 'branch_merge_both_flush_held_read_rc', META_ISOLATION_LEVEL 'READ COMMITTED',
+    DATA_INLINING_ROW_LIMIT 10)
+
+set variable schema branch_merge_both_flush_held_read_rc
+
+set variable batches 1
+
+include test/template/branch_merge_resolve_both_inlined_deletions_flush_setup.test_template
+
+include test/template/branch_read_gate_statement.test_template
+
+include test/template/branch_merge_resolve_both_inlined_deletions_flush_held_read.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_both_flush_held_read_rc CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_both_flush_held_read_nr CASCADE')
+
+# at READ COMMITTED without a retry: the attempt that met the flush is the last one
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_no_retry_files',
+    METADATA_SCHEMA 'branch_merge_both_flush_held_read_nr', META_ISOLATION_LEVEL 'READ COMMITTED',
+    DATA_INLINING_ROW_LIMIT 10)
+
+set variable schema branch_merge_both_flush_held_read_nr
+
+include test/template/branch_merge_resolve_both_inlined_deletions_flush_setup.test_template
+
+include test/template/branch_read_gate_statement.test_template
+
+include test/template/branch_merge_resolve_both_inlined_deletions_flush_no_retry.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_both_flush_held_read_nr CASCADE')

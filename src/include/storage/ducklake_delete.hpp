@@ -101,10 +101,17 @@ struct DuckLakeDeleteFileWriter {
 	//! Rewrite the file if its new deletes are not dated to the commit snapshot
 	static void SetCommitSnapshot(ClientContext &context, DuckLakeTransaction &transaction,
 	                              DuckLakeDeleteFile &delete_file, idx_t commit_snapshot);
-	//! Write a committed delete file again with its snapshots above the fork moved
+	//! The positions a committed delete file of a merge holds, each with the snapshot the file stores for it
+	static map<idx_t, optional_idx> ReadPositions(ClientContext &context, const DuckLakeMergedDeleteFile &delete_file);
+	//! Write a committed delete file again, with its snapshots above the fork moved, without the
+	//! positions the target holds inlined and with the rows of the delete file of the target it stands for
 	static DuckLakeDeleteFile MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
 	                                        const DuckLakeMergedDeleteFile &delete_file, idx_t fork, idx_t offset,
 	                                        const std::function<void(const string &)> &on_create);
+	//! Write the deletions of a merged branch for the files a rewrite of the target wrote for their data files
+	static void FollowRewrite(ClientContext &context, DuckLakeTransaction &transaction, DuckLakeMergedRewrite &rewrite,
+	                          const vector<DuckLakeMergedDeleteFile> &delete_files, idx_t fork, idx_t offset,
+	                          const std::function<void(const string &)> &on_create);
 };
 
 //! What a scan of a branch read about the deletes of a data file

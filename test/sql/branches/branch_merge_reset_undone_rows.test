@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_reset_undone_rows.test
-# description: a reset branch reads no row and no deletion its reset undid in a file it kept, and the merge refuses such a file
+# description: a reset branch reads no row and no deletion its reset undid in a file it kept, the merge writes such a file again without them
 # group: [branches]
 
 require ducklake
@@ -107,26 +107,25 @@ SELECT list(i ORDER BY i) FROM br.t
 statement ok
 DETACH br
 
-# a merge would move both files to main as they are
-statement error
-SELECT * FROM ducklake_merge_branch('dl', 'files', dry_run => true)
+# the merged file holds a row of the undone insert, the merge writes it again without that row
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'files', dry_run => true)
 ----
-Cannot merge branch "files" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
+3	7	1
+4	8	0
 
-statement error
-CALL ducklake_merge_branch('dl', 'files')
+# the delete file names a date above the cap of its row, the merge writes it again without the undone deletion
+query III
+SELECT branch_id, snapshot_id, partial_max FROM meta.ducklake_delete_file_visibility JOIN meta.ducklake_delete_file
+    USING (delete_file_id)
 ----
-Cannot merge branch "files" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
+2	4	5
 
-statement error
-SELECT * FROM ducklake_merge_branch('dl', 'deletes', dry_run => true)
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'deletes', dry_run => true)
 ----
-Cannot merge branch "deletes" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
-
-statement error
-CALL ducklake_merge_branch('dl', 'deletes')
-----
-Cannot merge branch "deletes" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
+4	7
+5	8
 
 # a catalog that names no newest snapshot for the delete file tells by its id that the file was written later
 statement ok
@@ -146,7 +145,24 @@ CALL ducklake_merge_branch('dl', 'files')
 ----
 Cannot merge branch "files" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
 
-query IT
-SELECT (SELECT count(*) FROM ducklake_branches('dl')), (SELECT list(i ORDER BY i) FROM dl.t)
+statement ok
+UPDATE meta.ducklake_delete_file SET partial_max = 5
+
+statement ok
+CALL ducklake_merge_branch('dl', 'deletes')
+
+query IIII
+SELECT event.branch_id, file.data_file_id, event.snapshot_id, file.partial_max
+FROM meta.ducklake_delete_file_visibility event JOIN meta.ducklake_delete_file file USING (delete_file_id)
 ----
-5	[1, 2, 3]
+0	0	7	7
+
+query TI
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT count(*) FROM dl.t)
+----
+[2, 3, 13]	3
+
+query I
+SELECT count(*) FROM ducklake_branches('dl')
+----
+3

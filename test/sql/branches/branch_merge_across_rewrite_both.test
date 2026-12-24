@@ -1,0 +1,129 @@
+# name: test/sql/branches/branch_merge_across_rewrite_both.test
+# description: a table whose data file main only rewrote takes both: what the branch deleted follows the rewrite
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# three tables with a data file each, main deletes 200 rows of each; the snapshots 1 to 9, the branch is created at 10
+foreach name t e x
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(1000)
+
+statement ok
+DELETE FROM dl.{name} WHERE i < 200
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main deletes a row of x at 11, rewrites the three files at 12 and inserts a row into each table at 13, 14 and 15
+statement ok
+DELETE FROM dl.x WHERE i = 700
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0.1)
+
+foreach name t e x
+
+statement ok
+INSERT INTO dl.{name} VALUES (5000)
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes a row of t at 10, every row it reads of e at 11 and a row of x at 12
+statement ok
+DELETE FROM dev.t WHERE i = 500
+
+statement ok
+DELETE FROM dev.e
+
+statement ok
+DELETE FROM dev.x WHERE i = 500
+
+statement ok
+DETACH dev
+
+# the files of t and e follow their rewrite and are no conflict; the insert of main is one, and both answers it.
+# main deleted from the file of x behind the fork: that file is a conflict and keeps both from its table
+query ITITT
+SELECT unit, table_id, main_snapshot, regexp_extract(rule, 'has (.*)', 1), answers
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id, unit
+----
+table	1	13	inserted into it	[main, both]
+table	2	14	inserted into it	[main, both]
+data file	3	11	deleted from it	[main]
+table	3	15	inserted into it	[main]
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {3: 'both'})
+----
+<REGEX>:.*Cannot merge branch "dev" yet, table 3 cannot take both: main holds .*data file \d+.*
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'both', 2: 'both', 3: 'main'})
+----
+10	16	1	NULL
+11	17	0	NULL
+12	18	0	NULL
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'main'})
+
+# t lost the row the branch deleted and keeps the row main inserted
+query III
+SELECT count(*), count(*) FILTER (i = 500), count(*) FILTER (i = 5000) FROM dl.t
+----
+800	0	1
+
+query II
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 15)), (SELECT count(*) FROM dl.t AT (VERSION => 16))
+----
+801	800
+
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 't', 16, 18) ORDER BY rowid
+----
+500	16	500
+
+# e holds the one row main inserted, the file the rewrite wrote for it ends at the merged snapshot of the end
+query II
+SELECT count(*), min(i) FROM dl.e
+----
+1	5000
+
+query II
+SELECT (SELECT count(*) FROM dl.e AT (VERSION => 16)), (SELECT count(*) FROM dl.e AT (VERSION => 17))
+----
+801	1
+
+query II
+SELECT table_id, snapshot_id FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND snapshot_id > 15 AND CAST(is_delete AS BOOLEAN)
+----
+2	17
+
+# x took main: the deletion of the branch is left out
+query III
+SELECT count(*), count(*) FILTER (i = 500), count(*) FILTER (i = 700) FROM dl.x
+----
+800	1	0

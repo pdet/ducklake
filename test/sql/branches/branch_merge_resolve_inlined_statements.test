@@ -1,0 +1,208 @@
+# name: test/sql/branches/branch_merge_resolve_inlined_statements.test
+# description: the batch of a merge with an answer for a table the branch inlined into, for main and for both
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables t and u have the ids 1 and 2 and a data file of 20 rows each, snapshot 4 is the fork
+foreach name t u
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name t u
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(20)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the branch inlines into t two rows, a deletion of a file row and an update of a row of its own, and into u one row
+statement ok
+INSERT INTO dev.t VALUES (100), (101)
+
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+statement ok
+UPDATE dev.t SET i = 200 WHERE i = 100
+
+statement ok
+INSERT INTO dev.u VALUES (300)
+
+statement ok
+DETACH dev
+
+statement ok
+DELETE FROM dl.t WHERE i = 7
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+5	7	{}	NULL	0	{main=[1]}
+6	8	{}	NULL	0	{main=[1]}
+7	9	{}	NULL	0	{main=[1]}
+8	10	{inlined_insert=[2]}	NULL	0	{}
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CREATE TEMP TABLE batch AS
+SELECT ordinality AS position,
+    regexp_replace(regexp_replace(regexp_replace(statement, '^\s+|\s+$', '', 'g'), '\S+\.ducklake', 'ducklake', 'g'),
+        '\S+\."(ducklake\w+)"', '\1', 'g') AS statement
+FROM (SELECT string_split(query, ';') AS statements FROM duckdb_logs_parsed('DuckLakeMetadata')
+        WHERE query LIKE '%merged_branch:"dev"%'),
+    unnest(statements) WITH ORDINALITY AS statement_list(statement, ordinality)
+WHERE regexp_matches(statement, '\S')
+
+# what the branch did to the table goes ahead of the move: its events, its ends of inlined rows, its deletion rows
+query T
+SELECT statement FROM batch WHERE statement LIKE 'DELETE FROM %' AND position <
+    (SELECT min(position) FROM batch WHERE statement LIKE 'UPDATE ducklake_file_visibility SET branch_id = 0%')
+ORDER BY position
+----
+DELETE FROM ducklake_file_visibility WHERE branch_id = 1 AND table_id IN (1)
+DELETE FROM ducklake_delete_file_visibility WHERE branch_id = 1 AND table_id IN (1)
+DELETE FROM ducklake_inlined_data_visibility WHERE branch_id = 1 AND table_id IN (1)
+DELETE FROM ducklake_inlined_delete_1 WHERE branch_id = 1
+
+# no row of the table of the branch for t is given to main, the row of u is, and the table for t goes with the branch
+query III
+SELECT count(*) FILTER (WHERE regexp_matches(statement, '^INSERT INTO ducklake_inlined_data_1_\d')),
+    count(*) FILTER (WHERE regexp_matches(statement,
+        '^INSERT INTO ducklake_inlined_data_2_\d+ .* FROM ducklake_inlined_data_2_\d+_1 ')),
+    count(*) FILTER (WHERE regexp_matches(statement, '^DROP TABLE IF EXISTS ducklake_inlined_data_1_\d+_1$'))
+FROM batch
+----
+0	1	1
+
+# no statement writes stats of the table that is left out, the table that lands gets its stats
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(statement, 'table_id\s*=\s*1\b')),
+    count(*) FILTER (WHERE regexp_matches(statement, 'table_id\s*=\s*2\b')) > 0
+FROM batch WHERE regexp_matches(statement, 'ducklake_table_(column_)?stats')
+----
+0	true
+
+# the copied lists of the three snapshots that changed the table are set to NULL
+query T
+SELECT statement FROM batch WHERE statement LIKE 'UPDATE ducklake_snapshot_changes SET%' ORDER BY position
+----
+UPDATE ducklake_snapshot_changes SET changes_made = NULL WHERE branch_id = 0 AND snapshot_id = 7
+UPDATE ducklake_snapshot_changes SET changes_made = NULL WHERE branch_id = 0 AND snapshot_id = 8
+UPDATE ducklake_snapshot_changes SET changes_made = NULL WHERE branch_id = 0 AND snapshot_id = 9
+
+query I
+SELECT count(*) FROM batch WHERE statement LIKE 'INSERT INTO ducklake_snapshot_changes %' AND
+    statement LIKE '%''merged_branch:"dev",resolved_main:1''%'
+----
+1
+
+query IIIIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t WHERE i >= 100), (SELECT count(*) FROM dl.t WHERE i = 3),
+    (SELECT count(*) FROM dl.t WHERE i = 7), (SELECT count(*) FROM dl.u), (SELECT count(*) FROM dl.u WHERE i = 300)
+----
+19	0	1	0	21	1
+
+# no end of the branch on a row of its own and no deletion row of it stays behind for main
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_visibility
+----
+0
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1"
+----
+0
+
+# own inlines a row into t and a deletion of a file row of u, main deletes from t
+statement ok
+CALL ducklake_create_branch('dl', 'own')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'own', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO own.t VALUES (400)
+
+statement ok
+DELETE FROM own.u WHERE i = 5
+
+statement ok
+DETACH own
+
+statement ok
+DELETE FROM dl.t WHERE i = 9
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'own', resolve_tables => MAP {1: 'both'})
+----
+12	14	{inlined_insert=[1]}	NULL	0	{both=[1]}
+13	15	{inlined_delete=[2]}	NULL	0	{}
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CREATE TEMP TABLE batch_both AS
+SELECT ordinality AS position,
+    regexp_replace(regexp_replace(regexp_replace(statement, '^\s+|\s+$', '', 'g'), '\S+\.ducklake', 'ducklake', 'g'),
+        '\S+\."(ducklake\w+)"', '\1', 'g') AS statement
+FROM (SELECT string_split(query, ';') AS statements FROM duckdb_logs_parsed('DuckLakeMetadata')
+        WHERE query LIKE '%merged_branch:"own"%'),
+    unnest(statements) WITH ORDINALITY AS statement_list(statement, ordinality)
+WHERE regexp_matches(statement, '\S')
+
+# both sends the move of a merge without answers: no statement leaves a table out and no list is changed
+query IIII
+SELECT count(*) FILTER (WHERE statement LIKE 'DELETE FROM %' AND statement LIKE '% IN (%'),
+    count(*) FILTER (WHERE statement LIKE 'UPDATE ducklake_snapshot_changes SET%'),
+    count(*) FILTER (WHERE regexp_matches(statement,
+        '^INSERT INTO ducklake_inlined_data_1_\d+ .* FROM ducklake_inlined_data_1_\d+_2 ')),
+    count(*) FILTER (WHERE statement LIKE 'UPDATE ducklake_inlined_delete_2 SET branch_id = 0,%')
+FROM batch_both
+----
+0	0	1	1
+
+query I
+SELECT count(*) FROM batch_both WHERE statement LIKE 'INSERT INTO ducklake_snapshot_changes %' AND
+    statement LIKE '%''merged_branch:"own",resolved_both:1''%'
+----
+1
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t WHERE i = 400), (SELECT count(*) FROM dl.u),
+    (SELECT count(*) FROM dl.u WHERE i = 5)
+----
+19	1	20	0
+
+statement ok
+DETACH dl

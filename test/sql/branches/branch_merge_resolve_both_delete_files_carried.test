@@ -1,0 +1,100 @@
+# name: test/sql/branches/branch_merge_resolve_both_delete_files_carried.test
+# description: both for a delete file of the branch that carries an inlined deletion main made before the fork, beside a delete file main wrote since
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with the data file 0 of 40 rows, snapshots 1 and 2; main at 3 deletes one row inlined
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(40)
+
+statement ok
+DELETE FROM dl.t WHERE i = 39
+
+# the creation is snapshot 4, dev continues from 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev at 4 writes a delete file that holds the inlined deletion of main and fifteen rows more
+statement ok
+DELETE FROM dev.t WHERE i BETWEEN 20 AND 34
+
+statement ok
+DETACH dev
+
+# main at 5 writes a delete file of fifteen other rows beside its inlined deletion
+statement ok
+DELETE FROM dl.t WHERE i < 15
+
+query III
+SELECT delete_count, partial_max, delete_file_id FROM meta.ducklake_delete_file ORDER BY delete_file_id
+----
+16	4	1
+15	NULL	2
+
+query TIIT
+SELECT unit, table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+----
+data file	1	0	[main, both]
+
+query IIITT
+SELECT source_snapshot, snapshot, rewritten_files, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both'})
+----
+4	6	1	NULL	{both=[1]}
+
+# one file holds the rows of both files and the inlined deletion of main from before the fork, which is gone from
+# its table
+query II
+SELECT delete_count, partial_max FROM meta.ducklake_delete_file
+----
+31	6
+
+query II
+SELECT snapshot_id, branch_id FROM meta.ducklake_delete_file_visibility
+----
+3	0
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1"
+----
+0
+
+query IT
+SELECT count(*), list(i ORDER BY i) FROM dl.t
+----
+9	[15, 16, 17, 18, 19, 35, 36, 37, 38]
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 2)), (SELECT count(*) FROM dl.t AT (VERSION => 3)),
+    (SELECT count(*) FROM dl.t AT (VERSION => 5)), (SELECT count(*) FROM dl.t AT (VERSION => 6))
+----
+40	39	24	9
+
+query IIII
+SELECT snapshot_id, count(*), min(i), max(i) FROM ducklake_table_changes('dl', 'main', 't', 3, 6)
+WHERE change_type = 'delete' GROUP BY snapshot_id ORDER BY snapshot_id
+----
+3	1	39	39
+5	15	0	14
+6	15	20	34
+
+statement ok
+DETACH dl

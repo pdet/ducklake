@@ -1,0 +1,149 @@
+# name: test/sql/branches/branch_merge_reset_inlined_three_rows.test
+# description: a branch reset twice holds a delete file on its middle row over inlined deletions of its oldest row
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+# each table holds one data file of forty rows
+statement ok
+INSERT INTO dl.t SELECT * FROM range(40)
+
+statement ok
+INSERT INTO dl.u SELECT * FROM range(40)
+
+# dev forks at 4 and deletes inlined at 5 from t, at 6 from u and at 7 from t, a reset to 6 undoes the last
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev.t WHERE i = 0
+
+statement ok
+DELETE FROM dev.u WHERE i = 0
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+# the second row writes a delete file on t at 7 and deletes inlined at 8 and 9, a reset to 8 undoes the last
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+statement ok
+DELETE FROM dev.t WHERE i = 4
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 8)
+
+# the third row deletes inlined at 9
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev.t WHERE i = 5
+
+query IIT
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT count(*) FROM dev.t),
+    (SELECT list(i ORDER BY i) FILTER (i < 8) FROM dev.t)
+----
+9	36	[1, 4, 6, 7]
+
+statement ok
+DETACH dev
+
+query ITII
+SELECT * FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	4
+2	NULL	1	6
+3	dev	2	8
+
+# the file of the middle row holds the deletion of the oldest row with its date and its own
+query IIII
+SELECT event.branch_id, event.snapshot_id, file.partial_max, file.delete_count
+FROM meta.ducklake_delete_file_visibility event JOIN meta.ducklake_delete_file file USING (delete_file_id)
+----
+2	7	7	2
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+5	8	0
+6	9	0
+7	10	1
+8	11	0
+9	12	0
+
+# the file takes the deletion of the oldest row, the inlined deletions of the two newer rows land as rows
+query IIII
+SELECT event.branch_id, event.snapshot_id, file.partial_max, file.delete_count
+FROM meta.ducklake_delete_file_visibility event JOIN meta.ducklake_delete_file file USING (delete_file_id)
+----
+0	8	10	2
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
+----
+0	3	11	0
+0	5	12	0
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_2 ORDER BY ALL
+----
+1	0	9	0
+
+query IIIIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 7)), (SELECT count(*) FROM dl.t AT (VERSION => 8)),
+    (SELECT count(*) FROM dl.t AT (VERSION => 10)), (SELECT count(*) FROM dl.t AT (VERSION => 11)),
+    (SELECT count(*) FROM dl.t AT (VERSION => 12)), (SELECT count(*) FROM dl.u)
+----
+40	39	38	37	36	39
+
+query IT
+SELECT (SELECT count(*) FROM dl.t), (SELECT list(i ORDER BY i) FILTER (i < 8) FROM dl.t)
+----
+36	[1, 4, 6, 7]

@@ -1,0 +1,134 @@
+# A merge with both whose main writes a delete file with a row of the branch behind the read of its head in the
+# commit, needs the read gate, {schema}
+
+# t has the id 1 and forty rows in one data file, u has the id 2 and no row
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(40)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+# dev has the id 1 and continues from snapshot 3 of main, its creation is snapshot 4 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# dev deletes row 1 of t inlined as its snapshot 4 and writes a data file of u as its snapshot 5, which the gate holds
+statement ok
+DELETE FROM at_dev.t WHERE i = 1
+
+statement ok
+INSERT INTO at_dev.u SELECT range FROM range(20)
+
+statement ok
+DETACH at_dev
+
+# main deletes row 9 of t inlined as its snapshot 5
+
+statement ok
+DELETE FROM dl.t WHERE i = 9
+
+# the commit of a merge with both for t reads the head of main, then main writes a delete file as its snapshot 6
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both'})
+----
+4	6	NULL	{both=[1]}
+5	7	NULL	{}
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_1.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv', 1, {wait})
+
+endloop
+
+# the plan of the first attempt counts main up to the head it read, its batch fails on the key of snapshot 6
+onlyif threadid=0
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_1.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+CALL truncate_duckdb_logs()
+
+onlyif threadid=1
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 0 AND 14
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# two attempts sent a batch, the second read the delete file of main and deletes the deletion of the branch on its row
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap') AND
+        regexp_matches(query,
+            'DELETE FROM \S+ducklake_inlined_delete_1"? WHERE branch_id = 1 AND \(\(file_id = 0 AND row_id IN \(1\)\)\)'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+2	1
+
+# the merge landed above the commit of main and the row is deleted once, by the delete file of main
+query IIII
+SELECT * FROM postgres_query('pg', 'SELECT file_id, row_id, begin_snapshot, branch_id
+    FROM {schema}.ducklake_inlined_delete_1 ORDER BY begin_snapshot')
+----
+0	9	5	0
+
+query IIIII
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t), (SELECT count(DISTINCT rowid) FROM dl.t),
+    (SELECT count(*) FROM dl.u), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+9	25	25	20	1
+
+statement ok
+DETACH dl

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_reset_inlined_deleted_twice.test
-# description: a reset branch with a kept inlined deletion and a later delete file on one data file is refused by the merge
+# description: a reset branch writes a delete file over an inlined deletion its reset kept, the merge takes the file for both
 # group: [branches]
 
 require ducklake
@@ -79,52 +79,60 @@ SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_del
 0	1	5	1
 0	2	5	2
 
-# the commit behind the reset goes with its inlined deletion, the kept deletion is the one of the branch that stands
-statement ok
-DELETE FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 2
-
-statement ok
-DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 2
-
-statement ok
-DELETE FROM meta.ducklake_snapshot WHERE branch_id = 2
-
 # main deletes a row of the second file inlined as its snapshot 4
 statement ok
 DELETE FROM dl.t WHERE i = 100
 
+# an attach of dev that inlines nothing writes a delete file
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# the delete file dev writes carries the kept inlined deletion it reads
+# the delete file dev writes carries the inlined deletion it inherits from the old row
 statement ok
 DELETE FROM dev.t WHERE i = 3
 
 query I
 SELECT count(*) FROM dev.t
 ----
-78
-
-query T
-SELECT list(i ORDER BY i) FROM dev.t WHERE i < 4 OR i = 100
-----
-[1, 2, 100]
+77
 
 statement ok
 DETACH dev
 
-statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+# the file holds the kept inlined deletion with its date and the delete of dev, not the inlined deletion dev made
+query II
+SELECT delete_count, partial_max FROM meta.ducklake_delete_file
 ----
-Cannot merge branch "dev" yet, it deleted from a data file before and behind the snapshot it was reset to
+2	6
 
-statement error
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+4	5
+5	6
+6	7
+
+statement ok
 CALL ducklake_merge_branch('dl', 'dev')
-----
-Cannot merge branch "dev" yet, it deleted from a data file before and behind the snapshot it was reset to
 
-query I
-SELECT count(*) FROM dl.t
+# main takes the kept deletion with the file, from the snapshot it lands at, and the inlined deletion of dev as a row
+query IIII
+SELECT event.branch_id, event.snapshot_id, file.partial_max, file.delete_count
+FROM meta.ducklake_delete_file_visibility event JOIN meta.ducklake_delete_file file USING (delete_file_id)
 ----
-79
+0	5	7	2
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
+----
+0	2	6	0
+1	0	4	0
+
+# the deletion the reset undid did not land
+query IIIIT
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 4)), (SELECT count(*) FROM dl.t AT (VERSION => 5)),
+    (SELECT count(*) FROM dl.t AT (VERSION => 6)), (SELECT count(*) FROM dl.t),
+    (SELECT list(i ORDER BY i) FILTER (i < 6) FROM dl.t)
+----
+79	78	77	76	[1, 4, 5]

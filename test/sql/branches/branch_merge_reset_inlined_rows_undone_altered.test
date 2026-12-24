@@ -1,0 +1,73 @@
+# name: test/sql/branches/branch_merge_reset_inlined_rows_undone_altered.test
+# description: an inlined data table with rows of undone commits alone goes with its reset branch where main altered the table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with three inlined rows of main, u is table 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the kept commit of the branch inlines into u, the undone one into t
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.u VALUES (5)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+# main adds a column to t, the table of the branch for t has the columns of the fork
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+query IIIII
+SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+----
+1	4	2	ducklake_inlined_data_2_3_1	3
+1	5	1	ducklake_inlined_data_1_4_1	4
+
+query IIT
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+4	7	{inlined_insert=[2]}
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query III
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.u), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+8	[5]	[1, 2, 3]
+
+query I
+SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+----
+0

@@ -1,0 +1,115 @@
+# name: test/sql/branches/branch_merge_resolve_maintained_tags.test
+# description: a merge with answers takes a branch that tagged snapshots around a rewrite and a merge of its files
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with one data file of main, dev continues from snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev writes two files at 3 and 4 and tags its snapshot 4 at 5
+statement ok
+INSERT INTO dev.t SELECT range FROM range(1000, 1020)
+
+statement ok
+INSERT INTO dev.t SELECT range FROM range(1020, 1040)
+
+statement ok
+CALL ducklake_create_tag('dev', 'before')
+
+# dev deletes five rows at 6, rewrites at 7, merges its files at 8 and tags its snapshot 8 at 9
+statement ok
+DELETE FROM dev.t WHERE i BETWEEN 1000 AND 1004
+
+statement ok
+CALL ducklake_rewrite_data_files('dev', 't', delete_threshold => 0)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dev', 't')
+
+statement ok
+CALL ducklake_create_tag('dev', 'after')
+
+query III
+SELECT (SELECT count(*) FROM dev.t AT (VERSION => 'before')), (SELECT count(*) FROM dev.t AT (VERSION => 'after')),
+    (SELECT count(*) FROM dev.t)
+----
+140	135	135
+
+statement ok
+DETACH dev
+
+# main inlines a row behind the fork, the list has the table and no tag commit
+statement ok
+INSERT INTO dl.t VALUES (9999)
+
+query ITTTIIT
+SELECT table_id, table_name, branch_change, main_change, first_source_snapshot, main_snapshot, answers
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+1	t	inlined_delete	inlined_insert	6	4	[main, both]
+
+# with main every snapshot of dev is planned without its change to t, the two tag commits stay
+query IITTIT
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files, resolved
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+----
+3	5	{}	NULL	0	{main=[1]}
+4	6	{}	NULL	0	{main=[1]}
+5	7	{tags_created=[before]}	NULL	0	{}
+6	8	{}	NULL	0	{main=[1]}
+7	9	{}	NULL	0	{main=[1]}
+8	10	{}	NULL	0	{main=[1]}
+9	11	{tags_created=[after]}	NULL	0	{}
+
+# with both the merge takes the files, the delete, the rewrite and the merge of files with the tags between them
+query IITTIT
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+3	5	{tables_inserted_into=[1]}	NULL	0	{both=[1]}
+4	6	{tables_inserted_into=[1]}	NULL	1	{both=[1]}
+5	7	{tags_created=[before]}	NULL	0	{}
+6	8	{inlined_delete=[1]}	NULL	0	{both=[1]}
+7	9	{rewrite_delete=[1]}	NULL	0	{both=[1]}
+8	10	{merge_adjacent=[1]}	NULL	0	{both=[1]}
+9	11	{tags_created=[after]}	NULL	0	{}
+
+# main lists the tags at the replayed snapshots, each reads what dev read and the row of main
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl') ORDER BY tag_name
+----
+after	10	11
+before	6	7
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 'before')), (SELECT count(*) FROM dl.t AT (VERSION => 'after')),
+    (SELECT count(*) FROM dl.t), (SELECT count(DISTINCT rowid) FROM dl.t)
+----
+141	136	136	136
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0
+----
+0

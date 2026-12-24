@@ -1,0 +1,26 @@
+# The state for a merge with both whose main writes its delete file again between two reads of it, needs {schema}
+
+# t has the id 1 and sixty rows in one data file
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(60)
+
+# dev has the id 1 and continues from snapshot 2 of main, its creation is snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# dev writes a delete file of fifteen rows as its snapshot 3, main one with five of those rows as its snapshot 4
+statement ok
+DELETE FROM at_dev.t WHERE i < 15
+
+statement ok
+DETACH at_dev
+
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 10 AND 24

@@ -1,0 +1,106 @@
+# A merge with both whose main flushes its inlined deletions between two reads of them in a commit without a retry,
+# needs the statement gate and {schema}
+
+# the commit of a merge with both for t has read that main deleted inlined, then main flushes as its snapshot 5
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+SET ducklake_max_retry_count = 0
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both'})
+----
+3	5	NULL	{both=[1]}
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_1.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv', 1, {wait})
+
+endloop
+
+# the attempt that met the flush has no retry left and tells that main committed while it planned
+onlyif threadid=0
+statement error
+COMMIT
+----
+another transaction has committed on main while the merge was planned
+
+onlyif threadid=0
+statement ok
+RESET ducklake_max_retry_count
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_1.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+CALL truncate_duckdb_logs()
+
+onlyif threadid=1
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# no batch was sent
+query I
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+0
+
+# nothing of the merge landed: the deletion of the branch stands, that of main stands in its delete file
+query IIII
+SELECT * FROM postgres_query('pg', 'SELECT file_id, row_id, begin_snapshot, branch_id
+    FROM {schema}.ducklake_inlined_delete_1 ORDER BY begin_snapshot')
+----
+0	1	3	1
+
+query III
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+5	19	2
+
+statement ok
+DETACH dl

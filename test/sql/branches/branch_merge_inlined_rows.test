@@ -62,7 +62,7 @@ DETACH dev
 query IITTIT
 SELECT * FROM ducklake_merge_branch('dl', 'dev')
 ----
-3	3	{inlined_delete=[1]}	NULL	0	dev
+3	3	{inlined_delete=[1]}	NULL	0	{}	dev
 
 # the end is an end of main
 query IIII

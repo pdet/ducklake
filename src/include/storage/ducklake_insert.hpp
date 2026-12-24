@@ -130,6 +130,8 @@ public:
 	}
 
 	static DuckLakeColumnStats ParseColumnStats(const LogicalType &type, const vector<Value> &stats);
+	//! The stats of a column of a file with rows as its writer reports them
+	static DuckLakeColumnStats WrittenColumnStats(const LogicalType &type, const vector<Value> &stats, idx_t row_count);
 	static unique_ptr<CopyInfo> GetParquetCopyInfo(const string &file_path, Value field_ids,
 	                                               const string &encryption_key);
 	//! The options of the parquet writer that a catalog, a schema or a table sets
@@ -138,10 +140,16 @@ public:
 	static void GetRowGroupLimits(const DuckLakeCatalog &catalog, const DuckLakeOptionScope &scope,
 	                              idx_t &row_group_size, optional_idx &row_group_size_bytes);
 	static DuckLakeCopyOptions GetCopyOptions(ClientContext &context, DuckLakeCopyInput &copy_input);
-	//! Write a committed data file again with the snapshots of its rows above the fork moved
+	//! Write a committed data file again with its snapshots above the fork moved and without the rows above its cap
 	static DuckLakeDataFile MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
-	                                      const DuckLakeMergedDataFile &data_file, idx_t fork, idx_t offset,
+	                                      DuckLakeMergedDataFile &data_file, idx_t fork, idx_t offset,
 	                                      const std::function<void(const string &)> &on_create);
+	//! Reads the row id a committed data file stores for each of its rows, called with the position and the row id
+	static void ScanStoredRowIds(ClientContext &context, const DuckLakeFileData &data_file,
+	                             const std::function<void(idx_t, idx_t)> &read_row);
+	//! The same for a file that may store none, which returns false and reads no row
+	static bool TryScanStoredRowIds(ClientContext &context, const DuckLakeFileData &data_file,
+	                                const std::function<void(idx_t, idx_t)> &read_row);
 	//! The internal columns that data and delete files can hold besides the columns of the table
 	static constexpr const char *ROW_ID_COLUMN = "_ducklake_internal_row_id";
 	static constexpr const char *SNAPSHOT_ID_COLUMN = "_ducklake_internal_snapshot_id";
