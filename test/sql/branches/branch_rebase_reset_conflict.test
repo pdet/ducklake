@@ -1,0 +1,95 @@
+# name: test/sql/branches/branch_rebase_reset_conflict.test
+# description: a rebase of a reset branch ends at a conflict of a commit the reset kept and leaves the branch as it was
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev deletes 2 at its snapshot 4 and inserts at 5, a reset to 4 keeps the delete, then it inserts at 5
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+DETACH dev
+
+# main deletes the row the kept commit deleted
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+ORDER BY source_snapshot
+----
+4	7	{tables_deleted_from=[1]}	snapshot 6 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+5	8	{tables_inserted_into=[1]}	snapshot 6 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Transaction conflict - attempting to rebase branch "dev" - but its snapshot 4 meets snapshot 6 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+# the rows of the reset and the branch stand as before
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	3
+2	dev	1	4
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_remap
+----
+0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query ITT
+SELECT (SELECT id FROM dev.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
+----
+5	[1, 3, 20]	[0, 2, 4]
+
+statement ok
+DETACH dev

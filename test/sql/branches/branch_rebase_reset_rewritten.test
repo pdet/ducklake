@@ -1,0 +1,84 @@
+# name: test/sql/branches/branch_rebase_reset_rewritten.test
+# description: a rebase of a reset branch is refused where a commit the reset kept rewrote data files
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev inserts at 4, deletes at 5 and rewrites the file at 6, a reset to 6 keeps the rewrite and undoes 7
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t SELECT range FROM range(20, 30)
+
+statement ok
+DELETE FROM dev.t WHERE i < 26
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dev', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+INSERT INTO dev.t VALUES (99)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+Cannot rebase branch "dev" yet, main has committed since snapshot 3, which the branch continues from, and snapshot 6 of the branch rewrote data files
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Cannot rebase branch "dev" yet, main has committed since snapshot 3, which the branch continues from, and snapshot 6 of the branch rewrote data files
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	3
+2	dev	1	6
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query IT
+SELECT (SELECT id FROM dev.current_snapshot()), list(i ORDER BY i) FROM dev.t
+----
+6	[26, 27, 28, 29]
+
+statement ok
+DETACH dev

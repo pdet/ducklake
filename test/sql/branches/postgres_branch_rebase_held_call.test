@@ -355,6 +355,10 @@ query IIII
 5	NULL	0	13
 6	near	5	14
 
+# a reset branch alone rebases, one whose old row a second branch reads stays refused: kid reads the row of the id 5
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO {schema}.ducklake_branch_rows VALUES (8, ''kid'', 5, 14)')
+
 statement ok
 CALL truncate_duckdb_logs()
 
@@ -396,6 +400,10 @@ query III
 SELECT * FROM rebase_reads(6)
 ----
 2	0	0
+
+# the drop of near left the row of the id 5 to kid, the two rows go by hand
+statement ok
+CALL postgres_execute('pg', 'DELETE FROM {schema}.ducklake_branch_rows WHERE branch_id IN (5, 8)')
 
 query IIII
 {branch_rows}

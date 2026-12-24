@@ -1,0 +1,159 @@
+# A rebase of a reset branch writes a kept delete file again above main, needs dl, meta, main_reads and {writer_catalog}
+
+# the including file says whether a transaction of main holds one snapshot or reads what is committed
+query T
+SELECT getvariable('main_reads') IN (['snapshot'], ['committed'])
+----
+true
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# main deletes from its data file ahead of the fork
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+# the delete file of snapshot 5 of dev holds the deletion of main too, a reset to 5 keeps it and undoes snapshot 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# the name of the delete file that a logged commit batch adds
+statement ok
+CREATE MACRO written_file(batch) AS
+    regexp_extract(batch, 'ducklake_delete_file VALUES \(\d+, \d+, \d+, ''+([^'']+)''', 1)
+
+# the call plans above snapshot 7 of main, another connection commits snapshot 8 before the commit of the rebase
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev') ORDER BY source_snapshot
+----
+5	8
+6	9
+
+statement ok con2
+INSERT INTO dl.o VALUES (2)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the delete file each attempt wrote, by the batch it sent
+statement ok
+CREATE OR REPLACE TEMP TABLE attempts AS SELECT written_file(query) AS name FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
+
+foreach reads <variable:main_reads>
+
+# a transaction that holds one snapshot plans below the commit of main first and loses that batch to it
+onlyif reads=snapshot
+query II
+SELECT count(*), count(DISTINCT nullif(name, '')) FROM attempts
+----
+2	2
+
+# a commit that reads what is committed plans above the commit of main in its one attempt
+onlyif reads=committed
+query II
+SELECT count(*), count(DISTINCT nullif(name, '')) FROM attempts
+----
+1	1
+
+endloop
+
+# the commit lands above the commit of main with one delete file written again
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
+----
+3	9	2	5	9
+3	9	2	6	10
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	dev	0	8
+
+# no file of an attempt that lost is left, the file of main and the delete file that landed are new
+query III
+SELECT (SELECT count(*) FROM attempts WHERE name IN (
+        SELECT regexp_extract(file, '[^/\\]+$') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))),
+    (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+1	2	0
+
+# the catalog names the file that stands
+query I
+SELECT count(*) FROM attempts WHERE name IN (SELECT path FROM meta.ducklake_delete_file)
+----
+1
+
+# it stands where the branch landed, dated for the head the commit met
+query IIIII
+SELECT v.branch_id, v.snapshot_id, f.data_file_id, f.delete_count, f.partial_max
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE v.branch_id = 3
+----
+3	9	0	2	9
+
+statement ok
+SET VARIABLE landed_file = (SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' || name FROM attempts
+    WHERE name IN (SELECT path FROM meta.ducklake_delete_file))
+
+# inside, the deletion of the branch has the snapshot of its commit now, the deletion of main the one it had
+query II
+SELECT pos, _ducklake_internal_snapshot_id FROM read_parquet(getvariable('landed_file')) ORDER BY ALL
+----
+1	9
+2	4

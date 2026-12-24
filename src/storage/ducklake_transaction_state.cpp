@@ -696,9 +696,12 @@ DuckLakeTransactionState::ContinuingBranches(const vector<DuckLakeBranchInfo> &b
 	for (auto &branch : branches) {
 		// a row this commit drops or resets is no named branch behind it
 		if (!branch.name.empty() && !DuckLakeBranchChain::FindBranch(dropped_branches, branch.branch_id)) {
-			// a merged branch is walked from the branch it lands on, no row below it stays for it
-			auto merged = DuckLakeBranchChain::FindBranch(merged_branches, branch.branch_id);
-			walk(merged ? *merged : branch);
+			// a merged or rebased branch is walked from the branch it lands on, no row below it stays for it
+			auto replayed = DuckLakeBranchChain::FindBranch(merged_branches, branch.branch_id);
+			if (!replayed) {
+				replayed = DuckLakeBranchChain::FindBranch(rebased_branches, branch.branch_id);
+			}
+			walk(replayed ? *replayed : branch);
 		}
 	}
 	for (auto &branch : new_branches) {
@@ -845,7 +848,7 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(
 	vector<DuckLakeBranchMerge> merges;
 	auto read_merge = [&](const DuckLakeBranchInfo &replayed, bool rebase) {
 		auto &branch = *DuckLakeBranchChain::FindBranch(branches, replayed.branch_id);
-		if (branch.parent_id.GetIndex() != 0 && (rebase || !MergesKeptCommits(branches, branch))) {
+		if (branch.parent_id.GetIndex() != 0 && !MergesKeptCommits(branches, branch)) {
 			throw NotImplementedException("Cannot %s branch \"%s\" yet, it continues from the commits a reset kept "
 			                              "and not from main",
 			                              DuckLakeBranchMerge::Verb(rebase), branch.name);
@@ -1517,9 +1520,9 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				continue;
 			}
 			if (row.GetValue<string>(0) == "undone") {
-				throw NotImplementedException("Cannot merge branch \"%s\" yet, a file of the commits its reset kept "
+				throw NotImplementedException("Cannot %s branch \"%s\" yet, a file of the commits its reset kept "
 				                              "holds rows or deletions of the commits the reset undid",
-				                              name);
+				                              merge.Verb(), name);
 			}
 			deleted_twice = true;
 		}
@@ -1535,9 +1538,9 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			}
 		}
 		if (deleted_twice) {
-			throw NotImplementedException("Cannot merge branch \"%s\" yet, it deleted from a data file before and "
+			throw NotImplementedException("Cannot %s branch \"%s\" yet, it deleted from a data file before and "
 			                              "behind the snapshot it was reset to",
-			                              name);
+			                              merge.Verb(), name);
 		}
 	}
 	if (merge.snapshot_offset == 0) {

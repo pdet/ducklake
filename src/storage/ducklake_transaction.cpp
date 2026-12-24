@@ -2745,18 +2745,18 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 	// a row this transaction resets or drops holds no name behind its commit
 	bool nameless =
 	    parent && (parent->name.empty() || DuckLakeBranchChain::FindBranch(state->dropped_branches, parent->branch_id));
-	if (nameless && parent->branch_id != 0 && (rebase || !state->MergesKeptCommits(branches, committed))) {
-		// a rebase takes no row without a name, a merge one that nothing else reads
+	if (nameless && parent->branch_id != 0 && !state->MergesKeptCommits(branches, committed)) {
+		// a row without a name that another branch reads is not replayed
 		throw NotImplementedException("Cannot %s branch \"%s\" yet, it continues from the commits a reset kept "
 		                              "and not from main",
 		                              verb, committed.name);
 	}
-	if (rebase && committed.parent_id.GetIndex() != 0) {
+	auto merge = GetMetadataManager().LoadBranchMerge(branches, committed);
+	if (rebase && merge.branch.parent_id.GetIndex() != 0) {
 		throw NotImplementedException("Cannot %s branch \"%s\" yet, a branch is %s, on a DuckLake attached at main, "
 		                              "and it has to continue from main",
 		                              verb, committed.name, "rebased onto the head of main");
 	}
-	auto merge = GetMetadataManager().LoadBranchMerge(branches, committed);
 	merge.rebase = rebase;
 	// the rows of the kept commits are listed with the branch
 	vector<idx_t> branch_rows;

@@ -1,0 +1,167 @@
+# A rebase of a reset branch writes a kept merged file and its delete file again, needs main_reads and {writer_catalog}
+
+# the including file says whether a transaction of main holds one snapshot or reads what is committed
+query T
+SELECT getvariable('main_reads') IN (['snapshot'], ['committed'])
+----
+true
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev inserts at 3 and 4, merges the two files at 5 and deletes from the merged file at 6, a reset to 6 undoes 7
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+query I
+SELECT files_created FROM ducklake_merge_adjacent_files('dev')
+----
+1
+
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+statement ok
+INSERT INTO dev.t VALUES (99)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+statement ok
+SET VARIABLE old_tail = (SELECT '{BASE_TEST_NAME}_files/main/t/' || path FROM meta.ducklake_data_file
+    WHERE partial_max IS NOT NULL)
+
+# the name of the delete file that a logged commit batch adds
+statement ok
+CREATE MACRO written_file(batch) AS
+    regexp_extract(batch, 'ducklake_delete_file VALUES \(\d+, \d+, \d+, ''+([^'']+)''', 1)
+
+# the call plans above snapshot 4 of main, another connection commits snapshot 5 before the commit of the rebase
+statement ok con1
+BEGIN
+
+query III con1
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
+ORDER BY source_snapshot
+----
+3	5	1
+4	6	0
+5	7	0
+6	8	1
+
+statement ok con2
+INSERT INTO dl.o VALUES (1)
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the delete file each attempt wrote, by the batch it sent
+statement ok
+CREATE OR REPLACE TEMP TABLE attempts AS SELECT written_file(query) AS name FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
+
+foreach reads <variable:main_reads>
+
+# a transaction that holds one snapshot plans below the commit of main first and loses that batch to it
+onlyif reads=snapshot
+query II
+SELECT count(*), count(DISTINCT nullif(name, '')) FROM attempts
+----
+2	2
+
+# a commit that reads what is committed plans above the commit of main in its one attempt
+onlyif reads=committed
+query II
+SELECT count(*), count(DISTINCT nullif(name, '')) FROM attempts
+----
+1	1
+
+endloop
+
+# the commit lands above the commit of main
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
+----
+3	6	2	3	6
+3	6	2	4	7
+3	6	2	5	8
+3	6	2	6	9
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	dev	0	5
+
+# the files of an attempt that lost are gone, the one that landed left one data file and one delete file
+query II
+SELECT count(*) FILTER (WHERE NOT contains(file, '-delete')), count(*) FILTER (WHERE contains(file, '-delete'))
+FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') EXCEPT SELECT file FROM files_before)
+----
+1	1
+
+# the catalog names the delete file that stands
+query I
+SELECT count(*) FROM attempts WHERE name IN (SELECT path FROM meta.ducklake_delete_file)
+----
+1
+
+statement ok
+SET VARIABLE new_tail = (SELECT '{BASE_TEST_NAME}_files/main/t/' || path FROM meta.ducklake_data_file
+    WHERE partial_max IS NOT NULL)
+
+statement ok
+SET VARIABLE new_file = '{DATA_PATH}/' || getvariable('new_tail')
+
+statement ok
+SET VARIABLE new_delete_file = (SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' || path
+    FROM meta.ducklake_delete_file)
+
+# the merged file that stands dates its rows for the head the commit met
+query II
+SELECT getvariable('new_tail') <> getvariable('old_tail'), partial_max FROM meta.ducklake_data_file
+WHERE partial_max IS NOT NULL
+----
+true	7
+
+query II
+SELECT i, _ducklake_internal_snapshot_id FROM read_parquet(getvariable('new_file')) ORDER BY ALL
+----
+10	6
+11	7
+
+# the delete file that stands names it
+query IT
+SELECT bool_and(ends_with(replace(file_path, '\', '/'), getvariable('new_tail'))), list(pos)
+FROM read_parquet(getvariable('new_delete_file'))
+----
+true	[0]

@@ -1,0 +1,264 @@
+# A rebase and a second reset of a reset branch, each behind the call of the other, needs dl, meta and {writer_catalog}
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev commits its snapshots 4, 5 and 6, a reset to 5 keeps two of them, then it commits 6 and 7
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+INSERT INTO dev.t VALUES (21)
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+# a reset to a commit behind the first reset takes the name from the row of the branch while the rebase is open
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev') ORDER BY source_snapshot
+----
+4	7
+5	8
+6	9
+7	10
+
+statement ok con2
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name dev - but another transaction has reset it already\n
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	3
+2	(empty)	1	5
+3	dev	2	6
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_remap
+----
+0
+
+# behind both resets the rebase moves the three commits they kept
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev') ORDER BY source_snapshot
+----
+4	8
+5	9
+6	10
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	dev	0	7
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query ITT
+SELECT (SELECT id FROM dev.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
+----
+10	[1, 2, 3, 10, 11, 20]	[0, 1, 2, 3, 4, 6]
+
+statement ok
+DETACH dev
+
+# near commits its snapshots 9, 10 and 11, a reset to 10 keeps two of them, then it commits 11 again
+statement ok
+CALL ducklake_create_branch('dl', 'near')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS near (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'near', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO near.t VALUES (30)
+
+statement ok
+INSERT INTO near.t VALUES (31)
+
+statement ok
+INSERT INTO near.t VALUES (32)
+
+statement ok
+DETACH near
+
+statement ok
+CALL ducklake_reset_branch('dl', 'near', version => 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS near (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'near', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO near.t VALUES (40)
+
+statement ok
+DETACH near
+
+# a reset to a kept commit removes the row of the name while the rebase is open, which reads as a drop of it
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'near') ORDER BY source_snapshot
+----
+9	11
+10	12
+11	13
+
+statement ok con2
+CALL ducklake_reset_branch('dl', 'near', version => 9)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name near - but another transaction has dropped, merged, rebased or reset it already\n
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	dev	0	7
+5	(empty)	0	8
+7	near	5	9
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'near') ORDER BY source_snapshot
+----
+9	12
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	dev	0	7
+8	near	0	11
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS near (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'near', DATA_INLINING_ROW_LIMIT 0)
+
+query ITT
+SELECT (SELECT id FROM near.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM near.t
+----
+12	[1, 2, 3, 30]	[0, 1, 2, 8]
+
+statement ok
+DETACH near
+
+# rst commits its snapshots 13, 14 and 15, a reset to 14 keeps two of them, then it commits 15 again
+statement ok
+CALL ducklake_create_branch('dl', 'rst')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rst (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'rst', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO rst.t VALUES (50)
+
+statement ok
+INSERT INTO rst.t VALUES (51)
+
+statement ok
+INSERT INTO rst.t VALUES (52)
+
+statement ok
+DETACH rst
+
+statement ok
+CALL ducklake_reset_branch('dl', 'rst', version => 14)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rst (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'rst', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO rst.t VALUES (60)
+
+statement ok
+DETACH rst
+
+# a rebase lands while a reset to a kept commit is open, the reset finds the rows of its branch gone
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_reset_branch('dl', 'rst', version => 13)
+
+query II con2
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'rst') ORDER BY source_snapshot
+----
+13	15
+14	16
+15	17
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to reset branch with name rst - but another transaction has dropped it already\n
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	dev	0	7
+8	near	0	11
+11	rst	0	14
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rst (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'rst', DATA_INLINING_ROW_LIMIT 0)
+
+query ITT
+SELECT (SELECT id FROM rst.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM rst.t
+----
+17	[1, 2, 3, 50, 51, 60]	[0, 1, 2, 12, 13, 15]
+
+statement ok
+DETACH rst
