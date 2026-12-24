@@ -1158,30 +1158,6 @@ string MergeSideKey(const MergeSideSnapshot &snapshot) {
 	return tables + ";" + views + ";" + snapshot.changes_made;
 }
 
-//! What a snapshot of a merged branch changed, as the changes of a commit
-TransactionChangeInformation MergedSnapshotChanges(const MergeSideSnapshot &snapshot) {
-	auto &changes = snapshot.changes;
-	TransactionChangeInformation result;
-	result.altered_tables = changes.altered_tables;
-	result.altered_views = changes.altered_views;
-	result.tables_set_not_null = snapshot.tables_set_not_null;
-	result.dropped_tables = changes.dropped_tables;
-	result.dropped_views = changes.dropped_views;
-	result.dropped_scalar_macros = changes.dropped_scalar_macros;
-	result.dropped_table_macros = changes.dropped_table_macros;
-	result.tables_inserted_into = changes.inserted_tables;
-	result.tables_deleted_from = changes.tables_deleted_from;
-	result.tables_delete_attempted = changes.tables_delete_attempted;
-	result.tables_inserted_inlined = changes.tables_inserted_inlined;
-	result.tables_deleted_inlined = changes.tables_deleted_inlined;
-	result.tables_flushed_inlined = changes.tables_flushed_inlined;
-	result.tables_merge_adjacent = changes.tables_merge_adjacent;
-	result.tables_rewrite_delete = changes.tables_rewrite_delete;
-	result.created_snapshot_tags = changes.created_snapshot_tags;
-	result.dropped_snapshot_tags = changes.dropped_snapshot_tags;
-	return result;
-}
-
 //! Fails when the list of one snapshot names the other as cherry picked or both lists name one commit for a table
 void CheckPickedConflicts(const MergeSideSnapshot &snapshot, const MergeSideSnapshot &other) {
 	auto &changes = snapshot.changes;
@@ -1216,6 +1192,30 @@ void AddMovedSnapshotName(vector<MergeSideSnapshot> &side, const string &old_nam
 			picked_snapshots[new_name].insert(picked->second.begin(), picked->second.end());
 		}
 	}
+}
+
+//! What a snapshot of a merged branch changed, as the changes of a commit
+TransactionChangeInformation MergedSnapshotChanges(const MergeSideSnapshot &snapshot) {
+	auto &changes = snapshot.changes;
+	TransactionChangeInformation result;
+	result.altered_tables = changes.altered_tables;
+	result.altered_views = changes.altered_views;
+	result.tables_set_not_null = snapshot.tables_set_not_null;
+	result.dropped_tables = changes.dropped_tables;
+	result.dropped_views = changes.dropped_views;
+	result.dropped_scalar_macros = changes.dropped_scalar_macros;
+	result.dropped_table_macros = changes.dropped_table_macros;
+	result.tables_inserted_into = changes.inserted_tables;
+	result.tables_deleted_from = changes.tables_deleted_from;
+	result.tables_delete_attempted = changes.tables_delete_attempted;
+	result.tables_inserted_inlined = changes.tables_inserted_inlined;
+	result.tables_deleted_inlined = changes.tables_deleted_inlined;
+	result.tables_flushed_inlined = changes.tables_flushed_inlined;
+	result.tables_merge_adjacent = changes.tables_merge_adjacent;
+	result.tables_rewrite_delete = changes.tables_rewrite_delete;
+	result.created_snapshot_tags = changes.created_snapshot_tags;
+	result.dropped_snapshot_tags = changes.dropped_snapshot_tags;
+	return result;
 }
 
 //! The path key of every schema of the catalog by its id
