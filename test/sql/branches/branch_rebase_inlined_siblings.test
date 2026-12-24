@@ -47,7 +47,7 @@ DETACH b{i}
 endloop
 
 query IT
-SELECT branch_id, table_name FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY ALL
 ----
 1	ducklake_inlined_data_1_2_1
 2	ducklake_inlined_data_1_2_2
@@ -63,7 +63,7 @@ CALL ducklake_rebase_branch('dl', 'b{i}')
 endloop
 
 query IT
-SELECT branch_id, table_name FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY ALL
 ----
 5	ducklake_inlined_data_1_2_5
 6	ducklake_inlined_data_1_2_6

@@ -57,7 +57,7 @@ SELECT record_count, next_row_id FROM meta.ducklake_table_stats
 40	85
 
 query I
-SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE schema_version = 2
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 AND schema_version = 2
 ----
 0
 
@@ -86,7 +86,7 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev
 
 # the merge created the table of main under the number of the last change of the table
 query T
-SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE schema_version = 2
+SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 AND schema_version = 2
 ----
 ducklake_inlined_data_1_2
 

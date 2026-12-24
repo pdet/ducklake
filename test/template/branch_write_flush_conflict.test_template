@@ -58,7 +58,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 10)
 
-# kid continues from the fork of dev, only a row written by hand names a parent other than main
+# kid continues from the fork of dev, by hand as ducklake_create_branch commits on main
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (3, 'kid', 1, 99)
 
@@ -787,7 +787,7 @@ LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id) WHERE 
 endloop
 
 statement ok
-SET VARIABLE dev2_c8 = (SELECT table_name FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 2)
+SET VARIABLE dev2_c8 = (SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 2)
 
 set variable dev2_c8 <variable:dev2_c8>
 

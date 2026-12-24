@@ -39,7 +39,7 @@ statement ok
 SET ducklake_retry_wait_ms = 0
 
 query I
-SELECT count(*) FROM meta.ducklake_inlined_data_tables
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0
 ----
 0
 
@@ -73,7 +73,7 @@ statement ok con1
 COMMIT
 
 query ITI
-SELECT * FROM meta.ducklake_inlined_data_tables ORDER BY ALL
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 ORDER BY ALL
 ----
 1	ducklake_inlined_data_1_4	4
 
@@ -98,7 +98,7 @@ SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER 
 1	2	2
 
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 0
 
@@ -200,7 +200,7 @@ COMMIT
 
 # the merge created the table of main under the number of the rename, which its transaction did not see
 query ITI
-SELECT * FROM meta.ducklake_inlined_data_tables WHERE table_id = 2
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 AND table_id = 2
 ----
 2	ducklake_inlined_data_2_7	7
 
@@ -257,7 +257,8 @@ SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')
 [main, four]
 
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
 ----
 4	16	3	ducklake_inlined_data_3_9_4	9
 
