@@ -1,0 +1,187 @@
+# name: test/sql/branches/branch_rebase_ddl_dropped_expired.test
+# description: a rebase and a merge replay the drop of a table in a snapshot that the branch has expired
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3), (4)
+
+# dev forks from main at 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev drops the table at 4, writes one of its own at 5 and 6 and expires the snapshot of the drop at 7
+statement ok
+DROP TABLE dev.t
+
+statement ok
+CREATE TABLE dev.u (j INTEGER)
+
+statement ok
+INSERT INTO dev.u VALUES (1)
+
+include test/template/branch_write_invariants.test_template
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [4])
+----
+4
+
+statement ok
+DETACH dev
+
+# main removes a file at 5 and writes one at 6
+statement ok
+DELETE FROM dl.t WHERE i >= 3
+
+statement ok
+INSERT INTO dl.t VALUES (7)
+
+# the list of the commits holds the expired one
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+4	7	NULL
+5	8	NULL
+6	9	NULL
+7	10	NULL
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2 ORDER BY snapshot_id
+----
+7	dropped_table:1
+8	created_table:"main"."u"
+9	inserted_into_table:2
+10	expired_snapshot:7
+
+# the drop ends the files of main that stand at 6 at the place of the expired snapshot, one keeps the end of main
+query IIIII
+SELECT b.table_id, b.branch_id, b.snapshot_id, e.branch_id, e.snapshot_id
+FROM (FROM meta.ducklake_file_visibility WHERE NOT is_delete) b
+LEFT JOIN (FROM meta.ducklake_file_visibility WHERE is_delete) e USING (data_file_id) ORDER BY ALL
+----
+1	0	2	2	7
+1	0	3	0	5
+1	0	6	2	7
+2	2	9	NULL	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query TTT
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dev')),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)), (SELECT list(j) FROM dev.u AT (VERSION => 9))
+----
+[0, 1, 2, 3, 4, 5, 6, 8, 9, 10]	[1, 2, 7]	[1]
+
+foreach version 8 9 10
+
+statement error
+SELECT count(*) FROM dev.t AT (VERSION => {version})
+----
+Table with name t does not exist
+
+endloop
+
+statement ok
+DETACH dev
+
+# main inserts once more at 8, the drop lands at 9
+statement ok
+INSERT INTO dl.t VALUES (8)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+7	9	NULL
+8	10	NULL
+9	11	NULL
+10	12	NULL
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok
+CREATE TEMP TABLE reads (version BIGINT, value VARCHAR)
+
+loop version 3 14
+
+onlyif version<9
+statement ok
+INSERT INTO reads SELECT {version}, list(i ORDER BY i)::VARCHAR FROM dl.t AT (VERSION => {version})
+
+onlyif version>9
+statement error
+SELECT count(*) FROM dl.t AT (VERSION => {version})
+----
+Table with name t does not exist
+
+endloop
+
+query IIT
+SELECT min(version), max(version), value FROM reads GROUP BY value ORDER BY 1
+----
+3	4	[1, 2, 3, 4]
+5	5	[1, 2]
+6	7	[1, 2, 7]
+8	8	[1, 2, 7, 8]
+
+query TT
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')), (SELECT list(j) FROM dl.u)
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13]	[1]
+
+query IIIII
+SELECT b.table_id, b.branch_id, b.snapshot_id, e.branch_id, e.snapshot_id
+FROM (FROM meta.ducklake_file_visibility WHERE NOT is_delete) b
+LEFT JOIN (FROM meta.ducklake_file_visibility WHERE is_delete) e USING (data_file_id) ORDER BY ALL
+----
+1	0	2	0	9
+1	0	3	0	5
+1	0	6	0	9
+1	0	8	0	9
+2	0	11	NULL	NULL
+
+# an expiry leaves the table of dev alone in the catalog and on disk
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+4
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_table), (SELECT count(*) FROM meta.ducklake_file_visibility)
+----
+1	1
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+1
