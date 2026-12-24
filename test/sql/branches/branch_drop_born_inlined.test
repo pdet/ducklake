@@ -349,8 +349,8 @@ WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_changes \(snapshot
 statement ok
 CREATE MACRO listed_deletes() AS (
 SELECT list_transform(
-    list_zip(regexp_extract_all(query, 'DELETE FROM \S+ducklake_(\w+) WHERE [^;]*IN \([0-9, ]*\);', 1),
-             regexp_extract_all(query, 'DELETE FROM \S+ducklake_\w+ WHERE [^;]*IN \(([0-9, ]*)\);', 1)),
+    list_zip(regexp_extract_all(query, 'DELETE FROM \S+ducklake_(\w+) WHERE [^;]*IN \([0-9, ]*\)+;', 1),
+             regexp_extract_all(query, 'DELETE FROM \S+ducklake_\w+ WHERE [^;]*IN \(([0-9, ]*)\)+;', 1)),
     lambda d: d[1] || ' (' || d[2] || ')')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_changes \(snapshot_id, changes_made'))
@@ -533,7 +533,7 @@ SELECT CASE WHEN counted() THEN list_filter(batch_words(), lambda s: s LIKE 'DRO
 query T
 SELECT unnest(CASE WHEN counted() THEN listed_deletes() ELSE ['data_file (6, 13)', 'file_column_stats (6, 13)',
            'file_variant_stats (6, 13)', 'file_partition_value (6, 13)', 'partition_column (3)', 'sort_expression (4)',
-           'macro_impl (5)', 'macro_parameters (5)', 'metadata (2)', 'column_mapping (2)'] END)
+           'macro_impl (5)', 'macro_parameters (5)', 'metadata (2)', 'name_mapping (2)', 'column_mapping (2)'] END)
 ----
 data_file (6, 13)
 file_column_stats (6, 13)
@@ -544,20 +544,22 @@ sort_expression (4)
 macro_impl (5)
 macro_parameters (5)
 metadata (2)
+name_mapping (2)
 column_mapping (2)
 
 # the child rows follow the deletes of the file rows, the one key is that of the dropped row and stands behind them
 query TTII
-SELECT CASE WHEN counted() THEN batch_words()[-9:-3] ELSE ['DELETE FROM file_partition_value',
+SELECT CASE WHEN counted() THEN batch_words()[-10:-3] ELSE ['DELETE FROM file_partition_value',
            'DELETE FROM partition_column', 'DELETE FROM sort_expression', 'DELETE FROM macro_impl',
-           'DELETE FROM macro_parameters', 'DELETE FROM metadata', 'DELETE FROM column_mapping'] END,
+           'DELETE FROM macro_parameters', 'DELETE FROM metadata', 'DELETE FROM name_mapping',
+           'DELETE FROM column_mapping'] END,
        CASE WHEN counted() THEN batch_words()[-2:]
             ELSE ['INSERT INTO snapshot_changes', 'INSERT INTO snapshot_changes'] END,
-       CASE WHEN counted() THEN len(list_filter(batch_words(), lambda s: s LIKE 'DELETE FROM %')) ELSE 75 END,
+       CASE WHEN counted() THEN len(list_filter(batch_words(), lambda s: s LIKE 'DELETE FROM %')) ELSE 76 END,
        CASE WHEN counted() THEN len(list_filter(batch_words(), lambda s: s = 'DELETE FROM branch_inlined_data_tables'))
             ELSE 2 END
 ----
-[DELETE FROM file_partition_value, DELETE FROM partition_column, DELETE FROM sort_expression, DELETE FROM macro_impl, DELETE FROM macro_parameters, DELETE FROM metadata, DELETE FROM column_mapping]	[INSERT INTO snapshot_changes, INSERT INTO snapshot_changes]	75	2
+[DELETE FROM file_partition_value, DELETE FROM partition_column, DELETE FROM sort_expression, DELETE FROM macro_impl, DELETE FROM macro_parameters, DELETE FROM metadata, DELETE FROM name_mapping, DELETE FROM column_mapping]	[INSERT INTO snapshot_changes, INSERT INTO snapshot_changes]	76	2
 
 query TI
 SELECT CASE WHEN counted() THEN regexp_matches(query,
@@ -677,7 +679,7 @@ SELECT CASE WHEN counted() THEN list_filter(batch_words(), lambda s: s LIKE 'DRO
 query T
 SELECT unnest(CASE WHEN counted() THEN listed_deletes() ELSE ['data_file (8)', 'file_column_stats (8)',
            'file_variant_stats (8)', 'file_partition_value (8)', 'partition_column (7)', 'sort_expression (8)',
-           'macro_impl (9)', 'macro_parameters (9)', 'metadata (6)', 'column_mapping (6)'] END)
+           'macro_impl (9)', 'macro_parameters (9)', 'metadata (6)', 'name_mapping (6)', 'column_mapping (6)'] END)
 ----
 data_file (8)
 file_column_stats (8)
@@ -688,16 +690,17 @@ sort_expression (8)
 macro_impl (9)
 macro_parameters (9)
 metadata (6)
+name_mapping (6)
 column_mapping (6)
 
 query IT
-SELECT CASE WHEN counted() THEN len(list_filter(batch_words(), lambda s: s LIKE 'DELETE FROM %')) ELSE 43 END,
+SELECT CASE WHEN counted() THEN len(list_filter(batch_words(), lambda s: s LIKE 'DELETE FROM %')) ELSE 44 END,
        CASE WHEN counted() THEN regexp_matches(query,
            'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \(11, 2\);') ELSE true END
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE NOT counted() OR regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') LIMIT 1
 ----
-43	true
+44	true
 
 # no table of the deleted row is left on the server, keep has its tables
 foreach table 1_2_2 6_4_2
