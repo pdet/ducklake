@@ -2074,6 +2074,14 @@ ORDER BY event.table_id, event.data_file_id;)",
 	                          ChainConjunct(rows, "event", "snapshot_id"));
 }
 
+string DuckLakeMetadataManager::MergedTableOptionsQuery(const DuckLakeBranchChain &rows, idx_t target) {
+	return StringUtil::Format(R"(
+SELECT key, value, scope_id FROM {METADATA_CATALOG}.ducklake_metadata
+WHERE scope = 'table' AND scope_id IN (SELECT table_id FROM {METADATA_CATALOG}.ducklake_table WHERE %s)
+  AND scope_id NOT IN (SELECT table_id FROM {METADATA_CATALOG}.ducklake_table WHERE branch_id = %llu);)",
+	                          ChainConjunct(rows, "", "begin_snapshot"), target);
+}
+
 string DuckLakeMetadataManager::SnapshotRecordQuery(idx_t branch_id, idx_t snapshot_id) {
 	return StringUtil::Format("SELECT schema_version, next_file_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE "
 	                          "branch_id = %llu AND snapshot_id = %llu;",

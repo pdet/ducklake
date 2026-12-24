@@ -1208,6 +1208,8 @@ public:
 	static string MoveDeleteFileEndSql(idx_t branch_id, DataFileIndex predecessor, DataFileIndex successor);
 	//! The statement that reads the data file events of a branch
 	static string MergedDataFilesQuery(const DuckLakeBranchChain &rows);
+	//! The statement that reads the options of the tables a branch created, the target holds no version of them
+	static string MergedTableOptionsQuery(const DuckLakeBranchChain &rows, idx_t target);
 	//! The statement that reads the column stats of the given data files in the columns of the stats of a table
 	static string FileColumnStatsQuery(const set<DataFileIndex> &file_ids, bool include_exactness);
 	//! The statement that records the snapshots of a merged branch with the ids they had and the ids they get

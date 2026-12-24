@@ -3470,6 +3470,33 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 	return result;
 }
 
+void DuckLakeTransactionState::ReadMergedTableOptions(const DuckLakeBranchMerge &merge,
+                                                      const DuckLakeCommitContext &context) {
+	bool created_table = false;
+	for (auto &snapshot : merge.snapshots) {
+		auto changes = SnapshotChangeInformation::ParseChangesMade(snapshot.changes_made);
+		for (auto &schema : changes.created_tables) {
+			for (auto &entry : schema.second) {
+				// the created views stand in the same list
+				created_table = created_table || entry.second == "table";
+			}
+		}
+	}
+	if (!created_table) {
+		return;
+	}
+	auto options = context.conflict_query_executor(
+	    DuckLakeMetadataManager::MergedTableOptionsQuery(merge.source, merge.branch.parent_id.GetIndex()));
+	options->ThrowIfError("Failed to read the table options of a merged branch from DuckLake: ");
+	for (auto &row : *options) {
+		DuckLakeConfigOption option;
+		option.option.key = row.GetValue<string>(0);
+		option.option.value = row.GetValue<string>(1);
+		option.table_id = TableIndex(row.GetValue<idx_t>(2));
+		committed_table_options.push_back(std::move(option));
+	}
+}
+
 string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &merge,
                                                   optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
                                                   const DuckLakeCommitContext &context,
@@ -3498,6 +3525,7 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 	if (!merge.rebase) {
 		// the files of a rebased branch stay files of a branch, which the stats of main do not count
 		result += MergedStatsSql(merge, stats, context, inlined_tables, commit_state);
+		ReadMergedTableOptions(merge, context);
 	}
 	result += DuckLakeMetadataManager::MoveBranchRowsSql(merge, inlined_tables);
 	return result;
