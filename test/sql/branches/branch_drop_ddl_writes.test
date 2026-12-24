@@ -101,9 +101,9 @@ DROP VIEW keep.r
 statement ok
 COMMENT ON VIEW dl.r IS 'main'
 
-# kid continues from the snapshot 15 of dev, a branch row by hand takes no snapshot of main or dev
+# kid continues from the snapshot 15 of dev, the snapshot 13 of main and 21 of dev name it
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (3, 'kid', 1, 15)
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev', version => 15)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
@@ -227,12 +227,12 @@ comment	2	main	0	4	NULL	NULL
 comment on x	2	main x	0	5	NULL	NULL
 macro	4	f	0	7	NULL	NULL
 macro	11	g	2	10	NULL	NULL
-macro	14	h	0	16	NULL	NULL
+macro	14	h	0	17	NULL	NULL
 view	2	v	0	3	NULL	NULL
-view	3	r	0	6	0	15
+view	3	r	0	6	0	16
 view	3	r	0	6	2	11
 view	6	v	0	9	NULL	NULL
-view	13	r	0	15	NULL	NULL
+view	13	r	0	16	NULL	NULL
 
 query III
 SELECT view_name, comment, (SELECT comment FROM duckdb_columns() WHERE database_name = 'dl' AND table_name = 'v'
@@ -270,7 +270,7 @@ SELECT n.x, r.x FROM again.n, again.r
 
 include test/template/branch_write_invariants.test_template
 
-# tab forks from main at 18, it bears a schema and in it the table 17 with two keys, an option and three files
+# tab forks from main at 19, it bears a schema and in it the table 17 with two keys, an option and three files
 statement ok
 CALL ducklake_create_branch('dl', 'tab')
 

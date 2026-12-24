@@ -153,9 +153,13 @@ INSERT INTO {batch_tables}ducklake_snapshot_changes (snapshot_id, changes_made, 
     commit_extra_info, branch_id) VALUES (7, 'altered_table:1', NULL, NULL, NULL, 2);
 {batch_end}
 
-# kc and kd continue from the second snapshot of dev, the function creates no child of a branch
+# kc and kd continue from the second snapshot of dev, the function gives them the ids 4 and 5
+foreach child kc kd
+
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (4, 'kc', 1, 7), (5, 'kd', 1, 7)
+CALL ducklake_create_branch('dl', '{child}', from_branch => 'dev', version => 7)
+
+endloop
 
 # kc renames the table 5 of dev, sets the bucket spec 12 on it and bears the table 13 with an option and the macro 14
 statement ok

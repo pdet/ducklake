@@ -111,9 +111,9 @@ SELECT data_file_id, table_id, partition_id FROM meta.ducklake_data_file ORDER B
 2	2	3
 3	1	NULL
 
-# no function creates a branch on a branch, kid continues from snapshot 6 of dev and never commits
+# kid takes the id 2, continues from snapshot 6 of dev and never commits, dev holds its creation in snapshot 7
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (9, 'kid', 1, 6)
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
 
 # the child rows and the options of tables, by the id they hang under
 query TTTTT
@@ -152,14 +152,14 @@ CALL ducklake_reset_branch('dl', 'dev', version => 5)
 statement ok
 CALL disable_logging()
 
-# the row of the id 1 has no name and stays, the name continues from its snapshot 5 under the id 10
+# the row of the id 1 has no name and stays, the name continues from its snapshot 5 under the id 3
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
 ----
 0	main	NULL	NULL
 1	NULL	0	2
-9	kid	1	6
-10	dev	1	5
+2	kid	1	6
+3	dev	1	5
 
 # the commit lists no file and no id, and none of its statements deletes
 query III
@@ -200,7 +200,7 @@ SELECT (SELECT list(table_id ORDER BY table_id) FROM meta.ducklake_table WHERE b
        (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1),
        (SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_file_visibility WHERE branch_id = 1)
 ----
-[2] [3] [4] [5]	[3, 4, 5, 6]	[3, 4, 5, 6, 7]	[1, 2, 3]
+[2] [3] [4] [5]	[3, 4, 5, 6, 7]	[3, 4, 5, 6, 7, 8]	[1, 2, 3]
 
 # a new attach of the name reads the table its old row bore with its file, calls the macro and lists the option
 statement ok
@@ -234,7 +234,7 @@ the table is sorted by this column
 statement ok
 INSERT INTO dev.born VALUES (66, 6)
 
-# its head is the highest snapshot of the retired row, it reads no row that row committed above the reset snapshot
+# its head has the number of the last insert of the retired row, which stands above the reset snapshot and is not read
 query ITT
 SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t),
        (SELECT list(k ORDER BY k) FROM dev.born)
@@ -278,26 +278,26 @@ CALL ducklake_reset_branch('dl', 'dev', version => 3)
 statement ok
 CALL disable_logging()
 
-# the row of the id 10 is deleted, the retired row stays and the name continues from its snapshot 3 under the id 11
+# the row of the id 3 is deleted, the retired row stays and the name continues from its snapshot 3 under the id 4
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
 ----
 0	main	NULL	NULL
 1	NULL	0	2
-9	kid	1	6
-11	dev	1	3
+2	kid	1	6
+4	dev	1	3
 
 # the listings name the deleted row alone
 query T
 SELECT listing_kind(query) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%' OR query LIKE '%SELECT DISTINCT r.%' ORDER BY timestamp
 ----
-data files of 10
-delete files of 10
-table_id of 10
-partition_id of 10
-sort_id of 10
-macro_id of 10
+data files of 3
+delete files of 3
+table_id of 3
+partition_id of 3
+sort_id of 3
+macro_id of 3
 
 # the batch removes the file of the deleted row, the table of that file is a table the retired row names
 query T
@@ -383,7 +383,7 @@ CALL truncate_duckdb_logs()
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# kid continues from the retired row, the drop of the name deletes the row of the id 11 alone
+# kid continues from the retired row, the drop of the name deletes the row of the id 4 alone
 statement ok
 CALL ducklake_drop_branch('dl', 'dev')
 
@@ -395,19 +395,19 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 ----
 0	main	NULL	NULL
 1	NULL	0	2
-9	kid	1	6
+2	kid	1	6
 
 # the listings name the dropped row alone, the retired row that bore the rows is no row of the list
 query T
 SELECT listing_kind(query) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%' OR query LIKE '%SELECT DISTINCT r.%' ORDER BY timestamp
 ----
-data files of 11
-delete files of 11
-table_id of 11
-partition_id of 11
-sort_id of 11
-macro_id of 11
+data files of 4
+delete files of 4
+table_id of 4
+partition_id of 4
+sort_id of 4
+macro_id of 4
 
 # the batch removes the two files of the dropped row and nothing under an id the retired row bore
 query T
@@ -431,7 +431,7 @@ SELECT (SELECT list(partition_id ORDER BY partition_id) FROM meta.ducklake_parti
 statement ok
 CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
 
-# idle takes the id 12 and never commits
+# idle takes the id 5 and never commits
 statement ok
 CALL ducklake_create_branch('dl', 'idle')
 
@@ -453,7 +453,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 ----
 0	main	NULL	NULL
 1	NULL	0	2
-9	kid	1	6
+2	kid	1	6
 
 # that commit lists no file and no id
 query II
@@ -487,12 +487,12 @@ query T
 SELECT listing_kind(query) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%' OR query LIKE '%SELECT DISTINCT r.%' ORDER BY timestamp
 ----
-data files of 9, 1
-delete files of 9, 1
-table_id of 9, 1
-partition_id of 9, 1
-sort_id of 9, 1
-macro_id of 9, 1
+data files of 2, 1
+delete files of 2, 1
+table_id of 2, 1
+partition_id of 2, 1
+sort_id of 2, 1
+macro_id of 2, 1
 
 # the batch removes the files of the swept row and what hangs under the ids it bore
 query T
@@ -559,7 +559,7 @@ SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0),
        (SELECT list(branch_id || ' ' || snapshot_id ORDER BY branch_id, snapshot_id)
         FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0)
 ----
-0	0	[1 3, 1 4, 1 5, 1 6, 1 7, 9 7, 10 6, 10 7, 11 4, 11 5, 11 6, 12 7]
+0	0	[1 3, 1 4, 1 5, 1 6, 1 7, 1 8, 2 7, 3 6, 3 7, 4 4, 4 5, 4 6, 5 8]
 
 # the stats row and the counter row of the born table stay, as behind a drop
 query TT
