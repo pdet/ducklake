@@ -280,7 +280,7 @@ FROM meta.ducklake_branch b JOIN meta.ducklake_branch p ON p.branch_id = b.paren
 WHERE b.branch_name IN ('above', 'mid', 'under', 'beside')
     OR (b.branch_name IS NULL AND b.parent_branch_snapshot >= getvariable('fork')) ORDER BY b.parent_branch_snapshot
 ----
-above	main	0	[1, 2, 3, 4, 5, 6, 7, 8]
+above	main	0	[1, 2, 3, 4, 5, 6, 7, 8, 9]
 under	above	6	[7, 8]
 beside	above	7	NULL
 
@@ -301,3 +301,80 @@ statement ok
 DETACH at_branch
 
 endloop
+
+# into adds two files above the snapshot that last continues from, a merge of the two is open while last lands on into
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'into')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_into (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'into')
+
+statement ok
+INSERT INTO at_into.c VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'last', from_branch => 'into')
+
+statement ok
+INSERT INTO at_into.c VALUES (11)
+
+statement ok
+INSERT INTO at_into.c VALUES (12)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'last')
+
+statement ok
+INSERT INTO at_branch.c VALUES (20)
+
+statement ok
+DETACH at_branch
+
+statement ok
+CALL ducklake_create_branch('dl', 'leaf', from_branch => 'last')
+
+statement ok con_writer
+BEGIN
+
+query TII con_writer
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('at_into')
+----
+c	2	1
+
+statement ok
+CALL ducklake_merge_branch('dl', 'last')
+
+# leaf moved onto into and reads both files, its delete from one of them stays and the merge of the files ends
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'leaf')
+
+statement ok
+DELETE FROM at_branch.c WHERE i = 11
+
+statement error con_writer
+COMMIT
+----
+but another transaction has created a branch
+
+query T
+SELECT list(i ORDER BY i) FROM at_branch.c
+----
+[10, 12, 20]
+
+statement ok
+DETACH at_branch
+
+# the newest snapshot of into names the branch that moved
+query T
+SELECT changes FROM ducklake_snapshots('at_into') ORDER BY snapshot_id DESC LIMIT 1
+----
+{branches_created=[leaf]}
+
+statement ok
+DETACH at_into
