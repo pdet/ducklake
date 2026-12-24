@@ -1278,6 +1278,14 @@
         "test/sql/branches/branch_merge_file_rule_per_table.test",
         "test/sql/branches/branch_rebase_file_rule_per_table.test",
         "test/sql/branches/branch_merge_across_rewrite_retried.test",
+        "test/sql/branches/branch_merge_reset_answers.test",
+        "test/sql/branches/branch_merge_reset_answers_capped_file.test",
+        "test/sql/branches/branch_merge_reset_answers_main.test",
+        "test/sql/branches/branch_merge_reset_answers_main_files.test",
+        "test/sql/branches/branch_merge_reset_answers_reset_between.test",
+        "test/sql/branches/branch_merge_reset_answers_retried.test",
+        "test/sql/branches/branch_merge_reset_answers_shared_row.test",
+        "test/sql/branches/branch_merge_reset_answers_two_tables.test",
         "test/sql/branches/branch_merge_table_rules.test",
         "test/sql/branches/branch_merge_resolve_reset.test",
         "test/sql/branches/branch_merge_resolve_reset_both.test",
@@ -1295,7 +1303,9 @@
         "test/sql/branches/branch_merge_resolve_inlined_main_row_end_commit.test",
         "test/sql/branches/branch_merge_resolve_inlined_mixed_kinds.test",
         "test/sql/branches/branch_merge_resolve_inlined_rules.test",
-        "test/sql/branches/branch_merge_resolve_inlined_statements.test"
+        "test/sql/branches/branch_merge_resolve_inlined_statements.test",
+        "test/sql/branches/sqlite_wal_branch_merge_reset_answers_reset_between.test",
+        "test/sql/branches/sqlite_wal_branch_merge_reset_answers_retried.test"
       ]
     }
   ]

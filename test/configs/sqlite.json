@@ -443,6 +443,8 @@
         "test/sql/branches/branch_merge_inlined_branch_ends.test",
         "test/sql/branches/branch_merge_inlined_failed_table_read.test",
         "test/sql/branches/branch_merge_inlined_branch_reset.test",
+        "test/sql/branches/branch_merge_reset_answers_reset_between.test",
+        "test/sql/branches/branch_merge_reset_answers_retried.test",
         "test/sql/branches/branch_merge_resolve_inlined_main_row_end_commit.test"
       ]
     }

@@ -1,0 +1,13 @@
+# name: test/sql/branches/branch_merge_reset_answers_retried.test
+# description: a merge of a reset branch with an answer plans again behind a commit of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_merge_reset_answers_retried.test_template
