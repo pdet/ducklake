@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_cherry_picked_concurrent_sqlite.test
-# description: SQLite in WAL mode, a merge and a rebase end at their commit when main picked behind their call
+# description: SQLite in WAL mode, a merge and a rebase end at their commit when a side picked behind their call
 # group: [branches]
 
 require ducklake

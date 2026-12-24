@@ -1,4 +1,4 @@
-# Main picks a commit of a branch that is merged or rebased, needs {DUCKLAKE_CONNECTION}, {branch_meta}, {other}, lake
+# Main or a branch picks a commit beside a merge or a rebase, needs {DUCKLAKE_CONNECTION}, {branch_meta}, {other}, lake
 
 statement ok
 CREATE TABLE lake.t (id INTEGER, a INTEGER)

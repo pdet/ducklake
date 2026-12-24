@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_cherry_picked_concurrent.test
-# description: a merge and a rebase end at their commit when main picked a commit of the branch behind their call
+# description: a merge and a rebase end at their commit when main or the branch picked a commit behind their call
 # group: [branches]
 
 require ducklake

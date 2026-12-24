@@ -1,5 +1,5 @@
 # name: test/sql/branches/postgres_branch_merge_cherry_picked_concurrent_read_committed.test
-# description: a merge and a rebase at READ COMMITTED end at their commit when main picked behind their call
+# description: a merge and a rebase at READ COMMITTED end at their commit when a side picked behind their call
 # group: [branches]
 
 require ducklake
