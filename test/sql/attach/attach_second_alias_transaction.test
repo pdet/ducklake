@@ -65,6 +65,23 @@ metadata catalog "__ducklake_metadata_lake" is already used by database "lake"
 statement ok con2
 ROLLBACK
 
+# another DuckLake that names the metadata catalog is refused too while neither has a metadata database
+statement ok con2
+BEGIN
+
+statement error con2
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other (METADATA_CATALOG 'shared', META_NONSENSE 1)
+----
+nonsense
+
+statement error con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS second (METADATA_CATALOG 'shared')
+----
+metadata catalog "shared" is already used by database "other"
+
+statement ok con2
+ROLLBACK
+
 # a second whose ATTACH failed keeps the metadata catalog until its transaction ends, the first takes it up again
 statement ok con2
 BEGIN
