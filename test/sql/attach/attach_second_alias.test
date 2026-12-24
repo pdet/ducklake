@@ -115,6 +115,13 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_schema.db' AS two (METADATA_SCHEMA 
 ----
 database "one" has the same metadata database and is attached without this META_BLOCK_SIZE - leave the option out
 
+# one that names the metadata catalog is not asked
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_schema.db' AS by_name (METADATA_CATALOG '__ducklake_metadata_two', META_BLOCK_SIZE 262144, METADATA_SCHEMA 'two')
+
+statement ok
+DETACH by_name
+
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_schema.db' AS again (METADATA_SCHEMA 'two', META_BLOCK_SIZE 16384)
 
