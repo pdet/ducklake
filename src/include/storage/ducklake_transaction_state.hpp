@@ -227,6 +227,8 @@ struct DuckLakeCommitContext {
 	//! Fails when the branch of the commit changed since it was attached
 	std::function<void()> verify_commit_chain = []() {
 	};
+	//! Whether the first attempt reads commits that the statements of the transaction did not see
+	bool reads_later_commits = false;
 	//! Fails for an inlined data table name the commit must not write to, a server checks what its client staged
 	std::function<void(const Identifier &)> verify_inlined_table_name = [](const Identifier &) {
 	};
@@ -277,15 +279,22 @@ public:
 
 	SnapshotAndStats CheckForConflicts(const TransactionChangeInformation &changes,
 	                                   const DuckLakeCommitContext &context);
-	//! Replaces the error with a conflict with other commits or with what the chain check of the branch finds
+	//! Replaces the error with a conflict with other commits or with what the chain check of the branch finds. It looks
+	//! once more after a failed read of an inlined data table, unless one failed in the attempt already (read_failed)
 	bool FindConflictWithOtherCommits(const TransactionChangeInformation &changes, const DuckLakeCommitContext &context,
-	                                  ErrorData &error);
+	                                  ErrorData &error, bool read_failed);
 	//! The next column id the transaction read for the table, set once the table numbered a column from it
 	optional_idx NumberedFrom(const DuckLakeTableEntry &table) const;
 	//! The tables that existed before the transaction and whose columns it numbered, with the move of their counter
 	map<TableIndex, DuckLakeColumnCounterMove> GetNumberedTables() const;
 	//! Fails with the conflict of an alter when the counter of a numbered table no longer holds what was read
 	void CheckColumnCounters(const DuckLakeCommitContext &context) const;
+	//! Fails when an inherited inlined row the commit ends was flushed since it was read
+	void CheckEndedInheritedRows(const DuckLakeCommitContext &context, bool &read_failed) const;
+	//! Fails when another branch ended an inlined row the commit flushes since it was read
+	void CheckEndsOfFlushedRows(const DuckLakeCommitContext &context, bool &read_failed) const;
+	//! Runs both checks, read_failed tells that the read of an inlined data table failed, a flush can have dropped it
+	void CheckInlinedRowsAcrossBranches(const DuckLakeCommitContext &context, bool &read_failed) const;
 	//! Throws the conflict of an action on the entry with the index that another transaction changed
 	[[noreturn]] static void ThrowIndexConflict(idx_t index, const char *action, const char *conflict_action);
 	void CheckForConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,

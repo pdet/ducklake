@@ -70,12 +70,6 @@ WHERE v.branch_id = 0 AND d.table_id = 1
 ----
 4	0	0
 
-# dev cannot delete a row it inherits inlined
-statement error
-DELETE FROM dev.a WHERE i = 92
-----
-flush them with ducklake_flush_inlined_data on an attach of main
-
 # the transaction of main begins and reads, then dev and kid commit deletes on the two files of a
 statement ok con_main
 BEGIN
@@ -165,7 +159,7 @@ SELECT snapshot_id, i FROM kid.table_changes('a', 13, 13) WHERE change_type = 'd
 ----
 13	4
 
-# the row dev could not delete is a row of a file now
+# dev deletes a row main moved to a file
 statement ok
 DELETE FROM dev.a WHERE i = 92
 

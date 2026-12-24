@@ -1,0 +1,464 @@
+# Changes of a branch on inlined rows it inherits meet a flush of their owner in flight, in both orders
+# The test attaches main as dl and names the catalog of the two branch attaches in branch_catalog
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# dev owns the rows of the tables 5 and 6, main those of the others
+foreach tbl a b c d e f g h k l m o
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER)
+
+endloop
+
+foreach tbl a b c d g h k l m o
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (1), (2), (3), (4)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+foreach tbl e f
+
+statement ok
+INSERT INTO dev.{tbl} VALUES (1), (2), (3), (4)
+
+endloop
+
+statement ok
+INSERT INTO meta.ducklake_branch SELECT 2, 'kid', 1, max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+# dev changes rows of main, then kid rows of dev
+foreach owner,writer,first,second dl,dev,a,b dev,kid,e,f
+
+# the flush lands while the change is open
+statement ok con_writer
+BEGIN
+
+query I con_writer
+DELETE FROM {writer}.{first} WHERE i = 1
+----
+1
+
+query I con_writer
+UPDATE {writer}.{first} SET i = 20 WHERE i = 2
+----
+1
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('{owner}', table_name => '{first}')
+----
+4
+
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*attempting to delete from table with index "[15]" - but another transaction has flushed the inlined data.*
+
+query I
+SELECT list(i ORDER BY i) FROM {writer}.{first}
+----
+[1, 2, 3, 4]
+
+# the change lands while the flush is open
+statement ok con_owner
+BEGIN
+
+query I con_owner
+SELECT rows_flushed FROM ducklake_flush_inlined_data('{owner}', table_name => '{second}')
+----
+4
+
+query I
+DELETE FROM {writer}.{second} WHERE i = 1
+----
+1
+
+query I
+UPDATE {writer}.{second} SET i = 20 WHERE i = 2
+----
+1
+
+statement error con_owner
+COMMIT
+----
+<REGEX>:.*attempting to flush inline data with index "[26]" - but another transaction has deleted from it.*
+
+# each of the two goes through when it is sent again
+query I
+DELETE FROM {writer}.{first} WHERE i = 1
+----
+1
+
+query I
+UPDATE {writer}.{first} SET i = 20 WHERE i = 2
+----
+1
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('{owner}', table_name => '{second}')
+----
+4
+
+query I
+SELECT list(i ORDER BY i) FROM {writer}.{first}
+----
+[3, 4, 20]
+
+query I
+SELECT list(i ORDER BY i) FROM {writer}.{second}
+----
+[3, 4, 20]
+
+query I
+SELECT list(i ORDER BY i) FROM {owner}.{first}
+----
+[1, 2, 3, 4]
+
+query I
+SELECT list(i ORDER BY i) FROM {owner}.{second}
+----
+[1, 2, 3, 4]
+
+endloop
+
+# a flush that drops the table it emptied, since main inlined into a newer one
+statement ok con_writer
+BEGIN
+
+query I con_writer
+DELETE FROM dev.c WHERE i = 1
+----
+1
+
+statement ok
+ALTER TABLE dl.c ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO dl.c VALUES (5, 5)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'c')
+
+statement error con_writer
+COMMIT
+----
+attempting to delete from table with index "3" - but another transaction has flushed the inlined data
+
+query I
+DELETE FROM dev.c WHERE i = 1
+----
+1
+
+query I
+SELECT list(i ORDER BY i) FROM dev.c
+----
+[2, 3, 4]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.c
+----
+[1, 2, 3, 4, 5]
+
+# two branches end one row of main, each for itself
+statement ok con_writer
+BEGIN
+
+query I con_writer
+DELETE FROM dev.d WHERE i IN (1, 2)
+----
+2
+
+query I
+DELETE FROM kid.d WHERE i = 1
+----
+1
+
+statement ok con_writer
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dev.d
+----
+[3, 4]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.d
+----
+[2, 3, 4]
+
+# of two transactions of one branch on a row the later one fails
+statement ok con_writer
+BEGIN
+
+query I con_writer
+DELETE FROM dev.d WHERE i = 3
+----
+1
+
+query I
+DELETE FROM dev.d WHERE i = 3
+----
+1
+
+statement error con_writer
+COMMIT
+----
+attempting to delete from table with index "4" - but another transaction has deleted from it
+
+query I
+SELECT list(i ORDER BY i) FROM dev.d
+----
+[4]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.d
+----
+[1, 2, 3, 4]
+
+# an end that dev wrote before the flush read the rows does not hide one that kid writes beside it
+query I
+DELETE FROM dev.g WHERE i = 1
+----
+1
+
+statement ok con_owner
+BEGIN
+
+statement ok con_owner
+CALL ducklake_flush_inlined_data('dl', table_name => 'g')
+
+query I
+DELETE FROM kid.g WHERE i = 1
+----
+1
+
+statement error con_owner
+COMMIT
+----
+attempting to flush inline data with index "7" - but another transaction has deleted from it
+
+# a flush leaves the rows its transaction deleted inlined, late ends the same versions beside it, dev ends the version
+# of the row 2 from before its update, which the flush moves
+statement ok
+UPDATE dl.o SET i = 20 WHERE i = 2
+
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', BRANCH 'late', DATA_INLINING_ROW_LIMIT 10)
+
+foreach writer dev late
+
+statement ok con_owner
+BEGIN
+
+statement ok con_owner
+DELETE FROM dl.o WHERE i IN (1, 20)
+
+query I con_owner
+SELECT rows_flushed FROM ducklake_flush_inlined_data('dl', table_name => 'o')
+----
+3
+
+query I
+DELETE FROM {writer}.o WHERE i IN (1, 2, 20)
+----
+2
+
+onlyif writer=dev
+statement error con_owner
+COMMIT
+----
+attempting to flush inline data with index "12" - but another transaction has deleted from it
+
+onlyif writer=late
+statement ok con_owner
+COMMIT
+
+endloop
+
+foreach reader dl dev late
+
+query I
+SELECT list(i ORDER BY i) FROM {reader}.o
+----
+[3, 4]
+
+endloop
+
+# with no retry left both orders name the same conflicts
+statement ok
+SET ducklake_max_retry_count = 0
+
+statement ok con_writer
+BEGIN
+
+query I con_writer
+DELETE FROM dev.h WHERE i = 1
+----
+1
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'h')
+
+statement error con_writer
+COMMIT
+----
+attempting to delete from table with index "8" - but another transaction has flushed the inlined data
+
+statement ok con_owner
+BEGIN
+
+statement ok con_owner
+CALL ducklake_flush_inlined_data('dl', table_name => 'k')
+
+query I
+DELETE FROM dev.k WHERE i = 1
+----
+1
+
+statement error con_owner
+COMMIT
+----
+attempting to flush inline data with index "9" - but another transaction has deleted from it
+
+# the rows a branch inlined before its reset go with its drop, which on Postgres waits for the scan of the writer
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+foreach catalog <variable:catalog_type>
+
+statement ok
+CREATE TABLE dl.n (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kept')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kept (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', BRANCH 'kept', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO kept.n VALUES (1)
+
+statement ok
+SET VARIABLE kept_snapshot = (SELECT max(snapshot_id) FROM ducklake_snapshots('kept'))
+
+statement ok
+INSERT INTO kept.n VALUES (2)
+
+statement ok
+DETACH kept
+
+statement ok
+CALL ducklake_reset_branch('dl', 'kept', version => getvariable('kept_snapshot'))
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kept (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', BRANCH 'kept', DATA_INLINING_ROW_LIMIT 10)
+
+skipif catalog=postgres
+statement ok con_writer
+BEGIN
+
+skipif catalog=postgres
+query I con_writer
+DELETE FROM kept.n WHERE i = 1
+----
+1
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kept')
+
+skipif catalog=postgres
+statement error con_writer
+COMMIT
+----
+The branch "kept" that DuckLake "kept" is attached at was dropped
+
+endloop
+
+statement ok
+RESET ducklake_max_retry_count
+
+# a branch that is rebased while the flush is open holds its end under a new id, one that is dropped holds none
+foreach name,tbl moved,l gone,m
+
+statement ok
+CALL ducklake_create_branch('dl', '{name}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+DELETE FROM {name}.{tbl} WHERE i = 1
+----
+1
+
+statement ok
+DETACH {name}
+
+endloop
+
+statement ok con_owner
+BEGIN
+
+statement ok con_owner
+CALL ducklake_flush_inlined_data('dl', table_name => 'l')
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'moved')
+
+statement error con_owner
+COMMIT
+----
+attempting to flush inline data with index "10" - but another transaction has deleted from it
+
+statement ok con_owner
+BEGIN
+
+statement ok con_owner
+CALL ducklake_flush_inlined_data('dl', table_name => 'm')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'gone')
+
+statement ok con_owner
+COMMIT
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE row_branch_id = 0
+----
+0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS moved (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', BRANCH 'moved', DATA_INLINING_ROW_LIMIT 10)
+
+foreach reader,tbl,rows dev,g,2_3_4 kid,g,2_3_4 dev,h,1_2_3_4 dev,k,2_3_4 moved,l,2_3_4 dl,g,1_2_3_4 dl,m,1_2_3_4 dl,o,3_4 dev,o,3_4 late,o,3_4
+
+query I
+SELECT string_agg(i, '_' ORDER BY i) = '{rows}' FROM {reader}.{tbl}
+----
+true
+
+endloop

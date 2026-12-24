@@ -1,0 +1,119 @@
+# name: test/sql/branches/postgres_branch_write_inherited_rows_dropped_table.test
+# description: on Postgres the table of an inherited inlined row is dropped while the commit of a branch looks for it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.w (i INTEGER)
+
+statement ok
+INSERT INTO dl.w VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'held')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'held', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE table_id = 1
+----
+ducklake_inlined_data_1_1
+
+# a view in the place of the table fails once main committed beside the delete, from its first failed read on the view
+# in the place of the registrations lists the table no more
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE failed_reads')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION fail_read() RETURNS BOOLEAN LANGUAGE plpgsql AS $f$ BEGIN
+    PERFORM nextval(''failed_reads''); RAISE EXCEPTION ''the table w cannot be read''; END $f$')
+
+statement ok
+CALL postgres_execute('meta', 'DO $d$ BEGIN
+    ALTER TABLE ducklake_inlined_data_1_1 RENAME TO w_rows;
+    ALTER TABLE ducklake_inlined_data_tables RENAME TO registrations;
+    CREATE VIEW ducklake_inlined_data_tables AS SELECT * FROM registrations
+    WHERE NOT (SELECT is_called FROM failed_reads); END $d$')
+
+# the read fails in the second attempt, and with no retry left in the search for the conflict of the first
+foreach retries,head 10,3 0,4
+
+statement ok
+SET ducklake_max_retry_count = {retries}
+
+statement ok
+CALL postgres_execute('meta', 'ALTER SEQUENCE failed_reads RESTART')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE OR REPLACE VIEW ducklake_inlined_data_1_1 AS SELECT * FROM w_rows WHERE CASE
+    WHEN (SELECT max(snapshot_id) FROM ducklake_snapshot WHERE branch_id = 0) > {head} THEN fail_read() ELSE true END')
+
+statement ok con_writer
+BEGIN
+
+query I con_writer
+DELETE FROM held.w WHERE i = 1
+----
+1
+
+statement ok
+CREATE TABLE dl.beside_{head} (i INTEGER)
+
+statement error con_writer
+COMMIT
+----
+attempting to delete from table with index "1" - but another transaction has flushed the inlined data
+
+query I
+SELECT * FROM postgres_query('meta', 'SELECT last_value FROM failed_reads')
+----
+1
+
+endloop
+
+# a table that stays registered is read once more, then the error of the attempt stands
+statement ok
+CALL postgres_execute('meta', 'DO $d$ BEGIN
+    ALTER SEQUENCE failed_reads RESTART;
+    CREATE OR REPLACE VIEW ducklake_inlined_data_tables AS SELECT * FROM registrations;
+    CREATE OR REPLACE VIEW ducklake_inlined_data_1_1 AS SELECT * FROM w_rows WHERE CASE
+    WHEN (SELECT max(snapshot_id) FROM ducklake_snapshot WHERE branch_id = 0) > 5 THEN fail_read() ELSE true END;
+    END $d$')
+
+statement ok con_writer
+BEGIN
+
+query I con_writer
+DELETE FROM held.w WHERE i = 1
+----
+1
+
+statement ok
+CREATE TABLE dl.beside_5 (i INTEGER)
+
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*retry count of 0 set by the ducklake_max_retry_count setting.*could not serialize access.*
+
+query I
+SELECT * FROM postgres_query('meta', 'SELECT last_value FROM failed_reads')
+----
+2

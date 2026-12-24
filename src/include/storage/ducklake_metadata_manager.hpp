@@ -433,6 +433,8 @@ public:
 	                                   optional_idx schema_version = optional_idx());
 	//! The table id of an inlined data table, named ducklake_inlined_data_<table id>_<schema version>[_<branch id>]
 	static idx_t InlinedTableId(const Identifier &inlined_table_name);
+	//! Whether another branch than the last of the chain registered the inlined data table
+	static bool HoldsInheritedRows(const DuckLakeBranchChain &chain, const Identifier &inlined_table_name);
 	//! The kind of an inlined data table, whose shared companion names the versions by table id and row id
 	static RowVisibilityKind InlinedRowKind(const Identifier &inlined_table_name,
 	                                        const DuckLakeInlinedColNames &col_names);
@@ -744,7 +746,20 @@ public:
 	                                   const vector<DuckLakeTableInfo> &new_inlined_data_tables_result,
 	                                   vector<unique_ptr<SQLStatement>> &inlined_inserts);
 	static string WriteNewInlinedDeletes(const vector<DuckLakeDeletedInlinedDataInfo> &new_deletes,
-	                                     const DuckLakeInlinedColNames &col_names, bool row_visibility);
+	                                     const DuckLakeInlinedColNames &col_names, bool row_visibility,
+	                                     const DuckLakeBranchChain &chain);
+	//! The registration of an inlined data table by main or a branch
+	static string RegisteredInlinedTableSql(const Identifier &inlined_table_name);
+	//! The row ids in a range that an inlined data table holds in the view of the chain
+	static string InlinedRowIdsSql(const Identifier &inlined_table_name, const DuckLakeInlinedColNames &col_names,
+	                               const DuckLakeBranchChain &chain, idx_t first_row_id, idx_t last_row_id);
+	//! The inlined data tables of the names whose table holds an end of another branch on a version of the branch
+	static string InlinedTablesWithEndsOfOtherBranchesSql(const vector<Identifier> &inlined_table_names,
+	                                                      idx_t branch_id);
+	//! The ends of other branches on the versions of the branch in an inlined data table up to the snapshot, each with
+	//! the end of the branch itself
+	static string EndsOfOtherBranchesSql(const Identifier &inlined_table_name, const DuckLakeInlinedColNames &col_names,
+	                                     idx_t branch_id, idx_t snapshot_id);
 	//! Creates the INSERT INTO {METADATA_CATALOG}.<inlined_table_name> VALUES (...) batch.
 	static string FormatInlinedDataInsert(const Identifier &inlined_table_name, idx_t row_id_start,
 	                                      bool has_preserved_row_ids, const vector<int64_t> *row_ids,

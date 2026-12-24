@@ -1,0 +1,103 @@
+# name: test/sql/branches/branch_write_inherited_rows_schema.test
+# description: a branch changes inherited rows of two inlined data tables of main, which altered the columns behind it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# main inlines three rows without the column k and three with it
+statement ok
+CREATE TABLE dl.t (i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 1), (2, 2), (3, 3)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN k INTEGER DEFAULT 7
+
+statement ok
+INSERT INTO dl.t VALUES (4, 4, 4), (5, 5, 5), (6, 6, 6)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# behind the fork main renames j, drops k, inlines a row and adds a column
+statement ok
+ALTER TABLE dl.t RENAME COLUMN j TO renamed
+
+statement ok
+ALTER TABLE dl.t DROP COLUMN k
+
+statement ok
+INSERT INTO dl.t VALUES (7, 7)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN l INTEGER
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# each statement of dev takes a row of each of the two tables
+query I
+DELETE FROM dev.t WHERE i IN (1, 4)
+----
+2
+
+query I
+UPDATE dev.t SET k = 70 WHERE i IN (2, 5)
+----
+2
+
+foreach step before main dev
+
+onlyif step=main
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+onlyif step=dev
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+query III
+SELECT i, j, k FROM dev.t ORDER BY i
+----
+2	2	70
+3	3	7
+5	5	70
+6	6	6
+
+query III
+SELECT i, renamed, l FROM dl.t ORDER BY i
+----
+1	1	NULL
+2	2	NULL
+3	3	NULL
+4	4	NULL
+5	5	NULL
+6	6	NULL
+7	7	NULL
+
+query IIII
+SELECT snapshot_id, rowid, i, k FROM ducklake_table_deletions('dev', 'main', 't', 5, 6) ORDER BY ALL
+----
+5	0	1	7
+5	3	4	4
+6	1	2	7
+6	4	5	5
+
+endloop
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_visibility
+----
+0

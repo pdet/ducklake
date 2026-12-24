@@ -1,0 +1,177 @@
+# name: test/sql/branches/branch_write_inherited_rows_lineage.test
+# description: a branch and its child change inlined rows of main, which changed the same rows or dropped the table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+foreach tbl t gone
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (1), (2), (3), (4), (5), (6)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# behind the fork main updates the row 1, deletes the row 2 and drops the other table
+statement ok
+UPDATE dl.t SET i = 10 WHERE i = 1
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+statement ok
+DROP TABLE dl.gone
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev ends the versions it reads
+query I
+UPDATE dev.t SET i = 100 WHERE i = 1
+----
+1
+
+query I
+DELETE FROM dev.t WHERE i = 2
+----
+1
+
+query I
+DELETE FROM dev.gone WHERE i < 3
+----
+2
+
+query I
+UPDATE dev.gone SET i = 30 WHERE i = 3
+----
+1
+
+# kid continues from dev in front of its last delete, it ends a row of main, a row of dev and one dev updated
+statement ok
+INSERT INTO dev.t VALUES (7)
+
+statement ok
+INSERT INTO meta.ducklake_branch SELECT 2, 'kid', 1, max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+
+query I
+DELETE FROM dev.t WHERE i = 3
+----
+1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+DELETE FROM kid.t WHERE i IN (3, 7)
+----
+2
+
+query I
+UPDATE kid.t SET i = 200 WHERE i = 100
+----
+1
+
+# a flush of dev, one of main, an expiry of each and a cleanup leave what each of them reads
+foreach step written flush_dev flush_dl expire_dl expire_dev expire_kid cleanup
+
+onlyif step=flush_dev
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+onlyif step=flush_dl
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+onlyif step=expire_dl
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+onlyif step=expire_dev
+statement ok
+CALL ducklake_expire_snapshots('dev', older_than => now())
+
+onlyif step=expire_kid
+statement ok
+CALL ducklake_expire_snapshots('kid', older_than => now())
+
+onlyif step=cleanup
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query II
+SELECT list(i ORDER BY i), count(DISTINCT rowid) FROM dl.t
+----
+[3, 4, 5, 6, 10]	5
+
+query II
+SELECT list(i ORDER BY i), count(DISTINCT rowid) FROM dev.t
+----
+[4, 5, 6, 7, 100]	5
+
+query II
+SELECT list(i ORDER BY i), count(DISTINCT rowid) FROM kid.t
+----
+[4, 5, 6, 200]	4
+
+query II
+SELECT list(i ORDER BY i), count(DISTINCT rowid) FROM dev.gone
+----
+[4, 5, 6, 30]	4
+
+endloop
+
+# no flush reaches the table main dropped, dev ends another row of it
+query I
+DELETE FROM dev.gone WHERE i = 6
+----
+1
+
+query I
+SELECT list(i ORDER BY i) FROM dev.gone
+----
+[4, 5, 30]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.gone
+----
+[4, 5, 6, 30]
+
+# a drop of the two branches takes their ends
+statement ok
+DETACH kid
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id <> 0
+----
+0
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[3, 4, 5, 6, 10]

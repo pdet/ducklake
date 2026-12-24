@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_inlined_delete.test
-# description: a branch deletes and updates the inlined rows of its own tables, an inherited row once its owner flushed
+# description: a branch deletes and updates its own inlined rows and inherited ones, around a flush of the owner
 # group: [branches]
 
 require ducklake
@@ -630,65 +630,151 @@ FROM (SELECT 'dev t ' || r::VARCHAR AS r FROM meta."{dev_t}" r
 
 include test/template/branch_lake_state.test_template
 
-# a delete of dev that matches a row main inlined is refused with the way out of main
-statement error
+# a delete of dev on a row main inlined, this one and the statements up to the next count are rolled back
+statement ok
+BEGIN
+
+query I
 DELETE FROM dev.t WHERE i = 1
 ----
-inlined rows it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table
+1
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 3, 43, 46, 47, 48, 420, 1045, 1090]
+
+statement ok
+ROLLBACK
 
 include test/template/branch_lake_state.test_template
 
-# one that matches an own row as well is refused whole
-statement error
+# one that matches an own row as well
+statement ok
+BEGIN
+
+query I
 DELETE FROM dev.t WHERE i IN (1, 46)
 ----
-inlined rows it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table
+2
 
-include test/template/branch_lake_state.test_template
-
-# so are a truncate, an update and a merge that match rows of both kinds
-statement error
-TRUNCATE dev.t
+query I
+SELECT list(i ORDER BY i) FROM dev.t
 ----
-inlined rows it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table
+[2, 3, 43, 47, 48, 420, 1045, 1090]
+
+statement ok
+ROLLBACK
 
 include test/template/branch_lake_state.test_template
 
-statement error
+# a truncate, an update and a merge that match rows of both kinds
+statement ok
+BEGIN
+
+statement ok
+TRUNCATE dev.t
+
+query I
+SELECT count(*) FROM dev.t
+----
+0
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+BEGIN
+
+query I
 UPDATE dev.t SET i = i + 2000 WHERE i IN (2, 47)
 ----
-inlined rows it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table
+2
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 3, 43, 46, 48, 420, 1045, 1090, 2002, 2047]
+
+statement ok
+ROLLBACK
 
 include test/template/branch_lake_state.test_template
 
-statement error
+statement ok
+BEGIN
+
+query I
 MERGE INTO dev.t USING (SELECT unnest([3, 48]) AS i) src ON t.i = src.i WHEN MATCHED THEN UPDATE SET i = t.i + 3000
 ----
-inlined rows it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table
+2
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 43, 46, 47, 420, 1045, 1090, 3003, 3048]
+
+statement ok
+ROLLBACK
 
 include test/template/branch_lake_state.test_template
 
-# kid is refused on a row its parent inlined, the text names the flush on the branch that inlined it
-statement error
+# kid deletes a row its parent inlined
+statement ok
+BEGIN
+
+query I
 DELETE FROM kid.t WHERE i = 46
 ----
-flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
+1
+
+query II
+SELECT count(*) FILTER (WHERE i = 46), count(*) FROM kid.t
+----
+0	12
+
+statement ok
+ROLLBACK
 
 include test/template/branch_lake_state.test_template
 
-# the row of dev in the table main registered for hand is refused as a row dev inherits
-statement error
+# dev deletes its row in the table main registered for hand
+statement ok
+BEGIN
+
+query I
 DELETE FROM dev.hand WHERE i = 71
 ----
-inlined rows it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table
+1
+
+query I
+SELECT list(i ORDER BY i) FROM dev.hand
+----
+[1]
+
+statement ok
+ROLLBACK
 
 include test/template/branch_lake_state.test_template
 
-# so is a row main inlined into the table it dropped
-statement error
+# and a row main inlined into the table it dropped
+statement ok
+BEGIN
+
+query I
 DELETE FROM dev.gone WHERE i = 1
 ----
-inlined rows it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table
+1
+
+query I
+SELECT list(i ORDER BY i) FROM dev.gone
+----
+[2, 51, 52]
+
+statement ok
+ROLLBACK
 
 include test/template/branch_lake_state.test_template
 
@@ -699,7 +785,7 @@ FROM (SELECT 'dev t ' || r::VARCHAR AS r FROM meta."{dev_t}" r
       UNION ALL SELECT 'dev gone ' || r::VARCHAR FROM meta."{dev_gone}" r
       UNION ALL SELECT 'kid t ' || r::VARCHAR FROM meta."{kid_t}" r)
 
-# the eight refused statements left no row in the metadata or in a table of a branch and no file
+# the eight statements that were rolled back left no row in the metadata or in a table of a branch and no file
 query IIII
 SELECT count(*), count(DISTINCT (meta, files)), (SELECT count(DISTINCT content) FROM branch_rows),
        (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
@@ -858,16 +944,38 @@ SELECT count(*) FROM dev.t
 0
 
 # the row of dev in the table of main for hand stayed inlined, a flush of main moves the rows of main alone
-statement error
+statement ok
+BEGIN
+
+query I
 DELETE FROM dev.hand WHERE i = 71
 ----
-inlined rows it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table
+1
 
-# the flush did not reach the table main dropped, its row stays refused and dev still ends an own row of gone
-statement error
+query I
+SELECT list(i ORDER BY i) FROM dev.hand
+----
+[1]
+
+statement ok
+ROLLBACK
+
+# the flush did not reach the table main dropped, dev ends a row of main in it and an own one
+statement ok
+BEGIN
+
+query I
 DELETE FROM dev.gone WHERE i = 1
 ----
-inlined rows it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table
+1
+
+query I
+SELECT list(i ORDER BY i) FROM dev.gone
+----
+[2, 51, 52]
+
+statement ok
+ROLLBACK
 
 query I
 DELETE FROM dev.gone WHERE i = 51
