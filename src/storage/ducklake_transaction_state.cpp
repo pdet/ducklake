@@ -751,7 +751,8 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	auto parent_heads = ParentHeads(context);
 	// every branch change commits a snapshot, so a change these rows miss fails the snapshot insert of the attempt
 	auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchesQuery());
-	auto branches = DuckLakeMetadataManager::ReadBranches(*result);
+	listed_branches = DuckLakeMetadataManager::ReadBranches(*result);
+	auto &branches = listed_branches;
 	auto continuing = ContinuingBranches(branches);
 	CheckBranchConflicts(branches, continuing);
 	CheckBranchForksExist(context);
@@ -764,7 +765,7 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 		merge_refused = merge_refused || IsMergeRefusal(error);
 		if (merge_refused && !IsSevereError(error)) {
 			// a refusal of the plan rests on rows read behind the listing, a drop or a reset since then is told first
-			if (RecheckBranchConflicts(context, branches)) {
+			if (RecheckBranchConflicts(context)) {
 				// a branch that moves along left its row, the branches are listed and planned again
 				merge_refused = false;
 				PrepareBranchChanges(context, latest_snapshot);
@@ -1009,8 +1010,7 @@ bool DuckLakeTransactionState::TryListBranches(const std::function<unique_ptr<Qu
 	}
 }
 
-bool DuckLakeTransactionState::RecheckBranchConflicts(const DuckLakeCommitContext &context,
-                                                      const vector<DuckLakeBranchInfo> &listed) const {
+bool DuckLakeTransactionState::RecheckBranchConflicts(const DuckLakeCommitContext &context) const {
 	vector<DuckLakeBranchInfo> branches;
 	if (!TryListBranches(context.conflict_query_executor, branches)) {
 		return false;
@@ -1018,7 +1018,7 @@ bool DuckLakeTransactionState::RecheckBranchConflicts(const DuckLakeCommitContex
 	CheckBranchConflicts(branches, ContinuingBranches(branches));
 	for (bool rebase : {false, true}) {
 		for (auto &branch : rebase ? rebased_branches : merged_branches) {
-			if (MovedBranchLeft(listed, branches, branch.branch_id, rebase)) {
+			if (MovedBranchLeft(listed_branches, branches, branch.branch_id, rebase)) {
 				return true;
 			}
 		}
