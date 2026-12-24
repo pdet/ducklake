@@ -2456,8 +2456,6 @@ static BoundAtClause AtClauseFromTags(const string &name, const vector<DuckLakeS
 }
 
 BoundAtClause DuckLakeTransaction::AtClauseFromTag(const string &name) {
-	// the head read fails once the attached branch is dropped
-	GetNewestVisibleSnapshotId();
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	auto tags = GetSnapshotTagsInternal(false);
 	VerifyAttachedBranchRow();
