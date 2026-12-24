@@ -36,6 +36,28 @@ DELETE FROM dl.t WHERE i = 399
 statement ok
 CREATE TABLE first AS SELECT id AS snapshot FROM ducklake_current_snapshot('dl')
 
+# the server reads the files of a feed in one statement
+statement ok
+SET VARIABLE first_snapshot = (SELECT snapshot FROM first)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+query I
+SELECT count(*)
+FROM ducklake_table_deletions('dl', 'main', 't', getvariable('first_snapshot'), getvariable('first_snapshot'))
+----
+1
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%postgres_query(%'), count(*)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%main_results%'
+----
+1	1
+
 statement ok
 CREATE TABLE wrong (reader INTEGER, round INTEGER, commits BIGINT, deletions BIGINT, changes BIGINT)
 
