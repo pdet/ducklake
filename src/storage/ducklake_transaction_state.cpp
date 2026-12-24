@@ -5346,16 +5346,18 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 					counted_rows += lost_rows ? written->second.get().row_count : AsIdx(row, 1);
 					if (lost_rows && merges_bounds) {
 						// the stats rows of the catalog describe the file with the rows that left
-						for (auto &entry : written->second.get().column_stats) {
-							if (type_by_field.find(entry.first) == type_by_field.end()) {
+						auto &written_stats = written->second.get().column_stats;
+						for (auto &column : type_by_field) {
+							auto entry = written_stats.find(column.first);
+							if (entry == written_stats.end()) {
 								continue;
 							}
-							auto &stats = entry.second;
-							files_with_stats[entry.first]++;
+							auto &stats = entry->second;
+							files_with_stats[column.first]++;
 							bool holds_no_value = stats.has_num_values && stats.has_null_count && !stats.AnyValid();
 							clear_column_stats =
 							    clear_column_stats || (!(stats.has_min && stats.has_max) && !holds_no_value);
-							new_stats.MergeStats(entry.first, stats);
+							new_stats.MergeStats(column.first, stats);
 						}
 					}
 				}
