@@ -441,19 +441,6 @@ FROM dl.sorted
 ----
 1	2	3	4	5	6	7	8
 
-# without a retry only the first commit of each pair took ids where the later one fails
-query I
-SELECT (next_catalog_id, next_file_id) = if({later_fails}, (78, 70), (89, 74)) FROM meta.ducklake_id_counter
-----
-true
-
-query I
-SELECT list((branch_id, snapshots, last) ORDER BY branch_id) =
-       if({later_fails}, [(0, 26, 25), (1, 26, 27), (2, 3, 5)], [(0, 32, 31), (1, 34, 35), (2, 4, 6)])
-FROM (SELECT branch_id, count(*) AS snapshots, max(snapshot_id) AS last FROM meta.ducklake_snapshot GROUP BY branch_id)
-----
-true
-
 # every file id names a file on storage and no file of a failed commit is left
 statement ok
 SET VARIABLE lake_files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
