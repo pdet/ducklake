@@ -338,7 +338,7 @@ statement ok
 CALL ducklake_merge_adjacent_files('dl', 't')
 
 query I
-SELECT count(*) FROM meta.ducklake_data_file WHERE table_id = 1
+SELECT count(*) FROM ducklake_list_files('dl', 't')
 ----
 3
 
