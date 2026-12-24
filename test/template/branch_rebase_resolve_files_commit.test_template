@@ -1,0 +1,159 @@
+# What a rebase with the answer both does at its commit when main deleted behind its call from data files the branch
+# holds a delete file on: every attempt writes the files of the branch for the head of main it read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a commit behind a commit of main is tried again, the default number of retries is set here
+statement ok
+SET ducklake_max_retry_count = 10
+
+# t and u are the tables 1 and 2 with one data file of 60 rows each, snapshots 1 to 4
+foreach name t u
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name t u
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(60)
+
+endloop
+
+# the creation is snapshot 5: dev continues from 4 and writes delete files of fifteen and eleven rows at 5 and 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev.t WHERE i < 15
+
+statement ok
+DELETE FROM dev.u WHERE i < 11
+
+statement ok
+DETACH dev
+
+# main deletes a row of each inlined at 6 and 7
+foreach name t u
+
+statement ok
+DELETE FROM dl.{name} WHERE i = 5
+
+endloop
+
+# the call plans a file for each table
+statement ok con1
+BEGIN
+
+query IIITT con1
+SELECT source_snapshot, snapshot, rewritten_files, conflict, resolved::VARCHAR FROM ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+5	8	1	NULL	{both=[1]}
+6	9	1	NULL	{both=[2]}
+
+# behind the call main deletes a row of t inlined at 8 and at 9 every row of u that dev deleted
+statement ok con2
+DELETE FROM dl.t WHERE i = 40
+
+statement ok con2
+DELETE FROM dl.u WHERE i < 12
+
+statement ok con1
+COMMIT
+
+# the file of t holds the row main deleted behind the call as well, the branch keeps none on the data file of u
+query IIIII
+SELECT f.table_id, v.branch_id, v.snapshot_id, f.delete_count, f.partial_max
+FROM meta.ducklake_delete_file_visibility v JOIN meta.ducklake_delete_file f USING (delete_file_id)
+ORDER BY f.table_id, v.branch_id
+----
+1	2	10	16	10
+2	0	9	11	NULL
+
+# no file of the first attempt is left: two data files, two scheduled delete files, that of main and that of the branch
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
+    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+6	2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query IIII
+SELECT (SELECT count(*) FROM dev.t), (SELECT count(*) FROM dev.t WHERE i < 15 OR i = 40),
+    (SELECT count(*) FROM dev.u), (SELECT min(i) FROM dev.u)
+----
+44	0	48	12
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.u)
+----
+58	48
+
+# the branch deletes eleven more rows of t at 12, main a row inlined at 11
+statement ok
+DELETE FROM dev.t WHERE i BETWEEN 45 AND 55
+
+statement ok
+DETACH dev
+
+statement ok
+DELETE FROM dl.t WHERE i = 41
+
+statement ok con1
+BEGIN
+
+query IIITT con1
+SELECT source_snapshot, snapshot, rewritten_files, conflict, resolved::VARCHAR FROM ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both'})
+----
+10	12	1	NULL	{both=[1]}
+11	13	0	NULL	{}
+12	14	0	NULL	{both=[1]}
+
+# behind the call main replaces a row the branch deleted, at 12: the answer no longer holds
+statement ok con2
+UPDATE dl.t SET i = i + 100 WHERE i = 7
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement error con1
+COMMIT
+----
+attempting to rebase branch "dev" with answers - but table 1 cannot take both any more: snapshot 10 of the branch and snapshot 12 of main both deleted position 7 of data file 0, and snapshot 12 of main also inserted into the table. Run the dry run again, in a new transaction
+
+# the refusal left no file of an attempt, main and the branch stay as they were
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+0	0
+
+query IIII
+SELECT f.table_id, v.branch_id, v.snapshot_id, f.delete_count
+FROM meta.ducklake_delete_file_visibility v JOIN meta.ducklake_delete_file f USING (delete_file_id)
+WHERE v.branch_id <> 0
+----
+1	2	10	27
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t)
+----
+12	57
+
+statement ok
+DETACH dl

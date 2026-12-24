@@ -1,0 +1,221 @@
+# name: test/sql/branches/branch_rebase_resolve_files_rewrite.test
+# description: a rebase takes both across a rewrite of main: a deletion of the branch follows its row beside what main deleted from the written file, which main keeps
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t, u, v and w are the tables 1 to 4 with one data file of 40 rows each, main deletes the first twelve at 9 to 12
+foreach name t u v w
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name t u v w
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(40)
+
+endloop
+
+foreach name t u v w
+
+statement ok
+DELETE FROM dl.{name} WHERE i < 12
+
+endloop
+
+# the creation is snapshot 13, dev continues from 12
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev deletes in a delete file from t, u and w at 13 to 15 and inlined from v and w at 16 and 17
+foreach name t u w
+
+statement ok
+DELETE FROM dev.{name} WHERE i BETWEEN 12 AND 24
+
+endloop
+
+foreach name v w
+
+statement ok
+DELETE FROM dev.{name} WHERE i IN (30, 31)
+
+endloop
+
+statement ok
+DETACH dev
+
+# main rewrites the four data files and deletes from the written files: inlined from t and w, a delete file on that of
+# u and one on that of v
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0)
+
+statement ok
+DELETE FROM dl.t WHERE i IN (24, 25)
+
+statement ok
+DELETE FROM dl.u WHERE i BETWEEN 24 AND 36
+
+statement ok
+DELETE FROM dl.u WHERE i = 39
+
+statement ok
+DELETE FROM dl.v WHERE i BETWEEN 12 AND 30
+
+statement ok
+DELETE FROM dl.w WHERE i IN (24, 31, 32)
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 13
+ORDER BY snapshot_id
+----
+14	rewrite_delete:1,rewrite_delete:2,rewrite_delete:3,rewrite_delete:4
+15	inlined_delete:1
+16	deleted_from_table:2
+17	inlined_delete:2
+18	deleted_from_table:3
+19	inlined_delete:4
+
+statement ok
+CREATE TEMP TABLE main_before AS SELECT delete_file_id, snapshot_id, is_delete
+FROM meta.ducklake_delete_file_visibility WHERE branch_id = 0
+
+# a dry run says what the call does
+foreach dry_run true false
+
+query IIITT
+SELECT source_snapshot, snapshot, rewritten_files, conflict, resolved::VARCHAR FROM ducklake_rebase_branch('dl', 'dev',
+    dry_run => {dry_run}, resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'both'})
+----
+13	20	1	NULL	{both=[1]}
+14	21	1	NULL	{both=[2]}
+15	22	1	NULL	{both=[4]}
+16	23	0	NULL	{both=[3]}
+17	24	0	NULL	{both=[4]}
+
+endloop
+
+# main keeps the delete files it wrote on the written files of u and v
+
+query II
+SELECT (SELECT count(*) FROM main_before), (SELECT count(*) FROM (SELECT delete_file_id, snapshot_id, is_delete
+    FROM meta.ducklake_delete_file_visibility WHERE branch_id = 0 INTERSECT SELECT * FROM main_before))
+----
+10	10
+
+# a file of the branch on a written file holds its own rows and those main deleted, at the first commit of its own rows
+query IIIII
+SELECT f.table_id, v.branch_id, v.snapshot_id, f.delete_count, f.partial_max
+FROM meta.ducklake_delete_file_visibility v JOIN meta.ducklake_delete_file f USING (delete_file_id)
+WHERE v.branch_id <> 0 ORDER BY f.table_id
+----
+1	2	20	14	20
+2	2	21	26	21
+4	2	22	15	22
+
+# the inlined deletion of dev that main made as well is gone, the other one names the written file
+query III
+SELECT row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_4" ORDER BY ALL
+----
+12	19	0
+18	24	2
+19	19	0
+20	19	0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query IIII
+SELECT (SELECT count(*) FROM dev.t), (SELECT count(*) FROM dev.u), (SELECT count(*) FROM dev.v),
+    (SELECT count(*) FROM dev.w)
+----
+14	2	8	12
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.u),
+    (SELECT list(i ORDER BY i) FROM dev.v), (SELECT list(i ORDER BY i) FROM dev.w)
+----
+[26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]	[37, 38]	[32, 33, 34, 35, 36, 37, 38, 39]	[25, 26, 27, 28, 29, 33, 34, 35, 36, 37, 38, 39]
+
+# main reads what it read
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u),
+    (SELECT list(i ORDER BY i) FROM dl.v), (SELECT list(i ORDER BY i) FROM dl.w)
+----
+[12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]	[12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 37, 38]	[31, 32, 33, 34, 35, 36, 37, 38, 39]	[12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26, 27, 28, 29, 30, 33, 34, 35, 36, 37, 38, 39]
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.u), (SELECT count(*) FROM dl.u AT (VERSION => 15)),
+    (SELECT count(*) FROM dl.u AT (VERSION => 16))
+----
+26	14	28	15
+
+# the branch reads main up to the new fork and each of its commits where it stands now
+query IIIII
+SELECT (SELECT count(*) FROM dev.u AT (VERSION => 14)), (SELECT count(*) FROM dev.u AT (VERSION => 16)),
+    (SELECT count(*) FROM dev.u AT (VERSION => 20)), (SELECT count(*) FROM dev.u AT (VERSION => 21)),
+    (SELECT count(*) FROM dev.w AT (VERSION => 23))
+----
+28	15	14	2	13
+
+query IIII
+SELECT snapshot_id, count(*), min(i), max(i) FROM ducklake_table_changes('dev', 'main', 'u', 13, 24)
+WHERE change_type = 'delete' GROUP BY snapshot_id ORDER BY snapshot_id
+----
+16	13	24	36
+17	1	39	39
+21	12	12	23
+
+statement ok
+DETACH dev
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+20	21	NULL
+21	22	NULL
+22	23	NULL
+23	24	NULL
+24	25	NULL
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u),
+    (SELECT list(i ORDER BY i) FROM dl.v), (SELECT list(i ORDER BY i) FROM dl.w)
+----
+[26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]	[37, 38]	[32, 33, 34, 35, 36, 37, 38, 39]	[25, 26, 27, 28, 29, 33, 34, 35, 36, 37, 38, 39]
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.u), (SELECT count(*) FROM dl.v),
+    (SELECT count(*) FROM dl.w)
+----
+14	2	8	12
+
+query IIII
+SELECT snapshot_id, count(*), min(i), max(i) FROM ducklake_table_changes('dl', 'main', 'u', 13, 25)
+WHERE change_type = 'delete' GROUP BY snapshot_id ORDER BY snapshot_id
+----
+16	13	24	36
+17	1	39	39
+22	12	12	23
+
+statement ok
+DETACH dl

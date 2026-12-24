@@ -1,0 +1,162 @@
+# name: test/sql/branches/branch_rebase_resolve_files_formats.test
+# description: a rebase with both where one side holds a Parquet delete file and the other a deletion vector file: the file of the branch keeps its format and that of main stays
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t and u are the tables 1 and 2 with one data file of 40 rows each, snapshots 1 to 4
+foreach name t u
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name t u
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(40)
+
+endloop
+
+# the creation is snapshot 5, dev continues from 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the option of a table chooses the format of the delete files written for it, and it commits no snapshot
+statement ok
+CALL dl.set_option('write_deletion_vectors', false, table_name => 't')
+
+statement ok
+CALL dl.set_option('write_deletion_vectors', true, table_name => 'u')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev at 5 writes a Parquet delete file on the data file of t, at 6 a deletion vector file on that of u
+foreach name t u
+
+statement ok
+DELETE FROM dev.{name} WHERE i < 15
+
+endloop
+
+statement ok
+DETACH dev
+
+statement ok
+CALL dl.set_option('write_deletion_vectors', true, table_name => 't')
+
+statement ok
+CALL dl.set_option('write_deletion_vectors', false, table_name => 'u')
+
+# main writes a deletion vector file on the data file of t and a Parquet delete file on that of u, each with five rows
+# dev deleted, and deletes another row of both inlined
+foreach name t u
+
+statement ok
+DELETE FROM dl.{name} WHERE i BETWEEN 10 AND 24
+
+statement ok
+DELETE FROM dl.{name} WHERE i = 30
+
+endloop
+
+query IIITT
+SELECT source_snapshot, snapshot, rewritten_files, conflict, resolved::VARCHAR FROM ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+5	10	1	NULL	{both=[1]}
+6	11	1	NULL	{both=[2]}
+
+# main keeps its file on each data file, that of the branch holds the rows of both and has the format it had
+query IIIIIT
+SELECT f.table_id, v.branch_id, v.snapshot_id, f.delete_count, f.partial_max, f.format
+FROM meta.ducklake_delete_file_visibility v JOIN meta.ducklake_delete_file f USING (delete_file_id)
+ORDER BY f.table_id, v.branch_id
+----
+1	0	6	15	NULL	puffin
+1	2	10	26	10	parquet
+2	0	8	15	NULL	parquet
+2	2	11	26	11	puffin
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+foreach name t u
+
+query II
+SELECT (SELECT count(*) FROM dev.{name}), (SELECT count(*) FROM dev.{name} WHERE i < 25 OR i = 30)
+----
+14	0
+
+query II
+SELECT (SELECT count(*) FROM dl.{name}), (SELECT count(*) FROM dl.{name} WHERE i BETWEEN 10 AND 24 OR i = 30)
+----
+24	0
+
+endloop
+
+query IIII
+SELECT snapshot_id, count(*), min(i), max(i) FROM ducklake_table_changes('dev', 'main', 'u', 5, 11)
+WHERE change_type = 'delete' GROUP BY snapshot_id ORDER BY snapshot_id
+----
+8	15	10	24
+9	1	30	30
+11	10	0	9
+
+statement ok
+DETACH dev
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+10	11	NULL
+11	12	NULL
+
+query IIIIIT
+SELECT f.table_id, v.branch_id, v.snapshot_id, f.delete_count, f.partial_max, f.format
+FROM meta.ducklake_delete_file_visibility v JOIN meta.ducklake_delete_file f USING (delete_file_id)
+ORDER BY f.table_id, v.branch_id
+----
+1	0	6	26	11	parquet
+2	0	8	26	12	puffin
+
+foreach name t u
+
+query II
+SELECT (SELECT count(*) FROM dl.{name}), (SELECT count(*) FROM dl.{name} WHERE i < 25 OR i = 30)
+----
+14	0
+
+endloop
+
+query IIIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 5)), (SELECT count(*) FROM dl.t AT (VERSION => 6)),
+    (SELECT count(*) FROM dl.t AT (VERSION => 7)), (SELECT count(*) FROM dl.t AT (VERSION => 10)),
+    (SELECT count(*) FROM dl.t AT (VERSION => 11))
+----
+40	25	24	24	14
+
+query IIII
+SELECT snapshot_id, count(*), min(i), max(i) FROM ducklake_table_changes('dl', 'main', 'u', 5, 12)
+WHERE change_type = 'delete' GROUP BY snapshot_id ORDER BY snapshot_id
+----
+8	15	10	24
+9	1	30	30
+12	10	0	9
+
+statement ok
+DETACH dl

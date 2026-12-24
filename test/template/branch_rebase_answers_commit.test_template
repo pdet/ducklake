@@ -70,7 +70,7 @@ COMMIT
 ----
 attempting to rebase branch "dev" - but its snapshot 7 meets snapshot 8 of main - attempting to insert into table with index "2" - but another transaction has deleted from it. Table 2 had no conflict at the call. Run the dry run again, in a new transaction
 
-# main deletes behind the call from the data file of t the branch deleted from, which takes both away
+# main updates behind the call the row of t the branch deleted, which takes both away
 statement ok con1
 BEGIN
 
@@ -83,12 +83,12 @@ FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'b
 8	11	{both=[2]}
 
 statement ok con2
-DELETE FROM dl.t WHERE i = 2
+UPDATE dl.t SET i = 0 WHERE i = 1
 
 statement error con1
 COMMIT
 ----
-attempting to rebase branch "dev" with answers - but table 1 cannot take both any more: main holds a delete file added since snapshot 5 on data file 0, which snapshot 6 of the branch deleted from. Run the dry run again, in a new transaction
+attempting to rebase branch "dev" with answers - but table 1 cannot take both any more: snapshot 6 of the branch and snapshot 9 of main both deleted position 0 of data file 0, and snapshot 9 of main also inserted into the table. Run the dry run again, in a new transaction
 
 # no refused commit left a snapshot, a scheduled file or a branch row
 query III
@@ -154,7 +154,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 query TTT
 SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.u), (SELECT list(i) FROM dev.o)
 ----
-[1, 4, 5, 9]	[2, 20, 21]	[8]
+[0, 2, 4, 5, 9]	[2, 20, 21]	[8]
 
 statement ok
 DETACH dev
@@ -162,7 +162,7 @@ DETACH dev
 query TTT
 SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u), (SELECT list(i) FROM dl.o)
 ----
-[1, 4, 5, 9]	[2]	[8]
+[0, 2, 4, 5, 9]	[2]	[8]
 
 # the delete file of the branch copies the two deletions of main and dates its own two, 14 and 15
 statement ok
@@ -214,7 +214,7 @@ query TTT
 SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 16)),
     (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 17)), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 18))
 ----
-[1, 4, 5, 9, 10]	[1, 5, 9, 10]	[1, 9, 10]
+[0, 2, 4, 5, 9, 10]	[0, 2, 5, 9, 10]	[0, 2, 9, 10]
 
 statement ok
 DETACH dev
@@ -222,7 +222,7 @@ DETACH dev
 query T
 SELECT list(i ORDER BY i) FROM dl.t
 ----
-[1, 4, 5, 9, 10]
+[0, 2, 4, 5, 9, 10]
 
 query I
 SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)

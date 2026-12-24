@@ -65,12 +65,6 @@ SELECT count(*), count(*) FILTER (WHERE file LIKE '%main/t/%') FROM files_before
 ----
 6	4
 
-# a deletion of main from the same data file leaves main as the one answer
-statement error
-CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
-----
-Cannot rebase branch "dev" yet, table 1 cannot take both
-
 query IITTIT
 SELECT * FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----

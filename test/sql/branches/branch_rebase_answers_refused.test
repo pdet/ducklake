@@ -65,12 +65,12 @@ SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true, resolve_table
 ----
 Cannot rebase branch "dev", resolve_tables names table 1, which has no conflict in this rebase
 
-# main deletes from t and from the data file of v the branch deleted from, and drops x
+# main deletes from t, updates the row of v the branch deleted and drops x
 statement ok
 DELETE FROM dl.t WHERE i = 2
 
 statement ok
-DELETE FROM dl.v WHERE i = 2
+UPDATE dl.v SET i = 4 WHERE i = 1
 
 statement ok
 DROP TABLE dl.x
@@ -79,7 +79,7 @@ query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
 ----
 11	15	snapshot 12 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
-12	16	snapshot 13 of main - attempting to delete from file with index "2" - but another transaction has deleted from it
+12	16	snapshot 13 of main - attempting to delete from table with index "3" - but another transaction has inserted into it
 13	17	NULL
 14	18	snapshot 14 of main - attempting to insert into table with index "5" - but another transaction has dropped it
 
@@ -101,11 +101,11 @@ CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 3: 'm
 ----
 Cannot rebase branch "dev", table 1 cannot take main alone: snapshot 11 of the branch also changed table 2, which has no answer 'main'
 
-# both sides deleted from the data file of v
+# both sides deleted a row of v and main wrote it again
 statement error
 CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 3: 'both'})
 ----
-Cannot rebase branch "dev" yet, table 3 cannot take both: main holds a delete file added since snapshot 10 on data file 2, which snapshot 12 of the branch deleted from
+Cannot rebase branch "dev", table 3 cannot take both: snapshot 12 of the branch and snapshot 13 of main both deleted position 0 of data file 2, and snapshot 13 of main also inserted into the table
 
 # main dropped x
 statement error
@@ -117,7 +117,7 @@ Cannot rebase branch "dev", table 5 cannot take both: snapshot 14 of main droppe
 statement error
 CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
 ----
-attempting to rebase branch "dev" - but its snapshot 12 meets snapshot 13 of main - attempting to delete from file with index "2" - but another transaction has deleted from it
+attempting to rebase branch "dev" - but its snapshot 12 meets snapshot 13 of main - attempting to delete from table with index "3" - but another transaction has inserted into it
 
 # a table the branch did more to than change rows takes no main, its change list is written by hand
 statement ok
@@ -206,7 +206,7 @@ query TTTT
 SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.u),
     (SELECT list(i ORDER BY i) FROM dev.v), (SELECT list(i ORDER BY i) FROM dev.w)
 ----
-[1, 3, 10]	[1, 2, 3, 10]	[1, 3]	[1, 2, 3, 10]
+[1, 3, 10]	[1, 2, 3, 10]	[2, 3, 4]	[1, 2, 3, 10]
 
 # the branch holds no table x any more, the data file it wrote for it is scheduled beside its delete file of v
 statement error
