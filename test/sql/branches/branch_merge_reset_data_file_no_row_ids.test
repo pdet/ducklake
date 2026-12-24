@@ -1,0 +1,115 @@
+# name: test/sql/branches/branch_merge_reset_data_file_no_row_ids.test
+# description: a file without row ids that a reset kept is refused where a row the reset undid stands before a kept one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with three inlined rows of main
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev flushes the rows of its snapshots 3 to 5 into one file
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+DETACH dev
+
+# by hand the file stores no row ids and the newest date stands on its second row, no writer orders its rows this way
+statement ok
+SET VARIABLE file_id = (SELECT data_file_id FROM meta.ducklake_file_visibility WHERE snapshot_id = 3)
+
+statement ok
+SET VARIABLE old_file = '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' ||
+    (SELECT path FROM meta.ducklake_data_file WHERE data_file_id = getvariable('file_id'))
+
+statement ok
+COPY (SELECT i, CASE i WHEN 11 THEN 5 WHEN 12 THEN 4 ELSE 3 END::BIGINT AS _ducklake_internal_snapshot_id
+    FROM read_parquet(getvariable('old_file')) ORDER BY i)
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/no_row_ids.parquet'
+(FIELD_IDS {i: 1, _ducklake_internal_snapshot_id: 2147483539})
+
+statement ok
+SET VARIABLE new_size = (SELECT size FROM read_blob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/no_row_ids.parquet'))
+
+statement ok
+UPDATE meta.ducklake_data_file SET path = 'no_row_ids.parquet', path_is_relative = true, footer_size = NULL,
+    file_size_bytes = getvariable('new_size'), row_id_start = 3
+WHERE data_file_id = getvariable('file_id')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 10, 12]	[0, 1, 2, 3, 5]
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+DETACH dev
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# the row id of the third row is its position, which the file without the second one would change
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*Cannot write the data file .*no_row_ids\.parquet again, it stores no row ids and holds a row behind a row of a commit a reset undid.*
+
+query I
+SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') EXCEPT SELECT file FROM files_before)
+----
+0
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	dev	1	4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 10, 12, 20]	[0, 1, 2, 3, 5, 6]

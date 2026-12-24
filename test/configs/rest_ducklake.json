@@ -1762,6 +1762,7 @@
         "test/sql/branches/branch_merge_reset_data_file_no_offset.test",
         "test/sql/branches/branch_merge_reset_data_file_no_row.test",
         "test/sql/branches/branch_merge_reset_data_file_no_row_merged.test",
+        "test/sql/branches/branch_merge_reset_data_file_no_row_ids.test",
         "test/sql/branches/branch_merge_reset_data_file_null_column.test",
         "test/sql/branches/branch_merge_reset_data_file_retried.test",
         "test/sql/branches/branch_merge_reset_data_file_second_reader.test",
