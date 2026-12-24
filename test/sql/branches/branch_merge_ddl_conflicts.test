@@ -308,9 +308,21 @@ DROP SCHEMA {branch}.sm CASCADE
 
 endloop
 
-# no default can call a table macro
+# no default can call a table macro, and a macro in another schema is another one
+statement ok
+BEGIN
+
 statement ok
 CREATE MACRO gives.f(x) AS TABLE SELECT x AS y
+
+statement ok
+CREATE SCHEMA gives.sf
+
+statement ok
+CREATE MACRO gives.sf.f(x) AS x
+
+statement ok
+COMMIT
 
 # the branch keeps makes its macros again, one with another parameter and one with its schema
 statement ok
