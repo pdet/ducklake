@@ -8168,17 +8168,12 @@ DuckLakeBranchFiles DuckLakeMetadataManager::ListBranchFiles(const vector<idx_t>
 static string BranchRowIdsQuery(const string &row_table, const string &id_column, const string &branch_ids,
                                 const map<idx_t, idx_t> &kept) {
 	auto other = StringUtil::Format("o.branch_id NOT IN (%s)", branch_ids);
-	if (!kept.empty()) {
+	for (auto &entry : kept) {
 		// a row a merge takes from a row it deletes is no row of that branch
-		vector<string> kept_rows;
-		for (auto &entry : kept) {
-			kept_rows.push_back(
-			    StringUtil::Format("(o.branch_id = %llu AND o.begin_snapshot <= %llu)", entry.first, entry.second));
-		}
-		other = "(" + other + " OR " + StringUtil::Join(kept_rows, " OR ") + ")";
+		other += StringUtil::Format(" OR (o.branch_id = %llu AND o.begin_snapshot <= %llu)", entry.first, entry.second);
 	}
 	return StringUtil::Format("SELECT DISTINCT r.%s FROM {METADATA_CATALOG}.%s r WHERE r.branch_id IN (%s) AND NOT "
-	                          "EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s o WHERE o.%s = r.%s AND %s);",
+	                          "EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s o WHERE o.%s = r.%s AND (%s));",
 	                          id_column, row_table, branch_ids, row_table, id_column, id_column, other);
 }
 
