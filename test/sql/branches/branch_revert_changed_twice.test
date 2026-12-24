@@ -73,7 +73,7 @@ endloop
 statement ok
 COMMIT
 
-# snapshot 6 inserts two rows and deletes one of them
+# snapshot 6 inserts two rows, updates one of them and deletes it
 statement ok
 BEGIN
 
@@ -81,6 +81,9 @@ foreach t f i
 
 statement ok
 INSERT INTO dl.{t} VALUES (8, 8), (9, 9)
+
+statement ok
+UPDATE dl.{t} SET a = 80 WHERE id = 8
 
 statement ok
 DELETE FROM dl.{t} WHERE id = 8
@@ -147,7 +150,7 @@ CALL ducklake_revert('dl', 7)
 main	f	1	0	0
 main	i	1	0	0
 
-# a row inserted and deleted stays away
+# a row inserted, updated and deleted stays away
 query TTIII
 CALL ducklake_revert('dl', 6)
 ----
