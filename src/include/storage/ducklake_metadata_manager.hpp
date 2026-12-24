@@ -910,7 +910,7 @@ public:
 	unique_ptr<DuckLakeSnapshot> GetHeadSnapshot(const DuckLakeBranchChain &chain);
 	//! Reads the commit a pick names by the branch and the id of its snapshot, false when the branch holds none
 	bool ReadPickedCommit(DuckLakePickedCommit &commit);
-	//! Reads the branch and the id that the snapshot of a picked commit was made under when a rebase moved it since
+	//! Reads where the snapshot of a picked commit was first made if it moved since
 	void ReadPickedMove(DuckLakePickedCommit &commit);
 	//! The columns and nested fields a table has at a snapshot of a chain, by their column id
 	map<idx_t, DuckLakeColumnRow> GetTableColumnRows(TableIndex table_id, DuckLakeSnapshot snapshot,

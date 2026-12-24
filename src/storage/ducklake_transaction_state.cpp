@@ -1132,7 +1132,7 @@ string PickedSnapshotName(idx_t branch_id, idx_t snapshot_id) {
 //! What a snapshot of one side of a merge changed
 struct MergeSideSnapshot {
 	idx_t snapshot_id = 0;
-	//! The name a cherry pick of the snapshot records, set where a list can hold it
+	//! The name a cherry pick of the snapshot records
 	string name;
 	//! The change list as the catalog holds it
 	string changes_made;
@@ -1194,17 +1194,6 @@ void CheckPickedConflicts(const MergeSideSnapshot &snapshot, const MergeSideSnap
 			}
 		}
 		check(tables, "cherry picked this change already");
-	}
-}
-
-//! Adds the new name of a moved snapshot to the cherry picks of a side that name it
-void AddMovedSnapshotName(vector<MergeSideSnapshot> &side, const string &old_name, const string &new_name) {
-	for (auto &snapshot : side) {
-		auto &picked_snapshots = snapshot.changes.picked_snapshots;
-		auto picked = picked_snapshots.find(old_name);
-		if (picked != picked_snapshots.end()) {
-			picked_snapshots[new_name].insert(picked->second.begin(), picked->second.end());
-		}
 	}
 }
 
@@ -1635,10 +1624,12 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	}
 	// a snapshot that was cherry picked from a third branch has a new name behind a merge or a rebase of that branch
 	set<idx_t> picked_branches;
+	map<string, vector<reference<MergeSideSnapshot>>> picks;
 	for (auto side : {&own, &others}) {
 		for (auto &snapshot : *side) {
 			for (auto &picked : snapshot.changes.picked_snapshots) {
 				picked_branches.insert(StringUtil::ToUnsigned(picked.first));
+				picks[picked.first].push_back(snapshot);
 			}
 		}
 	}
@@ -1651,8 +1642,11 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		for (auto &row : *moved_rows) {
 			auto old_name = PickedSnapshotName(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1));
 			auto new_name = PickedSnapshotName(row.GetValue<idx_t>(2), row.GetValue<idx_t>(3));
-			AddMovedSnapshotName(own, old_name, new_name);
-			AddMovedSnapshotName(others, old_name, new_name);
+			for (MergeSideSnapshot &pick : picks[old_name]) {
+				auto &picked_snapshots = pick.changes.picked_snapshots;
+				auto &tables = picked_snapshots[old_name];
+				picked_snapshots[new_name].insert(tables.begin(), tables.end());
+			}
 		}
 	}
 	// a row counts for the snapshot of its side that wrote it, neither side is empty here
@@ -1689,13 +1683,11 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	set<TableIndex> own_deleted_tables;
 	SnapshotChangeInformation all_others;
 	bool schemas_dropped = false;
-	bool branch_picked = false;
 	for (auto &snapshot : own) {
 		auto &changes = snapshot.changes;
 		own_deleted_tables.insert(changes.tables_deleted_from.begin(), changes.tables_deleted_from.end());
 		own_deleted_tables.insert(changes.tables_deleted_inlined.begin(), changes.tables_deleted_inlined.end());
 		schemas_dropped = schemas_dropped || !changes.dropped_schemas.empty();
-		branch_picked = branch_picked || !changes.picked_snapshots.empty();
 	}
 	for (auto &snapshot : others) {
 		auto &changes = snapshot.changes;
@@ -1787,15 +1779,17 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	// a commit of main with the key of an older one meets a snapshot as the older one does
 	vector<const_reference<MergeSideSnapshot>> distinct_others;
 	// a list can tie a commit of main to a snapshot where either of the two is a cherry pick
-	vector<const_reference<MergeSideSnapshot>> tied_others;
+	vector<const_reference<MergeSideSnapshot>> named_others;
+	vector<const_reference<MergeSideSnapshot>> picked_others;
 	set<string> other_keys;
 	for (auto &other : others) {
 		if (other_keys.insert(MergeSideKey(other)).second) {
 			distinct_others.push_back(other);
 		}
-		if (branch_picked || !other.changes.picked_snapshots.empty()) {
-			other.name = PickedSnapshotName(target, other.snapshot_id);
-			tied_others.push_back(other);
+		other.name = PickedSnapshotName(target, other.snapshot_id);
+		named_others.push_back(other);
+		if (!other.changes.picked_snapshots.empty()) {
+			picked_others.push_back(other);
 		}
 	}
 	bool conflicts = false;
@@ -1804,9 +1798,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		auto &conflict = merge.snapshots[i].conflict;
 		idx_t conflict_snapshot = DConstants::INVALID_INDEX;
 		auto changes = MergedSnapshotChanges(snapshot);
-		if (!tied_others.empty()) {
-			snapshot.name = PickedSnapshotName(source.OwnerOf(snapshot.snapshot_id), snapshot.snapshot_id);
-		}
+		snapshot.name = PickedSnapshotName(source.OwnerOf(snapshot.snapshot_id), snapshot.snapshot_id);
+		auto &tied_others = snapshot.changes.picked_snapshots.empty() ? picked_others : named_others;
 		// a commit of main that a list ties to the snapshot by a cherry pick is named ahead of any other conflict
 		for (const MergeSideSnapshot &other : tied_others) {
 			try {
