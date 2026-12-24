@@ -1,0 +1,106 @@
+# name: test/sql/branches/branch_merge_picked_third_branch.test
+# description: a merge meets what main and the branch both picked of a commit of a third branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 and u is table 2 with the rows 0 to 2 each, 2 is the head of main
+foreach name t u
+
+statement ok
+CREATE TABLE lake.{name} AS SELECT range::INTEGER AS i FROM range(3)
+
+endloop
+
+# src is branch 1, half is branch 2 and dev is branch 3, all continue from snapshot 2 of main
+foreach name src half dev
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# 3 of src inserts into both tables
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO src.t VALUES (10)
+
+statement ok
+INSERT INTO src.u VALUES (10)
+
+statement ok
+COMMIT
+
+# 3 of half keeps what 3 of src inserted into u and 6 of main what it inserted into t
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('half', 'src', 3)
+
+statement ok
+DELETE FROM half.t WHERE i = 10
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'src', 3)
+
+statement ok
+DELETE FROM lake.u WHERE i = 10
+
+statement ok
+COMMIT
+
+# 3 of dev picks 3 of half and inserts into t itself
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('dev', 'half', 3)
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+COMMIT
+
+# 3 of dev and 6 of main name 3 of src for a table each
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'dev', dry_run => true)
+----
+3	7	NULL
+
+# 7 of main picks 3 of half too, it is met in the table that both name and not in the one dev wrote itself
+statement ok
+CALL ducklake_cherry_pick('lake', 'half', 3)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'dev', dry_run => true)
+----
+3	8	snapshot 7 of main - attempting to insert into table with index "2" - but another transaction has cherry picked this change already
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake

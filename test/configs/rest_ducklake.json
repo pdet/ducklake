@@ -1274,6 +1274,7 @@
         "test/sql/branches/branch_merge_cherry_picked.test",
         "test/sql/branches/branch_merge_cherry_picked_concurrent.test",
         "test/sql/branches/branch_merge_picked_onto_branch.test",
+        "test/sql/branches/branch_merge_picked_third_branch.test",
         "test/sql/branches/branch_cherry_pick_branch_change.test",
         "test/sql/branches/branch_cherry_pick_branch_change_written.test",
         "test/sql/branches/branch_cherry_pick_concurrent.test",

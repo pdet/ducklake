@@ -1182,7 +1182,7 @@ TransactionChangeInformation MergedSnapshotChanges(const MergeSideSnapshot &snap
 	return result;
 }
 
-//! Fails when the list of one snapshot names the other as cherry picked or both lists name one commit
+//! Fails when the list of one snapshot names the other as cherry picked or both lists name one commit for a table
 void CheckPickedConflicts(const MergeSideSnapshot &snapshot, const MergeSideSnapshot &other) {
 	auto &changes = snapshot.changes;
 	auto check = [&](const set<TableIndex> &tables, const char *conflict_action) {
@@ -1190,10 +1190,16 @@ void CheckPickedConflicts(const MergeSideSnapshot &snapshot, const MergeSideSnap
 		ConflictCheck(changes.tables_deleted_from, "delete from table", {{tables, conflict_action}});
 	};
 	for (auto &picked : other.changes.picked_snapshots) {
-		if (picked.first == snapshot.name ||
-		    changes.picked_snapshots.find(picked.first) != changes.picked_snapshots.end()) {
-			check(picked.second, "cherry picked this change already");
+		auto own = changes.picked_snapshots.find(picked.first);
+		bool both_picked = own != changes.picked_snapshots.end();
+		set<TableIndex> tables;
+		for (auto &table_id : picked.second) {
+			// a commit that both sides picked is met in the tables that both lists name with it
+			if (picked.first == snapshot.name || (both_picked && own->second.count(table_id) > 0)) {
+				tables.insert(table_id);
+			}
 		}
+		check(tables, "cherry picked this change already");
 	}
 	auto picked = changes.picked_snapshots.find(other.name);
 	if (picked != changes.picked_snapshots.end()) {
