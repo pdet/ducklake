@@ -4037,10 +4037,13 @@ static string BranchInlinedTableRegistrations(const DuckLakeBranchChain &chain) 
 
 DuckLakeCatalogInfo DuckLakeMetadataManager::GetCatalogForSnapshot(DuckLakeSnapshot snapshot) {
 	auto &ducklake_catalog = transaction.GetCatalog();
-	return BuildCatalogForSnapshot(
+	auto result = BuildCatalogForSnapshot(
 	    snapshot, [this](DuckLakeSnapshot s, string q) { return Query(s, q); }, ducklake_catalog.DataPath(),
 	    ducklake_catalog.Separator(), ducklake_catalog.SupportsV1_1Metadata(), ducklake_catalog.SupportsRowVisibility(),
 	    ducklake_catalog.AttachedChain());
+	// a set read while the attached branch ended can hold the rows of main, no caller gets it
+	transaction.VerifyAttachedBranchRow();
+	return result;
 }
 
 DuckLakeCatalogInfo DuckLakeMetadataManager::BuildCatalogForSnapshot(
