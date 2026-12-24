@@ -129,15 +129,16 @@ public:
 		idx_t changed_rows = 0;
 		for (auto &row : rows) {
 			auto deleted = row[ROWS_DELETED_COLUMN].GetValue<idx_t>();
-			if (deleted != row[ROWS_CHECKED_COLUMN].GetValue<idx_t>()) {
-				// a write beside the call is refused, only a commit that changes the feed between its reads ends here
+			auto updated = row[ROWS_UPDATED_COLUMN].GetValue<idx_t>();
+			if (deleted != row[ROWS_CHECKED_COLUMN].GetValue<idx_t>() || deleted < updated) {
+				// a commit changed the feed between its reads, or the feed holds two versions of a row it removes once
 				throw InvalidInputException("ducklake_cherry_pick: the rows it removes from table \"%s\" changed while "
 				                            "the call ran, call it again in a statement of its own",
 				                            row[1].ToString());
 			}
 			row.pop_back();
 			// the delete of a table also removed the old versions of the rows the commit updated
-			deleted -= row[ROWS_UPDATED_COLUMN].GetValue<idx_t>();
+			deleted -= updated;
 			row[ROWS_DELETED_COLUMN] = Value::BIGINT(NumericCast<int64_t>(deleted));
 			for (idx_t col_idx = ROWS_INSERTED_COLUMN; col_idx < row.size(); col_idx++) {
 				changed_rows += row[col_idx].GetValue<idx_t>();

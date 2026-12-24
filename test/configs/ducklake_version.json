@@ -535,6 +535,7 @@
         "test/sql/branches/branch_cherry_pick_range_then_merge.test",
         "test/sql/branches/branch_cherry_pick_range_twice.test",
         "test/sql/branches/branch_cherry_pick_range_two_delete_files.test",
+        "test/sql/branches/branch_cherry_pick_range_two_delete_files_update.test",
         "test/sql/branches/branch_cherry_pick_range_two_tables.test",
         "test/sql/branches/branch_cherry_pick_range_types.test",
         "test/sql/branches/branch_cherry_pick_range_undated_cumulative.test",
