@@ -194,7 +194,9 @@ SELECT (SELECT count(*) FROM meta.ducklake_partition_column ANTI JOIN meta.duckl
        + (SELECT count(*) FROM meta.ducklake_column_mapping ANTI JOIN meta.ducklake_table USING (table_id))
        + (SELECT count(*) FROM meta.ducklake_name_mapping ANTI JOIN meta.ducklake_column_mapping USING (mapping_id))
        + (SELECT count(*) FROM meta.ducklake_metadata o ANTI JOIN meta.ducklake_table t ON t.table_id = o.scope_id
-          WHERE o.scope = 'table'),
+          WHERE o.scope = 'table')
+       + (SELECT count(*) FROM meta.ducklake_metadata o ANTI JOIN meta.ducklake_schema s ON s.schema_id = o.scope_id
+          WHERE o.scope = 'schema'),
        (SELECT count(*) FROM meta.ducklake_file_visibility ANTI JOIN meta.ducklake_data_file USING (data_file_id))
        + (SELECT count(*) FROM meta.ducklake_delete_file_visibility
           ANTI JOIN meta.ducklake_delete_file USING (delete_file_id)),
