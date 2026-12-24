@@ -1,0 +1,349 @@
+# name: test/sql/branches/branch_merge_ddl_dropped_rows.test
+# description: a table that a branch dropped or replaced leaves main with the rows main wrote and removed since the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# each of two branches has six tables of its own, main creates them at 1 and writes a file (1, 2) at 2 and (3, 4) at 3
+statement ok
+BEGIN
+
+foreach branch merged rebased
+
+foreach name inserted thinned emptied updated rewritten replaced
+
+statement ok
+CREATE TABLE dl.{branch}_{name} (i INTEGER)
+
+endloop
+
+endloop
+
+statement ok
+COMMIT
+
+foreach rows (1),(2) (3),(4)
+
+statement ok
+BEGIN
+
+foreach branch merged rebased
+
+foreach name inserted thinned emptied updated rewritten replaced
+
+statement ok
+INSERT INTO dl.{branch}_{name} VALUES {rows}
+
+endloop
+
+endloop
+
+statement ok
+COMMIT
+
+endloop
+
+# both fork from main at 3
+foreach branch merged rebased
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# main inserts, deletes from a file, removes one and updates each row of one at 6, it rewrites a file at 7 and at 8
+statement ok
+BEGIN
+
+foreach branch merged rebased
+
+foreach name inserted replaced
+
+statement ok
+INSERT INTO dl.{branch}_{name} VALUES (7)
+
+endloop
+
+foreach name thinned rewritten
+
+statement ok
+DELETE FROM dl.{branch}_{name} WHERE i = 3
+
+endloop
+
+statement ok
+DELETE FROM dl.{branch}_emptied WHERE i >= 3
+
+foreach name updated replaced
+
+statement ok
+UPDATE dl.{branch}_{name} SET i = i + 10 WHERE i IN (3, 4)
+
+endloop
+
+endloop
+
+statement ok
+COMMIT
+
+foreach branch merged rebased
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', '{branch}_rewritten', delete_threshold => 0)
+
+endloop
+
+# each branch drops five of its tables at 4 and replaces the sixth at 5
+foreach branch merged rebased
+
+statement ok
+BEGIN
+
+foreach name inserted thinned emptied updated rewritten
+
+statement ok
+DROP TABLE {branch}.{branch}_{name}
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+CREATE OR REPLACE TABLE {branch}.{branch}_replaced AS SELECT 5 AS i
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+foreach branch merged rebased
+
+statement ok
+DETACH {branch}
+
+endloop
+
+# nothing of main meets them
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'merged', dry_run => true)
+----
+4	9	NULL
+5	10	NULL
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'rebased', dry_run => true)
+----
+4	9	NULL
+5	10	NULL
+
+# the rebase is 9 of main, behind it rebased ends the files that stand at 8 and leaves the end main gave the others
+statement ok
+CALL ducklake_rebase_branch('dl', 'rebased')
+
+query TT
+SELECT t.table_name, string_agg(b.snapshot_id || ' to ' || coalesce(e.snapshot_id || ' on ' || e.branch_id, 'now'),
+    ', ' ORDER BY b.snapshot_id, e.snapshot_id)
+FROM meta.ducklake_table t JOIN (FROM meta.ducklake_file_visibility WHERE NOT is_delete) b USING (table_id)
+LEFT JOIN (FROM meta.ducklake_file_visibility WHERE is_delete) e USING (data_file_id)
+WHERE starts_with(t.table_name, 'rebased') GROUP BY t.table_name, t.table_id ORDER BY ALL
+----
+rebased_emptied	2 to 9 on 3, 3 to 6 on 0
+rebased_inserted	2 to 9 on 3, 3 to 9 on 3, 6 to 9 on 3
+rebased_replaced	10 to now
+rebased_replaced	2 to 10 on 3, 3 to 6 on 0, 6 to 10 on 3, 6 to 10 on 3
+rebased_rewritten	2 to 9 on 3, 3 to 8 on 0, 8 to 9 on 3
+rebased_thinned	2 to 9 on 3, 3 to 9 on 3
+rebased_updated	2 to 9 on 3, 3 to 6 on 0, 6 to 9 on 3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rebased (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'rebased', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name inserted thinned emptied updated rewritten
+
+foreach version 9 10
+
+statement error
+SELECT count(*) FROM rebased.rebased_{name} AT (VERSION => {version})
+----
+does not exist
+
+endloop
+
+endloop
+
+query TTTTTTT
+SELECT (SELECT list(i ORDER BY i) FROM rebased.rebased_inserted AT (VERSION => 8)),
+       (SELECT list(i ORDER BY i) FROM rebased.rebased_thinned AT (VERSION => 8)),
+       (SELECT list(i ORDER BY i) FROM rebased.rebased_emptied AT (VERSION => 8)),
+       (SELECT list(i ORDER BY i) FROM rebased.rebased_updated AT (VERSION => 8)),
+       (SELECT list(i ORDER BY i) FROM rebased.rebased_rewritten AT (VERSION => 8)),
+       (SELECT list(i ORDER BY i) FROM rebased.rebased_replaced AT (VERSION => 9)),
+       (SELECT list(i ORDER BY i) FROM rebased.rebased_replaced)
+----
+[1, 2, 3, 4, 7]	[1, 2, 4]	[1, 2]	[1, 2, 13, 14]	[1, 2, 4]	[1, 2, 7, 13, 14]	[5]
+
+statement ok
+DETACH rebased
+
+# the commits of merged land at 10 and 11
+statement ok
+CALL ducklake_merge_branch('dl', 'merged')
+
+# main writes two tables that rebased dropped once more at 13, the commits of rebased land at 14 and 15 then
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.rebased_inserted VALUES (8)
+
+statement ok
+DELETE FROM dl.rebased_thinned WHERE i = 1
+
+statement ok
+COMMIT
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'rebased', dry_run => true)
+----
+9	14	NULL
+10	15	NULL
+
+statement ok
+CALL ducklake_merge_branch('dl', 'rebased')
+
+# main reads what it wrote up to the landed drops and nothing of it behind them
+statement ok
+CREATE TEMP TABLE reads (name VARCHAR, version BIGINT, value VARCHAR)
+
+loop version 3 17
+
+foreach name inserted thinned emptied updated rewritten
+
+onlyif version<10
+statement ok
+INSERT INTO reads SELECT 'merged_{name}', {version}, list(i ORDER BY i)::VARCHAR
+FROM dl.merged_{name} AT (VERSION => {version})
+
+onlyif version>=10
+statement error
+SELECT count(*) FROM dl.merged_{name} AT (VERSION => {version})
+----
+does not exist
+
+onlyif version<14
+statement ok
+INSERT INTO reads SELECT 'rebased_{name}', {version}, list(i ORDER BY i)::VARCHAR
+FROM dl.rebased_{name} AT (VERSION => {version})
+
+onlyif version>=14
+statement error
+SELECT count(*) FROM dl.rebased_{name} AT (VERSION => {version})
+----
+does not exist
+
+endloop
+
+foreach branch merged rebased
+
+statement ok
+INSERT INTO reads SELECT '{branch}_replaced', {version}, list(i ORDER BY i)::VARCHAR
+FROM dl.{branch}_replaced AT (VERSION => {version})
+
+endloop
+
+endloop
+
+query TIIT
+SELECT name, min(version), max(version), value FROM reads GROUP BY name, value ORDER BY 1, 2
+----
+merged_emptied	3	5	[1, 2, 3, 4]
+merged_emptied	6	9	[1, 2]
+merged_inserted	3	5	[1, 2, 3, 4]
+merged_inserted	6	9	[1, 2, 3, 4, 7]
+merged_replaced	3	5	[1, 2, 3, 4]
+merged_replaced	6	10	[1, 2, 7, 13, 14]
+merged_replaced	11	16	[5]
+merged_rewritten	3	5	[1, 2, 3, 4]
+merged_rewritten	6	9	[1, 2, 4]
+merged_thinned	3	5	[1, 2, 3, 4]
+merged_thinned	6	9	[1, 2, 4]
+merged_updated	3	5	[1, 2, 3, 4]
+merged_updated	6	9	[1, 2, 13, 14]
+rebased_emptied	3	5	[1, 2, 3, 4]
+rebased_emptied	6	13	[1, 2]
+rebased_inserted	3	5	[1, 2, 3, 4]
+rebased_inserted	6	12	[1, 2, 3, 4, 7]
+rebased_inserted	13	13	[1, 2, 3, 4, 7, 8]
+rebased_replaced	3	5	[1, 2, 3, 4]
+rebased_replaced	6	14	[1, 2, 7, 13, 14]
+rebased_replaced	15	16	[5]
+rebased_rewritten	3	5	[1, 2, 3, 4]
+rebased_rewritten	6	13	[1, 2, 4]
+rebased_thinned	3	5	[1, 2, 3, 4]
+rebased_thinned	6	12	[1, 2, 4]
+rebased_thinned	13	13	[2, 4]
+rebased_updated	3	5	[1, 2, 3, 4]
+rebased_updated	6	13	[1, 2, 13, 14]
+
+# every file has one end of main at most, that of the landed drop or an earlier one
+query TT
+SELECT t.table_name, string_agg(b.snapshot_id || ' to ' || coalesce(e.snapshot_id || ' on ' || e.branch_id, 'now'),
+    ', ' ORDER BY b.snapshot_id, e.snapshot_id)
+FROM meta.ducklake_table t JOIN (FROM meta.ducklake_file_visibility WHERE NOT is_delete) b USING (table_id)
+LEFT JOIN (FROM meta.ducklake_file_visibility WHERE is_delete) e USING (data_file_id)
+GROUP BY t.table_name, t.table_id ORDER BY ALL
+----
+merged_emptied	2 to 10 on 0, 3 to 6 on 0
+merged_inserted	2 to 10 on 0, 3 to 10 on 0, 6 to 10 on 0
+merged_replaced	11 to now
+merged_replaced	2 to 11 on 0, 3 to 6 on 0, 6 to 11 on 0, 6 to 11 on 0
+merged_rewritten	2 to 10 on 0, 3 to 7 on 0, 7 to 10 on 0
+merged_thinned	2 to 10 on 0, 3 to 10 on 0
+merged_updated	2 to 10 on 0, 3 to 6 on 0, 6 to 10 on 0
+rebased_emptied	2 to 14 on 0, 3 to 6 on 0
+rebased_inserted	2 to 14 on 0, 3 to 14 on 0, 6 to 14 on 0, 13 to 14 on 0
+rebased_replaced	15 to now
+rebased_replaced	2 to 15 on 0, 3 to 6 on 0, 6 to 15 on 0, 6 to 15 on 0
+rebased_rewritten	2 to 14 on 0, 3 to 8 on 0, 8 to 14 on 0
+rebased_thinned	2 to 14 on 0, 3 to 14 on 0
+rebased_updated	2 to 14 on 0, 3 to 6 on 0, 6 to 14 on 0
+
+include test/template/branch_write_invariants.test_template
+
+# an expiry leaves the two new tables alone in the catalog and on disk
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_table), (SELECT count(*) FROM meta.ducklake_file_visibility),
+       (SELECT count(*) FROM meta.ducklake_delete_file), (SELECT count(*) FROM meta.ducklake_delete_file_visibility)
+----
+2	2	0	0
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+2
+
+query TT
+SELECT (SELECT list(i) FROM dl.merged_replaced), (SELECT list(i) FROM dl.rebased_replaced)
+----
+[5]	[5]
