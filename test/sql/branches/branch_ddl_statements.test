@@ -56,46 +56,11 @@ SET VARIABLE changes = ['CREATE SCHEMA dev.a', 'CREATE VIEW dev.a.w AS SELECT 3 
     'CREATE SCHEMA dev.b; CREATE VIEW dev.b.u AS SELECT 4 AS x; COMMENT ON VIEW dev.b.u IS ''dev''; ' ||
     'DROP SCHEMA dev.a CASCADE']
 
-# the log holds the commit of each and not the statement itself
-foreach change <variable:changes>
+set variable branch dev
 
-statement ok
-BEGIN
+set variable fork 7
 
-statement ok
-{change}
-
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
-statement ok
-COMMIT
-
-statement ok
-CALL disable_logging()
-
-endloop
-
-# the logged statements with quotes undoubled, a segment of the chain of dev that is capped at its fork is a token
-statement ok
-CREATE TEMP TABLE logged AS
-SELECT position, query, query LIKE '%INSERT INTO %ducklake_snapshot_changes %' AS batch,
-       8 + count(*) FILTER (WHERE batch) OVER (ORDER BY position ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
-           AS snapshot
-FROM (SELECT row_number() OVER (ORDER BY timestamp) AS position,
-             regexp_replace(regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g'),
-                 '\(([a-z_]+\.)?"?_?[a-z_]*branch_id"? = 0 AND ([a-z_]+\.)?"?[a-z_]*snapshot[a-z_]*"? <= 7\)',
-                 'CAPPED', 'g') AS query
-      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev')
-
-# each statement of a commit that names a table of the catalog, those of its batch one by one
-statement ok
-CREATE TEMP TABLE statements AS
-SELECT snapshot, row_number() OVER (ORDER BY position, place) AS place, statement
-FROM (SELECT snapshot, position, trim(unnest(string_split(query, ';'))) AS statement,
-             generate_subscripts(string_split(query, ';'), 1) AS place
-      FROM logged)
-WHERE statement LIKE '%ducklake_%'
+include test/template/branch_logged_commits.test_template
 
 # a commit reads the branches and where it takes an id the id counter, its batch goes from the snapshot to the changes
 query IT
@@ -149,29 +114,6 @@ FROM statements GROUP BY snapshot ORDER BY snapshot
 17	17, 11, 0, 1	10 AND next_file_id = 0 THEN '11'
 18	18, 11, 0, 1	(empty)
 19	19, 13, 0, 1	11 AND next_file_id = 0 THEN '13'
-
-foreach catalog <variable:catalog_type>
-
-# through Quack the client commits them, one call from the begin to the commit of the batch
-onlyif catalog=quack
-query II
-SELECT count(*) FILTER (WHERE regexp_matches(query, '^CALL \S*quack_query_by_name\(''meta'', ''BEGIN TRANSACTION; ' ||
-           'INSERT INTO \S*ducklake_snapshot \(.* COMMIT;''\)$')),
-       count(*) FILTER (WHERE query LIKE '%ducklake_commit(%')
-FROM logged
-----
-12	0
-
-# the batch of a Postgres catalog stands behind the setting of the float digits
-onlyif catalog=postgres
-query I
-SELECT count(*) FROM logged
-WHERE regexp_matches(query, '^CALL postgres_execute\(''meta'', ''SET LOCAL extra_float_digits = 3;INSERT INTO ' ||
-          '\S*ducklake_snapshot \(')
-----
-12
-
-endloop
 
 include test/template/branch_write_invariants.test_template
 
@@ -251,45 +193,11 @@ SET VARIABLE changes = [
      ALTER TABLE tab.t2 SET PARTITIONED BY (i); ALTER TABLE tab.t2 SET PARTITIONED BY (bucket(2, m))',
     'CREATE TABLE tab.q AS SELECT 1 AS i', 'DROP TABLE tab.a', 'CREATE OR REPLACE TABLE tab.q AS SELECT 2 AS i']
 
-foreach change <variable:changes>
+set variable branch tab
 
-statement ok
-BEGIN
+set variable fork 12
 
-statement ok
-{change}
-
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
-statement ok
-COMMIT
-
-statement ok
-CALL disable_logging()
-
-endloop
-
-# the logged statements as above, a segment of the chain of tab that is capped at its fork is a token
-statement ok
-CREATE OR REPLACE TEMP TABLE logged AS
-SELECT position, query, query LIKE '%INSERT INTO %ducklake_snapshot_changes %' AS batch,
-       13 + count(*) FILTER (WHERE batch) OVER (ORDER BY position ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
-           AS snapshot
-FROM (SELECT row_number() OVER (ORDER BY timestamp) AS position,
-             regexp_replace(regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g'),
-                 '\(([a-z_]+\.)?"?_?[a-z_]*branch_id"? = 0 AND ([a-z_]+\.)?"?[a-z_]*snapshot[a-z_]*"? <= 12\)',
-                 'CAPPED', 'g') AS query
-      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'tab')
-
-# the rows of a new file are left out, on a DuckDB file no statement writes them
-statement ok
-CREATE OR REPLACE TEMP TABLE statements AS
-SELECT snapshot, row_number() OVER (ORDER BY position, place) AS place, statement
-FROM (SELECT snapshot, position, trim(unnest(string_split(query, ';'))) AS statement,
-             generate_subscripts(string_split(query, ';'), 1) AS place
-      FROM logged)
-WHERE statement LIKE '%ducklake_%' AND NOT regexp_matches(statement, 'INTO \S*ducklake_(data_file|file_\w+) VALUES')
+include test/template/branch_logged_commits.test_template
 
 # a commit reads the counters it moves, and in front of a new key and a key that ends the catalog in six statements
 query IT
@@ -375,27 +283,6 @@ FROM statements GROUP BY snapshot ORDER BY snapshot
 29	27, 27, 1, 2	26 AND next_file_id = 0 THEN '27'	(empty)
 30	28, 27, 1, 2	(empty)	(empty)
 31	29, 28, 2, 2	27 AND next_file_id = 1 THEN '28'	(empty)
-
-foreach catalog <variable:catalog_type>
-
-onlyif catalog=quack
-query II
-SELECT count(*) FILTER (WHERE regexp_matches(query, '^CALL \S*quack_query_by_name\(''meta'', ''BEGIN TRANSACTION; ' ||
-           'INSERT INTO \S*ducklake_snapshot \(.* COMMIT;''\)$')),
-       count(*) FILTER (WHERE query LIKE '%ducklake_commit(%')
-FROM logged
-----
-19	0
-
-onlyif catalog=postgres
-query I
-SELECT count(*) FROM logged
-WHERE regexp_matches(query, '^CALL postgres_execute\(''meta'', ''SET LOCAL extra_float_digits = 3;INSERT INTO ' ||
-          '\S*ducklake_snapshot \(')
-----
-19
-
-endloop
 
 # an ALTER that numbers a column reads the counter row of its table when it runs and again in its commit
 statement ok
