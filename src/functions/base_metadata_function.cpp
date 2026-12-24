@@ -243,9 +243,15 @@ static void VerifyBranchRow(DuckLakeTransaction &transaction, idx_t branch_id, c
 	throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
 }
 
-//! The side of the branch a name stands for against the base, of the attached branch without a name
-static DuckLakeBranchSide BranchSideFromNames(ClientContext &context, DuckLakeCatalog &catalog, const string &name,
-                                              const string &described) {
+DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext &context, DuckLakeCatalog &catalog,
+                                                                  const Value &base_branch,
+                                                                  const TableFunctionBindInput &input) {
+	auto name = NameFromInput(base_branch, "Branch");
+	string described;
+	Value option;
+	if (TryGetNonNullOption(input, "branch", "string", option)) {
+		described = NameFromInput(option, "Branch");
+	}
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	// the side ends at the head the transaction reads
 	auto head = transaction.GetNewestVisibleSnapshotId();
@@ -257,11 +263,10 @@ static DuckLakeBranchSide BranchSideFromNames(ClientContext &context, DuckLakeCa
 	auto dropped = transaction.GetDroppedBranches();
 	branches.insert(branches.end(), dropped.begin(), dropped.end());
 	transaction.VerifyAttachedBranchRowIn(branches);
-	auto chain = catalog.AttachedChain();
 	bool attached = described_id == catalog.AttachedBranchId();
+	auto chain = attached ? catalog.AttachedChain() : DuckLakeBranchChain::Resolve(branches, described_id);
 	if (!attached) {
 		// the snapshot of the transaction belongs to the attached branch
-		chain = DuckLakeBranchChain::Resolve(branches, described_id);
 		auto described_head = transaction.GetMetadataManager().GetHeadSnapshot(chain);
 		if (!described_head) {
 			// a concurrent drop is named ahead of a chain without a snapshot
@@ -277,22 +282,6 @@ static DuckLakeBranchSide BranchSideFromNames(ClientContext &context, DuckLakeCa
 	}
 	// one branch shares its head
 	return DuckLakeBranchSide(std::move(chain), shared.IsValid() ? shared.GetIndex() : head, head);
-}
-
-DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext &context, DuckLakeCatalog &catalog,
-                                                                  const Value &base_branch) {
-	return BranchSideFromNames(context, catalog, NameFromInput(base_branch, "Branch"), string());
-}
-
-DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext &context, DuckLakeCatalog &catalog,
-                                                                  const Value &base_branch,
-                                                                  const TableFunctionBindInput &input) {
-	auto name = NameFromInput(base_branch, "Branch");
-	Value described;
-	if (!TryGetNonNullOption(input, "branch", "string", described)) {
-		return BranchSideFromNames(context, catalog, name, string());
-	}
-	return BranchSideFromNames(context, catalog, name, NameFromInput(described, "Branch"));
 }
 
 void DuckLakeTableFunctionUtil::VerifyBranchSide(ClientContext &context, DuckLakeCatalog &catalog,

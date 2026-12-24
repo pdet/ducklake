@@ -69,10 +69,7 @@ public:
 	static void RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog);
 	//! The catalog of a branch function, no REST client and no catalog before 2.0
 	static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input);
-	//! The side of the attached branch against the branch the value names
-	static DuckLakeBranchSide BranchSideFromInput(ClientContext &context, DuckLakeCatalog &catalog,
-	                                              const Value &base_branch);
-	//! The side of the branch named by the branch option of the input, by default the attached branch
+	//! The side of the branch the branch option names against the base branch, by default the attached branch
 	static DuckLakeBranchSide BranchSideFromInput(ClientContext &context, DuckLakeCatalog &catalog,
 	                                              const Value &base_branch, const TableFunctionBindInput &input);
 	//! Refuses a side once the row of its branch is gone, called behind the reads of the side
