@@ -136,7 +136,7 @@ SELECT (SELECT count(*) FROM dl.a), (SELECT count(*) FROM dl.a WHERE i >= 300), 
 
 # nothing of the branch is left: no table of it, no end, and the deletion rows of b are those of main alone
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 0
 
