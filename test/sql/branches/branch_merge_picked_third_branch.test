@@ -200,6 +200,34 @@ WHERE source_snapshot > 3
 ----
 4	16	snapshot 13 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
 
+# kid is made from src, which holds 3 and 4, main holds the pick of 3 as its 6 and picks 5 of kid as its 16
+statement ok
+INSERT INTO src.t VALUES (12)
+
+statement ok
+CALL ducklake_create_branch('lake', 'kid', from_branch => 'src')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO kid.t VALUES (13)
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'kid', 5)
+
+# src starts again at its fork, the merge of kid then brings the commits of both and meets each pick
+statement ok
+CALL ducklake_reset_branch('lake', 'src', version => 2)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'kid', dry_run => true)
+----
+3	18	snapshot 6 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
+4	19	NULL
+5	20	snapshot 16 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
+
 include test/template/branch_write_invariants.test_template
 
 statement ok
