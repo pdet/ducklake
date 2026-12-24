@@ -626,7 +626,17 @@ statement ok con2
 DROP TABLE dev.renamed_dev
 
 statement ok con1
-INSERT INTO dev.renamed_dev VALUES (3, 3)
+BEGIN
+
+foreach row 3 4
+
+statement ok con1
+INSERT INTO dev.renamed_dev VALUES ({row}, {row})
+
+endloop
+
+statement ok con1
+COMMIT
 
 statement ok con1
 DELETE FROM dev.renamed_dev WHERE i = 1
@@ -634,22 +644,50 @@ DELETE FROM dev.renamed_dev WHERE i = 1
 statement ok con1
 ALTER TABLE dev.renamed_dev ADD COLUMN k INTEGER
 
+# in front of it one writer merges the two files without a delete and another one rewrites the file that has one
+statement ok con3
+BEGIN
+
+query TII con3
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dev', 'renamed_dev')
+----
+renamed_dev	2	1
+
+statement ok con4
+BEGIN
+
+query TII con4
+SELECT table_name, files_processed, files_created
+FROM ducklake_rewrite_data_files('dev', 'renamed_dev', delete_threshold => 0)
+----
+renamed_dev	1	1
+
 statement ok con2
 COMMIT
 
-# it ends both data files, the delete file and the three columns at 66
+statement error con3
+COMMIT
+----
+Transaction conflict - attempting to compact table with index "14" - but another transaction has dropped it
+
+statement error con4
+COMMIT
+----
+Transaction conflict - attempting to compact table with index "14" - but another transaction has dropped it
+
+# the drop ends the three data files, the delete file and the three columns at 66
 query III
 SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE table_id = 14 AND is_delete AND snapshot_id = 66),
        (SELECT count(*) FROM meta.ducklake_delete_file_visibility
         WHERE table_id = 14 AND is_delete AND snapshot_id = 66),
        (SELECT count(*) FROM meta.ducklake_column_visibility WHERE table_id = 14 AND end_snapshot = 66)
 ----
-2	1	3
+3	1	3
 
 query T
 SELECT list([i, j, k] ORDER BY i) FROM dev.renamed_dev AT (VERSION => 65)
 ----
-[[2, 2, NULL], [3, 3, NULL]]
+[[2, 2, NULL], [3, 3, NULL], [4, 4, NULL]]
 
 foreach catalog <variable:catalog_type>
 
