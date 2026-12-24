@@ -568,8 +568,9 @@ public:
 	//! Whether the result contains a column with the given name
 	static bool ResultHasColumn(QueryResult &result, const string &name);
 
-	//! Get the catalog information for a specific snapshot
-	virtual DuckLakeCatalogInfo GetCatalogForSnapshot(DuckLakeSnapshot snapshot);
+	//! Get the catalog information for a specific snapshot of the given chain, of the attached chain without one
+	virtual DuckLakeCatalogInfo GetCatalogForSnapshot(DuckLakeSnapshot snapshot,
+	                                                  optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
 	//! Transaction-free build of the catalog snapshot. Caller supplies a snapshot-aware query
 	//! executor (responsible for `{METADATA_CATALOG}` / `{SNAPSHOT_ID}` substitution) plus the
 	//! data path and separator used for resolving stored relative paths, the rows are those of the chain
@@ -1187,8 +1188,9 @@ public:
 	static string MergedInlinedRowEndsQuery(const DuckLakeBranchChain &rows);
 	//! The statement that reads every schema with its name and the schema it lies in
 	static string SchemaPathsQuery();
-	//! The statement that reads the scalar macros a branch made and the given ones, newest first
-	static string MergedScalarMacrosQuery(const DuckLakeBranchChain &rows, const set<MacroIndex> &dropped_macros);
+	//! The statement that reads the scalar macros a branch made above a snapshot and the given ones, newest first
+	static string MergedScalarMacrosQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot,
+	                                      const set<MacroIndex> &dropped_macros);
 	//! The statement that reads the data files a branch deleted from or ended, each with the snapshots that date it
 	static string MergedFileChangesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot, idx_t next_file_id);
 	//! The statement that reads the data files with inlined deletions of a branch above a snapshot, newest first

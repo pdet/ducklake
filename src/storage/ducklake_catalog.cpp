@@ -907,10 +907,11 @@ void DuckLakeCatalog::SetEntryOids(const ducklake_entry_oids_t &oids) {
 	entry_oids.insert(oids.begin(), oids.end());
 }
 
-unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTransaction &transaction,
-                                                                      DuckLakeSnapshot snapshot) {
+unique_ptr<DuckLakeCatalogSet>
+DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
+                                       optional_ptr<const DuckLakeBranchChain> read_chain) {
 	auto &metadata_manager = transaction.GetMetadataManager();
-	auto catalog = metadata_manager.GetCatalogForSnapshot(snapshot);
+	auto catalog = metadata_manager.GetCatalogForSnapshot(snapshot, read_chain);
 	// schemas with invisible parents count as dropped
 	auto skipped_schemas = FindUnreachableSchemas(catalog.schemas);
 	set<TableIndex> skipped_tables;

@@ -2822,11 +2822,20 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		                           "snapshot %d of main and this transaction reads main at snapshot %d",
 		                           verb, committed.name, fork, target_head.snapshot_id);
 	}
+	unique_ptr<DuckLakeCatalogSet> branch_entries;
 	DuckLakeTransactionState::PlanBranchMerge(
 	    merge, target_head, [&]() { return GetMetadataManager().ListInlinedTables({}); },
 	    [&](string query) { return GetMetadataManager().Query(std::move(query)); },
-	    [&](TableIndex table_id, const identifier_set_t &macro_names) {
-		    auto table = ducklake_catalog.GetEntryById(*this, target_head, table_id);
+	    [&](TableIndex table_id, const identifier_set_t &macro_names, bool of_branch) {
+		    if (of_branch && !branch_entries) {
+			    // the schema cache of the attach holds the entries of main alone
+			    auto chain = DuckLakeBranchChain::Resolve(branches, committed.branch_id);
+			    auto branch_head = target_head;
+			    branch_head.snapshot_id = merge.head;
+			    branch_entries = ducklake_catalog.LoadSchemaForSnapshot(*this, branch_head, chain);
+		    }
+		    auto table = of_branch ? branch_entries->GetEntryById(table_id)
+		                           : ducklake_catalog.GetEntryById(*this, target_head, table_id);
 		    return table ? DuckLakeSchemaEntry::DescribeMacroCall(table->Cast<DuckLakeTableEntry>(), macro_names)
 		                 : string();
 	    });

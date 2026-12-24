@@ -17,8 +17,8 @@ namespace duckdb {
 struct DuckLakeAddedFields;
 class MacroCatalogEntry;
 
-//! Says why a drop of the named macros is refused for a table, empty if the table calls none of them
-using describe_macro_call_t = std::function<string(TableIndex, const identifier_set_t &)>;
+//! Says why a drop of the named macros is refused for a table of the branch or of main, empty if it calls none of them
+using describe_macro_call_t = std::function<string(TableIndex, const identifier_set_t &, bool of_branch)>;
 
 struct DuckLakeColumnSchemaEntry {
 	FieldIndex field_index;
