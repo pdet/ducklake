@@ -1182,7 +1182,7 @@ TransactionChangeInformation MergedSnapshotChanges(const MergeSideSnapshot &snap
 	return result;
 }
 
-//! Fails when both snapshots hold the changes of one commit, which a cherry pick of either side made again
+//! Fails when the list of one snapshot names the other as cherry picked or both lists name one commit
 void CheckPickedConflicts(const MergeSideSnapshot &snapshot, const MergeSideSnapshot &other) {
 	auto &changes = snapshot.changes;
 	auto check = [&](const set<TableIndex> &tables, const char *conflict_action) {
@@ -1807,7 +1807,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		auto &conflict = merge.snapshots[i].conflict;
 		idx_t conflict_snapshot = DConstants::INVALID_INDEX;
 		auto changes = MergedSnapshotChanges(snapshot);
-		// a commit of main that holds the changes of the snapshot by a cherry pick is named ahead of any other
+		// a commit of main that a list ties to the snapshot by a cherry pick is named ahead of any other conflict
 		for (const auto &other : others) {
 			try {
 				CheckPickedConflicts(snapshot, other);
@@ -2052,7 +2052,7 @@ void AddPickedChangeInfo(vector<string> &changes_made, const DuckLakePickedCommi
 	auto add_tables = [&](const set<TableIndex> &picked_tables, const set<TableIndex> &tables,
 	                      const char *change_type) {
 		for (auto &table_id : picked_tables) {
-			// a table in which the commit keeps none of the changes is not in its list
+			// a table is named only behind the entry of the same kind that the commit lists for it
 			if (tables.find(table_id) == tables.end()) {
 				continue;
 			}
