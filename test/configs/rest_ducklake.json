@@ -837,6 +837,7 @@
         "test/sql/quack/branch_events_server_side_conflict_read.test",
         "test/sql/quack/branch_shared_ids_recompute_row_counter.test",
         "test/sql/quack/expire_deferred_recompute.test",
+        "test/sql/quack/flush_between_deletion_reads.test",
         "test/sql/quack/flush_between_scan_reads.test",
         "test/sql/quack/id_counter_migration_stop.test",
         "test/sql/quack/column_id_counter_migration_stop.test",
