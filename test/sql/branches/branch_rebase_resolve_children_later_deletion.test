@@ -1,0 +1,107 @@
+# name: test/sql/branches/branch_rebase_resolve_children_later_deletion.test
+# description: a delete file of a commit the branch keeps holds the deletion of a later commit that only another branch reads
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t and x are the tables 1 and 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.x (i INTEGER)
+
+statement ok
+INSERT INTO dl.x VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev deletes twice from the file it added to t, the second deletion lies behind the commits it keeps
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (20), (21), (22)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 20
+
+statement ok
+DELETE FROM at_dev.x WHERE i = 1
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 21
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+statement ok
+INSERT INTO dl.x VALUES (4)
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {2: 'both'}) ORDER BY branch_name, source_snapshot
+----
+4	8	dev	{tables_inserted_into=[1]}	{}	NULL
+5	9	dev	{tables_deleted_from=[1]}	{}	NULL
+6	10	dev	{tables_deleted_from=[2]}	{both=[2]}	NULL
+7	11	kid	{tables_deleted_from=[1]}	{}	NULL
+
+# the later deletion is none of the commit that takes main
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {2: 'main'}) ORDER BY branch_name, source_snapshot
+----
+4	8	dev	{tables_inserted_into=[1]}	{}	NULL
+5	9	dev	{tables_deleted_from=[1]}	{}	NULL
+6	10	dev	{}	{main=[2]}	NULL
+7	11	kid	{tables_deleted_from=[1]}	{}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	NULL	0	7
+5	dev	4	10
+6	kid	4	11
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT list(rowid ORDER BY i) FROM at_dev.t),
+    (SELECT list(i ORDER BY i) FROM at_kid.t), (SELECT list(rowid ORDER BY i) FROM at_kid.t)
+----
+[21, 22]	[1, 2]	[22]	[2]
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.x), (SELECT list(rowid ORDER BY i) FROM at_dev.x),
+    (SELECT list(i ORDER BY i) FROM at_kid.x), (SELECT list(rowid ORDER BY i) FROM at_kid.x)
+----
+[1, 2, 4]	[0, 1, 2]	[1, 2, 4]	[0, 1, 2]
+
+include test/template/branch_write_invariants.test_template

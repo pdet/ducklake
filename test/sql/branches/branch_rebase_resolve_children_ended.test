@@ -1,0 +1,225 @@
+# name: test/sql/branches/branch_rebase_resolve_children_ended.test
+# description: the answers of a rebase hold for a file that one row of the branch added and a later one ended
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t, u and x are the tables 1 to 3, dev merges its two files of t at 7 which kid reads too, and deletes from x at 8 which
+# low reads too
+foreach t t u x
+
+statement ok
+CREATE TABLE dl.{t} (i INTEGER)
+
+endloop
+
+statement ok
+INSERT INTO dl.x VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (1)
+
+statement ok
+INSERT INTO at_dev.t VALUES (2)
+
+statement ok
+CALL ducklake_merge_adjacent_files('at_dev', 't')
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 7)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev.x WHERE i = 2
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 8)
+
+# dev deletes every row of the merged file, which ends it on the third row of the chain
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev.t
+
+statement ok
+DETACH at_dev
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+INSERT INTO dl.x VALUES (4)
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	4
+2	kid	1	7
+3	NULL	1	7
+4	low	3	8
+5	dev	3	8
+
+query TITIIT
+SELECT table_name, len(tables_in_same_snapshots), answers, first_source_snapshot, main_snapshot, branch_name
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+t	0	[both]	9	10	dev
+x	0	[main, both]	8	11	dev
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 3: 'main'}) ORDER BY branch_name, source_snapshot
+----
+5	12	dev	{tables_inserted_into=[1]}	{both=[1]}	NULL
+6	13	dev	{tables_inserted_into=[1]}	{both=[1]}	NULL
+7	14	dev	{merge_adjacent=[1]}	{both=[1]}	NULL
+8	15	dev	{}	{main=[3]}	NULL
+9	16	dev	{tables_deleted_from=[1]}	{both=[1]}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 3: 'main'}) ORDER BY branch_name, source_snapshot
+----
+5	12	dev	{tables_inserted_into=[1]}	{both=[1]}	NULL
+6	13	dev	{tables_inserted_into=[1]}	{both=[1]}	NULL
+7	14	dev	{merge_adjacent=[1]}	{both=[1]}	NULL
+8	15	dev	{}	{main=[3]}	NULL
+9	16	dev	{tables_deleted_from=[1]}	{both=[1]}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+6	NULL	0	11
+7	NULL	6	14
+8	dev	7	15
+9	kid	6	14
+10	low	7	15
+
+# the call records each answer once
+query IT
+SELECT snapshot_id, list_sort(string_split(changes_made, ',')) FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0 AND changes_made LIKE '%resolved%'
+----
+12	['created_branch:"dev"', 'created_branch:"kid"', 'created_branch:"low"', 'dropped_branch:"dev"', 'dropped_branch:"kid"', 'dropped_branch:"low"', 'resolved_both:1', 'resolved_main:3']
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.t
+----
+[3]	[2]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.t
+----
+[1, 2, 3]	[0, 1, 2]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_low.t
+----
+[1, 2, 3]	[0, 1, 2]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.x
+----
+[1, 2, 4]	[0, 1, 2]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.x
+----
+[1, 2, 4]	[0, 1, 2]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_low.x
+----
+[1, 2, 4]	[0, 1, 2]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH at_kid
+
+statement ok
+DETACH at_low
+
+# each branch still lands
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'low', dry_run => true) ORDER BY branch_name, source_snapshot
+----
+16	17	dev	{tables_deleted_from=[1]}	{}	NULL
+12	13	low	{tables_inserted_into=[1]}	{}	NULL
+13	14	low	{tables_inserted_into=[1]}	{}	NULL
+14	15	low	{merge_adjacent=[1]}	{}	NULL
+15	16	low	{}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev') ORDER BY branch_name, source_snapshot
+----
+12	13	dev	{tables_inserted_into=[1]}	{}	NULL
+13	14	dev	{tables_inserted_into=[1]}	{}	NULL
+14	15	dev	{merge_adjacent=[1]}	{}	NULL
+15	16	dev	{}	{}	NULL
+16	17	dev	{tables_deleted_from=[1]}	{}	NULL
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[3]	[2]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.x
+----
+[1, 2, 4]	[0, 1, 2]

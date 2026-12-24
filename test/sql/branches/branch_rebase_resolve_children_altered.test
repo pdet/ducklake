@@ -1,0 +1,125 @@
+# name: test/sql/branches/branch_rebase_resolve_children_altered.test
+# description: an ALTER of main that only a commit of another branch meets is no obstacle of the answer both
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t and u are the tables 1 and 2, dev deletes no row of t in the commit it keeps, late reads its insert into t too
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 99
+
+statement ok
+INSERT INTO at_dev.u VALUES (10)
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO at_dev.t VALUES (2)
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'late', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+query TITIIT
+SELECT table_name, len(tables_in_same_snapshots), answers, first_source_snapshot, main_snapshot, branch_name
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+t	1	[both]	4	7	dev
+t	NULL	[]	5	8	late
+
+# the conflict stands under the branch that reads the commit
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'}) ORDER BY branch_name, source_snapshot
+----
+4	9	dev	{tables_inserted_into=[2], tables_delete_attempted=[1]}	{both=[1]}	NULL
+5	10	late	{tables_inserted_into=[1]}	{}	snapshot 8 of main - attempting to insert into table with index "1" - but another transaction has altered it
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+<REGEX>:.*attempting to rebase branch "late" - but its snapshot 5 meets snapshot 8 of main - .*another transaction has altered it.*
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	3
+2	late	1	5
+3	dev	1	4
+
+# without that branch the answer lands
+statement ok
+CALL ducklake_drop_branch('dl', 'late')
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both'}) ORDER BY branch_name, source_snapshot
+----
+4	10	dev	{tables_inserted_into=[2], tables_delete_attempted=[1]}	{both=[1]}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	dev	0	9
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query III
+SELECT i, j, rowid FROM at_dev.t ORDER BY ALL
+----
+1	NULL	0
+3	NULL	2
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.u
+----
+[10]	[0]
+
+include test/template/branch_write_invariants.test_template

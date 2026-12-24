@@ -1,0 +1,181 @@
+# name: test/sql/branches/branch_rebase_resolve_children_rows.test
+# description: the answers of a rebase are checked against all commits of the branch, those a reset kept too
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t, u, o and p are the tables 1 to 4, the kept commits of dev change t at 7 and t and o at 8, the later one u at 9
+foreach t t u o p
+
+statement ok
+CREATE TABLE dl.{t} (i INTEGER)
+
+endloop
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.u VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 2
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 3
+
+statement ok
+INSERT INTO at_dev.o VALUES (7)
+
+statement ok
+COMMIT
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.p VALUES (20)
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 8)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev.u WHERE i = 2
+
+statement ok
+DETACH at_dev
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+INSERT INTO dl.u VALUES (4)
+
+query TITIIT
+SELECT table_name, len(tables_in_same_snapshots), answers, first_source_snapshot, main_snapshot, branch_name
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+t	1	[main, both]	7	10	dev
+u	0	[main, both]	9	11	dev
+
+# each table with a conflict needs an answer, wherever its commit stands
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {2: 'main'})
+----
+<REGEX>:.*attempting to rebase branch "dev" - but its snapshot 7 meets snapshot .*
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+<REGEX>:.*attempting to rebase branch "dev" - but its snapshot 9 meets snapshot .*
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 4: 'both'})
+----
+Cannot rebase branch "dev", resolve_tables names table 4, which has no conflict in this rebase
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both'})
+----
+Cannot rebase branch "dev", table 1 cannot take main alone: snapshot 8 of the branch also changed table 3, which has no answer 'main'
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'both', 3: 'main'}) ORDER BY branch_name, source_snapshot
+----
+7	12	dev	{}	{main=[1]}	NULL
+8	13	dev	{}	{main=[1, 3]}	NULL
+9	14	dev	{tables_deleted_from=[2]}	{both=[2]}	NULL
+9	14	kid	{tables_inserted_into=[4]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'}) ORDER BY branch_name, source_snapshot
+----
+7	12	dev	{tables_deleted_from=[1]}	{both=[1]}	NULL
+8	13	dev	{tables_inserted_into=[3], tables_deleted_from=[1]}	{both=[1]}	NULL
+9	14	dev	{}	{main=[2]}	NULL
+9	14	kid	{tables_inserted_into=[4]}	{}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	NULL	0	11
+5	dev	4	13
+6	kid	4	13
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.t
+----
+[1, 4]	[0, 3]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.t
+----
+[1, 4]	[0, 3]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.u
+----
+[1, 2, 3, 4]	[0, 1, 2, 3]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.u
+----
+[1, 2, 3, 4]	[0, 1, 2, 3]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.o
+----
+[7]	[0]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.o
+----
+[7]	[0]
+
+include test/template/branch_write_invariants.test_template

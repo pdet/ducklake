@@ -571,6 +571,8 @@ struct DuckLakeBranchMerge {
 	string target_name;
 	//! The rows the merge replays, those of the branch and the commits a reset kept on a row without a name
 	DuckLakeBranchChain source = DuckLakeBranchChain::Main();
+	//! The rows the branch of the call reads, a rebase plans each of them alone where another branch reads them too
+	DuckLakeBranchChain called_rows = DuckLakeBranchChain::Main();
 	//! The snapshot the commits of the source begin behind
 	idx_t source_fork = 0;
 	//! Whether the commit rebases the branch
@@ -588,6 +590,8 @@ struct DuckLakeBranchMerge {
 	idx_t moved_to = 0;
 	//! Whether no other row moves with this one
 	bool moves_alone = true;
+	//! Whether the plan only checks the answers, each row of the branch then moves by a plan of its own
+	bool only_checks_answers = false;
 	//! The newest snapshot of the source, the snapshot the branch continues from when the source holds none
 	idx_t head = 0;
 	//! The highest schema version the snapshots of the source recorded, zero when it holds none

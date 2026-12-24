@@ -1,0 +1,184 @@
+# name: test/sql/branches/branch_rebase_resolve_children_files.test
+# description: an answer of a rebase stands beside files that another branch reads further
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t, u and x are the tables 1 to 3, dev is reset to its snapshot 9 and kid reads 10 to 12 too
+# the delete file of dev on t holds deletions of 7 and 10, the merged file of u rows of 8 and 11
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.x (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.x VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (20), (21), (22)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 20
+
+statement ok
+INSERT INTO at_dev.u VALUES (10)
+
+statement ok
+DELETE FROM at_dev.x WHERE i = 1
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 21
+
+statement ok
+INSERT INTO at_dev.u VALUES (11)
+
+statement ok
+CALL ducklake_merge_adjacent_files('at_dev', 'u')
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 9)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 22
+
+statement ok
+INSERT INTO at_kid.u VALUES (30)
+
+statement ok
+INSERT INTO dl.x VALUES (4)
+
+query IITTTIT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, rewritten_files, conflict
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {3: 'both'}) ORDER BY branch_name, source_snapshot
+----
+6	10	dev	{tables_inserted_into=[1]}	{}	0	NULL
+7	11	dev	{tables_deleted_from=[1]}	{}	1	NULL
+8	12	dev	{tables_inserted_into=[2]}	{}	1	NULL
+9	13	dev	{tables_deleted_from=[3]}	{both=[3]}	0	NULL
+10	14	dev	{tables_deleted_from=[1]}	{}	1	NULL
+10	14	kid	{tables_deleted_from=[1]}	{}	0	NULL
+11	15	kid	{tables_inserted_into=[2]}	{}	0	NULL
+12	16	kid	{merge_adjacent=[2]}	{}	0	NULL
+13	17	kid	{tables_inserted_into=[2]}	{}	0	NULL
+
+query IITTTIT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, rewritten_files, conflict
+FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {3: 'main'}) ORDER BY branch_name, source_snapshot
+----
+6	10	dev	{tables_inserted_into=[1]}	{}	0	NULL
+7	11	dev	{tables_deleted_from=[1]}	{}	1	NULL
+8	12	dev	{tables_inserted_into=[2]}	{}	1	NULL
+9	13	dev	{}	{main=[3]}	0	NULL
+10	14	dev	{tables_deleted_from=[1]}	{}	1	NULL
+10	14	kid	{tables_deleted_from=[1]}	{}	0	NULL
+11	15	kid	{tables_inserted_into=[2]}	{}	0	NULL
+12	16	kid	{merge_adjacent=[2]}	{}	0	NULL
+13	17	kid	{tables_inserted_into=[2]}	{}	0	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	NULL	0	9
+5	dev	4	13
+6	kid	4	16
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH at_kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.t
+----
+[1, 2, 3, 21]	[0, 1, 2, 4]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.t AT (VERSION => 13)
+----
+[1, 2, 3, 21, 22]	[0, 1, 2, 4, 5]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.u
+----
+[10]	[0]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.x
+----
+[1, 2, 4]	[0, 1, 2]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.t
+----
+[1, 2, 3, 22]	[0, 1, 2, 5]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.t AT (VERSION => 13)
+----
+[1, 2, 3, 21, 22]	[0, 1, 2, 4, 5]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.u
+----
+[10, 11, 30]	[0, 1, 2]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.u AT (VERSION => 14)
+----
+[10]	[0]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.x
+----
+[1, 2, 4]	[0, 1, 2]
+
+include test/template/branch_write_invariants.test_template

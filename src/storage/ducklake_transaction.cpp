@@ -2756,11 +2756,10 @@ DuckLakeTransaction::ReplayCommittedBranch(ClientContext &context, const vector<
 		}
 		plan_head = *parent_head;
 	}
-	merges[0].answers = answers;
-	for (auto &moved : merges) {
-		moved.collect_conflicts = collect_conflicts;
+	auto plan = [&](DuckLakeBranchMerge &planned, const vector<DuckLakeBranchMerge> &others) {
+		planned.collect_conflicts = collect_conflicts;
 		DuckLakeTransactionState::PlanBranchMerge(
-		    moved, plan_head, merges, [&]() { return GetMetadataManager().ListInlinedTables(); },
+		    planned, plan_head, others, [&]() { return GetMetadataManager().ListInlinedTables(); },
 		    [&](string query) { return GetMetadataManager().Query(std::move(query)); },
 		    [&](idx_t delete_file_id, idx_t snapshot_id) {
 			    auto query = [&](string sql) {
@@ -2774,6 +2773,23 @@ DuckLakeTransaction::ReplayCommittedBranch(ClientContext &context, const vector<
 			    };
 			    return DeletedPositions(context, target_head, query, branch_id, data_file_id);
 		    });
+	};
+	if (!answers.empty() && merges[0].nameless) {
+		// the commits of the branch move with several rows, the answers are checked against all of them at once
+		merge.rebase = rebase;
+		merge.only_checks_answers = true;
+		merge.moves_alone = false;
+		merge.answers = answers;
+		GetMetadataManager().LoadBranchHead(merge);
+		plan(merge, {});
+	}
+	for (auto &moved : merges) {
+		if (moved.branch.name == committed.name) {
+			moved.answers = answers;
+		}
+	}
+	for (auto &moved : merges) {
+		plan(moved, merges);
 	}
 	if (!queue) {
 		return merges;
@@ -2789,7 +2805,11 @@ DuckLakeTransaction::ReplayCommittedBranch(ClientContext &context, const vector<
 		auto &call = state->merge_calls[committed.branch_id];
 		call.answers = answers;
 		// a commit of the branch behind the call holds changes that no answer of the call saw
-		call.head = merges[0].head;
+		for (auto &moved : merges) {
+			if (moved.branch.branch_id == committed.branch_id) {
+				call.head = moved.head;
+			}
+		}
 	}
 	replayed_branches.push_back(merge.branch);
 	return merges;

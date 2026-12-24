@@ -1,0 +1,150 @@
+# name: test/sql/branches/branch_rebase_nested_resolve_children.test
+# description: a rebase onto a parent branch with answers takes the branches below along
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# dev has the id 1, kid continues from it and low from kid, t and u are the tables 1 and 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.u VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 2
+
+statement ok
+INSERT INTO at_kid.u VALUES (20)
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_low.u VALUES (30)
+
+statement ok
+DETACH at_low
+
+# dev changes t behind the fork of kid, main changes it too and takes no part
+statement ok
+INSERT INTO at_dev.t VALUES (4)
+
+statement ok
+INSERT INTO dl.t VALUES (5)
+
+statement error
+CALL ducklake_rebase_branch('dl', 'kid')
+----
+<REGEX>:.*attempting to rebase branch "kid" - but its snapshot 5 meets snapshot 6 of branch "dev" - .*
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'kid', dry_run => true, resolve_tables => MAP {1: 'both'}) ORDER BY branch_name, source_snapshot
+----
+5	7	kid	{tables_deleted_from=[1]}	{both=[1]}	NULL
+6	8	kid	{tables_inserted_into=[2]}	{}	NULL
+7	9	kid	{branches_created=[low]}	{}	NULL
+7	9	low	{tables_inserted_into=[2]}	{}	NULL
+
+# main stands for the side of dev
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'kid', resolve_tables => MAP {1: 'main'}) ORDER BY branch_name, source_snapshot
+----
+5	7	kid	{}	{main=[1]}	NULL
+6	8	kid	{tables_inserted_into=[2]}	{}	NULL
+7	9	kid	{branches_created=[low]}	{}	NULL
+7	9	low	{tables_inserted_into=[2]}	{}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	3
+4	kid	1	6
+5	low	4	8
+
+query IIT
+SELECT snapshot_id, branch_id, list_sort(string_split(changes_made, ',')) FROM meta.ducklake_snapshot_changes
+WHERE changes_made LIKE '%resolved%'
+----
+8	0	['created_branch:"kid"', 'created_branch:"low"', 'dropped_branch:"kid"', 'dropped_branch:"low"', 'resolved_main:1']
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 5]	[0, 1, 2, 4]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.t
+----
+[1, 2, 3, 4]	[0, 1, 2, 3]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.t
+----
+[1, 2, 3, 4]	[0, 1, 2, 3]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_low.t
+----
+[1, 2, 3, 4]	[0, 1, 2, 3]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.u
+----
+[10, 20]	[0, 1]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_low.u
+----
+[10, 20, 30]	[0, 1, 2]
+
+include test/template/branch_write_invariants.test_template
