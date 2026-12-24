@@ -195,7 +195,7 @@ ORDER BY snapshot_id
 7	deleted_from_table:1,reverted_snapshot:6
 8	inserted_into_table:1,reverted_snapshot:7
 9	created_branch:"dev"
-10	inserted_into_table:1
+10	inserted_into_table:1,inserted_into_table:1:1.9
 11	deleted_from_table:1,reverted_snapshot:10
 
 statement ok
