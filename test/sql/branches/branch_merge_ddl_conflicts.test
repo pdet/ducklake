@@ -298,6 +298,9 @@ statement ok
 DROP MACRO {branch}.f
 
 statement ok
+CREATE OR REPLACE MACRO {branch}.g(x) AS x
+
+statement ok
 DROP MACRO {branch}.g
 
 statement ok
@@ -355,9 +358,10 @@ query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'gives', dry_run => true)
 ----
 49	54	snapshot 51 of main - Cannot drop macro "f" because the default of column "j" of table "u" calls it
-50	55	snapshot 52 of main - Cannot drop macro "g" because the sort key of table "t" calls it
-51	56	snapshot 51 of main - Cannot drop macro "h" because the default of column "m" of table "u" calls it
-52	57	NULL
+50	55	NULL
+51	56	snapshot 52 of main - Cannot drop macro "g" because the sort key of table "t" calls it
+52	57	snapshot 51 of main - Cannot drop macro "h" because the default of column "m" of table "u" calls it
+53	58	NULL
 
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'gives', dry_run => true)

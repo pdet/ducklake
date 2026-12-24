@@ -1780,24 +1780,18 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	if (!dropped_macros.empty()) {
 		auto macro_rows =
 		    read(DuckLakeMetadataManager::MergedScalarMacrosQuery(source, dropped_macros), "the macros of the branch");
-		// the rows of the branch come first, a macro it made again under the same path and name stays callable
-		case_insensitive_set_t own_macros;
+		// the rows of the branch come first, its newest macro under a path and name stands for the one it inherited
+		case_insensitive_map_t<MacroIndex> newest_macros;
 		for (auto &row : *macro_rows) {
-			MacroIndex macro_id(row.GetValue<idx_t>(0));
 			auto name = row.GetValue<Identifier>(2);
 			auto path = schema_keys[SchemaIndex(row.GetValue<idx_t>(1))] + "." + SQLQuotedIdentifier::ToString(name);
+			auto newest_macro = newest_macros.emplace(path, MacroIndex(row.GetValue<idx_t>(0))).first->second;
 			if (row.GetValue<idx_t>(3) > fork) {
-				if (dropped_macros.find(macro_id) == dropped_macros.end()) {
-					own_macros.insert(path);
-				}
-				continue;
-			}
-			if (own_macros.find(path) != own_macros.end()) {
 				continue;
 			}
 			for (auto &snapshot : own) {
 				auto &dropped = snapshot.changes.dropped_scalar_macros;
-				if (dropped.find(macro_id) != dropped.end()) {
+				if (dropped.find(newest_macro) != dropped.end()) {
 					snapshot.lost_macros.insert(name);
 				}
 			}
