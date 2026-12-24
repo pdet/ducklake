@@ -127,7 +127,7 @@ CALL ducklake_cherry_pick('lake', 'dev', 8)
 statement ok
 CALL ducklake_merge_branch('lake', 'gone')
 
-# a pick of a pick names both snapshots behind the table that holds their changes
+# 11 names both ids of the moved commit, 12 names the pick of dev and the commit which that pick took
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
 ORDER BY snapshot_id
