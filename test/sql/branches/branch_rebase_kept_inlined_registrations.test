@@ -52,7 +52,7 @@ DETACH at_dev
 
 # by hand the undone commit registers the table of the first row a second time
 statement ok
-INSERT INTO meta.ducklake_branch_inlined_data_tables VALUES (1, 4, 1, 'ducklake_inlined_data_1_2_1', 2)
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_2_1', 2, 4, 1)
 
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev')
@@ -61,7 +61,8 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'de
 4	6	NULL
 
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 3	5	1	ducklake_inlined_data_1_2_3	2
 3	6	1	ducklake_inlined_data_1_3_3	3
@@ -111,7 +112,8 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'de
 
 # it moves beside the tables of the kept commits and takes the next row
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 5	7	1	ducklake_inlined_data_1_2_5	2
 5	8	1	ducklake_inlined_data_1_3_5	3

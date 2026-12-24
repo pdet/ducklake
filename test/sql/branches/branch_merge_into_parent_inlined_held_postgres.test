@@ -108,7 +108,8 @@ SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM d
 [10, 11, 20]	[30]
 
 query I
-SELECT list(table_name ORDER BY table_name) FROM meta.branch_merge_parent_held.ducklake_branch_inlined_data_tables
+SELECT list(table_name ORDER BY table_name) FROM meta.branch_merge_parent_held.ducklake_inlined_data_tables
+WHERE branch_id <> 0
 ----
 [ducklake_inlined_data_1_3_1, ducklake_inlined_data_2_6_1]
 

@@ -202,7 +202,9 @@
         "test/sql/delete/deletion_vector_inlined_flush.test",
         "test/sql/delete/deletion_vector_multi_snapshot.test",
         "test/sql/delete/deletion_vector_replaced_twice.test",
-        "test/sql/rewrite_data_files/rewrite_deletion_vectors.test"
+        "test/sql/rewrite_data_files/rewrite_deletion_vectors.test",
+        "test/sql/delete/deletion_vector_large_positions.test",
+        "test/sql/retry/deletion_vector_commit_retry_memory_limit.test_slow"
       ]
     },
     {
@@ -445,7 +447,8 @@
         "test/sql/deletion_inlining/inlined_deletion_table_branch.test",
         "test/sql/deletion_inlining/inlined_delete_ends_without_probe.test",
         "test/sql/deletion_inlining/inlined_file_delete_branch_column.test",
-        "test/sql/deletion_inlining/inlined_file_deletes_concurrent_branch_column.test"
+        "test/sql/deletion_inlining/inlined_file_deletes_concurrent_branch_column.test",
+        "test/sql/retry/sqlite_wal_retry_conflict_read_shapes.test"
       ]
     },
     {
@@ -1261,7 +1264,22 @@
         "test/sql/branches/branch_write_inlined_attach_replace_reads.test",
         "test/sql/branches/branch_write_inlined_snapshot_tags.test",
         "test/sql/branches/branch_write_inlined_snapshot_tags_merge.test",
-        "test/sql/branches/branch_merge_branch_flush.test"
+        "test/sql/branches/branch_merge_branch_flush.test",
+        "test/sql/branches/branch_attached_branch.test",
+        "test/sql/branches/branch_attached_branch_transactions.test",
+        "test/sql/branches/branch_merge_inlined_replayed_fork.test",
+        "test/sql/branches/branch_since_net_changes.test",
+        "test/sql/branches/branch_since_tables.test",
+        "test/sql/branches/sqlite_wal_branch_attached_branch_transactions.test",
+        "test/sql/quack/branch_open_attach_filter_query.test",
+        "test/sql/rest/rest_branch_attached_branch.test",
+        "test/sql/branches/branch_superseded_inlined_tables.test"
+      ]
+    },
+    {
+      "reason": "Reads or writes the branch column of the 2.0 snapshot, schema versions and inlined data tables, absent in 1.0",
+      "paths": [
+        "test/sql/branches/branchless_registration_texts.test"
       ]
     }
   ]

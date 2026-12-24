@@ -55,7 +55,8 @@ statement ok
 DETACH at_dev
 
 query III
-SELECT table_name, schema_version, begin_snapshot FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT table_name, schema_version, begin_snapshot FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 ducklake_inlined_data_1_4_1	4	7
 ducklake_inlined_data_2_8_1	8	9
@@ -73,7 +74,8 @@ CALL ducklake_rebase_branch('dl', 'dev')
 
 # the versions at and below the fork stay, the one of the branch lands two above
 query III
-SELECT table_name, schema_version, begin_snapshot FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT table_name, schema_version, begin_snapshot FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 ducklake_inlined_data_1_4_2	4	10
 ducklake_inlined_data_2_10_2	10	12
@@ -94,7 +96,8 @@ statement ok
 INSERT INTO at_dev.u VALUES (21)
 
 query III
-SELECT table_name, schema_version, begin_snapshot FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT table_name, schema_version, begin_snapshot FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 ducklake_inlined_data_1_4_2	4	10
 ducklake_inlined_data_2_10_2	10	12

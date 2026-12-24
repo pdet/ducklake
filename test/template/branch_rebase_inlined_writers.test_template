@@ -45,7 +45,8 @@ statement ok con_rebase
 COMMIT
 
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
 ----
 2	4	1	ducklake_inlined_data_1_2_2	2
 
@@ -80,7 +81,8 @@ statement ok con_rebase
 COMMIT
 
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
 ----
 3	5	1	ducklake_inlined_data_1_2_3	2
 
@@ -170,7 +172,8 @@ DETACH dev
 
 # nothing of the refused commit is left, the table stands under its fourth name with the rows it held
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
 ----
 4	6	1	ducklake_inlined_data_1_2_4	2
 

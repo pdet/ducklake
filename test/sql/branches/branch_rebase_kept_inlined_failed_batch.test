@@ -83,7 +83,8 @@ DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 5 AND branch_id =
 
 # every table stands with its rows, the row of the undone commit too
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 1	3	1	ducklake_inlined_data_1_3_1	3
 1	4	2	ducklake_inlined_data_2_4_1	4
@@ -106,7 +107,8 @@ SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev')
 5	7
 
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 3	5	1	ducklake_inlined_data_1_3_3	3
 3	6	2	ducklake_inlined_data_2_4_3	4
