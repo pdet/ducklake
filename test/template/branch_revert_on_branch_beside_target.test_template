@@ -1,0 +1,356 @@
+# Reverts through attaches of branches beside other connections on lake and meta, needs {main_expiry_lands}
+
+# the setting is global, a commit of any connection is sent again without a wait
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# snapshot 2 of main inserts four rows and snapshot 3 one, six branches continue from there
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2), (3), (4)
+
+statement ok
+INSERT INTO lake.t VALUES (10)
+
+# each branch inserts a row in its snapshot 4 and one in its snapshot 5
+foreach name dev to_drop to_merge to_rebase to_3 to_4
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO {name}.t VALUES (20)
+
+statement ok
+INSERT INTO {name}.t VALUES (21)
+
+endloop
+
+# another connection ends a branch beside a revert of its snapshot 4 and one of snapshot 3 of main
+foreach end drop merge rebase
+
+statement ok own
+BEGIN
+
+query TTIII own
+CALL ducklake_revert('to_{end}', 4)
+----
+main	t	0	0	1
+
+statement ok inherited
+BEGIN
+
+query TTIII inherited
+CALL ducklake_revert('to_{end}', 3)
+----
+main	t	0	0	1
+
+statement ok
+CALL ducklake_{end}_branch('lake', 'to_{end}')
+
+# the snapshots of the branch went with it, the one of main stands and its revert ends at the row of the branch
+statement error own
+COMMIT
+----
+<REGEX>:.*attempting to revert snapshot 4 of branch to_\w+ - but another transaction has removed the snapshot\n
+
+skipif end=rebase
+statement error inherited
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "to_\w+" that DuckLake "to_\w+" is attached at was dropped.*
+
+onlyif end=rebase
+statement error inherited
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "to_rebase" that DuckLake "to_rebase" is attached at was reset: detach and.*
+
+endloop
+
+# a reset to the snapshot a branch continues from takes its snapshots too, one to a snapshot of its own leaves them
+foreach version 3 4
+
+statement ok own
+BEGIN
+
+query TTIII own
+CALL ducklake_revert('to_{version}', 4)
+----
+main	t	0	0	1
+
+statement ok inherited
+BEGIN
+
+query TTIII inherited
+CALL ducklake_revert('to_{version}', 3)
+----
+main	t	0	0	1
+
+statement ok
+CALL ducklake_reset_branch('lake', 'to_{version}', version => {version})
+
+onlyif version=3
+statement error own
+COMMIT
+----
+<REGEX>:.*attempting to revert snapshot 4 of branch to_3 - but another transaction has removed the snapshot\n
+
+onlyif version=4
+statement error own
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "to_4" that DuckLake "to_4" is attached at was reset: detach and attach it again.*
+
+statement error inherited
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "to_\d" that DuckLake "to_\d" is attached at was reset: detach and attach it again.*
+
+endloop
+
+# dev reverts snapshot 3 of main while main writes the same table, no commit beside it changes a row of dev
+statement ok reader
+BEGIN
+
+query I reader
+SELECT count(*) FROM dev.t
+----
+7
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('dev', 3)
+----
+main	t	0	0	1
+
+statement ok
+INSERT INTO lake.t VALUES (30)
+
+statement ok
+DELETE FROM lake.t WHERE i = 10
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+2	1
+
+statement ok
+CALL ducklake_create_branch('lake', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_tag('dev', 'held', version => 4)
+
+statement ok con1
+COMMIT
+
+query IT
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+9	[1, 2, 3, 4, 20, 21]
+
+# a transaction that read dev ahead of it keeps the snapshot it reads
+query I reader
+SELECT count(*) FROM dev.t
+----
+7
+
+statement ok reader
+COMMIT
+
+# another connection inserts into the table on dev, its snapshot 10
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('dev', 4)
+----
+main	t	0	0	1
+
+statement ok
+INSERT INTO dev.t VALUES (22)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from table with index "1" - but another transaction has inserted into it\n
+
+# an insert that was open when the revert landed ends as well
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.t VALUES (23)
+
+query TTIII
+CALL ducklake_revert('dev', 10)
+----
+main	t	0	0	1
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to insert into table with index "1" - but another transaction has deleted from it\n
+
+# the snapshots 12 and 13 of dev insert a row each, a merge of their files is snapshot 14
+statement ok
+INSERT INTO dev.t VALUES (24)
+
+statement ok
+INSERT INTO dev.t VALUES (25)
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('dev', 13)
+----
+main	t	0	0	1
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+2	1
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "\d+" - but another transaction has compacted it\n
+
+query TTIII
+CALL ducklake_revert('dev', 13)
+----
+main	t	0	0	1
+
+# dev expires snapshot 16, the reverts of it and of the snapshot behind it end
+statement ok
+INSERT INTO dev.t VALUES (26)
+
+statement ok
+INSERT INTO dev.t VALUES (27)
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('dev', 16)
+----
+main	t	0	0	1
+
+statement ok con2
+BEGIN
+
+query TTIII con2
+CALL ducklake_revert('dev', 17)
+----
+main	t	0	0	1
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [16])
+----
+16
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to revert snapshot 16 of branch dev - but another transaction has removed the snapshot\n
+
+statement error con2
+COMMIT
+----
+<REGEX>:.*attempting to revert snapshot 17 of branch dev - but another transaction has removed the snapshot before it\n
+
+# two reasons to end, the rule of the tables leads over the reset of the branch
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('dev', 5)
+----
+main	t	0	0	1
+
+statement ok
+INSERT INTO dev.t VALUES (28)
+
+statement ok
+CALL ducklake_reset_branch('lake', 'dev', version => 9)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from table with index "1" - but another transaction has inserted into it\n
+
+# main expires its snapshot 2 beside a revert of its snapshot 3 on kid, which inherits it through dev
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('kid', 3)
+----
+main	t	0	0	1
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [2])
+----
+2
+
+# the commit lands where its transaction does not see the expiry
+statement maybe con1
+COMMIT
+----
+<REGEX>:.*attempting to revert snapshot 3 of branch kid - but another transaction has removed the snapshot before it\n
+
+query I
+SELECT 1 - count(*) FROM kid.t WHERE i = 10
+----
+{main_expiry_lands}
+
+statement error
+CALL ducklake_revert('kid', 3)
+----
+Cannot revert snapshot 3 of branch "kid": snapshot 2, the snapshot before it, was expired
+
+# main took the commits of its own statements and those of the merged branch alone
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 9 ORDER BY snapshot_id
+----
+10	{branches_dropped=[to_drop]}
+11	{tables_inserted_into=[1]}
+12	{tables_inserted_into=[1]}
+13	{branches_merged=[to_merge]}
+14	{branches_created=[to_rebase], branches_dropped=[to_rebase]}
+15	{branches_created=[to_3], branches_dropped=[to_3]}
+16	{branches_created=[to_4], branches_dropped=[to_4]}
+17	{tables_inserted_into=[1]}
+18	{tables_deleted_from=[1]}
+19	{branches_created=[kid]}
+20	{branches_created=[dev], branches_dropped=[dev]}
+21	{snapshots_expired=[2]}
+
+# no revert that ended left a file
+statement ok
+SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
+
+statement ok
+SET VARIABLE delete_files = (SELECT count(*) FROM meta.ducklake_delete_file)
+
+statement ok
+SET VARIABLE scheduled_files = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+query I
+SELECT count(*) - getvariable('data_files') - getvariable('delete_files') - getvariable('scheduled_files')
+FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0

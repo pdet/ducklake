@@ -100,6 +100,7 @@
         "test/sql/branches/branch_revert_concurrent_open_sqlite.test",
         "test/sql/branches/branch_revert_concurrent_maintenance_sqlite.test",
         "test/sql/branches/branch_revert_beside_merge_sqlite.test",
+        "test/sql/branches/branch_revert_on_branch_beside_target_sqlite.test",
         "test/sql/branches/branch_revert_expiry_ahead_of_call_sqlite.test"
       ]
     },
@@ -654,6 +655,12 @@
         "test/sql/branches/branch_revert_inlined_superseded.test",
         "test/sql/branches/branch_revert_on_branch_inlined.test",
         "test/sql/branches/branch_revert_undated_cumulative.test"
+      ]
+    },
+    {
+      "reason": "A call of a Quack client reads what is committed when it runs, so a revert on a branch ends in its first attempt behind an expiry of main, test/sql/quack/branch_revert_on_branch_beside_target.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_revert_on_branch_beside_target.test"
       ]
     },
     {
