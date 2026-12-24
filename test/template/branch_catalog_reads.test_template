@@ -1,4 +1,4 @@
-# Appends a row to catalog_reads, the schemas, views, macros and view comments an attach of {lineage} holds at {version}
+# Appends a row to catalog_reads, the schemas, views, macros and comments an attach of {lineage} holds at {version}
 
 statement ok
 CREATE TEMP TABLE IF NOT EXISTS catalog_reads (lineage VARCHAR, version BIGINT, schemas VARCHAR, views VARCHAR,
@@ -8,7 +8,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pinned (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH '{lineage}', SNAPSHOT_VERSION {version})
 
-# a view stands with what it selects, a macro with its body and a comment with the view or the column it is on
+# a view stands with what it selects, a macro with its body and a comment with the view, table or column it is on
 statement ok
 INSERT INTO catalog_reads
 SELECT '{lineage}', {version},
@@ -23,6 +23,7 @@ SELECT '{lineage}', {version},
               FROM duckdb_functions() WHERE database_name = 'pinned')),
        (SELECT string_agg(entry, ' ' ORDER BY entry)
         FROM (SELECT view_name || '=' || comment AS entry FROM duckdb_views() WHERE database_name = 'pinned'
+              UNION ALL SELECT table_name || '=' || comment FROM duckdb_tables() WHERE database_name = 'pinned'
               UNION ALL SELECT table_name || '.' || column_name || '=' || comment FROM duckdb_columns()
               WHERE database_name = 'pinned') WHERE entry IS NOT NULL)
 

@@ -1725,7 +1725,9 @@
         "test/sql/branches/branch_cherry_pick_ddl_altered.test",
         "test/sql/branches/branch_merge_ddl_altered_inlined.test",
         "test/sql/branches/branch_merge_ddl_altered_updates.test",
-        "test/sql/branches/branch_merge_ddl_altered_reset.test"
+        "test/sql/branches/branch_merge_ddl_altered_reset.test",
+        "test/sql/branches/branch_ddl_table_conflict.test",
+        "test/sql/branches/branch_drop_ddl_writer.test"
       ]
     }
   ]
