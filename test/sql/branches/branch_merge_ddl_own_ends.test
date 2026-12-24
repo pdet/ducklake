@@ -146,21 +146,11 @@ SELECT (SELECT list(schema_name ORDER BY schema_name) FROM duckdb_schemas() WHER
 ----
 [main, t_kept, t_merged, t_rebased]	[beside, v_kept, v_merged, v_rebased]	NULL	[(v_kept, two), (v_merged, two), (v_rebased, two)]	[(v_kept, two), (v_merged, two), (v_rebased, two)]
 
+include test/template/branch_catalog_row_ends.test_template
+
 # an end in main names a row that stands there, so every row but the live ones has one
 query TII
-SELECT kind, count(*), count(*) FILTER (WHERE ended)
-FROM (SELECT 'schema' AS kind, EXISTS (SELECT 1 FROM meta.ducklake_schema_visibility e WHERE e.schema_id = r.schema_id
-          AND e.row_branch_id = r.branch_id AND e.row_snapshot = r.begin_snapshot AND e.branch_id = 0) AS ended
-          FROM meta.ducklake_schema r WHERE branch_id = 0
-      UNION ALL SELECT 'macro', EXISTS (SELECT 1 FROM meta.ducklake_macro_visibility e WHERE e.macro_id = r.macro_id
-          AND e.row_branch_id = r.branch_id AND e.row_snapshot = r.begin_snapshot AND e.branch_id = 0)
-          FROM meta.ducklake_macro r WHERE branch_id = 0
-      UNION ALL SELECT 'comment', EXISTS (SELECT 1 FROM meta.ducklake_tag_visibility e WHERE e.object_id = r.object_id
-          AND e.row_branch_id = r.branch_id AND e.row_snapshot = r.begin_snapshot AND e.branch_id = 0)
-          FROM meta.ducklake_tag r WHERE branch_id = 0
-      UNION ALL SELECT 'comment on x', EXISTS (SELECT 1 FROM meta.ducklake_view_column_tag_visibility e
-          WHERE e.view_id = r.view_id AND e.row_branch_id = r.branch_id AND e.row_snapshot = r.begin_snapshot
-          AND e.branch_id = 0) FROM meta.ducklake_view_column_tag r WHERE branch_id = 0)
+SELECT kind, count(*), count(end_snapshot) FROM catalog_row_ends WHERE branch_id = 0 AND kind <> 'view'
 GROUP BY kind ORDER BY kind
 ----
 comment	6	3
