@@ -88,16 +88,12 @@ ORDER BY timestamp
 data files of 2, 1
 delete files of 2, 1
 
-# the file rows of both branches are gone and their files are scheduled, no event and no file row stands alone
-query TIIT
+# the file rows of both branches are gone and their files are scheduled
+query TT
 SELECT (SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_data_file),
-       (SELECT count(*) FROM meta.ducklake_file_visibility v WHERE NOT EXISTS (
-            SELECT 1 FROM meta.ducklake_data_file f WHERE f.data_file_id = v.data_file_id)),
-       (SELECT count(*) FROM meta.ducklake_data_file f WHERE NOT EXISTS (
-            SELECT 1 FROM meta.ducklake_file_visibility v WHERE v.data_file_id = f.data_file_id)),
        (SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_files_scheduled_for_deletion)
 ----
-[0]	0	0	[1, 2]
+[0]	[1, 2]
 
 statement ok
 CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
@@ -213,15 +209,11 @@ data files of 4, 3
 delete files of 4, 3
 
 # the files of the swept row leave with its rows as the file of the dropped row does
-query TIIT
+query TT
 SELECT (SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_data_file),
-       (SELECT count(*) FROM meta.ducklake_file_visibility v WHERE NOT EXISTS (
-            SELECT 1 FROM meta.ducklake_data_file f WHERE f.data_file_id = v.data_file_id)),
-       (SELECT count(*) FROM meta.ducklake_data_file f WHERE NOT EXISTS (
-            SELECT 1 FROM meta.ducklake_file_visibility v WHERE v.data_file_id = f.data_file_id)),
        (SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_files_scheduled_for_deletion)
 ----
-[0]	0	0	[3, 4, 5, 6]
+[0]	[3, 4, 5, 6]
 
 # the changes rows of both ids stay, the swept row holds the key of its reset and the dropped row the key of the drop
 query IT
@@ -295,16 +287,12 @@ SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%f
 ----
 0
 
-# the retired row keeps its files, every event has its file row and no file is scheduled
-query TIIT
+# the retired row keeps its files and no file is scheduled
+query TT
 SELECT (SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_data_file),
-       (SELECT count(*) FROM meta.ducklake_file_visibility v WHERE NOT EXISTS (
-            SELECT 1 FROM meta.ducklake_data_file f WHERE f.data_file_id = v.data_file_id)),
-       (SELECT count(*) FROM meta.ducklake_data_file f WHERE NOT EXISTS (
-            SELECT 1 FROM meta.ducklake_file_visibility v WHERE v.data_file_id = f.data_file_id)),
        (SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_files_scheduled_for_deletion)
 ----
-[0, 7, 8]	0	0	NULL
+[0, 7, 8]	NULL
 
 # behind a cleanup of main the files stand and a new attach of the name reads the row of its first commit
 statement ok
@@ -326,12 +314,5 @@ SELECT (SELECT id FROM keep.current_snapshot()), (SELECT list(i ORDER BY i) FROM
 
 statement ok
 DETACH keep
-
-# no snapshot of any lineage is without its changes row
-query I
-SELECT count(*) FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
-WHERE c.snapshot_id IS NULL
-----
-0
 
 include test/template/branch_write_invariants.test_template

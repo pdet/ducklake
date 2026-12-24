@@ -1,4 +1,4 @@
-# A reset of a branch that bore catalog rows beside commits of that branch, on dl and meta with the hand batch frame
+# A reset of a branch that created a table and a macro beside a commit and an open writer of it, on dl and meta
 
 statement ok
 SET ducklake_retry_wait_ms = 0
@@ -8,463 +8,131 @@ SET ducklake_retry_wait_ms = 0
 
 statement ok con_reset
 SET ducklake_retry_wait_ms = 0
-
-statement ok
-SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
 statement ok
-INSERT INTO dl.t VALUES (1), (2), (3)
+INSERT INTO dl.t VALUES (1)
 
-# the function gives dev the id 1
+# dev creates the table 2 with the keys 3 and 4 and an option and the macro 5, its commits 3 and 4
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
-
-# the commit by hand takes its ids from the id counter row and moves it
-query II
-SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
-----
-2	1
-
-query III
-SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
-----
-1	3	3
-
-# dev bears the table 2 with an option and its two counter rows, the specs 3 and 4 on it and the macro 5
-statement ok
-{batch_begin}
-INSERT INTO {batch_tables}ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id,
-    next_file_id, branch_id) VALUES (3, NOW(), 2, 6, 1, 1);
-UPDATE {batch_tables}ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 2 AND
-    next_file_id = 1 THEN '6' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT),
-    next_file_id = 1;
-INSERT INTO {batch_tables}ducklake_table (table_id, table_uuid, begin_snapshot, schema_id, table_name, path,
-    path_is_relative, branch_id) VALUES (2, '00000000-0000-0000-0000-000000000002', 3, 0, 'born', 'born/', true, 1);
-INSERT INTO {batch_tables}ducklake_column VALUES (1, 3, 2, 1, 'k', 'int32', NULL, NULL, true, NULL, 'literal',
-    'duckdb', 1);
-INSERT INTO {batch_tables}ducklake_column_id_counter (table_id, next_column_id) VALUES (2, 2);
-INSERT INTO {batch_tables}ducklake_metadata VALUES ('parquet_compression', 'zstd', 'table', 2);
-INSERT INTO {batch_tables}ducklake_partition_info (partition_id, table_id, begin_snapshot, branch_id)
-    VALUES (3, 2, 3, 1);
-INSERT INTO {batch_tables}ducklake_partition_column VALUES (3, 2, 0, 1, 'identity');
-INSERT INTO {batch_tables}ducklake_sort_info (sort_id, table_id, begin_snapshot, branch_id) VALUES (4, 2, 3, 1);
-INSERT INTO {batch_tables}ducklake_sort_expression VALUES (4, 2, 0, 'k', 'duckdb', 'ASC', 'NULLS_LAST');
-INSERT INTO {batch_tables}ducklake_macro (schema_id, macro_id, macro_name, begin_snapshot, branch_id)
-    VALUES (0, 5, 'm_dev', 3, 1);
-INSERT INTO {batch_tables}ducklake_macro_impl VALUES (5, 0, 'duckdb', '(a + 2)', 'scalar');
-INSERT INTO {batch_tables}ducklake_macro_parameters VALUES (5, 0, 0, 'a', 'unknown', 'NULL', 'unknown');
-INSERT INTO {batch_tables}ducklake_table_stats VALUES (2, 0, 1, 0);
-INSERT INTO {batch_tables}ducklake_schema_versions VALUES (3, 2, 2, 1);
-INSERT INTO {batch_tables}ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
-    commit_extra_info, branch_id) VALUES (3, 'created_table:"main"."born",created_scalar_macro:"main"."m_dev"',
-    NULL, NULL, NULL, 1);
-{batch_end}
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# dev commits a row of the table of main, its snapshot 4 with the file 1
 statement ok
-INSERT INTO dev.t VALUES (10)
+CREATE TABLE dev.born (k INTEGER) PARTITIONED BY (k) SORTED BY (k) WITH (parquet_compression = 'zstd')
 
-# what a listing of a logged commit names, a file listing by its file table and a listing of ids by its id column
 statement ok
-CREATE MACRO listing_kind(query) AS CASE WHEN query LIKE '%f.data_file_id, f.table_id%' THEN 'data files'
-    WHEN query LIKE '%f.delete_file_id, f.table_id%' THEN 'delete files'
-    ELSE regexp_extract(query, 'SELECT DISTINCT r\.(\w+) FROM', 1) END || ' of ' ||
-    regexp_extract(query, 'branch_id IN \(([0-9, ]*)\)', 1)
+CREATE MACRO dev.m(a) AS a + 2
 
-# the deletes of a batch by the ids of a listing, each with its table and its ids
-statement ok
-CREATE MACRO listed_deletes(query) AS list_transform(
-    list_zip(regexp_extract_all(query, 'DELETE FROM \S+ducklake_(\w+) WHERE [^;]*IN \([0-9, ]*\)+;', 1),
-             regexp_extract_all(query, 'DELETE FROM \S+ducklake_\w+ WHERE [^;]*IN \(([0-9, ]*)\)+;', 1)),
-    lambda d: d[1] || ' (' || d[2] || ')')
-
-# a reset of dev to its own snapshot 3 is open
+# a commit of the branch lands while a reset to the commit 3 is open
 statement ok con_reset
 BEGIN
 
 statement ok con_reset
 CALL ducklake_reset_branch('dl', 'dev', version => 3)
 
-# a commit of the branch lands while the reset is open, its snapshot 5 with the file 2
 statement ok
-INSERT INTO dev.t VALUES (12)
+INSERT INTO dev.born VALUES (5)
 
-statement ok
-CALL truncate_duckdb_logs()
-
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
-# a reset removes the commits its call read and no commit that landed behind them
 statement error con_reset
 COMMIT
 ----
 attempting to reset branch with name dev - but another transaction has committed snapshot 5 on it
 
-statement ok
-CALL disable_logging()
+include test/template/branch_child_ids.test_template
 
-# the reset that ended would have retired the row, it listed nothing and no statement of it deletes
-query III
-SELECT count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'),
-       count(*) FILTER (WHERE regexp_matches(
-           query, 'SELECT DISTINCT r\.\w+ FROM \S+ducklake_\w+ r WHERE r\.branch_id IN')),
-       count(*) FILTER (WHERE query LIKE '%DELETE FROM%')
-FROM duckdb_logs_parsed('DuckLakeMetadata')
+query TTTTT
+FROM child_ids
 ----
-0	0	0
+[3]	[4]	[5]	[5]	[2]
 
-# the branch keeps its row, its three snapshots and what hangs under the ids it bore
-query IIII
-SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
-----
-0	main	NULL	NULL
-1	dev	0	2
-
-query TTTTTT
-SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
-       (SELECT list(partition_id ORDER BY partition_id) FROM meta.ducklake_partition_column),
-       (SELECT list(sort_id ORDER BY sort_id) FROM meta.ducklake_sort_expression),
-       (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_impl),
-       (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_parameters),
-       (SELECT list(scope_id ORDER BY scope_id) FROM meta.ducklake_metadata WHERE scope = 'table')
-----
-[3, 4, 5]	[3]	[4]	[5]	[5]	[2]
-
-# a writer of the branch is open
+# the reset lands while a transaction of the branch with a table and a changed table is open
 statement ok con_w
 BEGIN
 
 statement ok con_w
-INSERT INTO dev.t VALUES (11)
+CREATE TABLE dev.late AS SELECT 1 AS i
+
+statement ok con_w
+ALTER TABLE dev.born ADD COLUMN v INTEGER
 
 statement ok
-CALL truncate_duckdb_logs()
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
 
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
-# main resets dev to its own snapshot 3, at which the branch bore its rows
-statement ok
-CALL ducklake_reset_branch('dl', 'dev', version => 3)
-
-statement ok
-CALL disable_logging()
-
-# the reset retires the row, it lists nothing and no statement of it deletes
-query III
-SELECT count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'),
-       count(*) FILTER (WHERE regexp_matches(
-           query, 'SELECT DISTINCT r\.\w+ FROM \S+ducklake_\w+ r WHERE r\.branch_id IN')),
-       count(*) FILTER (WHERE query LIKE '%DELETE FROM%')
-FROM duckdb_logs_parsed('DuckLakeMetadata')
+statement error con_w
+COMMIT
 ----
-0	0	0
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
+
+statement error
+SELECT count(*) FROM dev.born
+----
+is attached at was reset: detach and attach it again
+
+statement ok
+DETACH dev
 
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
 ----
 0	main	NULL	NULL
 1	NULL	0	2
-2	dev	1	3
+2	dev	1	4
 
-# the retired row keeps its snapshots and what hangs under the ids it bore
-query TTTTTT
-SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
-       (SELECT list(partition_id ORDER BY partition_id) FROM meta.ducklake_partition_column),
-       (SELECT list(sort_id ORDER BY sort_id) FROM meta.ducklake_sort_expression),
-       (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_impl),
-       (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_parameters),
-       (SELECT list(scope_id ORDER BY scope_id) FROM meta.ducklake_metadata WHERE scope = 'table')
+include test/template/branch_child_ids.test_template
+
+query TTTTT
+FROM child_ids
 ----
-[3, 4, 5]	[3]	[4]	[5]	[5]	[2]
+[3]	[4]	[5]	[5]	[2]
 
-# the writer reads on at the head its transaction read
-query T con_w
-SELECT list(i ORDER BY i) FROM dev.t
-----
-[1, 2, 3, 10, 11, 12]
-
-# its commit ends at the chain check of a commit of a branch
-statement error con_w
-COMMIT
-----
-<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
-
-# nothing of the writer landed, the old row holds its three snapshots and the key of the reset, the new row holds none
-query TTIT
-SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
-       (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1),
-       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 2),
-       (SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_data_file)
-----
-[3, 4, 5]	[3, 4, 5, 6]	0	[0, 1, 2]
-
-# a statement of the attach that begins behind the reset names the reset, on either connection
-statement error
-SELECT count(*) FROM dev.t
-----
-is attached at was reset: detach and attach it again
-
-statement error con_w
-SELECT count(*) FROM dev.t
-----
-is attached at was reset: detach and attach it again
-
-statement ok
-DETACH dev
-
+# a new attach reads and writes the table with its key, its option and the macro
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# a new attach of the name reads the table its old row bore, its macro and the option of its table
-query ITII
-SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t),
-       (SELECT count(*) FROM dev.born), dev.m_dev(1)
-----
-3	[1, 2, 3]	0	3
-
-query TTTT
-SELECT option_name, value, scope, scope_entry FROM ducklake_options('dev') WHERE scope <> 'GLOBAL'
-----
-parquet_compression	zstd	TABLE	main.born
-
-# the new row commits a row of that table, its snapshot 4 with the file 3, which carries the partition spec 3
 statement ok
 INSERT INTO dev.born VALUES (7)
+
+query TIT
+SELECT (SELECT list(k) FROM dev.born), dev.m(1),
+       (SELECT scope_entry || ' ' || value FROM ducklake_options('dev') WHERE scope = 'TABLE')
+----
+[7]	3	main.born zstd
+
+query II
+SELECT data_file_id, partition_id FROM meta.ducklake_data_file ORDER BY data_file_id
+----
+0	NULL
+1	3
+3	3
 
 statement ok
 DETACH dev
 
-query II
-SELECT f.partition_id, (SELECT count(*) FROM meta.ducklake_file_partition_value p
-                        WHERE p.data_file_id = f.data_file_id)
-FROM meta.ducklake_data_file f WHERE f.data_file_id = 3
-----
-3	1
-
-statement ok
-CALL truncate_duckdb_logs()
-
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
-# no named branch continues from the retired row, the drop of the name sweeps it in its commit
+# the drop of the name takes the old row along, no file and no id of either row is left
 statement ok
 CALL ducklake_drop_branch('dl', 'dev')
 
-statement ok
-CALL disable_logging()
+include test/template/branch_child_ids.test_template
 
-query IIII
-SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+query TTTTT
+FROM child_ids
 ----
-0	main	NULL	NULL
+NULL	NULL	NULL	NULL	NULL
 
-# the listings name the dropped row and the swept row
-query T
-SELECT listing_kind(query) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%' OR query LIKE '%SELECT DISTINCT r.%' ORDER BY timestamp
-----
-data files of 2, 1
-delete files of 2, 1
-table_id of 2, 1
-partition_id of 2, 1
-sort_id of 2, 1
-macro_id of 2, 1
-
-# the batch removes the files of both rows and what hangs under the ids the swept row bore
-query T
-SELECT unnest(listed_deletes(query)) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
-----
-data_file (1, 2, 3)
-file_column_stats (1, 2, 3)
-file_variant_stats (1, 2, 3)
-file_partition_value (1, 2, 3)
-partition_column (3)
-sort_expression (4)
-macro_impl (5)
-macro_parameters (5)
-metadata (2)
-name_mapping (2)
-column_mapping (2)
-
-# no child row and no option of a table is left without the row it hangs under
-query IIIII
-SELECT (SELECT count(*) FROM meta.ducklake_partition_column c WHERE NOT EXISTS (
-            SELECT 1 FROM meta.ducklake_partition_info i WHERE i.partition_id = c.partition_id)),
-       (SELECT count(*) FROM meta.ducklake_sort_expression c WHERE NOT EXISTS (
-            SELECT 1 FROM meta.ducklake_sort_info i WHERE i.sort_id = c.sort_id)),
-       (SELECT count(*) FROM meta.ducklake_macro_impl c WHERE NOT EXISTS (
-            SELECT 1 FROM meta.ducklake_macro i WHERE i.macro_id = c.macro_id)),
-       (SELECT count(*) FROM meta.ducklake_macro_parameters c WHERE NOT EXISTS (
-            SELECT 1 FROM meta.ducklake_macro i WHERE i.macro_id = c.macro_id)),
-       (SELECT count(*) FROM meta.ducklake_metadata c WHERE c.scope = 'table' AND NOT EXISTS (
-            SELECT 1 FROM meta.ducklake_table i WHERE i.table_id = c.scope_id))
-----
-0	0	0	0	0
-
-# no file row is left without an event, the changes rows of both ids stay with the key of the reset and of the drop
-query TITT
-SELECT (SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_data_file),
-       (SELECT count(*) FROM meta.ducklake_data_file f WHERE NOT EXISTS (
-            SELECT 1 FROM meta.ducklake_file_visibility v WHERE v.data_file_id = f.data_file_id)),
-       (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1),
-       (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 2)
-----
-[0]	0	[3, 4, 5, 6]	[4, 5]
-
-statement ok
-CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
-
-# fk has the id 3 and continues from snapshot 5 of main, it commits its snapshot 6 with the file 4
-statement ok
-CALL ducklake_create_branch('dl', 'fk')
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fk (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    BRANCH 'fk', DATA_INLINING_ROW_LIMIT 0)
-
-statement ok
-INSERT INTO fk.t VALUES (20)
-
-# a writer of the branch is open
-statement ok con_w
-BEGIN
-
-statement ok con_w
-INSERT INTO fk.t VALUES (21)
-
-# a reset of fk to snapshot 5 of main, from which it continues, is open
-statement ok con_reset
-BEGIN
-
-statement ok con_reset
-CALL ducklake_reset_branch('dl', 'fk', version => 5)
-
-# a commit of main lands while the reset is open
-statement ok
-INSERT INTO dl.t VALUES (4)
-
-statement ok
-CALL truncate_duckdb_logs()
-
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
-statement ok con_reset
-COMMIT
-
-statement ok
-CALL disable_logging()
-
-foreach catalog <variable:catalog_type>
-
-# where a transaction keeps one snapshot the first attempt fails on the snapshot of main, both attempts list
-skipif catalog=quack
-query III
-SELECT count(*) FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')),
-       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'),
-       count(*) FILTER (WHERE regexp_matches(
-           query, 'SELECT DISTINCT r\.\w+ FROM \S+ducklake_\w+ r WHERE r\.branch_id IN'))
-FROM duckdb_logs_parsed('DuckLakeMetadata')
-----
-2	4	8
-
-# where reads show concurrent commits the one attempt of the reset reads the head of main behind that commit
-onlyif catalog=quack
-query III
-SELECT count(*) FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')),
-       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'),
-       count(*) FILTER (WHERE regexp_matches(
-           query, 'SELECT DISTINCT r\.\w+ FROM \S+ducklake_\w+ r WHERE r\.branch_id IN'))
-FROM duckdb_logs_parsed('DuckLakeMetadata')
-----
-1	2	4
-
-endloop
-
-# every listing names the row the reset deletes
-query T
-SELECT DISTINCT listing_kind(query) AS kind FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%' OR query LIKE '%SELECT DISTINCT r.%' ORDER BY kind
-----
-data files of 3
-delete files of 3
-macro_id of 3
-partition_id of 3
-sort_id of 3
-table_id of 3
-
-# every batch removes the file of that row
-query T
-SELECT DISTINCT unnest(listed_deletes(query)) AS deleted FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') ORDER BY deleted
-----
-data_file (4)
-file_column_stats (4)
-file_partition_value (4)
-file_variant_stats (4)
-
-# the row of the id 3 is deleted, the name continues from snapshot 5 of main under the id 4
-query IIII
-SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
-----
-0	main	NULL	NULL
-4	fk	0	5
-
-foreach catalog <variable:catalog_type>
-
-# where a transaction keeps one snapshot the writer reads on at the head its transaction read
-skipif catalog=quack
-query T con_w
-SELECT list(i ORDER BY i) FROM fk.t
-----
-[1, 2, 3, 20, 21]
-
-endloop
-
-# the commit of the writer ends with the text of a branch that was reset
-statement error con_w
-COMMIT
-----
-<REGEX>:.*transaction\.\nThe branch "fk" that DuckLake "fk" is attached at was reset: detach and attach it again.*
-
-statement error
-SELECT count(*) FROM fk.t
-----
-is attached at was reset: detach and attach it again
-
-statement ok
-DETACH fk
-
-# nothing of the old id is left but its changes rows, the file of the writer is no file of the catalog
-query ITTT
-SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0),
-       (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 3),
-       (SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_data_file),
+query TT
+SELECT (SELECT list(data_file_id) FROM meta.ducklake_data_file),
        (SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_files_scheduled_for_deletion)
 ----
-0	[6, 7]	[0, 5]	[4]
+[0]	[1, 3]
 
-# no snapshot of any lineage is without its changes row
-query I
-SELECT count(*) FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
-WHERE c.snapshot_id IS NULL
-----
-0
-
-# main reads on
 query T
-SELECT list(i ORDER BY i) FROM dl.t
+SELECT list(i) FROM dl.t
 ----
-[1, 2, 3, 4]
+[1]

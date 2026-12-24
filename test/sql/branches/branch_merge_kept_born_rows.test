@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_kept_born_rows.test
-# description: a merge that takes the commits a reset kept leaves what hangs under the ids those commits bore
+# description: a merge that takes the commits a reset kept leaves the child rows and options of what they created
 # group: [branches]
 
 require ducklake
@@ -11,100 +11,59 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 test-env DATA_PATH {TEST_DIR}
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
 
-# the function gives dev the id 1, it continues from snapshot 0 of main
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
-query II
-SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
-----
-1	0
-
-include test/template/hand_batch.test_template
-
-# dev bears by hand a table with an option, a partition and a sort spec on it and a macro, at its snapshots 1 and 2
 statement ok
-{batch_begin}
-INSERT INTO {batch_tables}ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id,
-    next_file_id, branch_id) VALUES (1, NOW(), 1, 5, 0, 1), (2, NOW(), 2, 9, 0, 1);
-UPDATE {batch_tables}ducklake_id_counter SET next_catalog_id = 9;
-INSERT INTO {batch_tables}ducklake_table (table_id, table_uuid, begin_snapshot, schema_id, table_name, path,
-    path_is_relative, branch_id) VALUES
-    (1, '00000000-0000-0000-0000-000000000001', 1, 0, 'kept', 'kept/', true, 1),
-    (5, '00000000-0000-0000-0000-000000000005', 2, 0, 'undone', 'undone/', true, 1);
-INSERT INTO {batch_tables}ducklake_column VALUES
-    (1, 1, 1, 1, 'k', 'int32', NULL, NULL, true, NULL, 'literal', 'duckdb', 1),
-    (1, 2, 5, 1, 'k', 'int32', NULL, NULL, true, NULL, 'literal', 'duckdb', 1);
-INSERT INTO {batch_tables}ducklake_column_id_counter (table_id, next_column_id) VALUES (1, 2), (5, 2);
-INSERT INTO {batch_tables}ducklake_metadata VALUES ('parquet_compression', 'zstd', 'table', 1),
-    ('parquet_compression', 'zstd', 'table', 5);
-INSERT INTO {batch_tables}ducklake_partition_info (partition_id, table_id, begin_snapshot, branch_id)
-    VALUES (2, 1, 1, 1), (6, 5, 2, 1);
-INSERT INTO {batch_tables}ducklake_partition_column VALUES (2, 1, 0, 1, 'identity'), (6, 5, 0, 1, 'identity');
-INSERT INTO {batch_tables}ducklake_sort_info (sort_id, table_id, begin_snapshot, branch_id)
-    VALUES (3, 1, 1, 1), (7, 5, 2, 1);
-INSERT INTO {batch_tables}ducklake_sort_expression VALUES (3, 1, 0, 'k', 'duckdb', 'ASC', 'NULLS_LAST'),
-    (7, 5, 0, 'k', 'duckdb', 'ASC', 'NULLS_LAST');
-INSERT INTO {batch_tables}ducklake_macro (schema_id, macro_id, macro_name, begin_snapshot, branch_id)
-    VALUES (0, 4, 'm_kept', 1, 1), (0, 8, 'm_undone', 2, 1);
-INSERT INTO {batch_tables}ducklake_macro_impl VALUES (4, 0, 'duckdb', '(a + 2)', 'scalar'),
-    (8, 0, 'duckdb', '(a + 2)', 'scalar');
-INSERT INTO {batch_tables}ducklake_macro_parameters VALUES (4, 0, 0, 'a', 'unknown', 'NULL', 'unknown'),
-    (8, 0, 0, 'a', 'unknown', 'NULL', 'unknown');
-INSERT INTO {batch_tables}ducklake_table_stats VALUES (1, 0, 1, 0), (5, 0, 1, 0);
-INSERT INTO {batch_tables}ducklake_schema_versions VALUES (1, 1, 1, 1), (2, 2, 5, 1);
-INSERT INTO {batch_tables}ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
-    commit_extra_info, branch_id) VALUES
-    (1, 'created_table:"main"."kept",created_scalar_macro:"main"."m_kept"', NULL, NULL, NULL, 1),
-    (2, 'created_table:"main"."undone",created_scalar_macro:"main"."m_undone"', NULL, NULL, NULL, 1);
-{batch_end}
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# the reset keeps snapshot 1 under a row without a name and undoes snapshot 2
+# dev creates the table 1 with the keys 2 and 3 and an option and the macro 4, then the same with the ids 5 to 8
+foreach name kept undone
+
 statement ok
-CALL ducklake_reset_branch('dl', 'dev', version => 1)
+CREATE TABLE dev.{name} (k INTEGER) PARTITIONED BY (k) SORTED BY (k) WITH (parquet_compression = 'zstd')
+
+statement ok
+CREATE MACRO dev.m_{name}(a) AS a + 2
+
+endloop
+
+statement ok
+DETACH dev
+
+# the reset keeps the commits 1 and 2 under a row without a name
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
 
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
 ----
 0	main	NULL	NULL
 1	NULL	0	0
-2	dev	1	1
+2	dev	1	2
 
-# the merge takes snapshot 1 onto main and deletes both rows
 statement ok
 CALL ducklake_merge_branch('dl', 'dev')
 
-query II
-SELECT branch_id, branch_name FROM meta.ducklake_branch
-----
-0	main
+include test/template/branch_child_ids.test_template
 
-# what hangs under the ids of snapshot 1 stays, what hangs under those of snapshot 2 is gone
 query TTTTT
-SELECT (SELECT list(partition_id) FROM meta.ducklake_partition_column),
-       (SELECT list(sort_id) FROM meta.ducklake_sort_expression),
-       (SELECT list(macro_id) FROM meta.ducklake_macro_impl),
-       (SELECT list(macro_id) FROM meta.ducklake_macro_parameters),
-       (SELECT list(scope_id) FROM meta.ducklake_metadata WHERE scope = 'table')
+FROM child_ids
 ----
 [2]	[3]	[4]	[4]	[1]
 
-# main reads and writes by them
+# main writes and reads by them
 statement ok
 INSERT INTO dl.kept VALUES (7)
 
-query II
-SELECT dl.m_kept(k), k FROM dl.kept
+query III
+SELECT dl.m_kept(k), k, (SELECT partition_value FROM meta.ducklake_file_partition_value) FROM dl.kept
 ----
-9	7
-
-query I
-SELECT partition_value FROM meta.ducklake_file_partition_value
-----
-7
+9	7	7
 
 query IT
 SELECT value, scope_entry FROM ducklake_options('dl') WHERE scope = 'TABLE'

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_born_rows_reset_writer.test
-# description: a reset of a branch that bore catalog rows beside commits of the branch and of main and an open writer
+# description: a reset of a branch that created a table and a macro beside a commit and an open writer of the branch
 # group: [branches]
 
 require ducklake
@@ -13,8 +13,6 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     DATA_INLINING_ROW_LIMIT 0)
-
-include test/template/hand_batch.test_template
 
 include test/template/branch_born_rows_reset_writer.test_template
 

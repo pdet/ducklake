@@ -1,5 +1,5 @@
 # name: test/sql/branches/sqlite_wal_branch_born_rows_reset_writer.test
-# description: on a SQLite catalog in WAL mode a reset of a branch that bore catalog rows beside commits and a writer
+# description: on a SQLite catalog in WAL mode a reset of a branch that created a table beside a commit and a writer
 # group: [branches]
 
 require ducklake
@@ -19,8 +19,6 @@ set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 0)
-
-include test/template/hand_batch.test_template
 
 include test/template/branch_born_rows_reset_writer.test_template
 

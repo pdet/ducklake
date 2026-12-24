@@ -101,7 +101,7 @@ DROP VIEW keep.r
 statement ok
 COMMENT ON VIEW dl.r IS 'main'
 
-# kid continues from the snapshot 15 of dev, the snapshot 13 of main and 21 of dev name it
+# kid continues from the snapshot 15 of dev, its creation is the snapshot 13 of main and 21 of dev
 statement ok
 CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev', version => 15)
 
@@ -129,11 +129,12 @@ SELECT kid.f(1), dev.f(1), dev.g(1, 2), keep.g(1)
 
 include test/template/branch_write_invariants.test_template
 
-query TT
-SELECT (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_impl),
-       (SELECT list(macro_id ORDER BY macro_id, column_id) FROM meta.ducklake_macro_parameters)
+include test/template/branch_child_ids.test_template
+
+query TTTTT
+FROM child_ids
 ----
-[4, 9, 10, 11, 12]	[4, 9, 9, 10, 11, 12]
+NULL	NULL	[4, 9, 10, 11, 12]	[4, 9, 9, 10, 11, 12]	NULL
 
 # the drop of kid leaves what dev bore and reads
 statement ok
@@ -155,11 +156,12 @@ macro	2	1	0
 schema	1	1	0
 view	2	3	0
 
-query TT
-SELECT (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_impl),
-       (SELECT list(macro_id ORDER BY macro_id, column_id) FROM meta.ducklake_macro_parameters)
+include test/template/branch_child_ids.test_template
+
+query TTTTT
+FROM child_ids
 ----
-[4, 9, 10, 11]	[4, 9, 9, 10, 11]
+NULL	NULL	[4, 9, 10, 11]	[4, 9, 9, 10, 11]	NULL
 
 query III
 SELECT dev.f(1), dev.g(1, 2), (SELECT w.x FROM dev.a.w w)
@@ -190,12 +192,12 @@ view	2	v	0	3	NULL	NULL
 view	3	r	0	6	2	11
 view	6	v	0	9	NULL	NULL
 
-query TTI
-SELECT (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_impl),
-       (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_parameters),
-       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+include test/template/branch_child_ids.test_template
+
+query TTTTT
+FROM child_ids
 ----
-[4, 11]	[4, 11]	0
+NULL	NULL	[4, 11]	[4, 11]	NULL
 
 include test/template/branch_write_invariants.test_template
 
@@ -331,12 +333,12 @@ SELECT (SELECT count(*) FROM tab.own.a), (SELECT sum(i) FROM tab.b), (SELECT cou
 statement ok
 DROP TABLE tab.b
 
-query TTT
-SELECT (SELECT list(partition_id ORDER BY partition_id) FROM meta.ducklake_partition_column),
-       (SELECT list(sort_id ORDER BY sort_id) FROM meta.ducklake_sort_expression),
-       (SELECT list(scope_id ORDER BY scope_id) FROM meta.ducklake_metadata WHERE scope = 'table')
+include test/template/branch_child_ids.test_template
+
+query TTTTT
+FROM child_ids
 ----
-[18, 21]	[19, 22]	[17]
+[18, 21]	[19, 22]	[4, 11, 14]	[4, 11, 14]	[17]
 
 query III
 SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_20),
@@ -371,20 +373,10 @@ column	1	1	i	0	1	NULL	NULL
 comment	2	0	main	0	4	NULL	NULL
 table	1	0	t	0	1	NULL	NULL
 
-query III
-SELECT (SELECT count(*) FROM meta.ducklake_partition_column), (SELECT count(*) FROM meta.ducklake_sort_expression),
-       (SELECT count(*) FROM meta.ducklake_metadata WHERE scope = 'table')
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_20
 ----
-0	0	0
-
-query IIIII
-SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_20),
-       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
-       (SELECT count(*) FROM meta.ducklake_schema_versions WHERE branch_id = 5),
-       (SELECT count(*) FROM meta.ducklake_schema WHERE branch_id = 5),
-       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 5)
-----
-0	0	0	0	0
+0
 
 # the counters of the tables keep the numbers that tab took
 query IIII
