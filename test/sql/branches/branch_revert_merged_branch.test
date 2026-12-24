@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_revert_merged_branch.test
-# description: a revert undoes a commit that a merge of a branch gave main and refuses the snapshot that records it
+# description: a revert undoes a commit that a merge of a branch gave main and refuses the record of a merge or a creation
 # group: [branches]
 
 require ducklake
@@ -121,7 +121,45 @@ SELECT not_inverse('u', 7, 9), not_inverse('t', 6, 10), not_inverse('t', 5, 11)
 ----
 0	0	0
 
-include test/template/branch_write_invariants.test_template
+# a branch created beside a revert continues from the snapshot ahead of it, the revert of their shared commit is refused
+statement ok
+BEGIN
 
 statement ok
-DETACH lake
+CALL ducklake_create_branch('lake', 'beside')
+
+query TTIII
+CALL ducklake_revert('lake', 3)
+----
+main	t	0	0	2
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 11
+----
+12	deleted_from_table:1,created_branch:"beside"
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS beside (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'beside')
+
+query II
+SELECT (SELECT count(*) FROM beside.t), (SELECT count(*) FROM lake.t)
+----
+2	0
+
+statement error
+CALL ducklake_revert('lake', 12)
+----
+<REGEX>:.*revert snapshot 12 of branch "main": it holds the change created_branch:"beside", only inserts.*reverted.*
+
+include test/template/branch_write_invariants.test_template
+
+foreach attached beside lake
+
+statement ok
+DETACH {attached}
+
+endloop
