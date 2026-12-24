@@ -275,6 +275,12 @@ CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => -1)
 ----
 Type INT64 with value -1 can't be cast because the value is out of range for the destination type UINT64
 
+# a bad snapshot is told ahead of a bad end
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', NULL, end_snapshot => -1)
+----
+Binder Error: Snapshot identifier cannot be NULL
+
 # an end below the start is refused ahead of the listing of the branches, so a name that is no branch answers it too
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 5)
