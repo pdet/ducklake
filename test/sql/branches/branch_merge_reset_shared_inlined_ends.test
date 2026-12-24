@@ -1,0 +1,124 @@
+# name: test/sql/branches/branch_merge_reset_shared_inlined_ends.test
+# description: an end that a later commit put on a row of a merged one stays with the later commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1, dev inlines the rows 10, 11 and 14 and changes two of them in the next commit
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10), (11), (14)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 10
+
+statement ok
+UPDATE at_dev.t SET i = 111 WHERE i = 11
+
+statement ok
+COMMIT
+
+statement ok
+DETACH at_dev
+
+# kid reads both commits, dev only the first one
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_dev.u VALUES (7)
+
+statement ok
+DETACH at_dev
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_branch('dl', 'dev') ORDER BY ALL
+----
+3	6	NULL	dev
+4	7	NULL	dev
+4	7	NULL	kid
+
+# the ends of the rows of main are those of branch 4, where the later commit stands
+query IIIIII
+SELECT * FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
+----
+1	0	0	6	4	7
+1	1	0	6	4	7
+
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_3_4 ORDER BY ALL
+----
+1	7	111	4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[10, 11, 14]	[0, 1, 2]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.t
+----
+[14, 111]	[2, 1]
+
+query I
+SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 6)
+----
+[10, 11, 14]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('at_kid', 'main', 't', 7, 7) ORDER BY ALL
+----
+7	0	delete	10
+7	1	update_postimage	111
+7	1	update_preimage	11
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_merge_branch('dl', 'kid')
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[14, 111]	[2, 1]
+
+include test/template/branch_write_invariants.test_template

@@ -40,7 +40,7 @@ struct DuckLakeCommitContext {
 	//! The inlined data table of main that takes the inlined rows a merge moves for a table
 	std::function<Identifier(DuckLakeSnapshot &, TableIndex, string &)> merged_inlined_target;
 	//! The statements that move the inlined data tables of a branch to the branch that takes its rows
-	std::function<string(const DuckLakeBranchMerge &)> move_inlined_tables;
+	std::function<string(const DuckLakeBranchMerge &, const DuckLakeBranchChain &)> move_inlined_tables;
 	//! The files that only the given branches name by an event, a branch drop removes them
 	std::function<DuckLakeBranchFiles(const vector<idx_t> &, const map<idx_t, idx_t> &)> list_branch_files;
 	//! Returns the latest snapshot for the first commit attempt.

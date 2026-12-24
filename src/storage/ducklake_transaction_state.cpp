@@ -3754,20 +3754,13 @@ void DuckLakeTransactionState::ReadMergedInlinedTables(DuckLakeBranchMerge &merg
 		}
 		// a registration that stands twice names its table once
 		const auto &registered = inlined_tables.branch_payloads.at(rows.branch_id);
-		if (rows.after_snapshot.IsValid()) {
-			// the commits another branch reads further leave the tables of the row to those that are merged
-			if (HoldsInlinedRows(registered, rows, executor)) {
-				throw NotImplementedException(
-				    "Cannot %s branch \"%s\" yet, the commits its reset kept hold inlined rows", merge.Verb(), name);
-			}
-			continue;
-		}
 		set<Identifier> table_names(registered.begin(), registered.end());
 		for (const auto &table_name : table_names) {
 			DuckLakeMergedInlinedTable table;
 			table.table_name = table_name;
 			table.branch_id = rows.branch_id;
 			table.cap = rows.last_snapshot;
+			table.after = rows.after_snapshot;
 			optional_idx registrar;
 			// the listing checked that the name carries its table, its schema version and its branch
 			table.table_id = TableIndex(DuckLakeMetadataManager::ParseInlinedTableName(table_name.GetIdentifierName(),
@@ -3778,16 +3771,21 @@ void DuckLakeTransactionState::ReadMergedInlinedTables(DuckLakeBranchMerge &merg
 				                            "does not exist",
 				                            merge.Verb(), name, table_name.GetIdentifierName());
 			}
-			auto probe = executor(
-			    DuckLakeMetadataManager::MergedInlinedTableProbe(table_name, rows.branch_id, row_fork, table.cap));
-			probe->ThrowIfError("Failed to read an inlined data table of a merged branch from DuckLake: ");
-			for (auto &row : *probe) {
-				if (row.GetValue<bool>(1)) {
-					throw InvalidInputException("Cannot %s branch \"%s\", its inlined data table %s holds a row that "
-					                            "is not a row of the branch above its fork",
-					                            merge.Verb(), name, table_name.GetIdentifierName());
+			if (table.after.IsValid()) {
+				// the merge of the commits before these checks every row of the table
+				table.holds_rows = HoldsInlinedRows({table_name}, rows, executor);
+			} else {
+				auto probe = executor(
+				    DuckLakeMetadataManager::MergedInlinedTableProbe(table_name, rows.branch_id, row_fork, table.cap));
+				probe->ThrowIfError("Failed to read an inlined data table of a merged branch from DuckLake: ");
+				for (auto &row : *probe) {
+					if (row.GetValue<bool>(1)) {
+						throw InvalidInputException("Cannot %s branch \"%s\", its inlined data table %s holds a row "
+						                            "that is not a row of the branch above its fork",
+						                            merge.Verb(), name, table_name.GetIdentifierName());
+					}
+					table.holds_rows = row.GetValue<bool>(0);
 				}
-				table.holds_rows = row.GetValue<bool>(0);
 			}
 			if (table.cap.IsValid() && !table.holds_rows) {
 				// it holds no row of a kept commit, so it goes with the row that registered it
@@ -5731,7 +5729,7 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 		result += MergedStatsSql(merge, stats, context, inlined_tables, commit_state);
 		result += MergedInlinedRowsSql(merge, context, commit_state);
 	} else {
-		result += context.move_inlined_tables(merge);
+		result += context.move_inlined_tables(merge, merged_chains.at(merge.branch.branch_id));
 	}
 	for (auto &table_id : merge.shared_deletion_tables) {
 		// a row both sides deleted inlined is deleted once, by the deletion of main
@@ -6810,7 +6808,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		if (!merge.LandsOnCommit()) {
 			// the inlined data tables that moved are none of those the end of a row of the branch drops
 			for (auto &table : merge.inlined_tables) {
-				if (merge.LeavesOut(table.table_id)) {
+				if (merge.LeavesOut(table.table_id) || merge.rows_read_further.count(table.branch_id)) {
 					continue;
 				}
 				auto &payloads = inlined_tables.branch_payloads[table.branch_id];

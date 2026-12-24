@@ -1,0 +1,205 @@
+# name: test/sql/branches/branch_merge_reset_shared_inlined_two_rows.test
+# description: two rows of a branch that was reset twice keep the inlined tables of their later commits
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t and v are the tables 1 and 2, dev is branch 1 and commits its snapshots 3 to 5
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+INSERT INTO at_dev.v VALUES (11)
+
+statement ok
+INSERT INTO at_dev.t VALUES (12)
+
+statement ok
+DETACH at_dev
+
+# early reads the three commits, dev goes on behind the second one
+statement ok
+CALL ducklake_create_branch('dl', 'early', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_dev.v VALUES (20)
+
+statement ok
+INSERT INTO at_dev.v VALUES (21)
+
+statement ok
+DETACH at_dev
+
+# late reads both commits behind the reset, dev goes on behind the first of them
+statement ok
+CALL ducklake_create_branch('dl', 'late', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (30)
+
+statement ok
+DETACH at_dev
+
+# main has a schema version more than at the fork
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	early	1	5
+3	NULL	1	4
+4	late	3	6
+5	dev	3	5
+
+query IIIII
+SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+----
+1	3	1	ducklake_inlined_data_1_3_1	3
+1	4	2	ducklake_inlined_data_2_4_1	4
+3	5	2	ducklake_inlined_data_2_5_3	5
+5	6	1	ducklake_inlined_data_1_6_5	6
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_branch('dl', 'dev') ORDER BY ALL
+----
+3	9	NULL	dev
+4	10	NULL	dev
+5	11	NULL	dev
+5	11	NULL	early
+6	12	NULL	dev
+6	12	NULL	late
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+6	NULL	0	10
+7	NULL	0	11
+8	early	6	11
+9	late	7	12
+
+query IIIII
+SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+----
+6	11	1	ducklake_inlined_data_1_4_6	4
+7	12	2	ducklake_inlined_data_2_6_7	6
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_early (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'early', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[10, 30]	[0, 2]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.v
+----
+[11, 20]	[0, 1]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_early.t
+----
+[10, 12]	[0, 1]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_early.v
+----
+[11]	[0]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_late.t
+----
+[10]	[0]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_late.v
+----
+[11, 20, 21]	[0, 1, 2]
+
+query I
+SELECT count(*) FROM at_early.o
+----
+0
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_early
+
+statement ok
+DETACH at_late
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_branch('dl', 'early') ORDER BY ALL
+----
+11	14	NULL	early
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_branch('dl', 'late') ORDER BY ALL
+----
+12	16	NULL	late
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[10, 12, 30]	[0, 1, 2]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.v
+----
+[11, 20, 21]	[0, 1, 2]
+
+query I
+SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+----
+0
+
+include test/template/branch_write_invariants.test_template

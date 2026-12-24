@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_into_parent_kept_inlined_further.test
-# description: a merge leaves inlined rows that another branch reads further than the merged one where they are
+# description: a rebase and a merge of a branch whose inlined rows another branch reads further
 # group: [branches]
 
 require ducklake
@@ -56,12 +56,25 @@ INSERT INTO at_dev.t VALUES (20)
 statement ok
 DETACH at_dev
 
-statement error
-CALL ducklake_merge_branch('dl', 'dev')
-----
-yet, the commits its reset kept hold inlined rows
-
+# a rebase moves the rows of both branches, the merge behind it leaves the row 11 to late
 query I
 SELECT count(*) FROM ducklake_rebase_branch('dl', 'dev') WHERE conflict IS NULL
 ----
 3
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 10, 20]
+
+query I
+SELECT list(i ORDER BY i) FROM at_late.t
+----
+[1, 10, 11]

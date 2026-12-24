@@ -1,0 +1,145 @@
+# name: test/sql/branches/branch_merge_reset_shared_inlined_failed_batch.test
+# description: a merge whose batch fails leaves the inlined tables of a branch and of its parent as they were
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# t is table 1, base is branch 1 and dev, branch 2, inlines two rows at its snapshots 4 and 5
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'base')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_base (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'base', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_base.v VALUES (5)
+
+statement ok
+DETACH at_base
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev', from_branch => 'base')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+# by hand a table stands under the name the table of base takes
+statement ok
+CREATE TABLE meta.ducklake_inlined_data_1_4_1 (x INTEGER)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Failed to flush changes into DuckLake
+
+statement ok
+DROP TABLE meta.ducklake_inlined_data_1_4_1
+
+# by hand the changes row of the snapshot the merge takes on main stands, the last statement of its batch fails
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (7, NULL, NULL, NULL, NULL, 0)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Failed to commit DuckLake transaction
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 7 AND branch_id = 0
+
+query IIIII
+SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+----
+1	3	2	ducklake_inlined_data_2_3_1	3
+2	4	1	ducklake_inlined_data_1_4_2	4
+
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_4_2 ORDER BY ALL
+----
+0	4	10	2
+1	5	11	2
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	base	0	2
+2	NULL	1	3
+3	kid	2	5
+4	dev	2	4
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_branch('dl', 'dev') ORDER BY ALL
+----
+4	5	NULL	dev
+5	6	NULL	kid
+
+query IIIII
+SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+----
+1	3	2	ducklake_inlined_data_2_3_1	3
+1	5	1	ducklake_inlined_data_1_4_1	4
+5	6	1	ducklake_inlined_data_1_4_5	4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_base (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'base', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_base.t
+----
+[10]	[0]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.t
+----
+[10, 11]	[0, 1]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_base
+
+statement ok
+DETACH at_kid

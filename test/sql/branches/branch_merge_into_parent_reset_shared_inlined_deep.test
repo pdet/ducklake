@@ -1,0 +1,227 @@
+# name: test/sql/branches/branch_merge_into_parent_reset_shared_inlined_deep.test
+# description: the later rows of a merge into a branch of a branch follow the merges of its parents
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# base is branch 1, mid is branch 2 and continues from base, dev is branch 3 and continues from mid
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'base')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_base (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'base', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_base.t VALUES (5)
+
+statement ok
+DETACH at_base
+
+statement ok
+CALL ducklake_create_branch('dl', 'mid', from_branch => 'base')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_mid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'mid', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_mid.t VALUES (6)
+
+statement ok
+DETACH at_mid
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev', from_branch => 'mid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+query IIIII
+SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+----
+1	3	1	ducklake_inlined_data_1_2_1	2
+2	4	1	ducklake_inlined_data_1_3_2	3
+3	5	1	ducklake_inlined_data_1_4_3	4
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_branch('dl', 'dev') ORDER BY ALL
+----
+5	6	NULL	dev
+6	7	NULL	kid
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	base	0	2
+2	mid	1	3
+6	NULL	2	6
+7	kid	6	7
+
+query IIIII
+SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+----
+1	3	1	ducklake_inlined_data_1_2_1	2
+2	4	1	ducklake_inlined_data_1_3_2	3
+2	6	1	ducklake_inlined_data_1_4_2	4
+6	7	1	ducklake_inlined_data_1_4_6	4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_mid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'mid', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_mid.t
+----
+[1, 5, 6, 10]	[0, 1, 2, 3]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.t
+----
+[1, 5, 6, 10, 11]	[0, 1, 2, 3, 4]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_mid
+
+statement ok
+DETACH at_kid
+
+# kid moves with each merge below it
+query IITT
+SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_branch('dl', 'mid') ORDER BY ALL
+----
+4	5	NULL	mid
+5	6	NULL	mid
+6	7	NULL	mid
+7	8	NULL	kid
+
+query IIIII
+SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+----
+1	3	1	ducklake_inlined_data_1_2_1	2
+1	5	1	ducklake_inlined_data_1_3_1	3
+1	7	1	ducklake_inlined_data_1_4_1	4
+8	8	1	ducklake_inlined_data_1_4_8	4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_base (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'base', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_base.t
+----
+[1, 5, 6, 10]	[0, 1, 2, 3]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.t
+----
+[1, 5, 6, 10, 11]	[0, 1, 2, 3, 4]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_base
+
+statement ok
+DETACH at_kid
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_branch('dl', 'base') ORDER BY ALL
+----
+3	10	NULL	base
+4	11	NULL	base
+5	12	NULL	base
+6	13	NULL	base
+7	14	NULL	base
+8	15	NULL	kid
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+10	NULL	0	14
+11	kid	10	15
+
+query IIIII
+SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+----
+10	15	1	ducklake_inlined_data_1_4_10	4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 5, 6, 10]	[0, 1, 2, 3]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.t
+----
+[1, 5, 6, 10, 11]	[0, 1, 2, 3, 4]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_kid
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_branch('dl', 'kid') ORDER BY ALL
+----
+15	16	NULL	kid
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 5, 6, 10, 11]	[0, 1, 2, 3, 4]
+
+query I
+SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+----
+0

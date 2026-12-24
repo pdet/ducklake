@@ -569,6 +569,8 @@ struct DuckLakeMergedInlinedTable {
 	idx_t branch_id = 0;
 	//! The snapshot that row was reset to, the table gives its rows up to it
 	optional_idx cap;
+	//! The snapshot its rows lie above where the commits before them move with another row
+	optional_idx after;
 	//! Whether the table holds a row the merge reads, a table without one goes with the branch
 	bool holds_rows = false;
 };
@@ -641,6 +643,8 @@ struct DuckLakeBranchMerge {
 	string further_reader;
 	//! The branch that takes the rows of the branch
 	idx_t moved_to = 0;
+	//! The rows without a name that another branch reads further, their later commits stay on a row of their own
+	set<idx_t> rows_read_further;
 	//! Whether no other row moves with this one
 	bool moves_alone = true;
 	//! The newest snapshot of the source, the snapshot the branch continues from when the source holds none

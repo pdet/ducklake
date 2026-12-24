@@ -1861,8 +1861,8 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.merged_inlined_target = [&](DuckLakeSnapshot &snapshot, TableIndex table_id, string &batch_query) {
 		return metadata_manager->MergedInlinedTarget(snapshot, table_id, batch_query);
 	};
-	context.move_inlined_tables = [&](const DuckLakeBranchMerge &merge) {
-		return metadata_manager->MoveInlinedTablesSql(merge);
+	context.move_inlined_tables = [&](const DuckLakeBranchMerge &merge, const DuckLakeBranchChain &chain) {
+		return metadata_manager->MoveInlinedTablesSql(merge, chain);
 	};
 	context.list_inlined_tables = [&](const vector<idx_t> &branch_ids) {
 		return metadata_manager->ListInlinedTables(branch_ids);

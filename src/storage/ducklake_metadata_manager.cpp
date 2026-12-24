@@ -1894,6 +1894,7 @@ vector<DuckLakeBranchMerge> DuckLakeMetadataManager::NewBranchMerges(const vecto
 			}
 			if (read_further) {
 				// the kept commits behind the merged ones stay on a row of their own, which continues from those
+				merges[i].rows_read_further.insert(rows.branch_id);
 				move_row(*DuckLakeBranchChain::FindBranch(branches, rows.branch_id), rows.last_snapshot, moved_id);
 			}
 		}
@@ -3900,6 +3901,25 @@ static DuckLakeColumnInfo &GetColumnByPath(vector<DuckLakeColumnInfo> &columns, 
 	return result.get();
 }
 
+//! Adds a column of a table, or a field below the column that holds it, which the paths name already
+static void AddColumn(vector<DuckLakeColumnInfo> &columns, unordered_map<idx_t, vector<idx_t>> &column_paths,
+                      DuckLakeColumnInfo column, optional_idx parent_id) {
+	vector<idx_t> column_path;
+	reference<vector<DuckLakeColumnInfo>> siblings = columns;
+	if (parent_id.IsValid()) {
+		auto parent_path = column_paths.find(parent_id.GetIndex());
+		if (parent_path == column_paths.end()) {
+			throw InvalidInputException("Failed to load DuckLake - Could not find parent column for column %s",
+			                            column.name);
+		}
+		column_path = parent_path->second;
+		siblings = GetColumnByPath(columns, column_path).children;
+	}
+	column_path.push_back(siblings.get().size());
+	column_paths.emplace(column.id.index, std::move(column_path));
+	siblings.get().push_back(std::move(column));
+}
+
 vector<DuckLakeTag> DuckLakeMetadataManager::LoadTags(const Value &tag_map) {
 	vector<DuckLakeTag> result;
 	for (auto &tag : ListValue::GetChildren(tag_map)) {
@@ -4643,25 +4663,7 @@ ORDER BY table_id ASC, parent_column ASC NULLS FIRST, column_order ASC
 			column_info.tags = LoadTags(tags);
 		}
 
-		vector<idx_t> column_path;
-		if (row.IsNull(COLUMN_INDEX_START + 6)) {
-			// base column - add the column to this table
-			column_path.push_back(table_entry.columns.size());
-			column_paths.emplace(column_info.id.index, std::move(column_path));
-			table_entry.columns.push_back(std::move(column_info));
-		} else {
-			auto parent_id = FieldIndex(row.GetValue<idx_t>(COLUMN_INDEX_START + 6));
-			auto parent_path = column_paths.find(parent_id.index);
-			if (parent_path == column_paths.end()) {
-				throw InvalidInputException("Failed to load DuckLake - Could not find parent column for column %s",
-				                            column_info.name);
-			}
-			auto &parent = GetColumnByPath(table_entry.columns, parent_path->second);
-			column_path = parent_path->second;
-			column_path.push_back(parent.children.size());
-			column_paths.emplace(column_info.id.index, std::move(column_path));
-			parent.children.push_back(std::move(column_info));
-		}
+		AddColumn(table_entry.columns, column_paths, std::move(column_info), OptIdx(row, COLUMN_INDEX_START + 6));
 	}
 	// load view information
 	auto view_column_tags_select =
@@ -7573,7 +7575,32 @@ string DuckLakeMetadataManager::InlinedTableRegistrationTuple(idx_t table_id, co
 	return StringUtil::Format("(%d, {SNAPSHOT_ID}, %d, %s, %d)", branch_id, table_id, name, schema_version);
 }
 
-string DuckLakeMetadataManager::MoveInlinedTablesSql(const DuckLakeBranchMerge &merge) {
+vector<DuckLakeColumnInfo> DuckLakeMetadataManager::GetInlinedTableColumns(const DuckLakeBranchMerge &merge,
+                                                                           const DuckLakeMergedInlinedTable &table,
+                                                                           const DuckLakeBranchChain &chain) {
+	DuckLakeSnapshot snapshot(merge.head, merge.schema_version, 0, 0);
+	auto bound =
+	    Query(snapshot, VersionSnapshotSql(chain, table.table_id, table.schema_version, table.branch_id, snapshot));
+	bound->ThrowIfError("Failed to get the version row of a schema version from DuckLake: ");
+	for (auto &row : *bound) {
+		snapshot.snapshot_id = row.GetValue<idx_t>(0);
+	}
+	auto result = Query(snapshot, GetTableColumnSchemaSql(table.table_id, true, chain));
+	result->ThrowIfError("Failed to read the columns of a table from DuckLake: ");
+	vector<DuckLakeColumnInfo> columns;
+	unordered_map<idx_t, vector<idx_t>> column_paths;
+	for (auto &row : *result) {
+		DuckLakeColumnInfo column;
+		column.id = FieldIndex(row.GetValue<idx_t>(0));
+		column.name = row.GetValue<Identifier>(1);
+		column.type = row.GetValue<string>(2);
+		AddColumn(columns, column_paths, std::move(column), OptIdx(row, 3));
+	}
+	return columns;
+}
+
+string DuckLakeMetadataManager::MoveInlinedTablesSql(const DuckLakeBranchMerge &merge,
+                                                     const DuckLakeBranchChain &chain) {
 	if (merge.inlined_tables.empty()) {
 		return string();
 	}
@@ -7594,26 +7621,56 @@ string DuckLakeMetadataManager::MoveInlinedTablesSql(const DuckLakeBranchMerge &
 			schema_version += merge.schema_version_offset;
 		}
 		auto table_name = InlinedTableNameFor(table.table_id.index, schema_version, merge.moved_to);
+		auto registered_name = SQLString(table_name.GetIdentifierName());
+		auto registered = StringUtil::Format("branch_id = %llu AND table_name = %s", table.branch_id,
+		                                     SQLString(table.table_name.GetIdentifierName()));
+		if (table.cap.IsValid()) {
+			registered += StringUtil::Format(" AND begin_snapshot <= %llu", table.cap.GetIndex());
+		}
 		// a branch and its parent, or two rows of a branch that was reset, can share a version and with it the columns
 		bool taken = !moved_tables.insert(table_name).second;
-		if (taken || (!merge.rebase && RegisteredInlinedTableExists(table_name))) {
+		bool exists = taken || (!merge.rebase && RegisteredInlinedTableExists(table_name));
+		// the later commits of a row that another branch reads further keep the table
+		bool stays = merge.rows_read_further.count(table.branch_id) > 0;
+		if (stays && !exists) {
+			DuckLakeTableInfo table_info;
+			table_info.columns = GetInlinedTableColumns(merge, table, chain);
+			updates += GetInlinedTableQuery(table_info, table_name) + "\n";
+			updates +=
+			    StringUtil::Format("INSERT INTO {METADATA_CATALOG}.%s (branch_id, begin_snapshot, table_id, "
+			                       "table_name, schema_version) SELECT %llu, begin_snapshot + %llu, table_id, %s, "
+			                       "%llu FROM {METADATA_CATALOG}.%s WHERE %s;\n",
+			                       registrations, merge.moved_to, merge.snapshot_offset, registered_name,
+			                       schema_version, registrations, registered);
+		}
+		if (stays || exists) {
 			updates += StringUtil::Format("INSERT INTO {METADATA_CATALOG}.%s SELECT * FROM {METADATA_CATALOG}.%s;\n",
 			                              table_name, table.table_name);
-			drops += StringUtil::Format("DROP TABLE {METADATA_CATALOG}.%s;\n", table.table_name);
+			if (!stays) {
+				drops += StringUtil::Format("DROP TABLE {METADATA_CATALOG}.%s;\n", table.table_name);
+			}
 		} else {
-			auto registered = StringUtil::Format("branch_id = %llu AND table_name = %s", table.branch_id,
-			                                     SQLString(table.table_name.GetIdentifierName()));
-			if (table.cap.IsValid()) {
-				registered += StringUtil::Format(" AND begin_snapshot <= %llu", table.cap.GetIndex());
+			auto moved_begin = MovedSnapshotColumn("begin_snapshot", merge);
+			if (table.after.IsValid()) {
+				// a registration does not begin before the first commit of its row
+				auto first = table.after.GetIndex() + 1;
+				moved_begin = StringUtil::Format(
+				    ", begin_snapshot = CASE WHEN begin_snapshot > %llu THEN begin_snapshot ELSE %llu END + %llu",
+				    first, first, merge.snapshot_offset);
 			}
 			renames +=
 			    StringUtil::Format("ALTER TABLE {METADATA_CATALOG}.%s RENAME TO %s;\n", table.table_name, table_name);
 			updates += StringUtil::Format("UPDATE {METADATA_CATALOG}.%s SET branch_id = %llu, table_name = %s, "
 			                              "schema_version = %llu%s WHERE %s;\n",
-			                              registrations, merge.moved_to, SQLString(table_name.GetIdentifierName()),
-			                              schema_version, MovedSnapshotColumn("begin_snapshot", merge), registered);
+			                              registrations, merge.moved_to, registered_name, schema_version, moved_begin,
+			                              registered);
 		}
 		auto own_rows = StringUtil::Format("%s = %llu", col_names.branch_id, table.branch_id);
+		if (table.after.IsValid()) {
+			// the rows of the commits before went to the branch that merged them
+			updates += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s AND %s <= %llu;\n", table_name,
+			                              own_rows, col_names.begin_snapshot, table.after.GetIndex());
+		}
 		if (table.cap.IsValid()) {
 			// the rows of the commits a reset undid do not move
 			updates += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s AND %s > %llu;\n", table_name,
