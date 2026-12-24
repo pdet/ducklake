@@ -935,8 +935,8 @@ INSERT INTO side.t VALUES (20)
 statement ok
 DETACH side
 
-# a call with the branch option waits across a rebase of the branch of its attach, the last one across a drop of side
-foreach scene own listed other gone
+# a call with the branch option waits across a rebase of the branch of its attach, or across a rebase and a drop of side
+foreach scene own listed other moved gone
 
 statement ok
 CALL ducklake_create_branch('dl', 'named_{scene}', version => 3)
@@ -1006,6 +1006,14 @@ SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('named_other
 ----
 1	1
 
+# the listing behind the steps finds the name of side under another id
+onlyif threadid=0
+onlyif scene=moved
+statement error
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('named_moved_reader', 'main', branch => 'side')
+----
+Branch "side" was reset by another connection: call the function again
+
 # the listing behind the steps finds side gone, its commits are not answered as expired
 onlyif threadid=0
 onlyif scene=gone
@@ -1052,9 +1060,15 @@ statement ok
 {began_side}
 
 onlyif threadid=1
+skipif scene=moved
 skipif scene=gone
 statement ok
 CALL ducklake_rebase_branch('dl', 'named_{scene}')
+
+onlyif threadid=1
+onlyif scene=moved
+statement ok
+CALL ducklake_rebase_branch('dl', 'side')
 
 onlyif threadid=1
 onlyif scene=gone

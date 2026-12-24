@@ -233,9 +233,14 @@ static idx_t BranchIdFromName(DuckLakeTransaction &transaction, const vector<Duc
 static void VerifyBranchRow(DuckLakeTransaction &transaction, idx_t branch_id, const string &name) {
 	// the branches are listed again behind the reads of the chain
 	auto branches = transaction.GetMetadataManager().LoadBranches();
-	if (!DuckLakeBranchChain::FindBranch(branches, branch_id)) {
-		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
+	if (DuckLakeBranchChain::FindBranch(branches, branch_id)) {
+		return;
 	}
+	// a rebase or a reset leaves the name under another id, a drop leaves no row of the name
+	if (DuckLakeBranchChain::FindBranch(branches, name)) {
+		throw InvalidInputException("Branch \"%s\" was reset by another connection: call the function again", name);
+	}
+	throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
 }
 
 //! The side of the branch a name stands for against the base, of the attached branch without a name
