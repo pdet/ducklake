@@ -1,0 +1,199 @@
+# name: test/sql/branches/branch_write_inherited_rows.test
+# description: a branch deletes and updates inlined rows it inherits, each read stays behind a flush of main and its own
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# main inlines five rows at its snapshot 2 and writes twenty to a file at 3, dev continues from there
+statement ok
+CREATE TABLE dl.t (i INTEGER, j VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd'), (5, 'e')
+
+statement ok
+INSERT INTO dl.t SELECT range, 'z' FROM range(100, 120)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev deletes a row at its snapshot 4 and updates one at 5
+query I
+DELETE FROM dev.t WHERE i = 1
+----
+1
+
+query I
+UPDATE dev.t SET j = 'x' WHERE i = 2
+----
+1
+
+# its update at 7 takes the row it updated, an inherited row, an own row and a row of the file
+statement ok
+INSERT INTO dev.t VALUES (6, 'f')
+
+query I
+UPDATE dev.t SET j = j || 'y' WHERE i IN (2, 3, 6, 100)
+----
+4
+
+# a merge at 8 updates an inherited row and inserts one, a delete at 9 takes a row updated before
+query I
+MERGE INTO dev.t USING (VALUES (4, 'm'), (7, 'm')) src(i, j) ON t.i = src.i
+WHEN MATCHED THEN UPDATE SET j = src.j WHEN NOT MATCHED THEN INSERT VALUES (src.i, src.j)
+----
+2
+
+query I
+DELETE FROM dev.t WHERE i = 3
+----
+1
+
+query IT
+SELECT i, j FROM dev.t WHERE i < 101 ORDER BY i
+----
+2	xy
+4	m
+5	e
+6	fy
+7	m
+100	zy
+
+query III
+SELECT count(*), count(DISTINCT rowid), count(*) FILTER (WHERE i > 100) FROM dev.t
+----
+25	25	19
+
+# the values of j that dev reads at its fork and at each of its snapshots
+foreach v,js 3,a_b_c_d_e_z 4,b_c_d_e_z 5,x_c_d_e_z 6,x_c_d_e_f_z 7,xy_cy_d_e_fy_zy 8,xy_cy_m_e_fy_m_zy 9,xy_m_e_fy_m_zy
+
+query I
+SELECT string_agg(j, '_' ORDER BY i) = '{js}' FROM dev.t AT (VERSION => {v}) WHERE i < 101
+----
+true
+
+endloop
+
+query IT
+SELECT i, j FROM dl.t WHERE i < 101 ORDER BY i
+----
+1	a
+2	b
+3	c
+4	d
+5	e
+100	z
+
+# an end names the version by the branch that wrote it, 0 for main
+query IIIII
+SELECT row_id, row_branch_id, row_snapshot, branch_id, end_snapshot FROM meta.ducklake_inlined_data_visibility
+ORDER BY ALL
+----
+0	0	2	1	4
+1	0	2	1	5
+1	1	5	1	7
+2	0	2	1	7
+2	1	7	1	9
+3	0	2	1	8
+25	1	6	1	7
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, i, j FROM ducklake_table_changes('dev', 'main', 't', 4, 9) ORDER BY ALL
+----
+4	0	delete	1	a
+5	1	update_postimage	2	x
+5	1	update_preimage	2	b
+6	25	insert	6	f
+7	1	update_postimage	2	xy
+7	1	update_preimage	2	x
+7	2	update_postimage	3	cy
+7	2	update_preimage	3	c
+7	5	update_postimage	100	zy
+7	5	update_preimage	100	z
+7	25	update_postimage	6	fy
+7	25	update_preimage	6	f
+8	3	update_postimage	4	m
+8	3	update_preimage	4	d
+8	26	insert	7	m
+9	2	delete	3	cy
+
+# what main and dev read at their heads, at each snapshot of dev and in its feed, around a flush of main and one of dev
+statement ok
+CREATE TEMP TABLE reads (step VARCHAR, read VARCHAR, version BIGINT, value VARCHAR)
+
+foreach step before main dev
+
+onlyif step=main
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+onlyif step=dev
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+foreach lake dl dev
+
+statement ok
+INSERT INTO reads
+SELECT '{step}', '{lake}', NULL,
+       {'rows': list({'i': i, 'j': j, 'r': rowid} ORDER BY i), 'count': count(*)}::VARCHAR FROM {lake}.t
+
+endloop
+
+loop v 3 10
+
+statement ok
+INSERT INTO reads
+SELECT '{step}', 'dev at', {v}, list({'i': i, 'j': j, 'r': rowid} ORDER BY i)::VARCHAR FROM dev.t AT (VERSION => {v})
+
+endloop
+
+statement ok
+INSERT INTO reads
+SELECT '{step}', 'feed', NULL,
+       list({'s': snapshot_id, 'r': rowid, 'c': change_type, 'i': i, 'j': j}
+            ORDER BY snapshot_id, rowid, change_type)::VARCHAR
+FROM ducklake_table_changes('dev', 'main', 't', 4, 9)
+
+endloop
+
+query III
+SELECT count(*), count(DISTINCT (read, version)), count(DISTINCT (read, version, value)) FROM reads
+----
+30	10	10
+
+# the flush of main took the ends of dev along
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility)
+----
+0	0
+
+query I
+DELETE FROM dev.t WHERE i = 5
+----
+1
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 101) FROM dev.t
+----
+[2, 4, 6, 7, 100]
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 101) FROM dl.t
+----
+[1, 2, 3, 4, 5, 100]

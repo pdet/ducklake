@@ -1,0 +1,143 @@
+# name: test/sql/branches/branch_write_inherited_rows_reset.test
+# description: behind a reset a branch deletes and updates the inlined rows it wrote before
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines rows at its snapshots 2 and 3 and ends two of them at 4 and 5
+statement ok
+INSERT INTO dev.t VALUES (1), (2), (3), (4), (5), (6)
+
+statement ok
+INSERT INTO dev.t VALUES (7), (8)
+
+statement ok
+UPDATE dev.t SET i = 70 WHERE i = 7
+
+statement ok
+DELETE FROM dev.t WHERE i = 8
+
+statement ok
+DETACH dev
+
+# the reset undoes both, the rows stay with the branch 1 that lost the name to the branch 2
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 4, 5, 6, 7, 8]
+
+query I
+DELETE FROM dev.t WHERE i IN (1, 8)
+----
+2
+
+query I
+UPDATE dev.t SET i = i * 10 + 1 WHERE i IN (2, 7)
+----
+2
+
+query I
+MERGE INTO dev.t USING (SELECT 3 AS i) src ON t.i = src.i WHEN MATCHED THEN DELETE
+----
+1
+
+query I
+DELETE FROM dev.t WHERE i = 21
+----
+1
+
+query IIIII
+SELECT row_id, row_branch_id, row_snapshot, branch_id, end_snapshot FROM meta.ducklake_inlined_data_visibility
+WHERE branch_id = 2 ORDER BY ALL
+----
+0	1	2	2	4
+1	1	2	2	5
+1	2	5	2	7
+2	1	2	2	6
+6	1	3	2	5
+7	1	3	2	4
+
+# a flush of the branch, one of main and an expiry leave what the branch reads
+foreach step written flush_dev flush_dl expire
+
+onlyif step=flush_dev
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+onlyif step=flush_dl
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+onlyif step=expire
+statement ok
+CALL ducklake_expire_snapshots('dev', older_than => now())
+
+query II
+SELECT list(i ORDER BY i), count(DISTINCT rowid) FROM dev.t
+----
+[4, 5, 6, 71]	4
+
+skipif step=expire
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 5)
+----
+[3, 4, 5, 6, 21, 71]
+
+skipif step=expire
+query III
+SELECT snapshot_id, change_type, list(i ORDER BY i) FROM ducklake_table_changes('dev', 'main', 't', 4, 7)
+GROUP BY ALL ORDER BY ALL
+----
+4	delete	[1, 8]
+5	update_postimage	[21, 71]
+5	update_preimage	[2, 7]
+6	delete	[3]
+7	delete	[21]
+
+endloop
+
+statement ok
+TRUNCATE dev.t
+
+query I
+SELECT count(*) FROM dev.t
+----
+0
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_visibility
+----
+0

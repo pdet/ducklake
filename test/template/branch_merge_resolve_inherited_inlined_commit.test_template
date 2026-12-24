@@ -1,0 +1,183 @@
+# What a merge with the answer both does at its commit when main changed the inlined rows behind its call
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a commit behind a commit of main is tried again, the default number of retries is set here
+statement ok
+SET ducklake_max_retry_count = 10
+
+# t is table 1 with six inlined rows of main with the row ids 0 to 5, snapshots 1 and 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4), (5), (6)
+
+# the creation is snapshot 3, dev continues from 2 and deletes the first row at 3, main deletes the second row at 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DETACH dev
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+# the call finds no row both sides deleted
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+3	5	{inlined_delete=[1]}	NULL	0	{both=[1]}
+
+# behind the call main deletes the row of the branch at 5 and inserts a row at 6
+statement ok con2
+DELETE FROM dl.t WHERE i = 1
+
+statement ok con2
+INSERT INTO dl.t VALUES (7)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the attempt behind the commits of main read the shared row and its batch deletes the end of the branch on it
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap') AND
+        regexp_matches(query, 'DELETE FROM \S+ducklake_inlined_data_visibility"?\s+WHERE branch_id = 1 AND table_id IN'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
+
+# the row is deleted once, by main
+query IIIIII
+SELECT table_id, row_id, row_branch_id, row_snapshot, branch_id, end_snapshot
+FROM meta.ducklake_inlined_data_visibility ORDER BY row_id
+----
+1	0	0	2	0	5
+1	1	0	2	0	4
+
+query IITT
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.t),
+    (SELECT changes::VARCHAR FROM ducklake_snapshots('dl') WHERE snapshot_id = 7)
+----
+8	5	[3, 4, 5, 6, 7]	{inlined_delete=[1]}
+
+# the creation of own is snapshot 9: own continues from 8 and updates the third row at 9, main deletes the fourth at 10
+statement ok
+CALL ducklake_create_branch('dl', 'own')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'own', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+UPDATE own.t SET i = 103 WHERE i = 3
+
+statement ok
+DETACH own
+
+statement ok
+DELETE FROM dl.t WHERE i = 4
+
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'own', resolve_tables => MAP {1: 'both'})
+----
+9	11	{inlined_insert=[1], inlined_delete=[1]}	NULL	0	{both=[1]}
+
+# main deletes the row the branch updated behind the call, at 11: the answer no longer holds
+statement ok con2
+DELETE FROM dl.t WHERE i = 3
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "own" with answers - but table 1 cannot take both any more: snapshot 9 of the branch and snapshot 11 of main both deleted the inlined row with the id 2, and snapshot 9 of the branch also inserted into the table. Run the dry run again, in a new transaction
+
+# main and the branch stay as they were
+query IIT
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl')),
+    (SELECT list(i ORDER BY i) FROM dl.t)
+----
+11	2	[5, 6, 7]
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id <> 0
+----
+1
+
+# u is table 2 with three inlined rows, snapshots 12 and 13, late deletes the first row at 14 and main at 15
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM late.u WHERE i = 1
+
+statement ok
+DETACH late
+
+statement ok
+DELETE FROM dl.u WHERE i = 1
+
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'late', resolve_tables => MAP {2: 'both'})
+----
+14	16	{inlined_delete=[2]}	NULL	0	{both=[2]}
+
+# behind the call main flushes the row both sides deleted at 16, so its deletions belong to a data file
+statement ok con2
+CALL ducklake_flush_inlined_data('dl', table_name => 'u')
+
+statement ok con1
+COMMIT
+
+query IITT
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.u),
+    (SELECT list((rowid, i) ORDER BY i) FROM dl.u),
+    (SELECT changes::VARCHAR FROM ducklake_snapshots('dl') WHERE snapshot_id = 17)
+----
+18	2	[(1, 2), (2, 3)]	{inlined_delete=[2]}
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_2
+----
+0
+
+statement ok
+DETACH dl

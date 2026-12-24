@@ -1,0 +1,142 @@
+# name: test/sql/branches/branch_merge_resolve_inherited_inlined_flush.test
+# description: the answers for an inlined row of main the branch deleted stay the same once main flushed the row
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the tables 1 to 3 hold four inlined rows of main with the row ids 0 to 3 and have a branch each
+foreach tbl inserted deleted updated
+
+statement ok
+CREATE TABLE dl.{tbl} (id INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+statement ok
+CALL ducklake_create_branch('dl', 'on_{tbl}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS on_{tbl} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'on_{tbl}', DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+statement ok
+UPDATE on_inserted.inserted SET v = 'branch' WHERE id = 1
+
+statement ok
+DELETE FROM on_deleted.deleted WHERE id <= 2
+
+statement ok
+UPDATE on_updated.updated SET v = 'branch' WHERE id = 1
+
+foreach tbl inserted deleted updated
+
+statement ok
+DETACH on_{tbl}
+
+endloop
+
+# main inserts into the first table and deletes a row of the others the branch deleted as well
+statement ok
+INSERT INTO dl.inserted VALUES (5, 'e')
+
+statement ok
+DELETE FROM dl.deleted WHERE id = 1
+
+statement ok
+DELETE FROM dl.updated WHERE id = 1
+
+query TTTT
+SELECT unit, branch_change, main_change, answers::VARCHAR
+FROM ducklake_merge_conflicts('dl', 'on_inserted') ORDER BY ALL
+----
+table	inlined_delete	inlined_insert	[main, both]
+
+query TTTT
+SELECT unit, branch_change, main_change, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'on_deleted') ORDER BY ALL
+----
+table	inlined_delete	inlined_delete	[main, both]
+
+query TTTT
+SELECT unit, branch_change, main_change, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'on_updated') ORDER BY ALL
+----
+table	inlined_delete	inlined_delete	[main]
+table	inlined_insert	inlined_delete	[main]
+
+# the flush moves the ends of main and of the branches to deletions on the files it writes
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_visibility
+----
+0
+
+query TTTT
+SELECT unit, branch_change, main_change, answers::VARCHAR
+FROM ducklake_merge_conflicts('dl', 'on_inserted') ORDER BY ALL
+----
+table	inlined_delete	inlined_insert	[main, both]
+
+query TTTT
+SELECT unit, branch_change, main_change, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'on_deleted') ORDER BY ALL
+----
+data file	NULL	NULL	[main, both]
+
+query TTTT
+SELECT unit, branch_change, main_change, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'on_updated') ORDER BY ALL
+----
+data file	NULL	NULL	[main]
+table	inlined_insert	inlined_delete	[main]
+
+query T
+SELECT resolved::VARCHAR FROM ducklake_merge_branch('dl', 'on_inserted', resolve_tables => MAP {1: 'both'})
+----
+{both=[1]}
+
+query T
+SELECT resolved::VARCHAR FROM ducklake_merge_branch('dl', 'on_deleted', resolve_tables => MAP {2: 'both'})
+----
+{both=[2]}
+
+query T
+SELECT resolved::VARCHAR FROM ducklake_merge_branch('dl', 'on_updated', resolve_tables => MAP {3: 'main'})
+----
+{main=[3]}
+
+query IIT
+SELECT rowid, * FROM dl.inserted ORDER BY id
+----
+0	1	branch
+1	2	b
+2	3	c
+3	4	d
+4	5	e
+
+query IIT
+SELECT rowid, * FROM dl.deleted ORDER BY id
+----
+2	3	c
+3	4	d
+
+query IIT
+SELECT rowid, * FROM dl.updated ORDER BY id
+----
+1	2	b
+2	3	c
+3	4	d
+
+statement ok
+DETACH dl

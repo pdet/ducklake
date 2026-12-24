@@ -157,13 +157,13 @@ SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, C
 
 	DuckLakeInsert::RemoveEmptyFiles(context, global_state);
 	vector<DuckLakeRehomedEnd> rehomed_ends;
+	DuckLakeInlinedRowEnds read_ends;
+	auto &ends = row_ends ? *row_ends : read_ends;
 	if (!global_state.written_files.empty()) {
-		DuckLakeInlinedRowEnds read_ends;
 		if (!row_ends) {
-			read_ends.deleted_rows = metadata_manager.GetDeletedInlinedRowVersions(table, inlined_table.table_name,
-			                                                                       snapshot, read_ends.rehomed_rows);
+			ends.deleted_rows = metadata_manager.GetDeletedInlinedRowVersions(table, inlined_table.table_name, snapshot,
+			                                                                  ends.rehomed_rows);
 		}
-		auto &ends = row_ends ? *row_ends : read_ends;
 		if (!ends.deleted_rows.empty() || !ends.rehomed_rows.empty()) {
 			auto &fs = FileSystem::GetFileSystem(context);
 			auto &catalog = table.catalog.Cast<DuckLakeCatalog>();
@@ -213,7 +213,8 @@ SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, C
 
 	bool wrote_files = !global_state.written_files.empty();
 	transaction.AppendFiles(global_state.table.GetTableId(), std::move(global_state.written_files));
-	transaction.MarkInlinedDataForDeletion(inlined_table, snapshot.snapshot_id, wrote_files, std::move(rehomed_ends));
+	transaction.MarkInlinedDataForDeletion(inlined_table, snapshot.snapshot_id, wrote_files, std::move(rehomed_ends),
+	                                       std::move(ends.rehomed_rows));
 	return SinkFinalizeType::READY;
 }
 

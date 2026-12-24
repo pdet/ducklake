@@ -1,0 +1,24 @@
+# name: test/sql/branches/branch_write_inherited_rows_flush.test
+# description: a change of a branch on inlined rows it inherits and a flush of their owner in flight, in both orders
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+# its batch of tests exceeds the 300-second extension CI timeout with the musl allocator
+require notmusl
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+set variable branch_catalog meta
+
+include test/template/branch_write_inherited_rows_flush.test_template
+
+include test/template/branch_write_invariants.test_template

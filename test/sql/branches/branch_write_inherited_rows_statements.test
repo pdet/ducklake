@@ -1,0 +1,167 @@
+# name: test/sql/branches/branch_write_inherited_rows_statements.test
+# description: changes of a branch on inherited inlined rows in one transaction, without inlining and above the limit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# main inlines twelve rows into each table, dev continues from its snapshot 9
+foreach tbl t files many
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO dl.{tbl} SELECT range + 1, 0 FROM range(6)
+
+statement ok
+INSERT INTO dl.{tbl} SELECT range + 7, 0 FROM range(6)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# one transaction updates a row twice, updates and deletes another, deletes a third and takes an own row back
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET j = 1 WHERE i = 1
+
+statement ok
+UPDATE dev.t SET j = j + 1 WHERE i = 1
+
+statement ok
+UPDATE dev.t SET j = 5 WHERE i = 2
+
+statement ok
+DELETE FROM dev.t WHERE i IN (2, 7)
+
+statement ok
+INSERT INTO dev.t VALUES (100, 0), (101, 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 100
+
+query III
+SELECT list(i ORDER BY i), sum(j), count(DISTINCT rowid) FROM dev.t
+----
+[1, 3, 4, 5, 6, 8, 9, 10, 11, 12, 101]	2	11
+
+statement ok
+COMMIT
+
+query IITII
+SELECT snapshot_id, rowid, change_type, i, j FROM ducklake_table_changes('dev', 'main', 't', 10, 10) ORDER BY ALL
+----
+10	0	update_postimage	1	2
+10	0	update_preimage	1	0
+10	1	delete	2	0
+10	6	delete	7	0
+10	12	insert	101	0
+
+# a transaction that rolls back leaves no end
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET j = 9
+
+statement ok
+ROLLBACK
+
+query II
+SELECT row_id, end_snapshot FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
+----
+0	10
+1	10
+6	10
+
+statement ok
+DETACH dev
+
+# an attach that inlines nothing ends the inherited row and writes its new version to a file
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+UPDATE dev.files SET j = 1 WHERE i = 1
+----
+1
+
+query I
+DELETE FROM dev.files WHERE i = 2
+----
+1
+
+query I
+UPDATE dev.files SET j = j + 1 WHERE i = 1
+----
+1
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# twelve new versions lie above the limit, so they go to a file
+query I
+UPDATE dev.many SET j = i
+----
+12
+
+query I
+DELETE FROM dev.many WHERE i <= 2
+----
+2
+
+foreach step before main dev
+
+onlyif step=main
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+onlyif step=dev
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+query III
+SELECT list(i ORDER BY i), sum(j), count(DISTINCT rowid) FROM dev.t
+----
+[1, 3, 4, 5, 6, 8, 9, 10, 11, 12, 101]	2	11
+
+query III
+SELECT list(i ORDER BY i), sum(j), count(DISTINCT rowid) FROM dev.files
+----
+[1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]	2	11
+
+query III
+SELECT list(i ORDER BY i), sum(j), count(DISTINCT rowid) FROM dev.many
+----
+[3, 4, 5, 6, 7, 8, 9, 10, 11, 12]	75	10
+
+endloop
+
+query II
+SELECT count(*), sum(j) FROM dl.many
+----
+12	0
+
+include test/template/branch_write_invariants.test_template

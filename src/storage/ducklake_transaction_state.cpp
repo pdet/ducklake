@@ -253,6 +253,12 @@ constexpr TableRule FLUSH_RULES[] = {
 constexpr TableRule COMPACT_RULES[] = {
     {&SnapshotChangeInformation::dropped_tables, "compact table", "dropped it", "dropped_table", false}};
 
+//! The rules for a table in which the commit ended inlined rows the others hold as well
+constexpr TableRule INLINED_ROW_RULES[] = {{&SnapshotChangeInformation::tables_deleted_inlined, "delete from table",
+                                            "deleted from it", "inlined_delete", true},
+                                           {&SnapshotChangeInformation::tables_flushed_inlined, "delete from table",
+                                            "flushed the inlined data", "flushed_inlined", false}};
+
 //! Whether a rule sets a change of the commit against a drop of the table by the others
 bool IsDropRule(const TableRule &rule) {
 	return rule.other_tables == &SnapshotChangeInformation::dropped_tables;
@@ -297,6 +303,7 @@ void CollectTableConflicts(const set<TableIndex> &tables, const char *change, co
 
 //! Every rule of the arrays that holds between what a commit and what others changed, none is thrown
 vector<TableConflict> CollectTableConflicts(const TransactionChangeInformation &changes,
+                                            const set<TableIndex> &deleted_inlined_rows,
                                             const SnapshotChangeInformation &other_changes) {
 	vector<TableConflict> conflicts;
 	idx_t rule_order = 0;
@@ -310,6 +317,8 @@ vector<TableConflict> CollectTableConflicts(const TransactionChangeInformation &
 	                      other_changes, rule_order, conflicts);
 	CollectTableConflicts(changes.tables_deleted_inlined, "inlined_delete", DELETE_RULES, other_changes, rule_order,
 	                      conflicts);
+	CollectTableConflicts(deleted_inlined_rows, "inlined_delete", INLINED_ROW_RULES, other_changes, rule_order,
+	                      conflicts);
 	CollectTableConflicts(changes.tables_flushed_inlined, "inline_flush", FLUSH_RULES, other_changes, rule_order,
 	                      conflicts);
 	CollectTableConflicts(changes.tables_merge_adjacent, "merge_adjacent", COMPACT_RULES, other_changes, rule_order,
@@ -319,19 +328,8 @@ vector<TableConflict> CollectTableConflicts(const TransactionChangeInformation &
 	return conflicts;
 }
 
-//! The changes of a commit with its inlined deletes for the tables alone that a merge lists by table
-TransactionChangeInformation WithListedInlinedDeletes(TransactionChangeInformation changes,
-                                                      const set<TableIndex> &ended_main_rows) {
-	// an end on an inlined row of main keeps the rules of a commit, which have no answer
-	for (auto &table_id : ended_main_rows) {
-		changes.tables_deleted_inlined.erase(table_id);
-	}
-	return changes;
-}
-
 //! The changes of a commit without the sets a merge lists by table
-TransactionChangeInformation WithoutTableRules(TransactionChangeInformation changes,
-                                               const set<TableIndex> &ended_main_rows) {
+TransactionChangeInformation WithoutTableRules(TransactionChangeInformation changes) {
 	changes.tables_inserted_into.clear();
 	changes.tables_inserted_inlined.clear();
 	changes.tables_deleted_from.clear();
@@ -339,24 +337,18 @@ TransactionChangeInformation WithoutTableRules(TransactionChangeInformation chan
 	changes.tables_flushed_inlined.clear();
 	changes.tables_merge_adjacent.clear();
 	changes.tables_rewrite_delete.clear();
-	set<TableIndex> unlisted;
-	std::set_intersection(changes.tables_deleted_inlined.begin(), changes.tables_deleted_inlined.end(),
-	                      ended_main_rows.begin(), ended_main_rows.end(), std::inserter(unlisted, unlisted.end()));
-	changes.tables_deleted_inlined = std::move(unlisted);
+	changes.tables_deleted_inlined.clear();
 	return changes;
 }
 
-//! The changes of a commit without its row changes of the given tables, an end on an inlined row of main stays
-TransactionChangeInformation WithoutRowChanges(TransactionChangeInformation changes, const set<TableIndex> &tables,
-                                               const set<TableIndex> &ended_main_rows) {
+//! The changes of a commit without its row changes of the given tables
+TransactionChangeInformation WithoutRowChanges(TransactionChangeInformation changes, const set<TableIndex> &tables) {
 	for (auto &table_id : tables) {
 		changes.tables_inserted_into.erase(table_id);
 		changes.tables_inserted_inlined.erase(table_id);
 		changes.tables_deleted_from.erase(table_id);
 		changes.tables_delete_attempted.erase(table_id);
-		if (ended_main_rows.find(table_id) == ended_main_rows.end()) {
-			changes.tables_deleted_inlined.erase(table_id);
-		}
+		changes.tables_deleted_inlined.erase(table_id);
 	}
 	return changes;
 }
@@ -1648,15 +1640,15 @@ struct MergeRewriteChain {
 //! A data file the branch deleted from and main changed since the fork, it keeps the answer both from its table
 struct MergeBothObstacle {
 	//! What main holds on the file: a delete file or the end of the file, an inlined deletion, no row any more, a
-	//! deletion of a row the branch deleted as well, or rows it added behind the fork to a file the branch ended
-	enum class Kind : uint8_t { NONE, FILE_CHANGE, INLINED_DELETION, NO_ROW, SHARED_DELETION, LATER_ROWS };
+	//! deletion of a row the branch deleted as well, or rows it added behind the fork to a file the branch ended,
+	//! or for SHARED_ROW on an inlined row
+	enum class Kind : uint8_t { NONE, FILE_CHANGE, INLINED_DELETION, NO_ROW, SHARED_DELETION, LATER_ROWS, SHARED_ROW };
 	Kind kind = Kind::NONE;
 	DataFileIndex data_file_id;
-	//! The first snapshot of the branch that deleted from the file or ended it, the one that deleted the shared row,
-	//! or for later rows the one of the end
+	//! The first snapshot of the branch that deleted from the file, ended it or deleted the shared row
 	idx_t source_snapshot = 0;
-	//! A row both sides deleted: its position (none for the rows two ends took), the commit of main, and why the
-	//! two deletions are no agreement
+	//! A row both sides deleted: its position (none for the rows two ends took) or the id of an inlined row, the
+	//! commit of main, and why the two deletions are no agreement
 	optional_idx position;
 	idx_t main_snapshot = 0;
 	string doubt;
@@ -1665,8 +1657,21 @@ struct MergeBothObstacle {
 	optional_idx written_position;
 };
 
+//! An inlined row both sides deleted since the fork, with the snapshot of each deletion
+struct SharedInlinedRowEnd {
+	idx_t row_id;
+	idx_t source_snapshot;
+	idx_t main_snapshot;
+};
+
 //! What main holds on such a data file, as a refusal of the answer both words it
 string BothObstacleText(const MergeBothObstacle &obstacle, idx_t fork, bool ended) {
+	if (obstacle.kind == MergeBothObstacle::Kind::SHARED_ROW) {
+		return StringUtil::Format("snapshot %d of the branch and snapshot %d of main both deleted the inlined row with "
+		                          "the id %d, and %s",
+		                          obstacle.source_snapshot, obstacle.main_snapshot, obstacle.position.GetIndex(),
+		                          obstacle.doubt);
+	}
 	auto file_id = obstacle.data_file_id.index;
 	if (obstacle.kind == MergeBothObstacle::Kind::SHARED_DELETION) {
 		auto deleted = obstacle.position.IsValid() ? StringUtil::Format("deleted position %d of data file %d",
@@ -1763,7 +1768,6 @@ struct MergedTableChanges {
 		tied_tables = SnapshotTables(snapshot, tying);
 		AddOtherChange(snapshot_id, rest.dropped_tables, "dropped");
 		AddOtherChange(snapshot_id, rest.altered_tables, "altered");
-		AddOtherChange(snapshot_id, rest.tables_deleted_inlined, "ended an inlined row of main in");
 		AddOtherChange(snapshot_id, snapshot.renamed_tables, "created or renamed");
 		AddOtherChange(snapshot_id, SnapshotTables(snapshot, rest), "changed more than the rows of");
 		for (auto &file : snapshot.files) {
@@ -2396,11 +2400,19 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	}
 	auto inlined_row_ends =
 	    read(DuckLakeMetadataManager::MergedInlinedRowEndsQuery(source), "the inlined row ends of the branch");
+	// the tables in which the branch ended inlined rows it inherits
+	set<TableIndex> ended_inherited_tables;
 	for (auto &row : *inlined_row_ends) {
 		// main reads no row that was born on the branch, so it can neither end nor flush one
-		if (row.GetValue<idx_t>(2) != source.BranchId()) {
-			side_snapshot(source.BranchId(), row.GetValue<idx_t>(1))
-			    .tables_deleted_inlined_rows.insert(TableIndex(row.GetValue<idx_t>(0)));
+		if (row.GetValue<idx_t>(2) == source.BranchId()) {
+			continue;
+		}
+		TableIndex table_id(row.GetValue<idx_t>(0));
+		ended_inherited_tables.insert(table_id);
+		auto &snapshot = side_snapshot(source.BranchId(), row.GetValue<idx_t>(1));
+		auto &listed = snapshot.changes.tables_deleted_inlined;
+		if (listed.find(table_id) != listed.end()) {
+			snapshot.tables_deleted_inlined_rows.insert(table_id);
 		}
 	}
 	// the data files each side deleted from or ended, the inlined deletions of main apart as a commit reads them
@@ -2957,11 +2969,11 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		bool rest_kept = false;
 		if (collect) {
 			kept_table_rules.clear();
-			rest = WithoutTableRules(changes, snapshot.tables_deleted_inlined_rows);
+			rest = WithoutTableRules(changes);
 			table_changes.AddSnapshot(snapshot, changes, rest);
 		}
 		if (answered) {
-			replayed = WithoutRowChanges(changes, answered_tables, snapshot.tables_deleted_inlined_rows);
+			replayed = WithoutRowChanges(changes, answered_tables);
 			for (auto &table_id : left_out) {
 				// what a flush, a rewrite or a merge of files wrote for a table that takes main goes with its rows
 				replayed.tables_flushed_inlined.erase(table_id);
@@ -2992,8 +3004,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			checks.branches_read_merged_files = false;
 			if (collect) {
 				// commits of main come oldest first, so a rule is kept with the first commit that shows it
-				table_conflicts = CollectTableConflicts(
-				    WithListedInlinedDeletes(changes, snapshot.tables_deleted_inlined_rows), other.changes);
+				table_conflicts = CollectTableConflicts(changes, snapshot.tables_deleted_inlined_rows, other.changes);
 				for (const auto &found : table_conflicts) {
 					if (answered) {
 						conflict_tables.insert(found.table_id);
@@ -3227,10 +3238,51 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		auto end = later_row_ends.find(file);
 		return end == later_row_ends.end() ? optional_idx() : optional_idx(end->second);
 	};
+	// the inlined rows both sides deleted, by table, each with its id and the snapshot of either side
+	map<TableIndex, vector<SharedInlinedRowEnd>> shared_row_ends;
+	bool shared_row_ends_read = false;
+	auto read_shared_row_ends = [&]() {
+		if (shared_row_ends_read) {
+			return;
+		}
+		auto ends = read(DuckLakeMetadataManager::SharedInlinedRowEndsQuery(merge, target_head.snapshot_id),
+		                 "the inlined rows both sides deleted");
+		for (auto &row : *ends) {
+			SharedInlinedRowEnd end {row.GetValue<idx_t>(1), row.GetValue<idx_t>(2), row.GetValue<idx_t>(3)};
+			shared_row_ends[TableIndex(row.GetValue<idx_t>(0))].push_back(end);
+		}
+		shared_row_ends_read = true;
+	};
 	// the test of the answer both for a table, on the rows of both sides whatever their lists say: a call stops at
 	// the first data file that keeps both from the table, the list is given every such file
 	auto both_obstacle = [&](TableIndex table_id, optional_ptr<set<DataFileIndex>> refused_files) {
 		MergeBothObstacle obstacle;
+		if (ended_inherited_tables.find(table_id) != ended_inherited_tables.end()) {
+			read_shared_row_ends();
+			for (const auto &end : shared_row_ends[table_id]) {
+				auto doubt = SharedDeletionDoubt(own, end.source_snapshot, table_id, "the branch");
+				if (doubt.empty()) {
+					doubt = SharedDeletionDoubt(others, end.main_snapshot, table_id, "main");
+				}
+				if (doubt.empty()) {
+					continue;
+				}
+				obstacle.kind = MergeBothObstacle::Kind::SHARED_ROW;
+				obstacle.position = end.row_id;
+				obstacle.source_snapshot = end.source_snapshot;
+				obstacle.main_snapshot = end.main_snapshot;
+				obstacle.doubt = std::move(doubt);
+				if (!refused_files) {
+					return obstacle;
+				}
+				// a row in doubt lies in no data file, the unset one keeps both from the rules on the rows
+				refused_files->insert(DataFileIndex());
+				break;
+			}
+			if (!shared_row_ends[table_id].empty() && passed.find(table_id) != passed.end()) {
+				merge.shared_row_end_tables.insert(table_id);
+			}
+		}
 		auto keeps_both_out = [&](DataFileIndex file, MergeBothObstacle::Kind kind, idx_t source_snapshot) {
 			if (obstacle.kind == MergeBothObstacle::Kind::NONE) {
 				obstacle.kind = kind;
@@ -3983,8 +4035,9 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			bool ended =
 			    obstacle.kind == MergeBothObstacle::Kind::FILE_CHANGE && ended_by(target, obstacle.data_file_id);
 			// a row in doubt stays in doubt, what main holds on a file a later merge may read
-			ThrowCannotTakeBoth(merge, table_id, BothObstacleText(obstacle, fork, ended),
-			                    obstacle.kind != MergeBothObstacle::Kind::SHARED_DELETION);
+			bool in_doubt = obstacle.kind == MergeBothObstacle::Kind::SHARED_DELETION ||
+			                obstacle.kind == MergeBothObstacle::Kind::SHARED_ROW;
+			ThrowCannotTakeBoth(merge, table_id, BothObstacleText(obstacle, fork, ended), !in_doubt);
 		}
 		for (auto &snapshot : merge.snapshots) {
 			// the list of a snapshot as it is replayed, and the tables of it that have an answer
@@ -4386,14 +4439,7 @@ string DuckLakeTransactionState::LeftOutTablesSql(const DuckLakeBranchMerge &mer
 	for (auto listed : {&files.data_files, &files.delete_files}) {
 		listed->erase(std::remove_if(listed->begin(), listed->end(), passed_over), listed->end());
 	}
-	// the tables among them that the branch registered an inlined data table for
-	set<TableIndex> inlined;
-	for (auto &table : merge.inlined_tables) {
-		if (left_out.find(table.table_id) != left_out.end()) {
-			inlined.insert(table.table_id);
-		}
-	}
-	return DuckLakeMetadataManager::LeaveOutBranchTablesSql(merge.branch.branch_id, left_out, inlined, inlined_tables) +
+	return DuckLakeMetadataManager::LeaveOutBranchTablesSql(merge.branch.branch_id, left_out, inlined_tables) +
 	       DropBranchFilesSql(files, context);
 }
 
@@ -4897,6 +4943,95 @@ DuckLakeTransactionState::GetNewInlinedDeletes(DuckLakeCommitState &commit_state
 		}
 	}
 	return result;
+}
+
+void DuckLakeTransactionState::CheckEndedInheritedRows(const DuckLakeCommitContext &context, bool &read_failed) const {
+	auto &chain = context.commit_chain;
+	for (auto &entry : local_changes.Changes()) {
+		for (auto &delete_entry : entry.second.new_inlined_data_deletes) {
+			auto &table_name = delete_entry.first;
+			auto &ended_rows = delete_entry.second->rows;
+			if (ended_rows.empty() || !DuckLakeMetadataManager::HoldsInheritedRows(chain, table_name)) {
+				continue;
+			}
+			unordered_set<idx_t> standing_rows;
+			// a flush drops the table it emptied once a newer one replaced it
+			auto registration = context.query_metadata(DuckLakeMetadataManager::RegisteredInlinedTableSql(table_name));
+			registration->ThrowIfError("Failed to look up the inlined data table of inherited rows in DuckLake: ");
+			if (registration->begin() != registration->end()) {
+				auto rows = context.query_metadata(DuckLakeMetadataManager::InlinedRowIdsSql(
+				    table_name, context.InlinedColNames(), chain, *ended_rows.begin(), *ended_rows.rbegin()));
+				read_failed = rows->HasError();
+				rows->ThrowIfError("Failed to look up inherited inlined rows in DuckLake: ");
+				for (auto &row : *rows) {
+					standing_rows.insert(row.GetValue<idx_t>(0));
+				}
+			}
+			for (auto &row_id : ended_rows) {
+				if (standing_rows.find(row_id) == standing_rows.end()) {
+					// the rows a branch wrote before a reset go with the branch
+					context.verify_commit_chain();
+					ThrowConflict(entry.first, "delete from table", "flushed the inlined data");
+				}
+			}
+		}
+	}
+}
+
+void DuckLakeTransactionState::CheckEndsOfFlushedRows(const DuckLakeCommitContext &context, bool &read_failed) const {
+	vector<Identifier> moved_tables;
+	for (auto &flushed : flushed_inlined_tables) {
+		if (flushed.wrote_files) {
+			moved_tables.push_back(flushed.inlined_table.table_name);
+		}
+	}
+	if (moved_tables.empty()) {
+		return;
+	}
+	auto branch_id = context.commit_chain.BranchId();
+	auto tables = context.query_metadata(
+	    DuckLakeMetadataManager::InlinedTablesWithEndsOfOtherBranchesSql(moved_tables, branch_id));
+	tables->ThrowIfError("Failed to look up the ends of other branches on flushed inlined rows in DuckLake: ");
+	identifier_set_t ended_tables;
+	for (auto &row : *tables) {
+		ended_tables.insert(row.GetValue<Identifier>(0));
+	}
+	for (auto &flushed : flushed_inlined_tables) {
+		auto &table_name = flushed.inlined_table.table_name;
+		if (!flushed.wrote_files || ended_tables.find(table_name) == ended_tables.end()) {
+			continue;
+		}
+		auto ends = context.query_metadata(DuckLakeMetadataManager::EndsOfOtherBranchesSql(
+		    table_name, context.InlinedColNames(), branch_id, flushed.flush_snapshot_id));
+		read_failed = ends->HasError();
+		ends->ThrowIfError("Failed to read the ends of other branches on flushed inlined rows from DuckLake: ");
+		TableIndex table_id(DuckLakeMetadataManager::InlinedTableId(table_name));
+		auto deletes = local_changes.GetInlinedDeletes(table_id, table_name);
+		for (auto &row : *ends) {
+			if (deletes && row.IsNull(4) && deletes->rows.count(row.GetValue<idx_t>(0))) {
+				// the live version of a row that this transaction deleted is not flushed
+				continue;
+			}
+			auto read_ends = flushed.read_ends.find(make_pair(row.GetValue<int64_t>(0), row.GetValue<int64_t>(1)));
+			auto ending_branch = row.GetValue<idx_t>(2);
+			auto end_snapshot = row.GetValue<idx_t>(3);
+			if (read_ends == flushed.read_ends.end() ||
+			    std::none_of(read_ends->second.begin(), read_ends->second.end(), [&](const DuckLakeRehomedRowEnd &end) {
+				    return end.branch_id == ending_branch && end.snapshot_id == end_snapshot;
+			    })) {
+				ThrowConflict(table_id, "flush inline data", "deleted from it");
+			}
+		}
+	}
+}
+
+void DuckLakeTransactionState::CheckInlinedRowsAcrossBranches(const DuckLakeCommitContext &context,
+                                                              bool &read_failed) const {
+	if (!context.SupportsRowVisibility()) {
+		return;
+	}
+	CheckEndedInheritedRows(context, read_failed);
+	CheckEndsOfFlushedRows(context, read_failed);
 }
 
 vector<DuckLakeInlinedFileDeletionInfo>
@@ -5961,6 +6096,10 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 		result += MergedStatsSql(merge, stats, context, inlined_tables, commit_state);
 	}
 	result += MergedInlinedRowsSql(merge, context, commit_state);
+	if (!merge.shared_row_end_tables.empty()) {
+		// an inlined row both sides deleted is deleted once, by the end of main
+		result += DuckLakeMetadataManager::DeleteSharedInlinedRowEndsSql(merge);
+	}
 	for (auto &table_id : merge.shared_deletion_tables) {
 		// a row both sides deleted inlined is deleted once, by the deletion of main
 		result += DuckLakeMetadataManager::DeleteSharedInlinedDeletionsSql(
@@ -7226,9 +7365,14 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		for (auto &entry : inlined_deletes) {
 			context.verify_inlined_table_name(entry.table_name);
 			deleted_payloads.insert(entry.table_name);
+			if (!commit_state.took_file_id &&
+			    DuckLakeMetadataManager::HoldsInheritedRows(context.commit_chain, entry.table_name)) {
+				// the end of an inherited row meets a flush of its owner on the id counter
+				commit_state.TakeFileId();
+			}
 		}
-		batch_queries += DuckLakeMetadataManager::WriteNewInlinedDeletes(inlined_deletes, context.InlinedColNames(),
-		                                                                 context.SupportsRowVisibility());
+		batch_queries += DuckLakeMetadataManager::WriteNewInlinedDeletes(
+		    inlined_deletes, context.InlinedColNames(), context.SupportsRowVisibility(), context.commit_chain);
 
 		// write new inlined file deletes (for parquet files)
 		auto inlined_file_deletes = GetNewInlinedFileDeletes(commit_state);
@@ -7652,7 +7796,8 @@ static bool RollbackKeepingError(const DuckLakeCommitContext &context) {
 }
 
 bool DuckLakeTransactionState::FindConflictWithOtherCommits(const TransactionChangeInformation &changes,
-                                                            const DuckLakeCommitContext &context, ErrorData &error) {
+                                                            const DuckLakeCommitContext &context, ErrorData &error,
+                                                            bool read_failed) {
 	try {
 		context.prepare_retry();
 	} catch (std::exception &) { // NOLINT
@@ -7663,9 +7808,11 @@ bool DuckLakeTransactionState::FindConflictWithOtherCommits(const TransactionCha
 	// the look judges what its own reads find, the mark of the attempt stands again behind it
 	bool attempt_refused = merge_refused;
 	merge_refused = false;
+	bool look_failed = false;
 	try {
 		CheckForConflicts(changes, context);
 		CheckColumnCounters(context);
+		CheckInlinedRowsAcrossBranches(context, look_failed);
 	} catch (std::exception &ex) {
 		ErrorData conflict(ex);
 		bool is_conflict =
@@ -7691,6 +7838,10 @@ bool DuckLakeTransactionState::FindConflictWithOtherCommits(const TransactionCha
 	}
 	merge_refused = merge_refused || attempt_refused;
 	RollbackKeepingError(context);
+	if (!found_conflict && look_failed && !read_failed) {
+		// a table that a flush dropped between two reads is not registered in the next look
+		return FindConflictWithOtherCommits(changes, context, error, true);
+	}
 	return found_conflict;
 }
 
@@ -7830,6 +7981,8 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		bool commit_sent = false;
 		// the cast of a guarded counter fails in the commit batch and nowhere else
 		bool batch_failed = false;
+		// a conflict can be behind the failed read of an inlined data table
+		bool read_failed = false;
 		auto attempt_changes = transaction_changes;
 		auto attempt_dropped_file_stats = dropped_file_stats;
 		try {
@@ -7916,6 +8069,12 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			if (wrote_snapshot) {
 				// the changes take the ids of the commit, so they are rendered before the batch names its counters
 				auto changes = CommitChanges(commit_state, attempt_changes, stats, context, attempt_dropped_file_stats);
+				if (i > 0 || files_owned_by_client || context.reads_later_commits) {
+					// no retry resolves a conflict it finds, a later commit moves the id counter that the batch guards
+					can_retry = false;
+					CheckInlinedRowsAcrossBranches(context, read_failed);
+					can_retry = true;
+				}
 				// write the new snapshot
 				batch_queries = DuckLakeMetadataManager::InsertSnapshotSql(context.SupportsBranching());
 				// the parent snapshots are inserted before the id counter moves, the order of a commit on a branch
@@ -8033,8 +8192,9 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			}
 			// We perform one initial attempt plus up to max_retry_count retries.
 			bool finished_retrying = retries >= retry_config.max_retry_count;
-			if (retry_on_error && finished_retrying &&
-			    FindConflictWithOtherCommits(transaction_changes, context, error)) {
+			// no attempt follows a failed read of an inlined data table
+			bool find_conflict = retry_on_error ? finished_retrying : read_failed;
+			if (find_conflict && FindConflictWithOtherCommits(transaction_changes, context, error, read_failed)) {
 				retry_on_error = false;
 			}
 			if (!retry_on_error || finished_retrying) {

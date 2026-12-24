@@ -1,0 +1,211 @@
+# name: test/sql/branches/branch_merge_resolve_inherited_inlined_shared.test
+# description: an inlined row of main that both sides deleted agrees with both only where no commit may have updated it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the tables 1 to 3 hold four inlined rows of main with the row ids 0 to 3 and have a branch each
+foreach tbl deleted updated_on_branch updated_on_main
+
+statement ok
+CREATE TABLE dl.{tbl} (id INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+statement ok
+CALL ducklake_create_branch('dl', 'on_{tbl}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS on_{tbl} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'on_{tbl}', DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+# a commit that only deletes stands beside one that only inserts
+statement ok
+DELETE FROM on_deleted.deleted WHERE id <= 2
+
+statement ok
+INSERT INTO on_deleted.deleted VALUES (9, 'branch')
+
+statement ok
+UPDATE on_updated_on_branch.updated_on_branch SET v = 'branch' WHERE id = 1
+
+statement ok
+DELETE FROM on_updated_on_main.updated_on_main WHERE id = 1
+
+foreach tbl deleted updated_on_branch updated_on_main
+
+statement ok
+DETACH on_{tbl}
+
+endloop
+
+# main commits the snapshots 10 to 12
+statement ok
+DELETE FROM dl.deleted WHERE id IN (1, 3)
+
+statement ok
+DELETE FROM dl.updated_on_branch WHERE id = 1
+
+statement ok
+UPDATE dl.updated_on_main SET v = 'main' WHERE id = 1
+
+# where each side only deleted the row the table takes both
+query ITTIIIT
+SELECT table_id, branch_change, main_change, first_source_snapshot, main_snapshot, snapshots, answers::VARCHAR
+FROM ducklake_merge_conflicts('dl', 'on_deleted') ORDER BY ALL
+----
+1	inlined_delete	inlined_delete	3	10	1	[main, both]
+1	inlined_insert	inlined_delete	4	10	1	[main, both]
+
+# an update of one side leaves the row in doubt
+query ITTIIIT
+SELECT table_id, branch_change, main_change, first_source_snapshot, main_snapshot, snapshots, answers::VARCHAR
+FROM ducklake_merge_conflicts('dl', 'on_updated_on_branch') ORDER BY ALL
+----
+2	inlined_delete	inlined_delete	6	11	1	[main]
+2	inlined_insert	inlined_delete	6	11	1	[main]
+
+query ITTIIIT
+SELECT table_id, branch_change, main_change, first_source_snapshot, main_snapshot, snapshots, answers::VARCHAR
+FROM ducklake_merge_conflicts('dl', 'on_updated_on_main') ORDER BY ALL
+----
+3	inlined_delete	inlined_delete	9	12	1	[main]
+3	inlined_delete	inlined_insert	9	12	1	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'on_updated_on_branch', resolve_tables => MAP {2: 'both'})
+----
+Cannot merge branch "on_updated_on_branch", table 2 cannot take both: snapshot 6 of the branch and snapshot 11 of main both deleted the inlined row with the id 0, and snapshot 6 of the branch also inserted into the table
+
+statement error
+CALL ducklake_merge_branch('dl', 'on_updated_on_main', resolve_tables => MAP {3: 'both'})
+----
+Cannot merge branch "on_updated_on_main", table 3 cannot take both: snapshot 9 of the branch and snapshot 12 of main both deleted the inlined row with the id 0, and snapshot 12 of main also inserted into the table
+
+query IITT
+SELECT source_snapshot, snapshot, changes::VARCHAR, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'on_deleted',
+    resolve_tables => MAP {1: 'both'})
+----
+3	13	{inlined_delete=[1]}	{both=[1]}
+4	14	{inlined_insert=[1]}	{both=[1]}
+
+query IITT
+SELECT source_snapshot, snapshot, changes::VARCHAR, resolved::VARCHAR FROM ducklake_merge_branch('dl',
+    'on_updated_on_branch', resolve_tables => MAP {2: 'main'})
+----
+6	16	{}	{main=[2]}
+
+query IITT
+SELECT source_snapshot, snapshot, changes::VARCHAR, resolved::VARCHAR FROM ducklake_merge_branch('dl',
+    'on_updated_on_main', resolve_tables => MAP {3: 'main'})
+----
+9	18	{}	{main=[3]}
+
+query TTT
+SELECT (SELECT list((id, v) ORDER BY id) FROM dl.deleted), (SELECT list((id, v) ORDER BY id) FROM dl.updated_on_branch),
+    (SELECT list((id, v) ORDER BY id) FROM dl.updated_on_main)
+----
+[(4, d), (9, branch)]	[(2, b), (3, c), (4, d)]	[(1, main), (2, b), (3, c), (4, d)]
+
+query III
+SELECT (SELECT count(*) FROM dl.deleted), (SELECT count(*) FROM dl.updated_on_branch),
+    (SELECT count(*) FROM dl.updated_on_main)
+----
+2	3	4
+
+query II
+SELECT min(id), max(id) FROM dl.deleted
+----
+4	9
+
+# the row both sides deleted keeps the date of main, the other rows of the commit take its new one
+query ITT
+SELECT snapshot_id, change_type, list((rowid, id) ORDER BY id) FROM ducklake_table_changes('dl', 'main', 'deleted', 10,
+    14) WHERE id < 5 GROUP BY ALL ORDER BY ALL
+----
+10	delete	[(0, 1), (2, 3)]
+13	delete	[(1, 2)]
+
+query IIIIII
+SELECT table_id, row_id, row_branch_id, row_snapshot, branch_id, end_snapshot
+FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
+----
+1	0	0	2	0	10
+1	1	0	2	0	13
+1	2	0	2	0	10
+2	0	0	5	0	11
+3	0	0	8	0	12
+
+# table 4 has two branches
+statement ok
+CREATE TABLE dl.twice AS FROM range(1, 7) t(id)
+
+foreach branch one two
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+statement ok
+DELETE FROM one.twice WHERE id <= 3
+
+statement ok
+DELETE FROM two.twice WHERE id IN (3, 4)
+
+foreach branch one two
+
+statement ok
+DETACH {branch}
+
+endloop
+
+statement ok
+DELETE FROM dl.twice WHERE id = 1
+
+# what the other branch deleted leaves no row of this one in doubt
+query IITT
+SELECT source_snapshot, snapshot, changes::VARCHAR, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'two',
+    resolve_tables => MAP {4: 'both'})
+----
+22	24	{inlined_delete=[4]}	{both=[4]}
+
+# a row that an earlier merge deleted counts as deleted by main
+query IITT
+SELECT source_snapshot, snapshot, changes::VARCHAR, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'one',
+    resolve_tables => MAP {4: 'both'})
+----
+21	26	{inlined_delete=[4]}	{both=[4]}
+
+query ITT
+SELECT snapshot_id, change_type, list(id ORDER BY id) FROM ducklake_table_changes('dl', 'main', 'twice', 21, 26)
+GROUP BY ALL ORDER BY ALL
+----
+23	delete	[1]
+24	delete	[3, 4]
+26	delete	[2]
+
+query II
+SELECT count(*), min(id) FROM dl.twice
+----
+2	5
+
+statement ok
+DETACH dl

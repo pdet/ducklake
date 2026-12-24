@@ -1,0 +1,128 @@
+# name: test/sql/branches/branch_merge_resolve_inherited_inlined_versions.test
+# description: an inlined row is deleted on both sides where its table, its row id and the snapshot of its insert agree
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.a (id INTEGER)
+
+statement ok
+CREATE TABLE dl.b (id INTEGER)
+
+# snapshot 3 writes the row ids 0 to 4 into both tables, snapshot 4 writes the row id 3 of table 1 again
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.a VALUES (1), (2), (3), (4), (5)
+
+statement ok
+INSERT INTO dl.b VALUES (1), (2), (3), (4), (5)
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE dl.a SET id = 40 WHERE id = 4
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.a WHERE id IN (1, 2, 40)
+
+statement ok
+DELETE FROM dev.b WHERE id IN (2, 3)
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dev
+
+# main deletes one row of each table with the branch and one alone at snapshot 6
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.a WHERE id IN (2, 3)
+
+statement ok
+DELETE FROM dl.b WHERE id IN (1, 2)
+
+statement ok
+COMMIT
+
+query IIT
+SELECT source_snapshot, snapshot, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both',
+    2: 'both'})
+----
+5	7	{both=[1, 2]}
+
+query TT
+SELECT (SELECT list(id ORDER BY id) FROM dl.a), (SELECT list(id ORDER BY id) FROM dl.b)
+----
+[5]	[4, 5]
+
+# the row id 1 of each table keeps the snapshot of main, every other one takes that of the side that deleted it
+query IIIII
+SELECT table_id, row_id, row_snapshot, branch_id, end_snapshot FROM meta.ducklake_inlined_data_visibility
+ORDER BY ALL
+----
+1	0	3	0	7
+1	1	3	0	6
+1	2	3	0	6
+1	3	3	0	4
+1	3	4	0	7
+2	0	3	0	6
+2	1	3	0	6
+2	2	3	0	7
+
+# a second row in doubt keeps both from a table whose first row allows it
+statement ok
+CREATE TABLE dl.c AS FROM (VALUES (1, 'a'), (2, 'b'), (3, 'c')) t(id, v)
+
+statement ok
+CALL ducklake_create_branch('dl', 'on_c')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS on_c (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'on_c', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM on_c.c WHERE id <= 2
+
+statement ok
+DETACH on_c
+
+statement ok
+DELETE FROM dl.c WHERE id = 1
+
+statement ok
+UPDATE dl.c SET v = 'main' WHERE id = 2
+
+statement error
+CALL ducklake_merge_branch('dl', 'on_c', resolve_tables => MAP {3: 'both'})
+----
+Cannot merge branch "on_c", table 3 cannot take both: snapshot 10 of the branch and snapshot 12 of main both deleted the inlined row with the id 1, and snapshot 12 of main also inserted into the table
+
+statement ok
+DETACH dl

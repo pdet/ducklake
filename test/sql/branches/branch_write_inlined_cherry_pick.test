@@ -292,18 +292,18 @@ UPDATE dl.k SET v = v WHERE i = 1
 statement ok
 DELETE FROM dl.k WHERE i = 1
 
-# low holds that row with the values of 14 as an inlined row of main, which a branch does not end
-statement error
+# low holds that row with the values of 14 as an inlined row of main, the pick deletes it on low
+query IIIII
 CALL ducklake_cherry_pick('low', 'main', 14)
 ----
-inlined rows it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table
+main	k	0	0	1
 
 query I
 SELECT id FROM low.current_snapshot()
 ----
-11
+12
 
 query T
 SELECT list((i, v) ORDER BY i)::VARCHAR FROM low.k
 ----
-[(1, a), (2, b)]
+[(2, b)]

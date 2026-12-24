@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_resolve_inlined_main_row_end.test
-# description: an end of a branch on an inlined row of main keeps its conflict beside an answer for its table
+# description: an end of a branch on an inlined row of main takes the answer for its table
 # group: [branches]
 
 require ducklake
@@ -21,7 +21,7 @@ CREATE TABLE dl.t (i INTEGER)
 statement ok
 INSERT INTO dl.t VALUES (1), (2), (3)
 
-# mix is branch 1 and continues from snapshot 2, it inlines a row at its snapshot 3 and deletes it at 4
+# mix is branch 1 and continues from snapshot 2, it inlines a row at 3 and deletes it with the row 2 of main at 4
 statement ok
 CALL ducklake_create_branch('dl', 'mix')
 
@@ -33,7 +33,7 @@ statement ok
 INSERT INTO mix.t VALUES (40)
 
 statement ok
-DELETE FROM mix.t WHERE i = 40
+DELETE FROM mix.t WHERE i IN (2, 40)
 
 statement ok
 DETACH mix
@@ -42,39 +42,19 @@ DETACH mix
 statement ok
 DELETE FROM dl.t WHERE i = 3
 
-# by hand the snapshot 4 of mix ends the row 2 of main as well
-statement ok
-INSERT INTO meta.ducklake_inlined_data_visibility VALUES (1, 1, 0, 2, 1, 4)
-
-# the insert of the branch takes both, the end on the row of main is a conflict without an answer
 query TITTTIIT
 SELECT unit, table_id, rule, branch_change, main_change, first_source_snapshot, main_snapshot, answers::VARCHAR
 FROM ducklake_merge_conflicts('dl', 'mix') ORDER BY first_source_snapshot
 ----
-table	1	attempting to insert into table with index "1" - but another transaction has deleted inlined data from it	inlined_insert	inlined_delete	3	4	[both]
-other	NULL	attempting to delete from table with index "1" - but another transaction has deleted from it	NULL	NULL	4	4	[]
+table	1	attempting to insert into table with index "1" - but another transaction has deleted inlined data from it	inlined_insert	inlined_delete	3	4	[main, both]
+table	1	attempting to delete from table with index "1" - but another transaction has deleted from it	inlined_delete	inlined_delete	4	4	[main, both]
 
-# both answers the insert and leaves the end its conflict
-query IITT
-SELECT source_snapshot, snapshot, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'mix', dry_run => true,
-    resolve_tables => MAP {1: 'both'})
+# without an answer the end keeps its conflict
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'mix', dry_run => true)
 ----
-3	5	NULL	{both=[1]}
-4	6	snapshot 4 of main - attempting to delete from table with index "1" - but another transaction has deleted from it	{both=[1]}
-
-statement error
-CALL ducklake_merge_branch('dl', 'mix', resolve_tables => MAP {1: 'both'})
-----
-its snapshot 4 meets snapshot 4 of main - attempting to delete from table with index "1" - but another transaction has deleted from it
-
-statement error
-CALL ducklake_merge_branch('dl', 'mix', resolve_tables => MAP {1: 'main'})
-----
-table 1 cannot take main: snapshot 4 of the branch ended an inlined row of main in it
-
-# without that end the snapshot ended a row of the branch alone and the merge lands with both
-statement ok
-DELETE FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 1 AND row_branch_id = 0
+3	5	snapshot 4 of main - attempting to insert into table with index "1" - but another transaction has deleted inlined data from it
+4	6	snapshot 4 of main - attempting to delete from table with index "1" - but another transaction has deleted from it
 
 query IITT
 SELECT source_snapshot, snapshot, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'mix',
@@ -86,9 +66,9 @@ SELECT source_snapshot, snapshot, conflict, resolved::VARCHAR FROM ducklake_merg
 query TT
 SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)), (SELECT list(i ORDER BY i) FROM dl.t)
 ----
-[1, 2, 40]	[1, 2]
+[1, 2, 40]	[1]
 
-# main writes a data file at snapshot 8, calm is branch 2 from 8: it inlines a row at 9 and deletes it at 10
+# main writes a data file at snapshot 8, calm is branch 2 from 8: it inlines a row at 9, deletes it and the row 1 at 10
 statement ok
 INSERT INTO dl.t SELECT 100 + range FROM range(20)
 
@@ -103,24 +83,20 @@ statement ok
 INSERT INTO calm.t VALUES (50)
 
 statement ok
-DELETE FROM calm.t WHERE i = 50
+DELETE FROM calm.t WHERE i IN (1, 50)
 
 statement ok
 DETACH calm
 
-# main deletes fifteen rows of its file at snapshot 10, which ends no inlined row
+# main deletes fifteen rows of its file at snapshot 10, the end of the branch meets nothing of main
 statement ok
 DELETE FROM dl.t WHERE i >= 105
-
-# by hand the snapshot 10 of calm ends the row 2 of main as well, an end that meets nothing of main
-statement ok
-INSERT INTO meta.ducklake_inlined_data_visibility VALUES (1, 1, 0, 2, 2, 10)
 
 query TITTTIIT
 SELECT unit, table_id, rule, branch_change, main_change, first_source_snapshot, main_snapshot, answers::VARCHAR
 FROM ducklake_merge_conflicts('dl', 'calm')
 ----
-table	1	attempting to insert into table with index "1" - but another transaction has deleted from it	inlined_insert	deleted_from_table	9	10	[both]
+table	1	attempting to insert into table with index "1" - but another transaction has deleted from it	inlined_insert	deleted_from_table	9	10	[main, both]
 
 # both answers the insert and the end moves with its snapshot
 query IITT
@@ -133,7 +109,7 @@ SELECT source_snapshot, snapshot, conflict, resolved::VARCHAR FROM ducklake_merg
 query TT
 SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 11)), (SELECT list(i ORDER BY i) FROM dl.t)
 ----
-[1, 2, 50, 100, 101, 102, 103, 104]	[1, 100, 101, 102, 103, 104]
+[1, 50, 100, 101, 102, 103, 104]	[100, 101, 102, 103, 104]
 
 # main inlines a row at snapshot 14, flat is branch 3 from 14: it inlines a row at 15 and deletes it at 16
 statement ok
@@ -174,28 +150,34 @@ INSERT INTO meta.ducklake_inlined_data_visibility VALUES (1, getvariable('seven'
 
 query TITTTIIT
 SELECT unit, table_id, rule, branch_change, main_change, first_source_snapshot, main_snapshot, answers::VARCHAR
-FROM ducklake_merge_conflicts('dl', 'flat') ORDER BY first_source_snapshot
+FROM ducklake_merge_conflicts('dl', 'flat') ORDER BY first_source_snapshot, main_snapshot
 ----
-table	1	attempting to insert into table with index "1" - but another transaction has deleted from it	inlined_insert	deleted_from_table	15	18	[both]
-other	NULL	attempting to delete from table with index "1" - but another transaction has flushed the inlined data	NULL	NULL	16	16	[]
+table	1	attempting to insert into table with index "1" - but another transaction has deleted from it	inlined_insert	deleted_from_table	15	18	[main, both]
+table	1	attempting to delete from table with index "1" - but another transaction has flushed the inlined data	inlined_delete	flushed_inlined	16	16	[main]
+table	1	attempting to delete from table with index "1" - but another transaction has inserted into it	inlined_delete	inserted_into_table	16	17	[main, both]
 
-# both answers the insert and leaves the end its conflict with the flush
-query IITT
-SELECT source_snapshot, snapshot, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'flat', dry_run => true,
-    resolve_tables => MAP {1: 'both'})
-----
-15	19	NULL	{both=[1]}
-16	20	snapshot 16 of main - attempting to delete from table with index "1" - but another transaction has flushed the inlined data	{both=[1]}
-
+# one conflict without the answer both is enough to refuse it for the table
 statement error
 CALL ducklake_merge_branch('dl', 'flat', resolve_tables => MAP {1: 'both'})
 ----
-its snapshot 16 meets snapshot 16 of main - attempting to delete from table with index "1" - but another transaction has flushed the inlined data
+table 1 cannot take both: snapshot 16 of main flushed the inlined data
 
-statement error
-CALL ducklake_merge_branch('dl', 'flat', resolve_tables => MAP {1: 'main'})
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'flat',
+    resolve_tables => MAP {1: 'main'})
 ----
-table 1 cannot take main: snapshot 16 of the branch ended an inlined row of main in it
+15	19	NULL	{main=[1]}
+16	20	NULL	{main=[1]}
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[7, 100, 101, 102, 103, 104, 200, 201, 202, 203, 204]
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 3
+----
+0
 
 statement ok
 DETACH dl

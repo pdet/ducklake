@@ -1,0 +1,150 @@
+# name: test/sql/branches/branch_merge_resolve_inherited_inlined_reset.test
+# description: the answers of a merge for inlined rows of main that a commit a reset kept deleted
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# main holds four inlined rows at snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the reset keeps the deletion of snapshot 3 and undoes the update of 4, behind it the branch deletes a third row at 4
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+UPDATE dev.t SET i = 20 WHERE i = 2
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+statement ok
+DETACH dev
+
+# main deletes the row of the kept commit at 5 and the row of the undone one at 6, and inserts a row at 7
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+statement ok
+INSERT INTO dl.t VALUES (9)
+
+query ITTIIIT
+SELECT table_id, branch_change, main_change, first_source_snapshot, main_snapshot, snapshots, answers
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY main_snapshot
+----
+1	inlined_delete	inlined_delete	3	5	2	[main, both]
+1	inlined_delete	inlined_insert	3	7	2	[main, both]
+
+# main leaves out the deletions of both rows, the ends main made itself stay
+statement ok
+BEGIN
+
+query IIT
+SELECT source_snapshot, snapshot, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+3	8	{main=[1]}
+4	9	{main=[1]}
+
+statement ok
+ROLLBACK
+
+# both deletes the shared row once, at the snapshot of main, and the third row at the new snapshot of the branch
+query IIT
+SELECT source_snapshot, snapshot, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+3	8	{both=[1]}
+4	9	{both=[1]}
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 8)), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+[1, 2, 3, 4]	[2, 3, 4]	[3, 4, 9]	[4, 9]
+
+query III
+SELECT row_id, end_snapshot, count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 0 GROUP BY ALL
+ORDER BY ALL
+----
+0	5	1
+1	6	1
+2	9	1
+
+# no row of the merged branch and of its kept commit is left
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_branch), (SELECT count(*) FROM meta.ducklake_inlined_data_visibility)
+----
+1	3
+
+# the answer main leaves out the deletion of a kept commit in a merge that commits
+statement ok
+CREATE TABLE dl.kept AS FROM range(1, 5) t(i)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev.kept WHERE i = 1
+
+statement ok
+DELETE FROM dev.kept WHERE i = 2
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 12)
+
+statement ok
+DELETE FROM dl.kept WHERE i = 3
+
+query IIT
+SELECT source_snapshot, snapshot, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {2: 'main'})
+----
+12	15	{main=[2]}
+
+query IT
+SELECT count(*), list(i ORDER BY i) FROM dl.kept
+----
+3	[1, 2, 4]
+
+query III
+SELECT row_id, branch_id, end_snapshot FROM meta.ducklake_inlined_data_visibility WHERE table_id = 2
+----
+2	0	14

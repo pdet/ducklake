@@ -247,11 +247,22 @@ SELECT list(i ORDER BY i) FROM dev.t
 statement ok
 CALL truncate_duckdb_logs()
 
-# a delete of dev that matches a row main inlined is refused, it leaves no row and no file
-statement error
+# a delete of dev on a row main inlined that is rolled back leaves no row and no file
+statement ok
+BEGIN
+
+query I
 DELETE FROM dev.t WHERE i = 1
 ----
-inlined rows it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table
+1
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 3, 42]
+
+statement ok
+ROLLBACK
 
 include test/template/branch_lake_state.test_template
 

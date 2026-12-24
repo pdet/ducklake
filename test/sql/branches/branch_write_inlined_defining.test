@@ -211,17 +211,28 @@ SELECT snapshot_id, changes::VARCHAR FROM dl.snapshots() ORDER BY snapshot_id
 3	{branches_created=[dev]}
 4	{inlined_insert=[1]}
 
-# a delete of dev on a row main inlined before the fork is refused with the way out, in either attach order
-statement error
+# dev deletes a row main inlined before the fork, in either attach order, and rolls the delete back
+statement ok
+BEGIN
+
+query I
 DELETE FROM dev.t WHERE i = 2
 ----
-inlined rows it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table
+1
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 3, 41]
+
+statement ok
+ROLLBACK
 
 include test/template/branch_lake_state.test_template
 
 endloop
 
-# the two refusals and the reads left no row and no file
+# the two deletes that were rolled back and the reads left no row and no file
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----

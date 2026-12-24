@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_resolve_inlined_main_row_end_commit.test
-# description: a commit of a merge that meets an end on an inlined row of main names no table that had its answer
+# description: a commit of a merge takes an end on an inlined row of main beside a commit of main behind the call
 # group: [branches]
 
 require ducklake
@@ -27,7 +27,8 @@ INSERT INTO dl.t SELECT 200 + range FROM range(40)
 statement ok
 INSERT INTO dl.t VALUES (1), (2), (3)
 
-# dev is branch 1 and continues from 4: it inlines a row at 5, at 6 it deletes it and twenty rows of the first file
+# dev is branch 1 and continues from 4: it inlines a row at 5, at 6 it deletes it, twenty rows of the first file and the
+# row 2 of main
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
@@ -42,7 +43,7 @@ statement ok
 BEGIN
 
 statement ok
-DELETE FROM dev.t WHERE i = 50
+DELETE FROM dev.t WHERE i IN (2, 50)
 
 statement ok
 DELETE FROM dev.t WHERE i >= 120 AND i < 200
@@ -57,10 +58,6 @@ DETACH dev
 statement ok
 DELETE FROM dl.t WHERE i >= 225
 
-# by hand the snapshot 6 of dev ends the row 2 of main as well
-statement ok
-INSERT INTO meta.ducklake_inlined_data_visibility VALUES (1, 81, 0, 4, 1, 6)
-
 # the call answers the one conflict it finds, the insert of the branch beside the delete of main
 statement ok con1
 BEGIN
@@ -72,19 +69,23 @@ SELECT source_snapshot, snapshot, conflict, resolved::VARCHAR FROM ducklake_merg
 5	7	NULL	{both=[1]}
 6	8	NULL	{both=[1]}
 
-# main inserts behind the call: the end on its row meets the insert at the commit, in a table that had its answer
+# main inserts behind the call: the end on its row meets the insert at the commit and takes the answer of the table
 statement ok con2
 INSERT INTO dl.t VALUES (7)
 
-statement error con1
+statement ok con1
 COMMIT
-----
-but another transaction has inserted into it. Run the dry run again, in a new transaction
 
 query I
 SELECT id FROM dl.current_snapshot()
 ----
-7
+10
+
+query IIT
+SELECT count(*) FILTER (WHERE i BETWEEN 100 AND 139), count(*) FILTER (WHERE i BETWEEN 200 AND 239),
+    list(i ORDER BY i) FILTER (WHERE i < 100) FROM dl.t
+----
+20	25	[1, 3, 7]
 
 statement ok
 DETACH dl
