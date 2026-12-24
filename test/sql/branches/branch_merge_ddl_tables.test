@@ -103,49 +103,36 @@ COMMIT
 
 include test/template/branch_write_invariants.test_template
 
-# what dev reads of its tables at each version and in the feed, a step counts from the snapshot dev continues from
-statement ok
-CREATE TEMP TABLE reads (lineage VARCHAR, read VARCHAR, step BIGINT, value VARCHAR)
+# what dev reads of its tables at each version and in the feed, main has to read the same seven versions above
+set variable lineage dev
 
-foreach version 3 4 5 6 7 8 9 10
+loop version 3 14
 
-statement ok
-INSERT INTO reads SELECT 'dev', 'first table', {version} - 2, list((a, rowid) ORDER BY i)::VARCHAR
-FROM dev.a AT (VERSION => {version})
+include test/template/branch_table_reads.test_template
 
 endloop
 
-foreach version 11 12 13
-
-statement ok
-INSERT INTO reads SELECT 'dev', 'first table', {version} - 2, list((b, rowid) ORDER BY i)::VARCHAR
-FROM dev.b AT (VERSION => {version})
-
-endloop
-
-foreach version 7 8 9 10 11 12 13
-
-statement ok
-INSERT INTO reads SELECT 'dev', 'partitioned', {version} - 2, list((p, rowid) ORDER BY rowid)::VARCHAR
-FROM dev.p AT (VERSION => {version})
-
-endloop
-
-statement ok
-INSERT INTO reads SELECT 'dev', 'changes', snapshot_id - 2, list((change_type, rowid, i, j, x) ORDER BY rowid)::VARCHAR
-FROM dev.table_changes('b', 3, 13) GROUP BY snapshot_id
-
-query ITT
-SELECT step, read, value FROM reads WHERE step IN (2, 7, 10) ORDER BY ALL
+query ITTT
+SELECT version, name, value, row_ids FROM table_reads WHERE version IN (4, 9, 12) AND name <> 't' ORDER BY ALL
 ----
-2	changes	[(insert, 0, 1, a, 5), (insert, 1, 2, b, 5), (insert, 2, 3, c, 5)]
-2	first table	[({'i': 1, 'j': a}, 0), ({'i': 2, 'j': b}, 1), ({'i': 3, 'j': c}, 2)]
-7	changes	[(delete, 0, 1, a, 5)]
-7	first table	[({'i': 2, 'j': b}, 1), ({'i': 3, 'j': c}, 2)]
-7	partitioned	[({'k': 1, 'v': x}, 0), ({'k': 1, 'v': y}, 1), ({'k': 2, 'v': z}, 2)]
-10	changes	[(insert, 3, 4, d, 6)]
-10	first table	[({'i': 2, 'j': b, 'x': 5}, 1), ({'i': 3, 'j': c, 'x': 5}, 2), ({'i': 4, 'j': d, 'x': 6}, 3)]
-10	partitioned	[({'k': 1, 'v': x}, 0), ({'k': 1, 'v': y}, 1), ({'k': 2, 'v': z}, 2)]
+4	a	[{'i': 1, 'j': a}, {'i': 2, 'j': b}, {'i': 3, 'j': c}]	[0, 1, 2]
+9	a	[{'i': 2, 'j': b}, {'i': 3, 'j': c}]	[1, 2]
+9	p	[{'k': 1, 'v': x}, {'k': 1, 'v': y}, {'k': 2, 'v': z}]	[0, 1, 2]
+12	b	[{'i': 2, 'j': b, 'x': 5}, {'i': 3, 'j': c, 'x': 5}, {'i': 4, 'j': d, 'x': 6}]	[1, 2, 3]
+12	p	[{'k': 1, 'v': x}, {'k': 1, 'v': y}, {'k': 2, 'v': z}]	[0, 1, 2]
+
+statement ok
+CREATE TEMP TABLE changes AS
+SELECT snapshot_id + 7 AS snapshot_id, rowid, change_type, i, j, x FROM dev.table_changes('b', 3, 13)
+
+query IITITI
+FROM changes ORDER BY ALL
+----
+11	0	insert	1	a	5
+11	1	insert	2	b	5
+11	2	insert	3	c	5
+16	0	delete	1	a	5
+19	3	insert	4	d	6
 
 foreach branch dev one
 
@@ -255,39 +242,27 @@ SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER 
 9	1	1
 
 # main reads at each of these versions what dev read at its own
-foreach version 10 11 12 13 14 15 16 17
+set variable lineage main
 
-statement ok
-INSERT INTO reads SELECT 'main', 'first table', {version} - 9, list((a, rowid) ORDER BY i)::VARCHAR
-FROM dl.a AT (VERSION => {version})
+loop version 10 21
 
-endloop
-
-foreach version 18 19 20
-
-statement ok
-INSERT INTO reads SELECT 'main', 'first table', {version} - 9, list((b, rowid) ORDER BY i)::VARCHAR
-FROM dl.b AT (VERSION => {version})
+include test/template/branch_table_reads.test_template
 
 endloop
-
-foreach version 14 15 16 17 18 19 20
-
-statement ok
-INSERT INTO reads SELECT 'main', 'partitioned', {version} - 9, list((p, rowid) ORDER BY rowid)::VARCHAR
-FROM dl.p AT (VERSION => {version})
-
-endloop
-
-statement ok
-INSERT INTO reads SELECT 'main', 'changes', snapshot_id - 9, list((change_type, rowid, i, j, x) ORDER BY rowid)::VARCHAR
-FROM dl.table_changes('b', 10, 20) GROUP BY snapshot_id
 
 query III
-SELECT count(*), count(m.lineage), count(*) FILTER (WHERE m.value IS NOT DISTINCT FROM d.value)
-FROM (FROM reads WHERE lineage = 'dev') d FULL JOIN (FROM reads WHERE lineage = 'main') m USING (read, step)
+SELECT count(*), count(m.name), count(*) FILTER (
+    WHERE (m.columns, m.value, m.row_ids) IS NOT DISTINCT FROM (d.columns, d.value, d.row_ids))
+FROM (FROM table_reads WHERE lineage = 'dev' AND name <> 't') d
+LEFT JOIN (FROM table_reads WHERE lineage = 'main') m ON m.name = d.name AND m.version = d.version + 7
 ----
-21	21	21
+19	19	19
+
+query II
+SELECT (SELECT count(*) FROM dl.table_changes('b', 10, 20)), count(*) FROM (
+    FROM changes INTERSECT SELECT snapshot_id, rowid, change_type, i, j, x FROM dl.table_changes('b', 10, 20))
+----
+5	5
 
 query T
 SELECT list(i) FROM dl.both

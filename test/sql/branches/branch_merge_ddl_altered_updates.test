@@ -74,25 +74,15 @@ FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
 statement ok
 CALL ducklake_rebase_branch('dl', 'dev')
 
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
-
-statement ok
-CREATE TEMP TABLE reads (run VARCHAR, version BIGINT, columns VARCHAR, value VARCHAR)
+set variable lineage dev
 
 loop version 7 14
 
-statement ok
-INSERT INTO reads SELECT 'rebased', {version}, any_value(typeof(t)), list((t, rowid) ORDER BY rowid)::VARCHAR
-FROM dev.t AT (VERSION => {version})
+include test/template/branch_table_reads.test_template
 
 endloop
 
 include test/template/branch_write_invariants.test_template
-
-statement ok
-DETACH dev
 
 # main writes the other table once more at 9, the commits of dev land two above
 statement ok
@@ -107,29 +97,25 @@ FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 statement ok
 CALL ducklake_merge_branch('dl', 'dev')
 
+# main reads at each version what dev read two snapshots earlier
+set variable lineage main
+
 loop version 9 17
 
-statement ok
-INSERT INTO reads SELECT 'merged', {version}, any_value(typeof(t)), list((t, rowid) ORDER BY rowid)::VARCHAR
-FROM dl.t AT (VERSION => {version})
+include test/template/branch_table_reads.test_template
 
 endloop
 
-query TIITT
-SELECT run, min(version), max(version), columns, value FROM reads GROUP BY run, columns, value ORDER BY 1, 2
+query TTTT
+SELECT list((lineage, version) ORDER BY lineage, version), columns, value, row_ids FROM table_reads WHERE name = 't'
+GROUP BY columns, value, row_ids ORDER BY min(version)
 ----
-merged	9	9	STRUCT(i INTEGER, j INTEGER)	[({'i': 1, 'j': 10}, 0), ({'i': 2, 'j': 20}, 1), ({'i': 3, 'j': 30}, 2), ({'i': 4, 'j': 40}, 3), ({'i': 5, 'j': 50}, 4)]
-merged	10	10	STRUCT(i INTEGER, j INTEGER, k INTEGER)	[({'i': 1, 'j': 10, 'k': 0}, 0), ({'i': 2, 'j': 20, 'k': 0}, 1), ({'i': 3, 'j': 30, 'k': 0}, 2), ({'i': 4, 'j': 40, 'k': 0}, 3), ({'i': 5, 'j': 50, 'k': 0}, 4)]
-merged	11	11	STRUCT(i INTEGER, j INTEGER, k INTEGER)	[({'i': 1, 'j': 10, 'k': 20}, 0), ({'i': 2, 'j': 20, 'k': 40}, 1), ({'i': 3, 'j': 30, 'k': 0}, 2), ({'i': 4, 'j': 40, 'k': 0}, 3), ({'i': 5, 'j': 50, 'k': 0}, 4)]
-merged	12	13	STRUCT(i INTEGER, j INTEGER, k INTEGER)	[({'i': 1, 'j': 10, 'k': 20}, 0), ({'i': 2, 'j': 20, 'k': 40}, 1), ({'i': 3, 'j': 30, 'k': 0}, 2)]
-merged	14	14	STRUCT(i INTEGER, k INTEGER)	[({'i': 1, 'k': 20}, 0), ({'i': 2, 'k': 40}, 1), ({'i': 3, 'k': 0}, 2)]
-merged	15	16	STRUCT(i INTEGER, k INTEGER)	[({'i': 2, 'k': 40}, 1), ({'i': 3, 'k': 0}, 2)]
-rebased	7	7	STRUCT(i INTEGER, j INTEGER)	[({'i': 1, 'j': 10}, 0), ({'i': 2, 'j': 20}, 1), ({'i': 3, 'j': 30}, 2), ({'i': 4, 'j': 40}, 3), ({'i': 5, 'j': 50}, 4)]
-rebased	8	8	STRUCT(i INTEGER, j INTEGER, k INTEGER)	[({'i': 1, 'j': 10, 'k': 0}, 0), ({'i': 2, 'j': 20, 'k': 0}, 1), ({'i': 3, 'j': 30, 'k': 0}, 2), ({'i': 4, 'j': 40, 'k': 0}, 3), ({'i': 5, 'j': 50, 'k': 0}, 4)]
-rebased	9	9	STRUCT(i INTEGER, j INTEGER, k INTEGER)	[({'i': 1, 'j': 10, 'k': 20}, 0), ({'i': 2, 'j': 20, 'k': 40}, 1), ({'i': 3, 'j': 30, 'k': 0}, 2), ({'i': 4, 'j': 40, 'k': 0}, 3), ({'i': 5, 'j': 50, 'k': 0}, 4)]
-rebased	10	11	STRUCT(i INTEGER, j INTEGER, k INTEGER)	[({'i': 1, 'j': 10, 'k': 20}, 0), ({'i': 2, 'j': 20, 'k': 40}, 1), ({'i': 3, 'j': 30, 'k': 0}, 2)]
-rebased	12	12	STRUCT(i INTEGER, k INTEGER)	[({'i': 1, 'k': 20}, 0), ({'i': 2, 'k': 40}, 1), ({'i': 3, 'k': 0}, 2)]
-rebased	13	13	STRUCT(i INTEGER, k INTEGER)	[({'i': 2, 'k': 40}, 1), ({'i': 3, 'k': 0}, 2)]
+[(dev, 7), (main, 9)]	STRUCT(i INTEGER, j INTEGER)	[{'i': 1, 'j': 10}, {'i': 2, 'j': 20}, {'i': 3, 'j': 30}, {'i': 4, 'j': 40}, {'i': 5, 'j': 50}]	[0, 1, 2, 3, 4]
+[(dev, 8), (main, 10)]	STRUCT(i INTEGER, j INTEGER, k INTEGER)	[{'i': 1, 'j': 10, 'k': 0}, {'i': 2, 'j': 20, 'k': 0}, {'i': 3, 'j': 30, 'k': 0}, {'i': 4, 'j': 40, 'k': 0}, {'i': 5, 'j': 50, 'k': 0}]	[0, 1, 2, 3, 4]
+[(dev, 9), (main, 11)]	STRUCT(i INTEGER, j INTEGER, k INTEGER)	[{'i': 1, 'j': 10, 'k': 20}, {'i': 2, 'j': 20, 'k': 40}, {'i': 3, 'j': 30, 'k': 0}, {'i': 4, 'j': 40, 'k': 0}, {'i': 5, 'j': 50, 'k': 0}]	[0, 1, 2, 3, 4]
+[(dev, 10), (dev, 11), (main, 12), (main, 13)]	STRUCT(i INTEGER, j INTEGER, k INTEGER)	[{'i': 1, 'j': 10, 'k': 20}, {'i': 2, 'j': 20, 'k': 40}, {'i': 3, 'j': 30, 'k': 0}]	[0, 1, 2]
+[(dev, 12), (main, 14)]	STRUCT(i INTEGER, k INTEGER)	[{'i': 1, 'k': 20}, {'i': 2, 'k': 40}, {'i': 3, 'k': 0}]	[0, 1, 2]
+[(dev, 13), (main, 15), (main, 16)]	STRUCT(i INTEGER, k INTEGER)	[{'i': 2, 'k': 40}, {'i': 3, 'k': 0}]	[1, 2]
 
 # the feed of main shows both images of an update and the deleted rows under the columns of now
 query IITII

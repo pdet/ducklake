@@ -82,37 +82,28 @@ ALTER TABLE dev.p RESET SORTED BY
 
 include test/template/branch_write_invariants.test_template
 
-# what dev reads of its tables at each version and in the feed, a step counts from the snapshot dev continues from
-statement ok
-CREATE TEMP TABLE reads (run VARCHAR, read VARCHAR, step BIGINT, value VARCHAR)
+# what dev reads of its tables at each version and in the feed, behind the rebase it reads the same six versions above
+set variable lineage dev
 
-foreach version 3 4 5 6 7 8 9 10 11
+loop version 3 12
 
-statement ok
-INSERT INTO reads SELECT 'before', 'first table', {version} - 2, list((a, rowid) ORDER BY i)::VARCHAR
-FROM dev.a AT (VERSION => {version})
+include test/template/branch_table_reads.test_template
 
 endloop
 
-foreach version 8 9 10 11
-
-statement ok
-INSERT INTO reads SELECT 'before', 'partitioned', {version} - 2, list((p, rowid) ORDER BY rowid)::VARCHAR
-FROM dev.p AT (VERSION => {version})
-
-endloop
-
-statement ok
-INSERT INTO reads SELECT 'before', 'changes', snapshot_id - 2, list((change_type, rowid, i, jj) ORDER BY rowid)::VARCHAR
-FROM dev.table_changes('a', 3, 11) GROUP BY snapshot_id
-
-query ITT
-SELECT step, read, value FROM reads WHERE step IN (2, 9) ORDER BY ALL
+query ITTT
+SELECT version, name, value, row_ids FROM table_reads WHERE version IN (4, 11) AND name <> 't' ORDER BY ALL
 ----
-2	changes	[(insert, 0, 1, a), (insert, 1, 2, b), (insert, 2, 3, c)]
-2	first table	[({'i': 1, 'j': a}, 0), ({'i': 2, 'j': b}, 1), ({'i': 3, 'j': c}, 2)]
-9	first table	[({'i': 2, 'jj': b}, 1), ({'i': 3, 'jj': c}, 2)]
-9	partitioned	[({'k': 1, 'v': x}, 0), ({'k': 1, 'v': y}, 1), ({'k': 2, 'v': z}, 2)]
+4	a	[{'i': 1, 'j': a}, {'i': 2, 'j': b}, {'i': 3, 'j': c}]	[0, 1, 2]
+11	a	[{'i': 2, 'jj': b}, {'i': 3, 'jj': c}]	[1, 2]
+11	p	[{'k': 1, 'v': x}, {'k': 1, 'v': y}, {'k': 2, 'v': z}]	[0, 1, 2]
+
+statement ok
+ALTER TABLE table_reads RENAME TO reads_before
+
+statement ok
+CREATE TEMP TABLE changes AS
+SELECT snapshot_id + 6 AS snapshot_id, rowid, change_type, i, jj FROM dev.table_changes('a', 3, 11)
 
 foreach branch dev one
 
@@ -221,31 +212,24 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-foreach version 9 10 11 12 13 14 15 16 17
+loop version 9 18
 
-statement ok
-INSERT INTO reads SELECT 'behind', 'first table', {version} - 8, list((a, rowid) ORDER BY i)::VARCHAR
-FROM dev.a AT (VERSION => {version})
+include test/template/branch_table_reads.test_template
 
 endloop
-
-foreach version 14 15 16 17
-
-statement ok
-INSERT INTO reads SELECT 'behind', 'partitioned', {version} - 8, list((p, rowid) ORDER BY rowid)::VARCHAR
-FROM dev.p AT (VERSION => {version})
-
-endloop
-
-statement ok
-INSERT INTO reads SELECT 'behind', 'changes', snapshot_id - 8, list((change_type, rowid, i, jj) ORDER BY rowid)::VARCHAR
-FROM dev.table_changes('a', 9, 17) GROUP BY snapshot_id
 
 query III
-SELECT count(*), count(a.run), count(*) FILTER (WHERE a.value IS NOT DISTINCT FROM b.value)
-FROM (FROM reads WHERE run = 'before') b FULL JOIN (FROM reads WHERE run = 'behind') a USING (read, step)
+SELECT count(*), count(a.name), count(*) FILTER (
+    WHERE (a.columns, a.value, a.row_ids) IS NOT DISTINCT FROM (b.columns, b.value, b.row_ids))
+FROM (FROM reads_before WHERE name <> 't') b LEFT JOIN table_reads a ON a.name = b.name AND a.version = b.version + 6
 ----
-15	15	15
+13	13	13
+
+query II
+SELECT (SELECT count(*) FROM dev.table_changes('a', 9, 17)), count(*) FROM (
+    FROM changes INTERSECT SELECT snapshot_id, rowid, change_type, i, jj FROM dev.table_changes('a', 9, 17))
+----
+4	4
 
 query TI
 SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT count(*) FROM dev.both)

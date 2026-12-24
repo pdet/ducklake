@@ -193,31 +193,25 @@ ORDER BY snapshot_id
 10	deleted_from_table:2
 
 # main reads its own columns at each version
-statement ok
-CREATE TEMP TABLE reads (name VARCHAR, version BIGINT, columns VARCHAR, value VARCHAR)
-
-foreach name t n
+set variable lineage main
 
 loop version 5 11
 
-statement ok
-INSERT INTO reads SELECT '{name}', {version}, any_value(typeof({name})), list(({name}, rowid) ORDER BY rowid)::VARCHAR
-FROM dl.{name} AT (VERSION => {version})
+include test/template/branch_table_reads.test_template
 
 endloop
 
-endloop
-
-query TIITT
-SELECT name, min(version), max(version), columns, value FROM reads GROUP BY name, columns, value ORDER BY 1, 2
+query TIITTT
+SELECT name, min(version), max(version), columns, value, row_ids FROM table_reads
+GROUP BY name, columns, value, row_ids ORDER BY 1, 2
 ----
-n	5	7	STRUCT(i INTEGER, j INTEGER)	[({'i': 1, 'j': 10}, 0)]
-n	8	8	STRUCT(i INTEGER, j INTEGER)	[({'i': 1, 'j': 10}, 0), ({'i': 2, 'j': 7}, 4)]
-n	9	9	STRUCT(i INTEGER, j INTEGER)	[({'i': 1, 'j': 10}, 0), ({'i': 2, 'j': 7}, 4), ({'i': 3, 'j': 30}, 5)]
-n	10	10	STRUCT(i INTEGER, j INTEGER)	[({'i': 2, 'j': 7}, 4), ({'i': 3, 'j': 30}, 5)]
-t	5	5	STRUCT(i INTEGER, j INTEGER)	[({'i': 1, 'j': 10}, 0), ({'i': 2, 'j': 20}, 1)]
-t	6	6	STRUCT(i INTEGER, j INTEGER)	[({'i': 1, 'j': 10}, 0), ({'i': 2, 'j': 20}, 1), ({'i': 3, 'j': 30}, 6)]
-t	7	10	STRUCT(i INTEGER, j INTEGER)	[({'i': 1, 'j': 10}, 0), ({'i': 2, 'j': 20}, 1), ({'i': 3, 'j': 30}, 6), ({'i': 5, 'j': 60}, 7)]
+n	5	7	STRUCT(i INTEGER, j INTEGER)	[{'i': 1, 'j': 10}]	[0]
+n	8	8	STRUCT(i INTEGER, j INTEGER)	[{'i': 1, 'j': 10}, {'i': 2, 'j': 7}]	[0, 4]
+n	9	9	STRUCT(i INTEGER, j INTEGER)	[{'i': 1, 'j': 10}, {'i': 2, 'j': 7}, {'i': 3, 'j': 30}]	[0, 4, 5]
+n	10	10	STRUCT(i INTEGER, j INTEGER)	[{'i': 2, 'j': 7}, {'i': 3, 'j': 30}]	[4, 5]
+t	5	5	STRUCT(i INTEGER, j INTEGER)	[{'i': 1, 'j': 10}, {'i': 2, 'j': 20}]	[0, 1]
+t	6	6	STRUCT(i INTEGER, j INTEGER)	[{'i': 1, 'j': 10}, {'i': 2, 'j': 20}, {'i': 3, 'j': 30}]	[0, 1, 6]
+t	7	10	STRUCT(i INTEGER, j INTEGER)	[{'i': 1, 'j': 10}, {'i': 2, 'j': 20}, {'i': 3, 'j': 30}, {'i': 5, 'j': 60}]	[0, 1, 6, 7]
 
 query I
 SELECT count(*) FROM duckdb_columns() WHERE database_name = 'dl'

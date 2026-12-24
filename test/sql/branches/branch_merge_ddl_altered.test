@@ -201,58 +201,36 @@ SELECT table_id, begin_snapshot, schema_version, branch_id FROM meta.ducklake_sc
 4	4	4	0
 4	11	5	0
 
-# main reads the tables at its own snapshots 8 to 12, at each landed commit and at the merge
-statement ok
-CREATE TEMP TABLE reads (name VARCHAR, version BIGINT, columns VARCHAR, value VARCHAR)
-
-foreach name t u o
+# main reads its tables at its own snapshots 8 to 12, at each landed commit and at the merge
+set variable lineage main
 
 loop version 8 31
 
-statement ok
-INSERT INTO reads SELECT '{name}', {version}, any_value(typeof({name})), list(({name}, rowid) ORDER BY rowid)::VARCHAR
-FROM dl.{name} AT (VERSION => {version})
+include test/template/branch_table_reads.test_template
 
 endloop
 
-endloop
-
-loop version 8 29
-
-statement ok
-INSERT INTO reads SELECT 'k', {version}, any_value(typeof(k)), list((k, rowid) ORDER BY rowid)::VARCHAR
-FROM dl.k AT (VERSION => {version})
-
-endloop
-
-loop version 29 31
-
-statement ok
-INSERT INTO reads SELECT 'kk', {version}, any_value(typeof(kk)), list((kk, rowid) ORDER BY rowid)::VARCHAR
-FROM dl.kk AT (VERSION => {version})
-
-endloop
-
-query TIIITT
-SELECT name, min(version), max(version), count(*), columns, value FROM reads GROUP BY name, columns, value ORDER BY 1, 2
+query TIIITTT
+SELECT name, min(version), max(version), count(*), columns, value, row_ids FROM table_reads
+GROUP BY name, columns, value, row_ids ORDER BY 1, 2
 ----
-k	8	11	4	STRUCT(p INTEGER, v VARCHAR)	[({'p': 1, 'v': y}, 0), ({'p': 2, 'v': x}, 1)]
-k	12	25	14	STRUCT(p INTEGER, v VARCHAR)	[({'p': 1, 'v': y}, 0), ({'p': 2, 'v': x}, 1), ({'p': 1, 'v': n}, 2), ({'p': 2, 'v': m}, 3)]
-k	26	28	3	STRUCT(p INTEGER, v VARCHAR)	[({'p': 1, 'v': y}, 0), ({'p': 2, 'v': x}, 1), ({'p': 1, 'v': n}, 2), ({'p': 2, 'v': m}, 3), ({'p': 1, 'v': o}, 4), ({'p': 1, 'v': q}, 5), ({'p': 2, 'v': p}, 6)]
-kk	29	30	2	STRUCT(p INTEGER, v VARCHAR)	[({'p': 1, 'v': y}, 0), ({'p': 2, 'v': x}, 1), ({'p': 1, 'v': n}, 2), ({'p': 2, 'v': m}, 3), ({'p': 1, 'v': o}, 4), ({'p': 1, 'v': q}, 5), ({'p': 2, 'v': p}, 6)]
-o	8	10	3	STRUCT(i INTEGER)	[({'i': 1}, 0)]
-o	11	30	20	STRUCT(i INTEGER, x INTEGER)	[({'i': 1, 'x': 7}, 0)]
-t	8	8	1	STRUCT(a INTEGER, b VARCHAR, c INTEGER, d INTEGER)	[({'a': 1, 'b': a, 'c': 10, 'd': 100}, 0), ({'a': 2, 'b': b, 'c': 20, 'd': 200}, 1)]
-t	9	12	4	STRUCT(a INTEGER, b VARCHAR, c INTEGER, d INTEGER)	[({'a': 1, 'b': a, 'c': 10, 'd': 100}, 0), ({'a': 2, 'b': b, 'c': 20, 'd': 200}, 1), ({'a': 9, 'b': m, 'c': 90, 'd': 900}, 2)]
-t	13	13	1	STRUCT(a INTEGER, b VARCHAR, c INTEGER, d INTEGER, e INTEGER)	[({'a': 1, 'b': a, 'c': 10, 'd': 100, 'e': 5}, 0), ({'a': 2, 'b': b, 'c': 20, 'd': 200, 'e': 5}, 1), ({'a': 9, 'b': m, 'c': 90, 'd': 900, 'e': 5}, 2)]
-t	14	14	1	STRUCT(a INTEGER, b VARCHAR, c INTEGER, d INTEGER, e INTEGER)	[({'a': 1, 'b': a, 'c': 10, 'd': 100, 'e': 5}, 0), ({'a': 2, 'b': b, 'c': 20, 'd': 200, 'e': 5}, 1), ({'a': 9, 'b': m, 'c': 90, 'd': 900, 'e': 5}, 2), ({'a': 3, 'b': c, 'c': 30, 'd': 300, 'e': 50}, 3)]
-t	15	15	1	STRUCT(a INTEGER, b VARCHAR, c INTEGER, d INTEGER, e INTEGER)	[({'a': 1, 'b': a, 'c': 10, 'd': 100, 'e': 5}, 0), ({'a': 2, 'b': b, 'c': 20, 'd': 200, 'e': 5}, 1), ({'a': 9, 'b': m, 'c': 90, 'd': 900, 'e': 5}, 2), ({'a': 3, 'b': c, 'c': 30, 'd': 300, 'e': 50}, 3), ({'a': 5, 'b': e, 'c': 50, 'd': 500, 'e': 51}, 4)]
-t	16	17	2	STRUCT(a INTEGER, c INTEGER, d INTEGER, e INTEGER)	[({'a': 1, 'c': 10, 'd': 100, 'e': 5}, 0), ({'a': 2, 'c': 20, 'd': 200, 'e': 5}, 1), ({'a': 9, 'c': 90, 'd': 900, 'e': 5}, 2), ({'a': 3, 'c': 30, 'd': 300, 'e': 50}, 3), ({'a': 5, 'c': 50, 'd': 500, 'e': 51}, 4)]
-t	18	18	1	STRUCT(a INTEGER, cc INTEGER, d INTEGER, e INTEGER)	[({'a': 1, 'cc': 10, 'd': 100, 'e': 5}, 0), ({'a': 2, 'cc': 20, 'd': 200, 'e': 5}, 1), ({'a': 9, 'cc': 90, 'd': 900, 'e': 5}, 2), ({'a': 3, 'cc': 30, 'd': 300, 'e': 50}, 3), ({'a': 5, 'cc': 50, 'd': 500, 'e': 51}, 4)]
-t	19	20	2	STRUCT(a INTEGER, cc INTEGER, d BIGINT, e INTEGER)	[({'a': 1, 'cc': 10, 'd': 100, 'e': 5}, 0), ({'a': 2, 'cc': 20, 'd': 200, 'e': 5}, 1), ({'a': 9, 'cc': 90, 'd': 900, 'e': 5}, 2), ({'a': 3, 'cc': 30, 'd': 300, 'e': 50}, 3), ({'a': 5, 'cc': 50, 'd': 500, 'e': 51}, 4)]
-t	21	30	10	STRUCT(a INTEGER, cc INTEGER, d BIGINT, e INTEGER)	[({'a': 1, 'cc': 10, 'd': 100, 'e': 5}, 0), ({'a': 2, 'cc': 20, 'd': 200, 'e': 5}, 1), ({'a': 9, 'cc': 90, 'd': 900, 'e': 5}, 2), ({'a': 3, 'cc': 30, 'd': 300, 'e': 50}, 3), ({'a': 5, 'cc': 50, 'd': 500, 'e': 51}, 4), ({'a': 4, 'cc': 40, 'd': 5000000000, 'e': 6}, 5)]
-u	8	9	2	STRUCT(i INTEGER, j INTEGER)	[({'i': 1, 'j': 10}, 0), ({'i': 2, 'j': 20}, 1), ({'i': 3, 'j': 30}, 2)]
-u	10	30	21	STRUCT(i INTEGER, j INTEGER)	[({'i': 2, 'j': 20}, 1), ({'i': 3, 'j': 30}, 2)]
+k	8	11	4	STRUCT(p INTEGER, v VARCHAR)	[{'p': 1, 'v': y}, {'p': 2, 'v': x}]	[0, 1]
+k	12	25	14	STRUCT(p INTEGER, v VARCHAR)	[{'p': 1, 'v': y}, {'p': 2, 'v': x}, {'p': 1, 'v': n}, {'p': 2, 'v': m}]	[0, 1, 2, 3]
+k	26	28	3	STRUCT(p INTEGER, v VARCHAR)	[{'p': 1, 'v': y}, {'p': 2, 'v': x}, {'p': 1, 'v': n}, {'p': 2, 'v': m}, {'p': 1, 'v': o}, {'p': 1, 'v': q}, {'p': 2, 'v': p}]	[0, 1, 2, 3, 4, 5, 6]
+kk	29	30	2	STRUCT(p INTEGER, v VARCHAR)	[{'p': 1, 'v': y}, {'p': 2, 'v': x}, {'p': 1, 'v': n}, {'p': 2, 'v': m}, {'p': 1, 'v': o}, {'p': 1, 'v': q}, {'p': 2, 'v': p}]	[0, 1, 2, 3, 4, 5, 6]
+o	8	10	3	STRUCT(i INTEGER)	[{'i': 1}]	[0]
+o	11	30	20	STRUCT(i INTEGER, x INTEGER)	[{'i': 1, 'x': 7}]	[0]
+t	8	8	1	STRUCT(a INTEGER, b VARCHAR, c INTEGER, d INTEGER)	[{'a': 1, 'b': a, 'c': 10, 'd': 100}, {'a': 2, 'b': b, 'c': 20, 'd': 200}]	[0, 1]
+t	9	12	4	STRUCT(a INTEGER, b VARCHAR, c INTEGER, d INTEGER)	[{'a': 1, 'b': a, 'c': 10, 'd': 100}, {'a': 2, 'b': b, 'c': 20, 'd': 200}, {'a': 9, 'b': m, 'c': 90, 'd': 900}]	[0, 1, 2]
+t	13	13	1	STRUCT(a INTEGER, b VARCHAR, c INTEGER, d INTEGER, e INTEGER)	[{'a': 1, 'b': a, 'c': 10, 'd': 100, 'e': 5}, {'a': 2, 'b': b, 'c': 20, 'd': 200, 'e': 5}, {'a': 9, 'b': m, 'c': 90, 'd': 900, 'e': 5}]	[0, 1, 2]
+t	14	14	1	STRUCT(a INTEGER, b VARCHAR, c INTEGER, d INTEGER, e INTEGER)	[{'a': 1, 'b': a, 'c': 10, 'd': 100, 'e': 5}, {'a': 2, 'b': b, 'c': 20, 'd': 200, 'e': 5}, {'a': 9, 'b': m, 'c': 90, 'd': 900, 'e': 5}, {'a': 3, 'b': c, 'c': 30, 'd': 300, 'e': 50}]	[0, 1, 2, 3]
+t	15	15	1	STRUCT(a INTEGER, b VARCHAR, c INTEGER, d INTEGER, e INTEGER)	[{'a': 1, 'b': a, 'c': 10, 'd': 100, 'e': 5}, {'a': 2, 'b': b, 'c': 20, 'd': 200, 'e': 5}, {'a': 9, 'b': m, 'c': 90, 'd': 900, 'e': 5}, {'a': 3, 'b': c, 'c': 30, 'd': 300, 'e': 50}, {'a': 5, 'b': e, 'c': 50, 'd': 500, 'e': 51}]	[0, 1, 2, 3, 4]
+t	16	17	2	STRUCT(a INTEGER, c INTEGER, d INTEGER, e INTEGER)	[{'a': 1, 'c': 10, 'd': 100, 'e': 5}, {'a': 2, 'c': 20, 'd': 200, 'e': 5}, {'a': 9, 'c': 90, 'd': 900, 'e': 5}, {'a': 3, 'c': 30, 'd': 300, 'e': 50}, {'a': 5, 'c': 50, 'd': 500, 'e': 51}]	[0, 1, 2, 3, 4]
+t	18	18	1	STRUCT(a INTEGER, cc INTEGER, d INTEGER, e INTEGER)	[{'a': 1, 'cc': 10, 'd': 100, 'e': 5}, {'a': 2, 'cc': 20, 'd': 200, 'e': 5}, {'a': 9, 'cc': 90, 'd': 900, 'e': 5}, {'a': 3, 'cc': 30, 'd': 300, 'e': 50}, {'a': 5, 'cc': 50, 'd': 500, 'e': 51}]	[0, 1, 2, 3, 4]
+t	19	20	2	STRUCT(a INTEGER, cc INTEGER, d BIGINT, e INTEGER)	[{'a': 1, 'cc': 10, 'd': 100, 'e': 5}, {'a': 2, 'cc': 20, 'd': 200, 'e': 5}, {'a': 9, 'cc': 90, 'd': 900, 'e': 5}, {'a': 3, 'cc': 30, 'd': 300, 'e': 50}, {'a': 5, 'cc': 50, 'd': 500, 'e': 51}]	[0, 1, 2, 3, 4]
+t	21	30	10	STRUCT(a INTEGER, cc INTEGER, d BIGINT, e INTEGER)	[{'a': 1, 'cc': 10, 'd': 100, 'e': 5}, {'a': 2, 'cc': 20, 'd': 200, 'e': 5}, {'a': 9, 'cc': 90, 'd': 900, 'e': 5}, {'a': 3, 'cc': 30, 'd': 300, 'e': 50}, {'a': 5, 'cc': 50, 'd': 500, 'e': 51}, {'a': 4, 'cc': 40, 'd': 5000000000, 'e': 6}]	[0, 1, 2, 3, 4, 5]
+u	8	9	2	STRUCT(i INTEGER, j INTEGER)	[{'i': 1, 'j': 10}, {'i': 2, 'j': 20}, {'i': 3, 'j': 30}]	[0, 1, 2]
+u	10	30	21	STRUCT(i INTEGER, j INTEGER)	[{'i': 2, 'j': 20}, {'i': 3, 'j': 30}]	[1, 2]
 
 # the feed shows the insert of main under the columns of dev as well
 query IIIIIII
@@ -342,14 +320,16 @@ SELECT count(*) FROM ducklake_list_files('dl', 't')
 ----
 3
 
+# main reads what it read before, its four tables at four of the versions
 foreach version 12 15 17 30
 
-query I
-SELECT (SELECT list((t, rowid) ORDER BY rowid)::VARCHAR FROM dl.t AT (VERSION => {version})) = value
-FROM reads WHERE name = 't' AND version = {version}
-----
-true
+include test/template/branch_table_reads.test_template
 
 endloop
+
+query I
+SELECT count(*) - count(DISTINCT (version, name, columns, value, row_ids)) FROM table_reads
+----
+16
 
 include test/template/branch_write_invariants.test_template

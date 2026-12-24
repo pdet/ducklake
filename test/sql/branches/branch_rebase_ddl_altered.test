@@ -196,54 +196,32 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-statement ok
-CREATE TEMP TABLE reads (name VARCHAR, version BIGINT, columns VARCHAR, value VARCHAR)
-
-foreach name k o
+set variable lineage dev
 
 loop version 8 27
 
-statement ok
-INSERT INTO reads SELECT '{name}', {version}, any_value(typeof({name})), list(({name}, rowid) ORDER BY rowid)::VARCHAR
-FROM dev.{name} AT (VERSION => {version})
+include test/template/branch_table_reads.test_template
 
 endloop
 
-endloop
-
-loop version 8 19
-
-statement ok
-INSERT INTO reads SELECT 't', {version}, any_value(typeof(t)), list((t, rowid) ORDER BY rowid)::VARCHAR
-FROM dev.t AT (VERSION => {version})
-
-endloop
-
-loop version 19 27
-
-statement ok
-INSERT INTO reads SELECT 'tt', {version}, any_value(typeof(tt)), list((tt, rowid) ORDER BY rowid)::VARCHAR
-FROM dev.tt AT (VERSION => {version})
-
-endloop
-
-query TIIITT
-SELECT name, min(version), max(version), count(*), columns, value FROM reads GROUP BY name, columns, value ORDER BY 1, 2
+query TIIITTT
+SELECT name, min(version), max(version), count(*), columns, value, row_ids FROM table_reads
+GROUP BY name, columns, value, row_ids ORDER BY 1, 2
 ----
-k	8	9	2	STRUCT(p INTEGER, v VARCHAR)	[({'p': 1, 'v': x}, 0), ({'p': 1, 'v': y}, 1), ({'p': 2, 'v': z}, 2)]
-k	10	26	16	STRUCT(p INTEGER, v VARCHAR)	[({'p': 1, 'v': y}, 1), ({'p': 2, 'v': z}, 2)]
-k	25	25	1	STRUCT(p INTEGER, v VARCHAR, w INTEGER)	[({'p': 1, 'v': y, 'w': 4}, 1), ({'p': 2, 'v': z, 'w': 4}, 2)]
-o	8	10	3	STRUCT(i INTEGER)	[({'i': 1}, 0)]
-o	11	26	16	STRUCT(i INTEGER, x INTEGER)	[({'i': 1, 'x': 7}, 0)]
-t	8	8	1	STRUCT(a INTEGER, b VARCHAR, c INTEGER)	[({'a': 1, 'b': a, 'c': 10}, 0), ({'a': 2, 'b': b, 'c': 20}, 1)]
-t	9	11	3	STRUCT(a INTEGER, b VARCHAR, c INTEGER)	[({'a': 1, 'b': a, 'c': 10}, 0), ({'a': 2, 'b': b, 'c': 20}, 1), ({'a': 9, 'b': m, 'c': 90}, 2)]
-t	12	12	1	STRUCT(a INTEGER, b VARCHAR, c INTEGER)	[({'a': 1, 'b': a, 'c': 10}, 0), ({'a': 2, 'b': b, 'c': 20}, 1), ({'a': 9, 'b': m, 'c': 90}, 2), ({'a': 8, 'b': n, 'c': 80}, 5)]
-t	13	13	1	STRUCT(a INTEGER, bb VARCHAR, c INTEGER)	[({'a': 1, 'bb': a, 'c': 10}, 0), ({'a': 2, 'bb': b, 'c': 20}, 1), ({'a': 9, 'bb': m, 'c': 90}, 2), ({'a': 8, 'bb': n, 'c': 80}, 5)]
-t	14	14	1	STRUCT(a INTEGER, bb VARCHAR, c INTEGER)	[({'a': 1, 'bb': a, 'c': 10}, 0), ({'a': 2, 'bb': b, 'c': 20}, 1), ({'a': 9, 'bb': m, 'c': 90}, 2), ({'a': 3, 'bb': c, 'c': 30}, 3), ({'a': 8, 'bb': n, 'c': 80}, 5)]
-t	15	16	2	STRUCT(a INTEGER, bb VARCHAR, c INTEGER, s STRUCT(x INTEGER, y VARCHAR))	[({'a': 1, 'bb': a, 'c': 10, 's': NULL}, 0), ({'a': 2, 'bb': b, 'c': 20, 's': NULL}, 1), ({'a': 9, 'bb': m, 'c': 90, 's': NULL}, 2), ({'a': 3, 'bb': c, 'c': 30, 's': NULL}, 3), ({'a': 8, 'bb': n, 'c': 80, 's': NULL}, 5)]
-t	17	17	1	STRUCT(a INTEGER, bb VARCHAR, c BIGINT, s STRUCT(x INTEGER, y VARCHAR))	[({'a': 1, 'bb': a, 'c': 10, 's': NULL}, 0), ({'a': 2, 'bb': b, 'c': 20, 's': NULL}, 1), ({'a': 9, 'bb': m, 'c': 90, 's': NULL}, 2), ({'a': 3, 'bb': c, 'c': 30, 's': NULL}, 3), ({'a': 8, 'bb': n, 'c': 80, 's': NULL}, 5)]
-t	18	18	1	STRUCT(a INTEGER, bb VARCHAR, c BIGINT, s STRUCT(x INTEGER, y VARCHAR))	[({'a': 1, 'bb': a, 'c': 10, 's': NULL}, 0), ({'a': 2, 'bb': b, 'c': 20, 's': NULL}, 1), ({'a': 9, 'bb': m, 'c': 90, 's': NULL}, 2), ({'a': 3, 'bb': c, 'c': 30, 's': NULL}, 3), ({'a': NULL, 'bb': d, 'c': NULL, 's': {'x': 1, 'y': z}}, 4), ({'a': 8, 'bb': n, 'c': 80, 's': NULL}, 5)]
-tt	19	26	8	STRUCT(a INTEGER, bb VARCHAR, c BIGINT, s STRUCT(x INTEGER, y VARCHAR))	[({'a': 1, 'bb': a, 'c': 10, 's': NULL}, 0), ({'a': 2, 'bb': b, 'c': 20, 's': NULL}, 1), ({'a': 9, 'bb': m, 'c': 90, 's': NULL}, 2), ({'a': 3, 'bb': c, 'c': 30, 's': NULL}, 3), ({'a': NULL, 'bb': d, 'c': NULL, 's': {'x': 1, 'y': z}}, 4), ({'a': 8, 'bb': n, 'c': 80, 's': NULL}, 5)]
+k	8	9	2	STRUCT(p INTEGER, v VARCHAR)	[{'p': 1, 'v': x}, {'p': 1, 'v': y}, {'p': 2, 'v': z}]	[0, 1, 2]
+k	10	26	16	STRUCT(p INTEGER, v VARCHAR)	[{'p': 1, 'v': y}, {'p': 2, 'v': z}]	[1, 2]
+k	25	25	1	STRUCT(p INTEGER, v VARCHAR, w INTEGER)	[{'p': 1, 'v': y, 'w': 4}, {'p': 2, 'v': z, 'w': 4}]	[1, 2]
+o	8	10	3	STRUCT(i INTEGER)	[{'i': 1}]	[0]
+o	11	26	16	STRUCT(i INTEGER, x INTEGER)	[{'i': 1, 'x': 7}]	[0]
+t	8	8	1	STRUCT(a INTEGER, b VARCHAR, c INTEGER)	[{'a': 1, 'b': a, 'c': 10}, {'a': 2, 'b': b, 'c': 20}]	[0, 1]
+t	9	11	3	STRUCT(a INTEGER, b VARCHAR, c INTEGER)	[{'a': 1, 'b': a, 'c': 10}, {'a': 2, 'b': b, 'c': 20}, {'a': 9, 'b': m, 'c': 90}]	[0, 1, 2]
+t	12	12	1	STRUCT(a INTEGER, b VARCHAR, c INTEGER)	[{'a': 1, 'b': a, 'c': 10}, {'a': 2, 'b': b, 'c': 20}, {'a': 9, 'b': m, 'c': 90}, {'a': 8, 'b': n, 'c': 80}]	[0, 1, 2, 5]
+t	13	13	1	STRUCT(a INTEGER, bb VARCHAR, c INTEGER)	[{'a': 1, 'bb': a, 'c': 10}, {'a': 2, 'bb': b, 'c': 20}, {'a': 9, 'bb': m, 'c': 90}, {'a': 8, 'bb': n, 'c': 80}]	[0, 1, 2, 5]
+t	14	14	1	STRUCT(a INTEGER, bb VARCHAR, c INTEGER)	[{'a': 1, 'bb': a, 'c': 10}, {'a': 2, 'bb': b, 'c': 20}, {'a': 9, 'bb': m, 'c': 90}, {'a': 3, 'bb': c, 'c': 30}, {'a': 8, 'bb': n, 'c': 80}]	[0, 1, 2, 3, 5]
+t	15	16	2	STRUCT(a INTEGER, bb VARCHAR, c INTEGER, s STRUCT(x INTEGER, y VARCHAR))	[{'a': 1, 'bb': a, 'c': 10, 's': NULL}, {'a': 2, 'bb': b, 'c': 20, 's': NULL}, {'a': 9, 'bb': m, 'c': 90, 's': NULL}, {'a': 3, 'bb': c, 'c': 30, 's': NULL}, {'a': 8, 'bb': n, 'c': 80, 's': NULL}]	[0, 1, 2, 3, 5]
+t	17	17	1	STRUCT(a INTEGER, bb VARCHAR, c BIGINT, s STRUCT(x INTEGER, y VARCHAR))	[{'a': 1, 'bb': a, 'c': 10, 's': NULL}, {'a': 2, 'bb': b, 'c': 20, 's': NULL}, {'a': 9, 'bb': m, 'c': 90, 's': NULL}, {'a': 3, 'bb': c, 'c': 30, 's': NULL}, {'a': 8, 'bb': n, 'c': 80, 's': NULL}]	[0, 1, 2, 3, 5]
+t	18	18	1	STRUCT(a INTEGER, bb VARCHAR, c BIGINT, s STRUCT(x INTEGER, y VARCHAR))	[{'a': 1, 'bb': a, 'c': 10, 's': NULL}, {'a': 2, 'bb': b, 'c': 20, 's': NULL}, {'a': 9, 'bb': m, 'c': 90, 's': NULL}, {'a': 3, 'bb': c, 'c': 30, 's': NULL}, {'a': NULL, 'bb': d, 'c': NULL, 's': {'x': 1, 'y': z}}, {'a': 8, 'bb': n, 'c': 80, 's': NULL}]	[0, 1, 2, 3, 4, 5]
+tt	19	26	8	STRUCT(a INTEGER, bb VARCHAR, c BIGINT, s STRUCT(x INTEGER, y VARCHAR))	[{'a': 1, 'bb': a, 'c': 10, 's': NULL}, {'a': 2, 'bb': b, 'c': 20, 's': NULL}, {'a': 9, 'bb': m, 'c': 90, 's': NULL}, {'a': 3, 'bb': c, 'c': 30, 's': NULL}, {'a': NULL, 'bb': d, 'c': NULL, 's': {'x': 1, 'y': z}}, {'a': 8, 'bb': n, 'c': 80, 's': NULL}]	[0, 1, 2, 3, 4, 5]
 
 # main keeps its names, types, default and comments
 query TTTTTT
