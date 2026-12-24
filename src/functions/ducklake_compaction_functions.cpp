@@ -354,6 +354,13 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		if (files_compacted_in_transaction.count(candidate.file.id)) {
 			continue;
 		}
+		auto last_snapshot = candidate.max_partial_file_snapshot.IsValid()
+		                         ? candidate.max_partial_file_snapshot.GetIndex()
+		                         : candidate.file.begin_snapshot;
+		if (last_snapshot > snapshot.snapshot_id) {
+			// a commit after the snapshot of this transaction can have written it with other columns
+			continue;
+		}
 		// only added files have a name mapping
 		if (candidate.file.mapping_id.IsValid() && rounds_added_file(candidate.schema_version)) {
 			continue;
