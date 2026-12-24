@@ -123,14 +123,17 @@ statement ok con2
 ROLLBACK
 
 # a metadata database that a transaction holds is not shared once another database has its name
+statement ok con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS held
+
 statement ok con2
 BEGIN
 
 statement ok con2
-FROM lake.t
+FROM held.t
 
 statement ok con1
-ATTACH OR REPLACE ':memory:' AS __ducklake_metadata_lake
+ATTACH OR REPLACE ':memory:' AS __ducklake_metadata_held
 
 statement error con1
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS second
