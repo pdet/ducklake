@@ -274,6 +274,8 @@ public:
 	bool HasLatestSnapshot();
 	//! Fails behind a read once the row of the attached branch is gone, allow_missing passes a dropped branch
 	void VerifyAttachedBranchRow(bool allow_missing = false);
+	//! The same check on branch rows the caller has listed, without them it lists the branches itself
+	void VerifyAttachedBranchRowIn(optional_ptr<const vector<DuckLakeBranchInfo>> listed, bool allow_missing = false);
 
 	static DuckLakeTransaction &Get(ClientContext &context, Catalog &catalog);
 
@@ -445,12 +447,14 @@ public:
 	void ReadPickedCommit(DuckLakePickedCommit &commit);
 	//! Fails with a conflict when the branch of the bound commit or a snapshot row that its read found is gone since
 	void CheckPickedSource(const DuckLakePickedCommit &commit);
-	//! Notes that the running query plans a cherry pick, fails if it plans a second or bound a function or a scan
+	//! Notes that the client plans a cherry pick, fails in a shared transaction or while a query with a note runs
 	void PlanPickAlone(ClientContext &context);
-	//! Whether the running query planned a cherry pick
-	bool QueryPlannedPick(ClientContext &context);
-	//! Notes that the running query bound a function or a scan of a table, a cherry pick it plans is refused
+	//! Whether a query that planned a cherry pick still runs in this transaction
+	bool QueryPlannedPick();
+	//! Notes that the client bound a function or a scan, a query that binds one fails while another client runs a pick
 	void BindWithoutPick(ClientContext &context, const string &function_name);
+	//! Whether the error refuses a function or a scan because a cherry pick runs beside it
+	static bool IsRefusedBesidePick(const std::exception &ex);
 	//! Notes that the steps of a cherry pick begin to run, the transaction commits only once the pick is recorded
 	void BeginPick();
 	//! Records a pick, whose commit takes the author, message and extra info of the picked commit if it has none
@@ -566,12 +570,12 @@ private:
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTagsInternal(bool with_snapshot_time = true);
 	//! The snapshot of a name under which this transaction changed a tag or a branch, unset when it changed neither
 	optional_idx ResolveChangedSnapshotName(const string &name);
-	//! The branch rows, refuses a new branch name that is main or taken
-	vector<DuckLakeBranchInfo> LoadBranchesForNewBranch(const string &name);
 	//! The plans a merge and a rebase share at the snapshot its caller read before the tag lock, queued for a call
 	vector<DuckLakeBranchMerge> ReplayBranch(ClientContext &context, const string &name, bool collect_conflicts,
 	                                         bool queue, bool changes_made, const DuckLakeSnapshot &target_head,
 	                                         const map<TableIndex, DuckLakeMergeAnswer> &answers, bool rebase);
+	//! The branch rows, refuses a new branch name that is main or taken
+	vector<DuckLakeBranchInfo> LoadBranchesForNewBranch(const string &name);
 	//! The version as the catalog looks it up, where a string can be the name of a tag or a branch
 	Value GetLookupVersion(const Value &version) const;
 	//! Forgets the snapshots of the versions that the catalog looks up as the name
@@ -654,7 +658,9 @@ private:
 	vector<pair<idx_t, Value>> extension_settings;
 	//! The connection that started the transaction, its metadata queries are logged against it
 	weak_ptr<ClientContext> starting_context;
-	//! The query the starting connection is running, if any
+	//! The base client of the starting connection, if it has one
+	weak_ptr<ClientContext> base_context;
+	//! The query the starting connection is running, else the one of its base client, if any
 	transaction_t GetActiveQuery() const;
 	unique_ptr<DuckLakeMetadataManager> metadata_manager;
 	mutex connection_lock;
