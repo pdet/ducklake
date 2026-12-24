@@ -445,6 +445,8 @@ public:
 	bool QueryPlannedPick();
 	//! Notes that the client bound a function or a scan, its query fails while another client runs a pick or a revert
 	void BindWithoutPick(ClientContext &context, const string &function_name);
+	//! Whether the error refuses a function or a scan because a cherry pick or a revert runs beside it
+	static bool IsRefusedBesidePick(const std::exception &ex);
 	//! Notes that the steps of a call of the function begin to run, the transaction commits only once it is recorded
 	void BeginPick(const string &function_name);
 	//! Records a pick or a revert, refuses a revert whose snapshots this transaction expired, keeps the info of a pick
