@@ -65,7 +65,7 @@ SELECT (SELECT list((i, j)) FROM dev.born_{way}), (SELECT list((i, j) ORDER BY i
 [(10, x)]	[(1, a), (2, b), (20, NULL)]
 
 query II
-SELECT (SELECT count(*) FROM meta.ducklake_column_mapping), (SELECT count(*) FROM meta.ducklake_name_mapping)
+SELECT (SELECT count(*) FROM meta.ducklake_column_mapping), (SELECT count(*) FROM meta.ducklake_name_mapping) -- {way}
 ----
 3	5
 
@@ -93,13 +93,13 @@ CALL ducklake_merge_branch('dl', 'dev')
 
 # the maps of the table of main stay in each way, also the one that dev wrote
 query I
-SELECT count(*) FROM meta.ducklake_column_mapping WHERE table_id = 1
+SELECT count(*) FROM meta.ducklake_column_mapping WHERE table_id = 1 -- {way}
 ----
 2
 
 skipif way=merge
 query II
-SELECT (SELECT count(*) FROM meta.ducklake_column_mapping), (SELECT count(*) FROM meta.ducklake_name_mapping)
+SELECT (SELECT count(*) FROM meta.ducklake_column_mapping), (SELECT count(*) FROM meta.ducklake_name_mapping) -- {way}
 ----
 2	3
 
@@ -111,7 +111,7 @@ SELECT (SELECT count(*) FROM meta.ducklake_column_mapping), (SELECT count(*) FRO
 
 skipif way=merge
 query T
-SELECT list((i, j) ORDER BY i) FROM dl.t
+SELECT list((i, j) ORDER BY i) FROM dl.t -- {way}
 ----
 [(1, a), (2, b)]
 

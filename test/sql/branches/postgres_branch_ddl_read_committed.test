@@ -2,8 +2,6 @@
 # description: schema changes of main under READ COMMITTED land or conflict in one attempt beside those of a branch
 # group: [branches]
 
-require notwindows
-
 require ducklake
 
 require parquet
@@ -157,7 +155,7 @@ CALL disable_logging()
 
 # main reads the ids behind those of dev and lands in its first attempt
 query IIII
-SELECT number_reads, id_reads, conflict_reads, batches FROM commit_log('dl')
+SELECT number_reads, id_reads, conflict_reads, batches FROM commit_log('dl') -- {count} {change}
 ----
 0	1	0	1
 

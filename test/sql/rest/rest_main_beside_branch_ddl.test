@@ -76,7 +76,7 @@ include test/template/branch_write_invariants.test_template
 query IIII
 SELECT response->'$.snapshot.snapshot_id', response->'$.snapshot.schema_version',
     response->'$.snapshot.next_catalog_id', response->'$.snapshot.next_file_id'
-FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', '')
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', '') -- {change}
 ----
 13	3	3	9
 

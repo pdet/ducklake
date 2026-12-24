@@ -119,7 +119,7 @@ SELECT (SELECT list(i ORDER BY i) FROM meta.ducklake_inlined_data_1_2_1),
        (SELECT list((row_id, row_snapshot, end_snapshot)) FROM meta.ducklake_inlined_data_visibility
         WHERE branch_id = 1 AND table_id = 1),
        (SELECT list((file_id, row_id, begin_snapshot)) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1),
-       (SELECT list(table_name) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1 AND table_id = 1)
+       (SELECT list(table_name) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1 AND table_id = 1) -- {step}
 ----
 [201, 202]	[(22, 4, 6)]	[(0, 0, 5)]	[ducklake_inlined_data_1_2_1]
 
@@ -128,18 +128,18 @@ query TTTT
 SELECT (SELECT (count(*), sum(i))::VARCHAR FROM dev.t AT (VERSION => 3)),
        (SELECT (count(*), sum(i))::VARCHAR FROM dev.t AT (VERSION => 4)),
        (SELECT (count(*), sum(i))::VARCHAR FROM dev.t AT (VERSION => 5)),
-       (SELECT (count(*), sum(i))::VARCHAR FROM dev.t AT (VERSION => 9))
+       (SELECT (count(*), sum(i))::VARCHAR FROM dev.t AT (VERSION => 9)) -- {step}
 ----
 (22, 413)	(24, 816)	(23, 815)	(22, 614)
 
 query TT
 SELECT (SELECT (count(*), sum(i))::VARCHAR FROM kid.t AT (VERSION => 6)),
-       (SELECT (count(*), sum(i))::VARCHAR FROM kid.t)
+       (SELECT (count(*), sum(i))::VARCHAR FROM kid.t) -- {step}
 ----
 (22, 614)	(26, 1824)
 
 query II
-SELECT count(*), sum(i) FROM dl.t AT (VERSION => 3)
+SELECT count(*), sum(i) FROM dl.t AT (VERSION => 3) -- {step}
 ----
 22	413
 
