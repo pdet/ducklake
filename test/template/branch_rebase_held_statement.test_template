@@ -1,4 +1,4 @@
-# Reads held behind their branch listing across a rebase, needs dl, gate_wait, a listing gate and the attach variables
+# Reads that a rebase or a drop of their branch lands inside, needs dl, gate_wait, a listing gate and attach variables
 
 statement ok
 CREATE TABLE dl.o (i INTEGER)
@@ -14,7 +14,7 @@ statement ok
 INSERT INTO dl.o VALUES (1)
 
 # the listings of a branch, its snapshots again in autocommit, and its reads at a version, a tag, its name and a time
-foreach held files snapshots tags info size auto version tag name time
+foreach held,event files,rebase snapshots,rebase tags,rebase info,rebase size,rebase auto,rebase version,drop tag,drop name,rebase time,drop
 
 statement ok
 CALL ducklake_create_branch('dl', 'held_{held}', version => 3)
@@ -178,14 +178,14 @@ onlyif held=version
 statement error
 SELECT count(*) FROM held_version_reader.t AT (VERSION => 5)
 ----
-The branch "held_version" that DuckLake "held_version_reader" is attached at was reset: detach and attach it again
+The branch "held_version" that DuckLake "held_version_reader" is attached at was dropped
 
 onlyif threadid=0
 onlyif held=tag
 statement error
 SELECT count(*) FROM held_tag_reader.t AT (VERSION => 'own_tag')
 ----
-The branch "held_tag" that DuckLake "held_tag_reader" is attached at was reset: detach and attach it again
+The branch "held_tag" that DuckLake "held_tag_reader" is attached at was dropped
 
 onlyif threadid=0
 onlyif held=name
@@ -199,7 +199,7 @@ onlyif held=time
 statement error
 SELECT count(*) FROM held_time_reader.t AT (TIMESTAMP => now())
 ----
-The branch "held_time" that DuckLake "held_time_reader" is attached at was reset: detach and attach it again
+The branch "held_time" that DuckLake "held_time_reader" is attached at was dropped
 
 # in autocommit the listing behind the head read waits
 onlyif threadid=0
@@ -238,14 +238,14 @@ onlyif threadid=1
 statement ok
 COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_{held}.csv'
 
-# the rebase commits once the listing waits
+# the rebase or the drop commits once the listing waits
 onlyif threadid=1
 statement ok
 {began}
 
 onlyif threadid=1
 statement ok
-CALL ducklake_rebase_branch('dl', 'held_{held}')
+CALL ducklake_{event}_branch('dl', 'held_{held}')
 
 onlyif threadid=1
 statement ok
@@ -253,7 +253,7 @@ statement ok
 
 endloop
 
-# ahead of the rebase the first statement made its read and then listed the branches, the last statement it sent
+# ahead of that the first statement made its read and then listed the branches, the last statement it sent
 skipif held=auto
 query T
 SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches' ELSE 'read' END
@@ -269,7 +269,7 @@ DETACH held_{held}_reader
 
 endloop
 
-# every branch holds its commits under the id the rebase gave its name and no other, held_time expired one of four
+# every branch that is left holds its two commits under the id the rebase gave its name and no other
 query TI
 SELECT b.branch_name, count(s.snapshot_id)
 FROM meta.ducklake_branch b LEFT JOIN meta.ducklake_snapshot s USING (branch_id)
@@ -281,7 +281,4 @@ held_info	2
 held_name	2
 held_size	2
 held_snapshots	2
-held_tag	2
 held_tags	2
-held_time	3
-held_version	2
