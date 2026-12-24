@@ -148,8 +148,8 @@ UPDATE meta.ducklake_branch SET parent_id = 0 WHERE branch_id = 3
 
 # by hand kid and dev each hold a version row of t above the fork, the commit of kid meets snapshot 4 of dev
 statement ok
-INSERT INTO meta.ducklake_table VALUES (1, uuid(), 4, 0, 'renamed', 't/', true, 2),
-    (1, uuid(), 4, 0, 'renamed', 't/', true, 1)
+INSERT INTO meta.ducklake_table (table_id, table_uuid, begin_snapshot, schema_id, table_name, path, path_is_relative,
+    branch_id) VALUES (1, uuid(), 4, 0, 'renamed', 't/', true, 2), (1, uuid(), 4, 0, 'renamed', 't/', true, 1)
 
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
