@@ -48,7 +48,7 @@ FROM lake.t
 statement error con2
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS second
 ----
-its ATTACH is not committed
+Resource In Use Error: Failed to attach database: database "lake" has the same metadata database
 
 statement ok con2
 ROLLBACK
@@ -82,6 +82,10 @@ does not match existing data path
 
 statement ok con1
 DETACH lake
+
+# its name is free for another database
+statement ok con1
+ATTACH ':memory:' AS second
 
 statement error con1
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS third

@@ -88,6 +88,12 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS third
 ----
 the metadata file is attached READ_ONLY - attach this DuckLake READ_ONLY too, or detach the READ_ONLY ones first
 
+# another failure beside them keeps its words
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS third (READ_ONLY, META_NONSENSE 1)
+----
+Failed to attach DuckLake MetaData "__ducklake_metadata_third"
+
 # a file that a plain ATTACH holds to write is not shared
 statement ok
 ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS plain
