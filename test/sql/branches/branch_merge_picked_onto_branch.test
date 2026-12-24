@@ -214,7 +214,7 @@ SELECT i, v FROM lake.u ORDER BY i
 1	new
 20	dev
 
-# a reset of src keeps 10 under the branch that committed it and undoes 11, the pick of 10 is met
+# a reset of src keeps 10 under the branch id it had and undoes 11, the pick of 10 is met
 statement ok
 CALL ducklake_reset_branch('lake', 'src', version => 10)
 
