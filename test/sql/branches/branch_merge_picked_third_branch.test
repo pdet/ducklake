@@ -151,12 +151,13 @@ CALL ducklake_cherry_pick('lake', 'moved', 11)
 statement ok
 CALL disable_logging()
 
-# a pick that runs to its end asks where its snapshot was made, unless every branch with a lower id still stands
+# a pick of a commit of a branch asks where it was first made once the pick has run to its end
 query T
 SELECT regexp_extract(query, 'ducklake_snapshot_remap WHERE (branch_id.*);', 1)
 FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE regexp_matches(query, 'old_snapshot_id FROM \S+ducklake_snapshot_remap WHERE branch_id')
+WHERE regexp_matches(query, 'old_snapshot_id FROM \S+ducklake_snapshot_remap WHERE branch_id') ORDER BY timestamp
 ----
+branch_id = 4 AND new_snapshot_id = 4
 branch_id = 6 AND new_snapshot_id = 11
 
 query T
