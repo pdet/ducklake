@@ -123,6 +123,16 @@ CALL postgres_execute('meta', 'DROP VIEW ducklake_schema')
 statement ok
 CALL postgres_execute('meta', 'ALTER TABLE table_to_read RENAME TO ducklake_schema')
 
+# a tag keeps the end of a dropped table and of its file, so an expiry reads the tables and the files
+statement ok
+CREATE TABLE dl.dropped AS FROM range(100)
+
+statement ok
+CALL ducklake_create_tag('dl', 'kept')
+
+statement ok
+DROP TABLE dl.dropped
+
 statement ok
 CALL postgres_execute('meta', 'ALTER SEQUENCE attempt RESTART')
 
