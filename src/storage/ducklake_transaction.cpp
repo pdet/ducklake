@@ -2201,7 +2201,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.catalog_version = ducklake_catalog.GetDuckLakeVersion();
 	context.commit_chain = ducklake_catalog.AttachedChain();
 	if (ducklake_catalog.OnBranch()) {
-		// the superseded inlined tables are tables of main, which a commit of a branch leaves
+		// the drop of superseded inlined tables looks at those of main alone, which a commit of a branch leaves
 		context.skip_drop_empty_inlined = true;
 		context.verify_branch_writes = [&]() {
 			VerifyBranchWrites(branch_check_failed);
