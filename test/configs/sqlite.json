@@ -28,16 +28,19 @@
     {
       "reason": "Puts a view with a DuckDB function in the place of a metadata table, which only a DuckDB catalog runs",
       "paths": [
+        "test/sql/branches/branch_revert_failed_read.test",
         "test/sql/branches/branch_merge_failed_listing.test",
         "test/sql/branches/branch_merge_inlined_rows_left.test",
-        "test/sql/branches/branch_merge_failed_read.test"
+        "test/sql/branches/branch_merge_failed_read.test",
+        "test/sql/branches/branch_revert_range_failed_read.test"
       ]
     },
     {
       "reason": "Test requires a Quack metadata catalog",
       "paths": [
         "test/sql/quack/inlined_superseded_drop_failure.test",
-        "test/sql/quack/server_side_commit_cache_clear.test"
+        "test/sql/quack/server_side_commit_cache_clear.test",
+        "test/sql/quack/table_deletions_inlined_read_first.test"
       ]
     },
     {
@@ -108,6 +111,8 @@
         "test/sql/branches/branch_cherry_pick_unknown_publication.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_unknown_publication.test",
         "test/sql/branches/branch_cherry_pick_range_statements.test",
+        "test/sql/branches/branch_revert_oracle.test",
+        "test/sql/branches/branch_revert_unknown_publication.test",
         "test/sql/remove_orphans/orphan_cleanup_head_error.test",
         "test/sql/remove_orphans/orphan_cleanup_lost_migration_race.test_slow"
       ]
@@ -181,6 +186,8 @@
         "test/sql/transaction/postgres_failed_rollback_releases_transaction.test",
         "test/sql/metadata/postgres_attach_cache_clear.test",
         "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",
+        "test/sql/table_changes/postgres_table_deletions_during_deletion_flush_read_committed.test",
+        "test/sql/table_changes/postgres_table_deletions_read_committed.test",
         "test/sql/catalog/snapshot_branch_key_statements_postgres.test",
         "test/sql/branches/postgres_branch_create_beside_expiry_read_committed.test",
         "test/sql/branches/postgres_branch_create_from_branch_beside_expiry_read_committed.test",
@@ -203,6 +210,7 @@
         "test/sql/branches/postgres_branch_rebase_held_since_read_committed.test",
         "test/sql/branches/postgres_branch_rebase_held_statement_read_committed.test",
         "test/sql/branches/postgres_branch_since_read_committed.test",
+        "test/sql/branches/postgres_branch_table_deletions_read_committed.test",
         "test/sql/branches/postgres_branch_reset_held_listing.test",
         "test/sql/branches/postgres_branch_reset_open_attach_read_committed.test",
         "test/sql/branches/postgres_branch_reset_read_committed.test",
@@ -266,6 +274,7 @@
         "test/sql/branches/branch_write_read_committed_type_swap_postgres.test",
         "test/sql/branches/branch_write_statements_postgres.test",
         "test/sql/branches/branch_write_beside_main_read_committed_postgres.test",
+        "test/sql/branches/postgres_branch_revert_read_committed.test",
         "test/sql/data_inlining/postgres_inlined_end_stays_beside_version.test",
         "test/sql/data_inlining/postgres_inlined_end_waits_for_late_payload.test",
         "test/sql/branches/branch_add_files_concurrent_read_committed_postgres.test",
@@ -336,7 +345,15 @@
         "test/sql/retry/id_counter_conflict.test",
         "test/sql/retry/id_counter_conflict_branch_functions.test",
         "test/sql/retry/id_counter_row_ids.test",
-        "test/sql/retry/retry_conflict_read_branch_events.test"
+        "test/sql/retry/retry_conflict_read_branch_events.test",
+        "test/sql/branches/branch_revert_open_transaction.test",
+        "test/sql/branches/branch_revert_expiry_of_main.test",
+        "test/sql/branches/branch_revert_concurrent.test",
+        "test/sql/branches/branch_revert_concurrent_flush.test",
+        "test/sql/branches/branch_revert_concurrent_open.test",
+        "test/sql/branches/branch_revert_concurrent_maintenance.test",
+        "test/sql/branches/branch_revert_beside_merge.test",
+        "test/sql/branches/branch_revert_expiry_ahead_of_call.test"
       ]
     },
     {
@@ -416,6 +433,7 @@
         "test/sql/branches/branch_rebase_orphan_cleanup.test",
         "test/sql/branches/branch_rebase_refusal_retry_words.test",
         "test/sql/branches/branch_rebase_reset_concurrent.test",
+        "test/sql/branches/branch_revert_concurrent_inlined.test",
         "test/sql/branches/branch_write_beside_checkpoint.test",
         "test/sql/branches/branch_write_beside_expiry.test",
         "test/sql/branches/branch_write_beside_flush.test",

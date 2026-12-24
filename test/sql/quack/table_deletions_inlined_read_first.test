@@ -1,0 +1,60 @@
+# name: test/sql/quack/table_deletions_inlined_read_first.test
+# description: The deletions of a change feed on Quack read the inlined deletions once, before the files
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
+	DATA_PATH '{DATA_PATH}/table_deletions_inlined_read_first', DATA_INLINING_ROW_LIMIT 10
+)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t SELECT range FROM range(20)
+
+statement ok
+INSERT INTO lake.t SELECT range + 100 FROM range(20)
+
+# an inlined deletion before the range, then its file is removed and the other file gets an inlined deletion
+statement ok
+DELETE FROM lake.t WHERE i = 0
+
+statement ok
+SET VARIABLE removed_file = (SELECT filename FROM lake.t WHERE i = 1)
+
+statement ok
+CALL ducklake_remove_data_files('lake', 't', getvariable('removed_file'))
+
+statement ok
+DELETE FROM lake.t WHERE i = 100
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+query II
+SELECT count(*), min(i) FROM ducklake_table_deletions('lake', 'main', 't', 5, 6)
+----
+20	1
+
+statement ok
+CALL disable_logging()
+
+# a flush between the two reads moves inlined deletions to a delete file, which the later read of the files has
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_inlined_delete_%' AND query NOT LIKE '%duckdb_tables()%'),
+       min(timestamp) FILTER (WHERE query LIKE '%SELECT file_id, row_id, begin_snapshot FROM%') <=
+       min(timestamp) FILTER (WHERE query LIKE '%main_results%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	true

@@ -1,4 +1,4 @@
-# Reads held behind their branch listing across a rebase, needs dl, gate_wait, a listing gate and the attach variables
+# Reads that a rebase or a drop of their branch lands inside, needs dl, gate_wait, a listing gate and attach variables
 
 statement ok
 CREATE TABLE dl.o (i INTEGER)
@@ -13,8 +13,8 @@ INSERT INTO dl.t VALUES (1), (2), (3)
 statement ok
 INSERT INTO dl.o VALUES (1)
 
-# the file list, the snapshots, the tags, the table sizes and the size of the database, and the snapshots in autocommit
-foreach held files snapshots tags info size auto
+# the listings of a branch, its snapshots again in autocommit, and its reads at a version, a tag, its name and a time
+foreach held files snapshots tags info size auto version tag name time
 
 statement ok
 CALL ducklake_create_branch('dl', 'held_{held}', version => 3)
@@ -30,6 +30,15 @@ INSERT INTO held_{held}.t VALUES (10)
 statement ok
 CALL ducklake_create_tag('held_{held}', 'own_{held}')
 
+# the branch that is read at a time commits a file as its snapshot 6 and expires its snapshot 5
+onlyif held=time
+statement ok
+INSERT INTO held_time.t VALUES (11)
+
+onlyif held=time
+statement ok
+CALL ducklake_expire_snapshots('held_time', versions => [5])
+
 # the reading attach is the one attach of the branch, the engine asks every attached catalog for its size
 statement ok
 DETACH held_{held}
@@ -39,13 +48,13 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_{held}_reader (DATA_PATH '{DATA_
     METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'held_{held}',
     DATA_INLINING_ROW_LIMIT 0)
 
-# the log is on while the statement first runs
+# the log is on while the first statement runs
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 concurrentloop threadid 0 2
 
-# the transaction reads its head by the statement it runs again
+# the transaction reads its head by its first statement
 onlyif threadid=0
 skipif held=auto
 statement ok
@@ -83,6 +92,35 @@ onlyif threadid=0
 onlyif held=size
 statement ok
 PRAGMA database_size
+
+# the reads of t first ask for version 4, as the transaction keeps the snapshot of an AT clause it looked up
+onlyif threadid=0
+onlyif held=version
+query I
+SELECT count(*) FROM held_version_reader.t AT (VERSION => 4)
+----
+4
+
+onlyif threadid=0
+onlyif held=tag
+query I
+SELECT count(*) FROM held_tag_reader.t AT (VERSION => 4)
+----
+4
+
+onlyif threadid=0
+onlyif held=name
+query I
+SELECT count(*) FROM held_name_reader.t AT (VERSION => 4)
+----
+4
+
+onlyif threadid=0
+onlyif held=time
+query I
+SELECT count(*) FROM held_time_reader.t AT (VERSION => 4)
+----
+4
 
 onlyif threadid=0
 statement ok
@@ -136,6 +174,34 @@ PRAGMA database_size
 ----
 The branch "held_size" that DuckLake "held_size_reader" is attached at was reset: detach and attach it again
 
+onlyif threadid=0
+onlyif held=version
+statement error
+SELECT count(*) FROM held_version_reader.t AT (VERSION => 5)
+----
+The branch "held_version" that DuckLake "held_version_reader" is attached at was dropped
+
+onlyif threadid=0
+onlyif held=tag
+statement error
+SELECT count(*) FROM held_tag_reader.t AT (VERSION => 'own_tag')
+----
+The branch "held_tag" that DuckLake "held_tag_reader" is attached at was dropped
+
+onlyif threadid=0
+onlyif held=name
+statement error
+SELECT count(*) FROM held_name_reader.t AT (VERSION => 'held_name')
+----
+The branch "held_name" that DuckLake "held_name_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif held=time
+statement error
+SELECT count(*) FROM held_time_reader.t AT (TIMESTAMP => now())
+----
+The branch "held_time" that DuckLake "held_time_reader" is attached at was dropped
+
 # in autocommit the listing behind the head read waits
 onlyif threadid=0
 onlyif held=auto
@@ -173,14 +239,32 @@ onlyif threadid=1
 statement ok
 COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_{held}.csv'
 
-# the rebase commits once the listing waits
+# the rebase or the drop commits once the listing waits
 onlyif threadid=1
 statement ok
 {began}
 
 onlyif threadid=1
+skipif held=version
+skipif held=tag
+skipif held=time
 statement ok
 CALL ducklake_rebase_branch('dl', 'held_{held}')
+
+onlyif threadid=1
+onlyif held=version
+statement ok
+CALL ducklake_drop_branch('dl', 'held_version')
+
+onlyif threadid=1
+onlyif held=tag
+statement ok
+CALL ducklake_drop_branch('dl', 'held_tag')
+
+onlyif threadid=1
+onlyif held=time
+statement ok
+CALL ducklake_drop_branch('dl', 'held_time')
 
 onlyif threadid=1
 statement ok
@@ -188,7 +272,7 @@ statement ok
 
 endloop
 
-# ahead of the rebase the statement made its read and then listed the branches, the last statement it sent
+# ahead of that the first statement made its read and then listed the branches, the last statement it sent
 skipif held=auto
 query T
 SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches' ELSE 'read' END
@@ -204,7 +288,7 @@ DETACH held_{held}_reader
 
 endloop
 
-# every branch holds its two commits under the id the rebase gave its name and no other
+# every branch that is left holds its two commits under the id the rebase gave its name and no other
 query TI
 SELECT b.branch_name, count(s.snapshot_id)
 FROM meta.ducklake_branch b LEFT JOIN meta.ducklake_snapshot s USING (branch_id)
@@ -213,6 +297,7 @@ WHERE b.branch_id <> 0 GROUP BY ALL ORDER BY ALL
 held_auto	2
 held_files	2
 held_info	2
+held_name	2
 held_size	2
 held_snapshots	2
 held_tags	2
