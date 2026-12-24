@@ -8319,16 +8319,18 @@ ORDER BY %s ASC;)",
 	return result;
 }
 
-unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataChanges(
-    DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot, const Identifier &inlined_table_name,
-    const vector<string> &columns_to_read, const Identifier &snapshot_column, const string &order) {
+unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataChanges(DuckLakeSnapshot start_snapshot,
+                                                                        DuckLakeSnapshot end_snapshot,
+                                                                        const Identifier &inlined_table_name,
+                                                                        const vector<string> &columns_to_read,
+                                                                        const Identifier &snapshot_column) {
 	auto projection = GetProjection(columns_to_read);
 	return Query(end_snapshot, StringUtil::Format(R"(
 SELECT %s
 FROM %s inlined_data
-WHERE inlined_data.%s >= %d AND inlined_data.%s <= {SNAPSHOT_ID}%s;)",
+WHERE inlined_data.%s >= %d AND inlined_data.%s <= {SNAPSHOT_ID};)",
 	                                              projection, InlinedRowSource(inlined_table_name), snapshot_column,
-	                                              start_snapshot.snapshot_id, snapshot_column, order));
+	                                              start_snapshot.snapshot_id, snapshot_column));
 }
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataInsertions(
@@ -8336,20 +8338,18 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataInsertions(
     const vector<string> &columns_to_read, optional_ptr<const DuckLakeBranchChain> read_chain) {
 	auto &chain = ReadChain(read_chain);
 	auto col_names = InlinedColNames();
-	// a cherry pick writes the rows in the order it reads them
-	auto order = read_chain ? StringUtil::Format("\nORDER BY inlined_data.%s ASC", col_names.row_id) : string();
 	if (chain.OnBranch()) {
 		// the versions born in the view from the start snapshot on, ended ones included
 		return Query(end_snapshot, StringUtil::Format(R"(
 SELECT %s
 FROM {METADATA_CATALOG}.%s inlined_data
-WHERE %s AND inlined_data.%s >= %d%s;)",
+WHERE %s AND inlined_data.%s >= %d;)",
 		                                              GetProjection(columns_to_read), inlined_table_name,
 		                                              InlinedBirthView(chain, col_names), col_names.begin_snapshot,
-		                                              start_snapshot.snapshot_id, order));
+		                                              start_snapshot.snapshot_id));
 	}
 	return ReadInlinedDataChanges(start_snapshot, end_snapshot, inlined_table_name, columns_to_read,
-	                              col_names.begin_snapshot, order);
+	                              col_names.begin_snapshot);
 }
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataDeletions(

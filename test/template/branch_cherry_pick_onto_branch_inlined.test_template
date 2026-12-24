@@ -382,3 +382,42 @@ query T
 SELECT list((id, a) ORDER BY rowid) FROM dev.t WHERE id BETWEEN 50 AND 52
 ----
 [(50, 50), (51, NULL), (52, NULL)]
+
+# nine rows inserted beside an updated one keep their order where an ALTER and a flush of main left them in a file since
+statement ok
+CREATE TABLE lake.v AS SELECT i AS a FROM range(1000) r(i)
+
+statement ok
+CALL ducklake_create_branch('lake', 'tip')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tip (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'tip')
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.v SET a = NULL WHERE a = 0
+
+statement ok
+INSERT INTO lake.v SELECT i FROM range(1000, 1009) r(i)
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE lake.v ADD COLUMN b INTEGER
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+query TTIII
+CALL ducklake_cherry_pick('tip', 'main', 22)
+----
+main	v	9	1	0
+
+query T
+SELECT list(a ORDER BY rowid) FROM tip.v WHERE a >= 1000
+----
+[1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008]

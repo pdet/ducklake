@@ -25,6 +25,7 @@
 #include "duckdb/planner/operator/logical_extension_operator.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_insert.hpp"
+#include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 
 namespace duckdb {
@@ -584,10 +585,10 @@ static unique_ptr<LogicalOperator> PlanPickedDelete(ClientContext &context, Bind
 	return std::move(del);
 }
 
-//! The rows the commit wrote, the new versions of the rows it updated with their row ids or the rows it inserted
+//! The new versions of the rows the commit updated or the rows it inserted, with their row ids where asked for
 static unique_ptr<LogicalOperator> ScanWrittenRows(ClientContext &context, Binder &binder,
                                                    DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
-                                                   DuckLakeTableEntry &table, bool updated_rows) {
+                                                   DuckLakeTableEntry &table, bool updated_rows, bool row_ids) {
 	auto written_rows =
 	    ScanPickedChanges(context, binder, transaction, commit, table, DuckLakeScanType::SCAN_INSERTIONS, true, true);
 	auto written = ColumnRefs(*written_rows);
@@ -597,12 +598,24 @@ static unique_ptr<LogicalOperator> ScanWrittenRows(ClientContext &context, Binde
 	// a row is updated by the commit when its row id stands among the rows it removed as well
 	auto rows = JoinRowIds(context, binder, updated_rows ? JoinType::SEMI : JoinType::ANTI, std::move(written_rows),
 	                       *written.back(), std::move(removed_rows), *removed[0]);
-	if (!updated_rows) {
-		// an inserted row gets a new row id
+	if (!row_ids) {
 		written.pop_back();
 	}
 	auto result = make_uniq<LogicalProjection>(binder.GenerateTableIndex(), std::move(written));
 	result->children.push_back(std::move(rows));
+	return std::move(result);
+}
+
+//! The rows in the order of the row ids in their last column, without that column
+static unique_ptr<LogicalOperator> SortByRowId(Binder &binder, unique_ptr<LogicalOperator> rows) {
+	auto columns = ColumnRefs(*rows);
+	vector<BoundOrderByNode> orders;
+	orders.emplace_back(OrderType::ASCENDING, OrderByNullType::NULLS_LAST, std::move(columns.back()));
+	columns.pop_back();
+	auto sorted_rows = make_uniq<LogicalOrder>(std::move(orders));
+	sorted_rows->children.push_back(std::move(rows));
+	auto result = make_uniq<LogicalProjection>(binder.GenerateTableIndex(), std::move(columns));
+	result->children.push_back(std::move(sorted_rows));
 	return std::move(result);
 }
 
@@ -628,7 +641,7 @@ static unique_ptr<LogicalOperator> PlanStepResult(Binder &binder, DuckLakeTableE
 //! The steps that write the changes of the picked commit to a table, in the order they run in
 static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTransaction &transaction,
                             const shared_ptr<DuckLakePickedCommit> &commit, DuckLakeTableEntry &table,
-                            bool table_inserted_into, bool table_deleted_from,
+                            bool table_inserted_into, bool inserts_inlined, bool table_deleted_from,
                             vector<unique_ptr<LogicalOperator>> &steps) {
 	if (table_deleted_from) {
 		steps.push_back(PlanStepResult(
@@ -641,18 +654,18 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
 	if (table_deleted_from && table_inserted_into) {
 		// the new versions follow the delete, which must not read them under the row ids it deletes
 		auto update = make_uniq<DuckLakeLogicalCherryPickUpdate>(binder.GenerateTableIndex(), table);
-		update->SetChild(ScanWrittenRows(context, binder, transaction, *commit, table, true));
+		update->SetChild(ScanWrittenRows(context, binder, transaction, *commit, table, true, true));
 		steps.push_back(PlanStepResult(binder, table, std::move(update), ROWS_UPDATED_COLUMN));
 	}
 	if (table_inserted_into) {
 		// the rows the commit inserted get new row ids through the insert of the attached branch
 		auto insert = make_uniq<LogicalInsert>(table, binder.GenerateTableIndex());
-		if (table_deleted_from) {
-			insert->children.push_back(ScanWrittenRows(context, binder, transaction, *commit, table, false));
-		} else {
-			insert->children.push_back(ScanPickedChanges(context, binder, transaction, *commit, table,
-			                                             DuckLakeScanType::SCAN_INSERTIONS, true, false));
-		}
+		auto rows = table_deleted_from
+		                ? ScanWrittenRows(context, binder, transaction, *commit, table, false, inserts_inlined)
+		                : ScanPickedChanges(context, binder, transaction, *commit, table,
+		                                    DuckLakeScanType::SCAN_INSERTIONS, true, inserts_inlined);
+		// the new row ids of an inlined commit follow the order of the old ones
+		insert->children.push_back(inserts_inlined ? SortByRowId(binder, std::move(rows)) : std::move(rows));
 		steps.push_back(PlanStepResult(binder, table, std::move(insert), ROWS_INSERTED_COLUMN));
 	}
 }
@@ -692,7 +705,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	for (auto &table_id : tables) {
 		auto &table = GetPickedTable(transaction, *commit, table_id);
 		PlanPickedTable(context, binder, transaction, commit, table, inserted_tables.count(table_id) > 0,
-		                deleted_tables.count(table_id) > 0, steps);
+		                changes.tables_inserted_inlined.count(table_id) > 0, deleted_tables.count(table_id) > 0, steps);
 	}
 	return binder.UnionOperators(std::move(steps), CherryPickStepTypes().size());
 }
