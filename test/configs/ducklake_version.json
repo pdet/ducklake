@@ -814,6 +814,7 @@
         "test/sql/branches/branch_merge_resolve_both.test",
         "test/sql/branches/branch_merge_resolve_picked.test",
         "test/sql/branches/branch_merge_resolve_picked_tables.test",
+        "test/sql/branches/branch_merge_resolve_picked_third_branch.test",
         "test/sql/branches/branch_merge_resolve_both_attempted.test",
         "test/sql/branches/branch_merge_resolve_both_boundaries.test",
         "test/sql/branches/branch_merge_resolve_both_commit.test",
