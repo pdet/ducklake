@@ -758,7 +758,7 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
 static void AddPickedTables(const DuckLakePickedCommit &commit, bool range, set<TableIndex> &inserted_tables,
                             set<TableIndex> &deleted_tables) {
 	if (range && commit.changes_made.empty()) {
-		// DuckDB 1.3 listed no change for a commit that inlined its rows, the range would leave them out
+		// DuckDB 1.3 listed no change for rows it inlined, a merge lists none for the creation of a branch it copies
 		DuckLakeTransaction::ThrowCannotCherryPick(commit, "its change list is empty");
 	}
 	string other_change;
