@@ -1,0 +1,143 @@
+# name: test/sql/branches/branch_rebase_answers_expiry.test
+# description: an expiry of the commits a rebase emptied and of the snapshot that names the answers
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables t and u have the ids 1 and 2, snapshot 3 is the fork
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+DELETE FROM dev.t WHERE i >= 2
+
+statement ok
+INSERT INTO dev.u VALUES (7)
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.t VALUES (9)
+
+query IITTIT
+SELECT * FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+4	6	{}	NULL	0	{main=[1]}
+5	7	{tables_inserted_into=[2]}	NULL	0	{}
+6	8	{}	NULL	0	{main=[1]}
+
+# the branch expires its first emptied commit at its snapshot 9
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [6])
+----
+6
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dev') WHERE snapshot_id > 5 ORDER BY snapshot_id
+----
+7	{tables_inserted_into=[2]}
+8	{}
+9	{snapshots_expired=[6]}
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 7)), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+[1, 2, 3, 9]	[1, 2, 3, 9]
+
+statement ok
+DETACH dev
+
+# a rebase behind it plans the expired commit and the emptied one with the others and needs no answer, the plan
+# shows the list of the expiry as it stands on the branch
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+query IITTIT
+SELECT * FROM ducklake_rebase_branch('dl', 'dev')
+----
+6	8	{}	NULL	0	{}
+7	9	{tables_inserted_into=[2]}	NULL	0	{}
+8	10	{}	NULL	0	{}
+9	11	{snapshots_expired=[6]}	NULL	0	{}
+
+# main expires the snapshot that names the answers of the first rebase
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [6])
+----
+6
+
+query I
+SELECT count(*) FROM ducklake_snapshots('dl') WHERE snapshot_id = 6
+----
+0
+
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev')
+----
+8	10	{}	NULL	0	{}
+9	11	{tables_inserted_into=[2]}	NULL	0	{}
+10	12	{}	NULL	0	{}
+11	13	{snapshots_expired=[8]}	NULL	0	{}
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[2, 3, 9]	[7]
+
+# every other snapshot of main goes, and each file that was scheduled
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT count(*) > 0 FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+true
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[2, 3, 9]	[7]
+
+statement ok
+DETACH dl

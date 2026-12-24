@@ -89,7 +89,7 @@ SET VARIABLE old_time = (SELECT snapshot_time::TIMESTAMPTZ FROM meta.ducklake_sn
 query IITTIT
 SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
 ----
-3	5	{tables_inserted_into=[1]}	NULL	0	dev
+3	5	{tables_inserted_into=[1]}	NULL	0	{}	dev
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id

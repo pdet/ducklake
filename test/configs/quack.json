@@ -355,6 +355,8 @@
         "test/sql/remove_orphans/metadata_in_data_path.test",
         "test/sql/branches/branch_merge_unknown_publication_files.test",
         "test/sql/branches/branch_rebase_unknown_publication_files.test",
+        "test/sql/branches/branch_merge_dated_back_delete_file_read_failed.test",
+        "test/sql/branches/branch_merge_dated_back_delete_file_read_retry.test",
         "test/sql/transaction/commit_unknown_publication_fatal_error.test",
         "test/sql/transaction/commit_unknown_publication_files.test",
         "test/sql/transaction/commit_unknown_publication_conflict_words.test",
@@ -503,7 +505,9 @@
       "paths": [
         "test/sql/branches/branch_merge_into_parent_retried_files.test",
         "test/sql/branches/branch_merge_replay_data_files_retried.test",
+        "test/sql/branches/branch_rebase_across_rewrite_retried.test",
         "test/sql/branches/branch_merge_replay_delete_files_retried.test",
+        "test/sql/branches/branch_merge_across_rewrite_retried.test",
         "test/sql/branches/branch_merge_resolve_both_commit.test",
         "test/sql/branches/branch_merge_resolve_commit_attempts.test"
       ]
@@ -516,7 +520,8 @@
         "test/sql/branches/branch_merge_fork_above_main.test",
         "test/sql/branches/branch_merge_refusal_retry_words.test",
         "test/sql/branches/branch_rebase_concurrent_attempts.test",
-        "test/sql/branches/branch_rebase_refusal_retry_words.test"
+        "test/sql/branches/branch_rebase_refusal_retry_words.test",
+        "test/sql/branches/branch_merge_dated_back_delete_file_read_error.test"
       ]
     },
     {

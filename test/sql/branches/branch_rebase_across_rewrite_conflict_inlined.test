@@ -1,0 +1,97 @@
+# name: test/sql/branches/branch_rebase_across_rewrite_conflict_inlined.test
+# description: an inlined deletion of main behind the fork, on a file it rewrote or on the file it wrote, keeps the conflict
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# two tables with a data file each, main deletes 200 rows of each into a delete file before the branch
+foreach name before behind
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(1000)
+
+statement ok
+DELETE FROM dl.{name} WHERE i < 200
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main deletes two rows of the first table inlined at 8 and 9, rewrites both files at 10 and deletes a row of the
+# file it wrote for the second table inlined at 11
+statement ok
+DELETE FROM dl.before WHERE i = 700
+
+statement ok
+DELETE FROM dl.before WHERE i = 701
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0.1)
+
+statement ok
+DELETE FROM dl.behind WHERE i = 700
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 0
+----
+2
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_2 WHERE branch_id = 0
+----
+1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name before behind
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 500
+
+endloop
+
+statement ok
+DETACH dev
+
+# both files meet a deletion of main, as with a delete file
+query IIT
+SELECT source_snapshot, snapshot, regexp_replace(conflict, '^snapshot \d+ of main - ', '')
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => true) ORDER BY source_snapshot
+----
+7	12	attempting to delete from file with index "0" - but another transaction has deleted from it
+8	13	attempting to delete from file with index "2" - but another transaction has deleted from it
+
+# each names a snapshot of main, for the old file the first of its two inlined deletions
+query II
+SELECT source_snapshot, regexp_extract(conflict, '^snapshot (\d+) of main - ', 1)
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => true) ORDER BY source_snapshot
+----
+7	8
+8	10
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+its snapshot 7 meets snapshot 8 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	6

@@ -81,6 +81,7 @@ snapshot	BIGINT
 changes	MAP(VARCHAR, VARCHAR[])
 conflict	VARCHAR
 rewritten_files	BIGINT
+resolved	MAP(VARCHAR, VARCHAR[])
 branch_name	VARCHAR
 
 # the row of main under another name is main
@@ -772,7 +773,7 @@ CREATE TABLE plan AS SELECT * FROM ducklake_rebase_branch('dl', 'dry', dry_run =
 query IITTIT
 SELECT * FROM plan
 ----
-13	14	{tables_inserted_into=[2]}	NULL	0	dry
+13	14	{tables_inserted_into=[2]}	NULL	0	{}	dry
 
 # a transaction that planned a rebase writes to another database
 statement ok
@@ -807,7 +808,7 @@ ROLLBACK
 # a union that returns its rows runs its calls in their order, a dry run of the merge behind the rebase is refused
 statement error
 SELECT * FROM ducklake_rebase_branch('dl', 'dry') UNION ALL
-    SELECT * EXCLUDE (resolved) FROM ducklake_merge_branch('dl', 'dry', dry_run => true)
+    SELECT * FROM ducklake_merge_branch('dl', 'dry', dry_run => true)
 ----
 Invalid Input Error: Cannot merge branch "dry", this transaction rebases it already
 
@@ -816,11 +817,11 @@ statement ok
 BEGIN
 
 query IITTIT
-SELECT * EXCLUDE (resolved) FROM ducklake_merge_branch('dl', 'dry', dry_run => true) UNION ALL
+SELECT * FROM ducklake_merge_branch('dl', 'dry', dry_run => true) UNION ALL
     SELECT * FROM ducklake_rebase_branch('dl', 'dry')
 ----
-13	14	{tables_inserted_into=[2]}	NULL	0	dry
-13	14	{tables_inserted_into=[2]}	NULL	0	dry
+13	14	{tables_inserted_into=[2]}	NULL	0	{}	dry
+13	14	{tables_inserted_into=[2]}	NULL	0	{}	dry
 
 statement error
 CALL ducklake_rebase_branch('dl', 'dry')

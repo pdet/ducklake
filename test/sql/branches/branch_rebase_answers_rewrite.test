@@ -1,0 +1,142 @@
+# name: test/sql/branches/branch_rebase_answers_rewrite.test
+# description: deletions of the branch from a data file main rewrote follow it under both and go under main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t and k have the ids 1 and 2 and a data file of ten rows each, main deletes two of them before the branch
+foreach name t k
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name t k
+
+statement ok
+INSERT INTO dl.{name} SELECT * FROM range(10)
+
+statement ok
+DELETE FROM dl.{name} WHERE i < 2
+
+endloop
+
+# the branch continues from snapshot 6, main writes both files again at 8 and inserts into both tables
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query I
+SELECT count(*) FROM ducklake_rewrite_data_files('dl', delete_threshold => 0.1)
+----
+2
+
+foreach name t k
+
+statement ok
+INSERT INTO dl.{name} VALUES (100)
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+foreach name t k
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 5
+
+endloop
+
+statement ok
+DETACH dev
+
+query IIIIT
+SELECT table_id, first_source_snapshot, main_snapshot, snapshots, answers FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY table_id
+----
+1	7	9	1	[main, both]
+2	8	10	1	[main, both]
+
+# one delete file is written again, the other one is left out
+query IITTIT
+SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 2: 'main'})
+----
+7	11	{tables_deleted_from=[1]}	NULL	1	{both=[1]}
+8	12	{}	NULL	0	{main=[2]}
+
+query IITTIT
+SELECT * FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
+----
+7	11	{tables_deleted_from=[1]}	NULL	1	{both=[1]}
+8	12	{}	NULL	0	{main=[2]}
+
+query IIII
+SELECT f.table_id, v.branch_id, v.snapshot_id, f.delete_count
+FROM meta.ducklake_delete_file_visibility v JOIN meta.ducklake_delete_file f USING (delete_file_id)
+WHERE v.branch_id <> 0
+----
+1	2	11	1
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.k)
+----
+[2, 3, 4, 6, 7, 8, 9, 100]	[2, 3, 4, 5, 6, 7, 8, 9, 100]
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 10)),
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 11))
+----
+[2, 3, 4, 5, 6, 7, 8, 9, 100]	[2, 3, 4, 6, 7, 8, 9, 100]
+
+# the branch deletes from both files again and is merged
+foreach name t k
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 6
+
+endloop
+
+statement ok
+DETACH dev
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+11	12	{tables_deleted_from=[1]}	NULL
+12	13	{}	NULL
+13	14	{tables_deleted_from=[1]}	NULL
+14	15	{tables_deleted_from=[2]}	NULL
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.k)
+----
+[2, 3, 4, 7, 8, 9, 100]	[2, 3, 4, 5, 7, 8, 9, 100]
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+statement ok
+DETACH dl

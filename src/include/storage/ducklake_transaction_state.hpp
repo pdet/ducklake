@@ -51,6 +51,14 @@ struct DuckLakeCommitContext {
 	bool only_expires_snapshots = false;
 	//! Writes a delete file of a merged or rebased branch again with its snapshots above the fork moved by the offset
 	std::function<DuckLakeDeleteFile(const DuckLakeMergedDeleteFile &, idx_t, idx_t)> rewrite_merged_delete_file;
+	//! Writes the deletions of a merged branch for the files a rewrite of main wrote for their data files
+	std::function<void(DuckLakeMergedRewrite &, const vector<DuckLakeMergedDeleteFile> &, idx_t, idx_t)> follow_rewrite;
+	//! The oldest deletion a delete file of main holds above a snapshot, read from the file through the executor
+	std::function<optional_idx(const std::function<unique_ptr<QueryResult>(string)> &, idx_t, idx_t)>
+	    first_deletion_after;
+	//! The positions a branch deleted from a data file by its delete files, read from the files through the executor
+	std::function<set<idx_t>(const std::function<unique_ptr<QueryResult>(string)> &, idx_t, DataFileIndex)>
+	    deleted_positions;
 	//! Writes a data file of a merged or rebased branch again with its row snapshots above the fork moved by the offset
 	std::function<DuckLakeDataFile(const DuckLakeMergedDataFile &, idx_t, idx_t)> rewrite_merged_data_file;
 	//! Rewrites the delete files whose new deletes are not dated to the commit snapshot.
@@ -353,12 +361,14 @@ public:
 	vector<DuckLakeBranchMerge> ReadBranchMerges(const DuckLakeCommitContext &context,
 	                                             const vector<DuckLakeBranchInfo> &branches,
 	                                             const DuckLakeSnapshot &main_head,
-	                                             const map<idx_t, unique_ptr<DuckLakeSnapshot>> &parent_heads) const;
+	                                             const map<idx_t, unique_ptr<DuckLakeSnapshot>> &parent_heads);
 	//! Reads the snapshots a merge or a rebase replays, how far they move and the conflict each meets on its target
 	static void PlanBranchMerge(DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head,
 	                            const vector<DuckLakeBranchMerge> &merges,
 	                            const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
-	                            const std::function<unique_ptr<QueryResult>(string)> &executor);
+	                            const std::function<unique_ptr<QueryResult>(string)> &executor,
+	                            const std::function<optional_idx(idx_t, idx_t)> &first_deletion_after,
+	                            const std::function<set<idx_t>(idx_t, DataFileIndex)> &deleted_positions);
 	//! The snapshots a merge or a rebase moves as its result lists them, those of one branch stand together
 	static vector<DuckLakeMergedSnapshot> ListMergedSnapshots(const vector<DuckLakeBranchMerge> &merges);
 	//! Fails on the first of these snapshots that meets a conflict on its target
@@ -559,7 +569,7 @@ public:
 	map<idx_t, idx_t> reset_branch_heads;
 	//! The committed branches this transaction merges, the parent fields of each name the branch it lands on
 	vector<DuckLakeBranchInfo> merged_branches;
-	//! What the call of a merge with answers kept, by the id of its branch
+	//! What the call of a merge or a rebase with answers kept, by the id of its branch
 	map<idx_t, DuckLakeMergeCall> merge_calls;
 	//! The committed branches this transaction rebases onto the head of the branch they continue from
 	vector<DuckLakeBranchInfo> rebased_branches;

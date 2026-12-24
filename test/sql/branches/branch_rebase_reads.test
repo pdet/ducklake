@@ -121,10 +121,10 @@ SET VARIABLE scheduled_before = (SELECT count(*) FROM meta.ducklake_files_schedu
 query IITTIT
 SELECT * FROM ducklake_rebase_branch('dl', 'dev')
 ----
-6	11	{tables_inserted_into=[1]}	NULL	0	dev
-7	12	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	1	dev
-8	13	{tables_deleted_from=[1]}	NULL	0	dev
-9	14	{tables_deleted_from=[1]}	NULL	0	dev
+6	11	{tables_inserted_into=[1]}	NULL	0	{}	dev
+7	12	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	1	{}	dev
+8	13	{tables_deleted_from=[1]}	NULL	0	{}	dev
+9	14	{tables_deleted_from=[1]}	NULL	0	{}	dev
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id

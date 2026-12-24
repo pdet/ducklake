@@ -140,7 +140,7 @@ ORDER BY branch_id, snapshot_id
 1	29	inserted_into_table:8
 1	30	inserted_into_table:9
 
-# a rule on rows of a table lists both only where main changed no data file of it that the branch deleted from
+# a rule on rows lists both where main changed no row of a data file the branch deleted from: w was only rewritten
 query TIITT
 SELECT unit, table_id, data_file_id, main_change, answers FROM ducklake_merge_conflicts('dl', 'dev')
 ORDER BY table_id, unit DESC, main_change
@@ -149,12 +149,11 @@ table	1	NULL	dropped_table	[main]
 table	2	NULL	altered_table	[main]
 table	3	NULL	inserted_into_table	[main]
 data file	3	2	NULL	[main]
-table	4	NULL	inserted_into_table	[main]
-data file	4	3	NULL	[main]
+table	4	NULL	inserted_into_table	[main, both]
 table	5	NULL	inserted_into_table	[main, both]
 table	6	NULL	inlined_insert	[main]
 data file	6	5	NULL	[main]
-table	7	NULL	inlined_insert	[main]
+table	7	NULL	inlined_insert	[main, both]
 table	8	NULL	deleted_from_table	[main, both]
 table	9	NULL	deleted_from_table	[main, both]
 
@@ -176,11 +175,13 @@ SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run =
 ----
 Cannot merge branch "dev" yet, table 3 cannot take both: main holds a delete file added since snapshot 20 on data file 2, which snapshot 23 of the branch deleted from
 
-# the data file main rewrote has its end
-statement error
-SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {4: 'both'})
+# the data file main only rewrote follows its rewrite and keeps both from nothing
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {4: 'both'})
+WHERE source_snapshot = 24
 ----
-Cannot merge branch "dev" yet, table 4 cannot take both: main holds the end of data file 3 since snapshot 20, which snapshot 24 of the branch deleted from
+24	38	NULL	{both=[4]}
 
 # an inlined deletion of main on the data file
 statement error
@@ -188,11 +189,13 @@ SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run =
 ----
 Cannot merge branch "dev" yet, table 6 cannot take both: main holds an inlined deletion made since snapshot 20 on data file 5, which snapshot 26 of the branch deleted from
 
-# the flush wrote its delete file behind the fork, the rows do not tell that its one deletion is older
-statement error
-SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {7: 'both'})
+# the flush wrote its delete file behind the fork, the file is read and its one deletion is older
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {7: 'both'})
+WHERE source_snapshot = 27
 ----
-Cannot merge branch "dev" yet, table 7 cannot take both: main holds a delete file added since snapshot 20 on data file 10, which snapshot 27 of the branch deleted from
+27	41	NULL	{both=[7]}
 
 # a data file without its row, moved to another id by hand: a merge of files of main that a delete of the branch
 # overtook leaves it so
@@ -215,7 +218,7 @@ CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'ma
 Cannot merge branch "dev" yet, table 3 cannot take both: main holds a delete file added since snapshot 20 on data file 2, which snapshot 23 of the branch deleted from
 
 # the test reads the rows of main and none of its lists: the lists of its delete, its rewrite and its inlined delete
-# are emptied by hand, the data files have no conflict of their own any more and both is still no answer
+# are emptied by hand: no data file has a conflict of its own, no list names the rewrite, both is still no answer
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = NULL WHERE branch_id = 0 AND snapshot_id IN (30, 31, 32)
 

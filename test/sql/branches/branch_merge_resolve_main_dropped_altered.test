@@ -55,7 +55,7 @@ DELETE FROM dev.f WHERE i = 2
 statement ok
 DETACH dev
 
-# main drops a and c, alters b and d and rewrites the data file of f
+# main drops a and c, alters b and d, deletes from f and rewrites its data file
 statement ok
 DROP TABLE dl.a
 
@@ -69,6 +69,9 @@ statement ok
 ALTER TABLE dl.d ADD COLUMN j INTEGER
 
 statement ok
+DELETE FROM dl.f WHERE i = 3
+
+statement ok
 CALL ducklake_rewrite_data_files('dl', 'f', delete_threshold => 0)
 
 query TIITT
@@ -79,7 +82,7 @@ table	1	NULL	dropped it	[main]
 table	2	NULL	altered it	[main]
 table	3	NULL	dropped it	[main]
 table	4	NULL	altered it	[main]
-data file	5	4	compacted it	[main]
+data file	5	4	deleted from it	[main]
 
 statement ok
 CREATE TEMP TABLE file_events_before AS SELECT * FROM meta.ducklake_file_visibility WHERE branch_id = 0
@@ -101,11 +104,11 @@ query IITTIT
 SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev',
     resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'main', 5: 'main'})
 ----
-12	18	{}	NULL	0	{main=[1]}
-13	19	{}	NULL	0	{main=[2]}
-14	20	{}	NULL	0	{main=[3]}
-15	21	{}	NULL	0	{main=[4]}
-16	22	{}	NULL	0	{main=[5]}
+12	19	{}	NULL	0	{main=[1]}
+13	20	{}	NULL	0	{main=[2]}
+14	21	{}	NULL	0	{main=[3]}
+15	22	{}	NULL	0	{main=[4]}
+16	23	{}	NULL	0	{main=[5]}
 
 # no event of the branch landed: a dropped table has no file that begins behind its drop
 query I
@@ -167,7 +170,7 @@ query TTT
 SELECT (SELECT list(i ORDER BY i) FROM dl.b WHERE j IS NULL), (SELECT list(i ORDER BY i) FROM dl.d WHERE j IS NULL),
     (SELECT list(i ORDER BY i) FROM dl.f)
 ----
-[1, 2, 3, 4]	[1, 2, 3, 4]	[2, 3, 4]
+[1, 2, 3, 4]	[1, 2, 3, 4]	[2, 4]
 
 query TT
 SELECT (SELECT list(i ORDER BY i) FROM dl.a AT (VERSION => 12)),
@@ -199,7 +202,7 @@ SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, d
 query T
 SELECT list(i ORDER BY i) FROM dl.f
 ----
-[2, 3, 4]
+[2, 4]
 
 statement ok
 DETACH dl

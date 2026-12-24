@@ -1,0 +1,79 @@
+# name: test/sql/branches/branch_merge_across_rewrite_ended_updated_flushed.test
+# description: an end of a rewritten file a flush wrote leaves a row main had updated out of it before the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 1000)
+
+# ten inlined rows, which a flush writes into a data file that stores their row ids
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(10)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0)
+
+# an update of main writes the new versions of two rows into a second file, under their row ids
+statement ok
+UPDATE dl.t SET i = i + 100 WHERE i < 2
+
+# main deletes one of them, so a rewrite takes the second file too
+statement ok
+DELETE FROM dl.t WHERE i = 100
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query I
+SELECT sum(files_processed) FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes every row it reads of the first file and leaves the updated row
+statement ok
+DELETE FROM dev.t WHERE i < 100
+
+query II
+SELECT rowid, i FROM dev.t ORDER BY rowid
+----
+1	101
+
+statement ok
+DETACH dev
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND CAST(is_delete AS BOOLEAN)
+----
+1
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# the end took the eight rows that were left in the first file, the updated row stands
+query II
+SELECT rowid, i FROM dl.t ORDER BY rowid
+----
+1	101

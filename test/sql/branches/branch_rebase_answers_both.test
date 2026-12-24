@@ -1,0 +1,271 @@
+# name: test/sql/branches/branch_rebase_answers_both.test
+# description: a rebase with the answer both for a table keeps the rows of both sides on the branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# main inlines small inserts, a branch attach writes files
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the tables p, q, r, s, u and k have the ids 1 to 6
+foreach name p q r s u k
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+# p and k hold inlined rows, the others one data file each
+statement ok
+INSERT INTO dl.p VALUES (1), (2), (3)
+
+foreach name q r s u
+
+statement ok
+INSERT INTO dl.{name} SELECT * FROM range(20)
+
+endloop
+
+statement ok
+INSERT INTO dl.k VALUES (1), (2)
+
+# the creation is snapshot 13 of main, the branch continues from 12
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.p VALUES (400)
+
+statement ok
+DELETE FROM dev.q WHERE i = 1
+
+statement ok
+INSERT INTO dev.r VALUES (400)
+
+statement ok
+DELETE FROM dev.s WHERE i = 1
+
+# a delete that matches no row of the branch, beside an insert
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.u WHERE i >= 900
+
+statement ok
+INSERT INTO dev.u VALUES (400)
+
+statement ok
+COMMIT
+
+# an upsert of a key the branch does not hold inserts it
+statement ok
+MERGE INTO dev.k USING (SELECT 7 AS i) src ON k.i = src.i
+WHEN MATCHED THEN UPDATE SET i = src.i WHEN NOT MATCHED THEN INSERT VALUES (src.i)
+
+statement ok
+DETACH dev
+
+# main changes rows of every table: an inlined delete, an inlined insert, a delete file, a data file, both kinds of
+# insert, and the key of the upsert
+statement ok
+DELETE FROM dl.p WHERE i = 2
+
+statement ok
+INSERT INTO dl.q VALUES (900)
+
+statement ok
+DELETE FROM dl.r WHERE i >= 5
+
+statement ok
+INSERT INTO dl.s SELECT * FROM range(100, 120)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.u VALUES (900)
+
+statement ok
+INSERT INTO dl.u SELECT * FROM range(100, 120)
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dl.k VALUES (7)
+
+# an answer is given per table: the snapshots of the other tables keep their conflicts
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+attempting to rebase branch "dev" - but its snapshot 15 meets snapshot 16 of main - attempting to insert into table with index "3" - but another transaction has deleted from it
+
+statement ok
+CREATE TEMP TABLE stats_before AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE column_stats_before AS SELECT * FROM meta.ducklake_table_column_stats
+
+# with both for every table the rebase moves each commit whole and returns the rows of its dry run
+query IITTIT
+SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'both', 5: 'both', 6: 'both'})
+----
+13	20	{tables_inserted_into=[1]}	NULL	0	{both=[1]}
+14	21	{tables_deleted_from=[2]}	NULL	0	{both=[2]}
+15	22	{tables_inserted_into=[3]}	NULL	0	{both=[3]}
+16	23	{tables_deleted_from=[4]}	NULL	0	{both=[4]}
+17	24	{tables_inserted_into=[5], tables_delete_attempted=[5]}	NULL	0	{both=[5]}
+18	25	{tables_inserted_into=[6], tables_delete_attempted=[6]}	NULL	0	{both=[6]}
+
+query IITTIT
+SELECT * FROM ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'both', 5: 'both', 6: 'both'})
+----
+13	20	{tables_inserted_into=[1]}	NULL	0	{both=[1]}
+14	21	{tables_deleted_from=[2]}	NULL	0	{both=[2]}
+15	22	{tables_inserted_into=[3]}	NULL	0	{both=[3]}
+16	23	{tables_deleted_from=[4]}	NULL	0	{both=[4]}
+17	24	{tables_inserted_into=[5], tables_delete_attempted=[5]}	NULL	0	{both=[5]}
+18	25	{tables_inserted_into=[6], tables_delete_attempted=[6]}	NULL	0	{both=[6]}
+
+# the lists of the branch move as they are, the snapshot of main records the tables that took both
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE snapshot_id > 19 AND branch_id <> 1 ORDER BY branch_id, snapshot_id
+----
+0	20	created_branch:"dev",dropped_branch:"dev",resolved_both:1,resolved_both:2,resolved_both:3,resolved_both:4,resolved_both:5,resolved_both:6
+2	20	inserted_into_table:1
+2	21	deleted_from_table:2
+2	22	inserted_into_table:3
+2	23	deleted_from_table:4
+2	24	inserted_into_table:5,delete_attempted_on_table:5
+2	25	inserted_into_table:6,delete_attempted_on_table:6
+
+# main reads its own rows alone, with the stats it had
+query TITIIT
+SELECT (SELECT list(i ORDER BY i) FROM dl.p), (SELECT count(*) FROM dl.q), (SELECT list(i ORDER BY i) FROM dl.r),
+    (SELECT count(*) FROM dl.s), (SELECT count(*) FROM dl.u), (SELECT list(i ORDER BY i) FROM dl.k)
+----
+[1, 3]	21	[0, 1, 2, 3, 4]	40	41	[1, 2, 7]
+
+statement ok
+CREATE TEMP TABLE stats_behind AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE column_stats_behind AS SELECT * FROM meta.ducklake_table_column_stats
+
+foreach name stats column_stats
+
+query I
+SELECT count(*) FROM ((SELECT * FROM {name}_before EXCEPT ALL SELECT * FROM {name}_behind) UNION ALL
+    (SELECT * FROM {name}_behind EXCEPT ALL SELECT * FROM {name}_before))
+----
+0
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# the branch reads the rows of both sides: those of main from the snapshot it continues from, its own at the moved ones
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dev.p AT (VERSION => 13)),
+    (SELECT list(i ORDER BY i) FROM dev.p AT (VERSION => 19)), (SELECT list(i ORDER BY i) FROM dev.p AT (VERSION => 20))
+----
+[1, 2, 3]	[1, 3]	[1, 3, 400]
+
+query III
+SELECT (SELECT count(*) FROM dev.q AT (VERSION => 14)), (SELECT count(*) FROM dev.q AT (VERSION => 20)),
+    (SELECT count(*) FROM dev.q AT (VERSION => 21))
+----
+20	21	20
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dev.r AT (VERSION => 21)),
+    (SELECT list(i ORDER BY i) FROM dev.r AT (VERSION => 22))
+----
+[0, 1, 2, 3, 4]	[0, 1, 2, 3, 4, 400]
+
+query II
+SELECT (SELECT count(*) FROM dev.s AT (VERSION => 22)), (SELECT count(*) FROM dev.s AT (VERSION => 23))
+----
+40	39
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dev.u AT (VERSION => 23) WHERE i > 118),
+    (SELECT list(i ORDER BY i) FROM dev.u AT (VERSION => 24) WHERE i > 118)
+----
+[119, 900]	[119, 400, 900]
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dev.k AT (VERSION => 24)),
+    (SELECT list(i ORDER BY i) FROM dev.k AT (VERSION => 25))
+----
+[1, 2, 7]	[1, 2, 7, 7]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('q', 13, 25) ORDER BY ALL
+----
+15	20	insert	900
+21	1	delete	1
+
+foreach name p q r s u k
+
+query I
+SELECT count(*) = count(DISTINCT rowid) FROM dev.{name}
+----
+true
+
+endloop
+
+# the branch goes on with rows of both sides: s holds a delete file of its own, r one of main
+statement ok
+DELETE FROM dev.s WHERE i IN (2, 100)
+
+statement ok
+UPDATE dev.r SET i = i + 1000 WHERE i IN (4, 400)
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dev.s WHERE i < 4 OR i BETWEEN 19 AND 101),
+    (SELECT list(i ORDER BY i) FROM dev.r)
+----
+[0, 3, 19, 101]	[0, 1, 2, 3, 1004, 1400]
+
+statement ok
+DETACH dev
+
+# the merge behind it meets no conflict and gives main the rows the branch reads
+query II
+SELECT count(*), count(conflict) FROM ducklake_merge_branch('dl', 'dev')
+----
+8	0
+
+query TITTIT
+SELECT (SELECT list(i ORDER BY i) FROM dl.p), (SELECT count(*) FROM dl.q), (SELECT list(i ORDER BY i) FROM dl.r),
+    (SELECT list(i ORDER BY i) FROM dl.s WHERE i < 4 OR i BETWEEN 19 AND 101), (SELECT count(*) FROM dl.u),
+    (SELECT list(i ORDER BY i) FROM dl.k)
+----
+[1, 3, 400]	20	[0, 1, 2, 3, 1004, 1400]	[0, 3, 19, 101]	42	[1, 2, 7, 7]
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+statement ok
+DETACH dl

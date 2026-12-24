@@ -1314,7 +1314,7 @@ TransactionChangeInformation DuckLakeTransaction::GetTransactionChanges() const 
 		changes.merged_branches.insert(branch.name);
 	}
 	for (const auto &call : state->merge_calls) {
-		// the snapshot of a merge records the tables of its answers, by answer
+		// the snapshot of a merge or a rebase records the tables of its answers, by answer
 		for (const auto &answer : call.second.answers) {
 			auto &resolved = answer.second == DuckLakeMergeAnswer::MAIN ? changes.tables_resolved_main
 			                                                            : changes.tables_resolved_both;
@@ -1867,6 +1867,21 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		// the client context has no active transaction during the commit
 		return DuckLakeDeleteFileWriter::MoveSnapshots(*GetConnection().context, *this, file, fork, offset,
 		                                               add_merged_file);
+	};
+	context.follow_rewrite = [&, add_merged_file](DuckLakeMergedRewrite &rewrite,
+	                                              const vector<DuckLakeMergedDeleteFile> &files, idx_t fork,
+	                                              idx_t offset) {
+		DuckLakeDeleteFileWriter::FollowRewrite(*GetConnection().context, *this, rewrite, files, fork, offset,
+		                                        add_merged_file);
+	};
+	context.first_deletion_after = [&](const std::function<unique_ptr<QueryResult>(string)> &query,
+	                                   idx_t delete_file_id, idx_t snapshot_id) {
+		// the client context has no active transaction during the commit
+		return FirstDeletionAfter(*GetConnection().context, transaction_snapshot, query, delete_file_id, snapshot_id);
+	};
+	context.deleted_positions = [&](const std::function<unique_ptr<QueryResult>(string)> &query, idx_t branch_id,
+	                                DataFileIndex data_file_id) {
+		return DeletedPositions(*GetConnection().context, transaction_snapshot, query, branch_id, data_file_id);
 	};
 	context.rewrite_merged_data_file = [&, add_merged_file](const DuckLakeMergedDataFile &file, idx_t fork,
 	                                                        idx_t offset) {
@@ -2627,8 +2642,9 @@ void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> 
 	state->dropped_branches.push_back(committed);
 }
 
-vector<DuckLakeBranchMerge> DuckLakeTransaction::ReplayBranch(const string &name, bool collect_conflicts, bool queue,
-                                                              bool changes_made, const DuckLakeSnapshot &target_head,
+vector<DuckLakeBranchMerge> DuckLakeTransaction::ReplayBranch(ClientContext &context, const string &name,
+                                                              bool collect_conflicts, bool queue, bool changes_made,
+                                                              const DuckLakeSnapshot &target_head,
                                                               const map<TableIndex, DuckLakeMergeAnswer> &answers,
                                                               bool rebase) {
 	auto verb = DuckLakeBranchMerge::Verb(rebase);
@@ -2649,8 +2665,8 @@ vector<DuckLakeBranchMerge> DuckLakeTransaction::ReplayBranch(const string &name
 	}
 	vector<DuckLakeBranchMerge> merges;
 	try {
-		merges = ReplayCommittedBranch(branches, committed, collect_conflicts, queue, changes_made, target_head,
-		                               answers, rebase);
+		merges = ReplayCommittedBranch(context, branches, committed, collect_conflicts, queue, changes_made,
+		                               target_head, answers, rebase);
 	} catch (const std::exception &ex) {
 		if (DuckLakeTransactionState::IsMergeRefusal(ErrorData(ex))) {
 			// a drop, merge, rebase or reset of the branch since its listing is told first, a failed listing tells none
@@ -2673,7 +2689,7 @@ vector<DuckLakeBranchMerge> DuckLakeTransaction::ReplayBranch(const string &name
 }
 
 vector<DuckLakeBranchMerge>
-DuckLakeTransaction::ReplayCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
+DuckLakeTransaction::ReplayCommittedBranch(ClientContext &context, const vector<DuckLakeBranchInfo> &branches,
                                            const DuckLakeBranchInfo &committed, bool collect_conflicts, bool queue,
                                            bool changes_made, const DuckLakeSnapshot &target_head,
                                            const map<TableIndex, DuckLakeMergeAnswer> &answers, bool rebase) {
@@ -2745,7 +2761,19 @@ DuckLakeTransaction::ReplayCommittedBranch(const vector<DuckLakeBranchInfo> &bra
 		moved.collect_conflicts = collect_conflicts;
 		DuckLakeTransactionState::PlanBranchMerge(
 		    moved, plan_head, merges, [&]() { return GetMetadataManager().ListInlinedTables(); },
-		    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
+		    [&](string query) { return GetMetadataManager().Query(std::move(query)); },
+		    [&](idx_t delete_file_id, idx_t snapshot_id) {
+			    auto query = [&](string sql) {
+				    return GetMetadataManager().Query(target_head, std::move(sql));
+			    };
+			    return FirstDeletionAfter(context, target_head, query, delete_file_id, snapshot_id);
+		    },
+		    [&](idx_t branch_id, DataFileIndex data_file_id) {
+			    auto query = [&](string sql) {
+				    return GetMetadataManager().Query(target_head, std::move(sql));
+			    };
+			    return DeletedPositions(context, target_head, query, branch_id, data_file_id);
+		    });
 	}
 	if (!queue) {
 		return merges;
@@ -2767,28 +2795,31 @@ DuckLakeTransaction::ReplayCommittedBranch(const vector<DuckLakeBranchInfo> &bra
 	return merges;
 }
 
-vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &name, bool dry_run, bool changes_made,
+vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(ClientContext &context, const string &name,
+                                                                bool dry_run, bool changes_made,
                                                                 const map<TableIndex, DuckLakeMergeAnswer> &answers) {
 	// an attach at a snapshot name takes the tag lock to resolve the name
 	auto target_head = GetSnapshot();
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	return DuckLakeTransactionState::ListMergedSnapshots(
-	    ReplayBranch(name, false, !dry_run, changes_made, target_head, answers, false));
+	    ReplayBranch(context, name, false, !dry_run, changes_made, target_head, answers, false));
 }
 
-vector<DuckLakeMergedSnapshot> DuckLakeTransaction::RebaseBranch(const string &name, bool dry_run, bool changes_made) {
+vector<DuckLakeMergedSnapshot> DuckLakeTransaction::RebaseBranch(ClientContext &context, const string &name,
+                                                                 bool dry_run, bool changes_made,
+                                                                 const map<TableIndex, DuckLakeMergeAnswer> &answers) {
 	// an attach at a snapshot name takes the tag lock to resolve the name
 	auto target_head = GetSnapshot();
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	return DuckLakeTransactionState::ListMergedSnapshots(
-	    ReplayBranch(name, false, !dry_run, changes_made, target_head, {}, true));
+	    ReplayBranch(context, name, false, !dry_run, changes_made, target_head, answers, true));
 }
 
-vector<DuckLakeBranchMerge> DuckLakeTransaction::MergeConflicts(const string &name) {
+vector<DuckLakeBranchMerge> DuckLakeTransaction::MergeConflicts(ClientContext &context, const string &name) {
 	// an attach at a snapshot name takes the tag lock to resolve the name
 	auto target_head = GetSnapshot();
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	auto merges = ReplayBranch(name, true, false, false, target_head, {}, false);
+	auto merges = ReplayBranch(context, name, true, false, false, target_head, {}, false);
 	set<TableIndex> changed_tables;
 	for (auto &merge : merges) {
 		changed_tables.insert(merge.changed_tables.begin(), merge.changed_tables.end());
@@ -3098,6 +3129,48 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshots(const DuckLake
 		expiry_filters.push_back(filter);
 	}
 	return ExpireSnapshotsNow(filter);
+}
+
+optional_idx DuckLakeTransaction::FirstDeletionAfter(ClientContext &client, DuckLakeSnapshot snapshot,
+                                                     const std::function<unique_ptr<QueryResult>(string)> &query,
+                                                     idx_t delete_file_id, idx_t snapshot_id) {
+	auto result = query(DuckLakeMetadataManager::MergedDeleteFileQuery(delete_file_id));
+	result->ThrowIfError("Failed to read a delete file of main for a merge from DuckLake: ");
+	auto files = DuckLakeMetadataManager::ReadMergedDeleteFiles(*result);
+	if (files.empty()) {
+		throw InvalidInputException("Corrupt DuckLake - the delete file %d that a merge reads has no row",
+		                            delete_file_id);
+	}
+	auto &file = files[0];
+	ResolveMergedDeleteFilePath(snapshot, query, file);
+	return DuckLakeDeleteFileWriter::FirstSnapshotAfter(client, file, snapshot_id);
+}
+
+void DuckLakeTransaction::ResolveMergedDeleteFilePath(DuckLakeSnapshot snapshot,
+                                                      const std::function<unique_ptr<QueryResult>(string)> &query,
+                                                      DuckLakeMergedDeleteFile &file) {
+	// the path of a delete file is stored against its table
+	unordered_map<idx_t, string> table_paths;
+	auto &separator = ducklake_catalog.Separator();
+	DuckLakeMetadataManager::GetPathsForTables(
+	    {file.table_id}, vector<DuckLakeTableInfo>(),
+	    [&](TableIndex table_id) { return ducklake_catalog.GetLoadedTableDataPath(snapshot, table_id); }, query,
+	    ducklake_catalog.DataPath(), separator, table_paths);
+	file.path = DuckLakeMetadataManager::FromRelativePath(DuckLakePath {file.path, file.path_is_relative},
+	                                                      table_paths[file.table_id.index], separator);
+}
+
+set<idx_t> DuckLakeTransaction::DeletedPositions(ClientContext &client, DuckLakeSnapshot snapshot,
+                                                 const std::function<unique_ptr<QueryResult>(string)> &query,
+                                                 idx_t branch_id, DataFileIndex data_file_id) {
+	auto result = query(DuckLakeMetadataManager::DataFileDeleteFilesQuery(branch_id, data_file_id));
+	result->ThrowIfError("Failed to read the delete files of main on a data file for a merge from DuckLake: ");
+	set<idx_t> positions;
+	for (auto &file : DuckLakeMetadataManager::ReadMergedDeleteFiles(*result)) {
+		ResolveMergedDeleteFilePath(snapshot, query, file);
+		DuckLakeDeleteFileWriter::ReadDeletedPositions(client, file, positions);
+	}
+	return positions;
 }
 
 DuckLakeExpiry DuckLakeTransaction::ExpiredSnapshotsForCommit(idx_t attempt, idx_t latest_snapshot_id) {

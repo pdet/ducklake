@@ -1,0 +1,78 @@
+# name: test/sql/branches/branch_merge_across_rewrite_merged.test
+# description: a merge of files of main behind its rewrite keeps the conflict of the data files the rewrite ended
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a table with a data file in each of two partitions, main deletes 200 rows of each before the branch
+statement ok
+CREATE TABLE dl.t (p INTEGER, i INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO dl.t SELECT 0, range FROM range(1000)
+
+statement ok
+INSERT INTO dl.t SELECT 1, range FROM range(1000)
+
+statement ok
+DELETE FROM dl.t WHERE i < 200
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main adds a file to the first partition, the rewrite then writes a file for each partition
+statement ok
+INSERT INTO dl.t VALUES (0, 5000)
+
+query II
+SELECT sum(files_processed), sum(files_created)
+FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.1)
+----
+2	2
+
+statement ok
+SET VARIABLE rewrite = (SELECT snapshot_id FROM meta.ducklake_snapshot_changes
+    WHERE branch_id = 0 AND changes_made LIKE 'rewrite_delete%')
+
+# a merge of files takes the written file of the first partition and the added file out of the catalog
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE p = 0 AND i = 500
+
+statement ok
+DETACH dev
+
+# the merged file begins where the added file began, so one file is left that begins at the rewrite
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND snapshot_id = getvariable('rewrite') AND NOT CAST(is_delete AS BOOLEAN)
+----
+1
+
+# the files the rewrite wrote are not all there, so the old file of the first partition keeps its conflict
+query TT
+SELECT unit, regexp_extract(rule, 'has (.*)', 1) FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY unit
+----
+data file	compacted it
+table	inserted into it

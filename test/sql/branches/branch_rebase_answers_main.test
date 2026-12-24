@@ -1,0 +1,246 @@
+# name: test/sql/branches/branch_rebase_answers_main.test
+# description: a rebase with the answer main for a table leaves out what the branch did to it, and the branch goes on
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables t and o have the ids 1 and 2, snapshot 3 is the fork
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# the branch deletes from t with a message, writes o, inserts into t and updates one of its own rows
+statement ok
+BEGIN
+
+statement ok
+CALL dev.set_commit_message('ann', 'drop two rows')
+
+statement ok
+DELETE FROM dev.t WHERE i >= 2
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dev.o VALUES (7)
+
+statement ok
+INSERT INTO dev.t VALUES (20), (21)
+
+statement ok
+BEGIN
+
+statement ok
+CALL dev.set_commit_message('bob', 'change a row')
+
+statement ok
+UPDATE dev.t SET i = 22 WHERE i = 20
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dev
+
+# main inserts into the table the branch deleted from
+statement ok
+INSERT INTO dl.t VALUES (9)
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+attempting to rebase branch "dev" - but its snapshot 4 meets snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# the list of the conflicts holds for a rebase as for a merge
+query IIIIT
+SELECT table_id, first_source_snapshot, main_snapshot, left_out_snapshots, answers
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+1	4	5	3	[main, both]
+
+# the rebase lands with the answer and returns the rows of its dry run
+query IITTIT
+SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+----
+4	6	{}	NULL	0	{main=[1]}
+5	7	{tables_inserted_into=[2]}	NULL	0	{}
+6	8	{}	NULL	0	{main=[1]}
+7	9	{}	NULL	0	{main=[1]}
+
+query IITTIT
+SELECT * FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+4	6	{}	NULL	0	{main=[1]}
+5	7	{tables_inserted_into=[2]}	NULL	0	{}
+6	8	{}	NULL	0	{main=[1]}
+7	9	{}	NULL	0	{main=[1]}
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	dev	0	5
+
+# main records the answer beside the pair of the rebase, the commits of the branch lose the entries of t alone
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 3
+ORDER BY branch_id, snapshot_id
+----
+0	4	created_branch:"dev"
+0	5	inserted_into_table:1
+0	6	created_branch:"dev",dropped_branch:"dev",resolved_main:1
+1	4	deleted_from_table:1
+1	5	inserted_into_table:2
+1	6	inserted_into_table:1
+1	7	inserted_into_table:1,deleted_from_table:1
+1	8	NULL
+2	6	NULL
+2	7	inserted_into_table:2
+2	8	NULL
+2	9	NULL
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 6
+----
+6	{branches_created=[dev], branches_dropped=[dev], tables_resolved_main=[1]}
+
+# nothing of the branch is left for t, its two data files and two delete files are scheduled, its file of o moved
+query III
+SELECT branch_id, table_id, snapshot_id FROM meta.ducklake_file_visibility ORDER BY ALL
+----
+0	1	3
+0	1	5
+2	2	7
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file_visibility
+----
+0
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file)
+----
+3	0
+
+query IT
+SELECT count(*), list(DISTINCT regexp_extract(replace(path, '\', '/'), '(^|/)(main/\w+)/[^/]+$', 2))
+FROM meta.ducklake_files_scheduled_for_deletion
+----
+4	[main/t]
+
+# main reads as before
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i) FROM dl.o)
+----
+[1, 2, 3, 9]	NULL
+
+# the branch reads t as main has it at every commit of its own, and o from its commit on
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+foreach version 6 7 8 9
+
+query T
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => {version})
+----
+[1, 2, 3, 9]
+
+endloop
+
+query TT
+SELECT (SELECT list(i) FROM dev.o AT (VERSION => 6)), (SELECT list(i) FROM dev.o AT (VERSION => 7))
+----
+NULL	[7]
+
+# each emptied commit keeps its author and its message
+query ITTT
+SELECT snapshot_id, changes, author, commit_message FROM ducklake_snapshots('dev') WHERE snapshot_id > 5
+ORDER BY snapshot_id
+----
+6	{}	ann	drop two rows
+7	{tables_inserted_into=[2]}	NULL	NULL
+8	{}	NULL	NULL
+9	{}	bob	change a row
+
+query I
+SELECT count(*) FROM dev.table_changes('t', 6, 9)
+----
+0
+
+# a pick finds no row in an emptied commit
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 6)
+----
+Cannot cherry pick snapshot 6 of branch "dev": it changed no rows
+
+# the branch writes the table again from the rows of main, with row ids above those it gave before
+statement ok
+DELETE FROM dev.t WHERE i = 9
+
+statement ok
+INSERT INTO dev.t VALUES (30)
+
+query II
+SELECT rowid, i FROM dev.t ORDER BY rowid
+----
+0	1
+1	2
+2	3
+7	30
+
+statement ok
+DETACH dev
+
+# no conflict is left for the merge
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+6	7	{}	NULL
+7	8	{tables_inserted_into=[2]}	NULL
+8	9	{}	NULL
+9	10	{}	NULL
+10	11	{tables_deleted_from=[1]}	NULL
+11	12	{tables_inserted_into=[1]}	NULL
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 10)), (SELECT list(i ORDER BY i) FROM dl.t),
+    (SELECT list(i) FROM dl.o)
+----
+[1, 2, 3, 9]	[1, 2, 3, 30]	[7]
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+statement ok
+DETACH dl
