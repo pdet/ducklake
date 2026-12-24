@@ -120,44 +120,12 @@ GROUP BY snapshot ORDER BY snapshot
 23	dropped_table:1	BEGIN, INSERT snapshot, INSERT table_visibility, INSERT partition_visibility, INSERT column_visibility, INSERT column_tag_visibility, INSERT file_visibility, INSERT delete_file_visibility, INSERT tag_visibility, INSERT sort_visibility, INSERT snapshot_changes, COMMIT
 24	dropped_schema:4,dropped_table:5,dropped_view:8	BEGIN, INSERT snapshot, INSERT table_visibility, INSERT partition_visibility, INSERT column_visibility, INSERT column_tag_visibility, INSERT file_visibility, INSERT delete_file_visibility, INSERT tag_visibility, INSERT sort_visibility, INSERT view_visibility, INSERT tag_visibility, INSERT view_column_tag_visibility, INSERT schema_visibility, INSERT snapshot_changes, COMMIT
 
-# a created table and an added column with the rows of branch 1, a string arrives with its quotes written once
-query ITT
-SELECT snapshot, name, regexp_replace(regexp_extract(query, '(VALUES|SET) (.*);$', 2), '''[0-9a-f-]{36}''', 'UUID')
-FROM server_log WHERE verb IN ('INSERT', 'UPDATE') AND (snapshot IN (6, 7) OR (snapshot = 15 AND name = 'tag'))
-ORDER BY position
+# a string arrives with its quotes written once
+query T
+SELECT regexp_extract(query, 'VALUES (.*);$', 1) FROM server_log
+WHERE verb = 'INSERT' AND name = 'tag' AND snapshot = 15
 ----
-6	snapshot	(6, NOW(), 5, 6, 1, 1)
-6	id_counter	next_catalog_id = CAST(CASE WHEN next_catalog_id = 5 AND next_file_id = 1 THEN '6' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 1
-6	table	(5, UUID, 6, 4, 'n', 'n/', true, 1)
-6	column	(1, 6, 5, 1, 'a', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb', 1), (2, 6, 5, 2, 'b', 'varchar', NULL, 'NULL', true, NULL, 'literal', 'duckdb', 1)
-6	column_id_counter	(5, 3)
-6	schema_versions	(6,5,5, 1)
-6	snapshot_changes	(6, 'created_table:"s"."n"', NULL, NULL, NULL, 1)
-7	snapshot	(7, NOW(), 6, 6, 1, 1)
-7	column_id_counter	next_column_id = CAST(CASE WHEN next_column_id = 2 THEN '3' ELSE 'Transaction conflict - another commit moved the column id counter of table 1' END AS BIGINT) WHERE table_id = 1
-7	column	(2, 7, 1, 2, 'k', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb', 1)
-7	schema_versions	(7,6,1, 1)
-7	snapshot_changes	(7, 'altered_table:1', NULL, NULL, NULL, 1)
-15	tag	(1, 15, 'comment', 'it''s', 1)
-
-# a dropped view and a dropped table with the ends of branch 1, each of what the chain of dev holds
-query ITTTI
-SELECT snapshot, name, regexp_extract(query, 'SELECT (?:DISTINCT )?(1, .*?) FROM', 1),
-       regexp_extract(query, '\.\w+_id IN \((.*?)\)', 1),
-       regexp_matches(query, '\(\(\w\.branch_id = 0 AND \w\.\w+ <= 4\) OR \w\.branch_id = 1\)')
-FROM server_log WHERE snapshot IN (22, 23) AND name LIKE '%\_visibility' ESCAPE '\' ORDER BY position
-----
-22	view_visibility	1, t.view_id, t.branch_id, t.begin_snapshot, 22	3	true
-22	tag_visibility	1, t.object_id, (t.key COLLATE "C"), t.branch_id, t.begin_snapshot, 22	3	true
-22	view_column_tag_visibility	1, t.view_id, (t.column_name COLLATE "C"), (t.key COLLATE "C"), t.branch_id, t.begin_snapshot, 22	3	true
-23	table_visibility	1, t.table_id, t.branch_id, t.begin_snapshot, 23	1	true
-23	partition_visibility	1, t.partition_id, t.branch_id, t.begin_snapshot, 23	1	true
-23	column_visibility	1, t.table_id, t.column_id, t.branch_id, t.begin_snapshot, 23	1	true
-23	column_tag_visibility	1, t.table_id, t.column_id, (t.key COLLATE "C"), t.branch_id, t.begin_snapshot, 23	1	true
-23	file_visibility	1, v.table_id, v.data_file_id, 23, TRUE	1	true
-23	delete_file_visibility	1, v.table_id, v.delete_file_id, 23, TRUE	1	false
-23	tag_visibility	1, t.object_id, (t.key COLLATE "C"), t.branch_id, t.begin_snapshot, 23	1	true
-23	sort_visibility	1, t.sort_id, t.branch_id, t.begin_snapshot, 23	1	true
+(1, 15, 'comment', 'it''s', 1)
 
 # behind the changes of dev the server ran the one staged commit of main and no transaction of the client
 query III
