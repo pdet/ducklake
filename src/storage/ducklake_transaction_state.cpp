@@ -245,6 +245,30 @@ constexpr TableRule DELETE_ATTEMPT_RULES[] = {
     {&SnapshotChangeInformation::tables_inserted_inlined, "delete from table", "inserted into it", "inlined_insert",
      true}};
 
+//! What the others did where a cherry pick left one change on both sides
+constexpr const char *MADE_CHANGE = "made this change, which the branch cherry picked";
+constexpr const char *PICKED_CHANGE = "cherry picked this change already";
+
+//! The rules for a table with such a change that the commit inserted into, whatever the others did to its rows
+constexpr TableRule MADE_INSERT_RULES[] = {
+    {&SnapshotChangeInformation::inserted_tables, "insert into table", MADE_CHANGE, "inserted_into_table", true},
+    {&SnapshotChangeInformation::tables_inserted_inlined, "insert into table", MADE_CHANGE, "inlined_insert", true},
+    {&SnapshotChangeInformation::tables_deleted_from, "insert into table", MADE_CHANGE, "deleted_from_table", true},
+    {&SnapshotChangeInformation::tables_deleted_inlined, "insert into table", MADE_CHANGE, "inlined_delete", true}};
+constexpr TableRule PICKED_INSERT_RULES[] = {
+    {&SnapshotChangeInformation::inserted_tables, "insert into table", PICKED_CHANGE, "inserted_into_table", true},
+    {&SnapshotChangeInformation::tables_inserted_inlined, "insert into table", PICKED_CHANGE, "inlined_insert", true},
+    {&SnapshotChangeInformation::tables_deleted_from, "insert into table", PICKED_CHANGE, "deleted_from_table", true},
+    {&SnapshotChangeInformation::tables_deleted_inlined, "insert into table", PICKED_CHANGE, "inlined_delete", true}};
+
+//! The rules for a table with such a change that the commit deleted from
+constexpr TableRule MADE_DELETE_RULES[] = {
+    {&SnapshotChangeInformation::tables_deleted_from, "delete from table", MADE_CHANGE, "deleted_from_table", true},
+    {&SnapshotChangeInformation::tables_deleted_inlined, "delete from table", MADE_CHANGE, "inlined_delete", true}};
+constexpr TableRule PICKED_DELETE_RULES[] = {
+    {&SnapshotChangeInformation::tables_deleted_from, "delete from table", PICKED_CHANGE, "deleted_from_table", true},
+    {&SnapshotChangeInformation::tables_deleted_inlined, "delete from table", PICKED_CHANGE, "inlined_delete", true}};
+
 //! Whether a rule sets a change of the commit against a drop of the table by the others
 bool IsDropRule(const TableRule &rule) {
 	return rule.other_tables == &SnapshotChangeInformation::dropped_tables;
@@ -265,7 +289,7 @@ void ConflictCheck(const set<TableIndex> &tables, const TableRule (&rules)[RULE_
 struct TableConflict {
 	TableIndex table_id;
 	reference<const TableRule> rule;
-	//! The place of the rule among the rules of the three arrays
+	//! The place of the rule among all rules for a table
 	idx_t rule_order;
 	//! The change of the commit as a change list spells it
 	const char *change;
@@ -291,7 +315,8 @@ void CollectTableConflicts(const set<TableIndex> &tables, const char *change, co
 vector<TableConflict> CollectTableConflicts(const TransactionChangeInformation &changes,
                                             const SnapshotChangeInformation &other_changes) {
 	vector<TableConflict> conflicts;
-	idx_t rule_order = 0;
+	// the rules for cherry picks have the places ahead of these
+	idx_t rule_order = std::size(PICKED_INSERT_RULES) + std::size(PICKED_DELETE_RULES);
 	CollectTableConflicts(changes.tables_inserted_into, "inserted_into_table", INSERT_RULES, other_changes, rule_order,
 	                      conflicts);
 	CollectTableConflicts(changes.tables_deleted_from, "deleted_from_table", DELETE_RULES, other_changes, rule_order,
@@ -1380,23 +1405,42 @@ string MergeSideKey(const MergeSideSnapshot &snapshot) {
 	return tables + ";" + views + ";" + snapshot.changes_made;
 }
 
-//! Fails when the list of one snapshot names the other as cherry picked or both lists name one commit for a table
-void CheckPickedConflicts(const MergeSideSnapshot &snapshot, const MergeSideSnapshot &other) {
+//! The rules for the tables in which one list names the other snapshot as cherry picked or both lists name one commit
+vector<TableConflict> CollectPickedConflicts(const MergeSideSnapshot &snapshot, const MergeSideSnapshot &other) {
+	vector<TableConflict> conflicts;
 	auto &changes = snapshot.changes;
-	auto check = [&](const set<TableIndex> &tables, const char *conflict_action) {
-		for (auto inserted_tables : {&changes.inserted_tables, &changes.tables_inserted_inlined}) {
-			ConflictCheck(*inserted_tables, "insert into table", {{tables, conflict_action}});
+	auto collect_change = [&](const set<TableIndex> &tables, const char *change, const set<TableIndex> &picked,
+	                          const auto &rules, idx_t rule_order) {
+		for (auto &table_id : tables) {
+			if (picked.find(table_id) == picked.end()) {
+				continue;
+			}
+			for (idx_t i = 0; i < std::size(rules); i++) {
+				auto &other_tables = other.changes.*rules[i].other_tables;
+				if (other_tables.find(table_id) != other_tables.end()) {
+					conflicts.push_back(TableConflict {table_id, rules[i], rule_order + i, change});
+					break;
+				}
+			}
 		}
-		for (auto deleted_tables : {&changes.tables_deleted_from, &changes.tables_deleted_inlined}) {
-			ConflictCheck(*deleted_tables, "delete from table", {{tables, conflict_action}});
-		}
+	};
+	auto collect_inserts = [&](const set<TableIndex> &picked, const auto &rules, idx_t rule_order) {
+		collect_change(changes.inserted_tables, "inserted_into_table", picked, rules, rule_order);
+		collect_change(changes.tables_inserted_inlined, "inlined_insert", picked, rules, rule_order);
+	};
+	// the first rule that is added is the one a refusal names
+	auto collect = [&](const set<TableIndex> &picked, const auto &insert_rules, const auto &delete_rules) {
+		auto delete_order = std::size(insert_rules);
+		collect_inserts(picked, insert_rules, 0);
+		collect_change(changes.tables_deleted_from, "deleted_from_table", picked, delete_rules, delete_order);
+		collect_change(changes.tables_deleted_inlined, "inlined_delete", picked, delete_rules, delete_order);
 	};
 	const char *made_change = "made this change, which the branch cherry picked";
 	auto &other_picked = other.changes.picked_snapshots;
 	// a commit of the target that the snapshot picked made the change, also where it is a cherry pick itself
 	auto picked_other = changes.picked_snapshots.find(other.name);
 	if (picked_other != changes.picked_snapshots.end() && other_picked.count(other.name) == 0) {
-		check(picked_other->second, made_change);
+		collect(picked_other->second, MADE_INSERT_RULES, MADE_DELETE_RULES);
 	}
 	for (auto &picked : other_picked) {
 		auto own = changes.picked_snapshots.find(picked.first);
@@ -1409,14 +1453,24 @@ void CheckPickedConflicts(const MergeSideSnapshot &snapshot, const MergeSideSnap
 			}
 		}
 		// a revert names no commit of a branch, an older commit of the target names itself where its rows stand again
-		bool made_by_other = picked.first == other.name || StringUtil::ToUnsigned(other_picked.rbegin()->first) == 0;
-		check(tables, made_by_other ? made_change : "cherry picked this change already");
+		if (picked.first == other.name || StringUtil::ToUnsigned(other_picked.rbegin()->first) == 0) {
+			collect(tables, MADE_INSERT_RULES, MADE_DELETE_RULES);
+		} else {
+			collect(tables, PICKED_INSERT_RULES, PICKED_DELETE_RULES);
+		}
 		auto restored = snapshot.restored_snapshots.find(picked.first);
 		if (restored != snapshot.restored_snapshots.end()) {
-			ConflictCheck(restored->second, "insert into table",
-			              {{picked.second, "written rows that the cherry picked revert may have brought back"}});
+			set<TableIndex> restored_tables;
+			for (auto &table_id : restored->second) {
+				if (picked.second.count(table_id) > 0) {
+					restored_tables.insert(table_id);
+				}
+			}
+			collect_inserts(restored_tables, RESTORED_INSERT_RULES,
+			                std::size(PICKED_INSERT_RULES) + std::size(PICKED_DELETE_RULES));
 		}
 	}
+	return conflicts;
 }
 
 //! What a snapshot of a merged branch changed, as the changes of a commit
@@ -2460,18 +2514,28 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		auto &tied_others = snapshot.changes.picked_snapshots.empty() ? picked_others : named_others;
 		// a commit of the target that a cherry pick ties to the snapshot is named ahead of any other conflict
 		for (const MergeSideSnapshot &other : tied_others) {
-			try {
-				CheckPickedConflicts(snapshot, other);
-			} catch (TransactionException &ex) {
-				conflict = describe(other.snapshot_id, rule_text(ErrorData(ex)));
+			for (const auto &found : CollectPickedConflicts(snapshot, other)) {
+				conflict_tables.insert(found.table_id);
+				if (merge.collect_conflicts && kept_table_rules.emplace(found.table_id, found.rule_order).second) {
+					keep_conflict(TableMergeConflict(found), snapshot.snapshot_id, other.snapshot_id);
+				}
+				if (!conflict.empty() || answered_tables.find(found.table_id) != answered_tables.end()) {
+					continue;
+				}
+				auto &rule = found.rule.get();
+				conflict = describe(other.snapshot_id, ConflictText(found.table_id, rule.action, rule.conflict_action));
+				// no conflict with an older commit of main takes its place
+				conflict_snapshot = 0;
+				conflict_table = found.table_id;
+			}
+			if (!conflict.empty() && !collect) {
 				break;
 			}
 		}
-		if (!conflict.empty()) {
-			conflicts = true;
-			continue;
-		}
 		for (const MergeSideSnapshot &other : distinct_others) {
+			if (!conflict.empty() && !collect) {
+				break;
+			}
 			DuckLakeConflictChecks checks;
 			checks.schemas = [&]() {
 				CheckMergedSchemaConflicts(snapshot.changes, other.changes, schema_keys);
