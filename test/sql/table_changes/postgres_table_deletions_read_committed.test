@@ -1,0 +1,131 @@
+# name: test/sql/table_changes/postgres_table_deletions_read_committed.test
+# description: A change feed at READ COMMITTED on Postgres reads its deletions in an order that a flush cannot break
+# group: [table_changes]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
+	DATA_PATH '{DATA_PATH}/table_deletions_read_committed', DATA_INLINING_ROW_LIMIT 10,
+	META_ISOLATION_LEVEL 'READ COMMITTED'
+)
+
+# the same lake at the default isolation level, where one query reads the deletions
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS plain
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t SELECT range FROM range(20)
+
+statement ok
+INSERT INTO lake.t SELECT range + 100 FROM range(20)
+
+statement ok
+INSERT INTO lake.t SELECT range + 200 FROM range(20)
+
+# snapshots 5 and 6 are inlined deletions that snapshot 7 flushes to delete files
+statement ok
+DELETE FROM lake.t WHERE i = 0
+
+statement ok
+DELETE FROM lake.t WHERE i IN (1, 100)
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+# snapshot 8 has inlined deletions for a file with a delete file and for a file without one
+statement ok
+DELETE FROM lake.t WHERE i IN (2, 200)
+
+# snapshot 9 deletes the rest of a file with a delete file, snapshot 10 removes a file with an inlined deletion
+statement ok
+DELETE FROM lake.t WHERE i >= 100 AND i < 120
+
+statement ok
+SET VARIABLE removed_file = (SELECT filename FROM lake.t WHERE i = 201)
+
+statement ok
+CALL ducklake_remove_data_files('lake', 't', getvariable('removed_file'))
+
+query I
+SELECT id FROM ducklake_current_snapshot('lake')
+----
+10
+
+loop first 5 11
+
+query III
+SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('lake', 'main', 't', {first}, 10)
+EXCEPT ALL SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('plain', 'main', 't', {first}, 10)
+----
+
+query III
+SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('plain', 'main', 't', {first}, 10)
+EXCEPT ALL SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('lake', 'main', 't', {first}, 10)
+----
+
+query III
+SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('lake', 'main', 't', 5, {first})
+EXCEPT ALL SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('plain', 'main', 't', 5, {first})
+----
+
+query III
+SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('plain', 'main', 't', 5, {first})
+EXCEPT ALL SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('lake', 'main', 't', 5, {first})
+----
+
+endloop
+
+query II
+SELECT count(*), count(DISTINCT i) FROM ducklake_table_deletions('lake', 'main', 't', 5, 10)
+----
+43	43
+
+# the rows of the removed file without the row that an earlier inlined deletion deleted
+query II
+SELECT count(*), min(i) FROM ducklake_table_deletions('lake', 'main', 't', 10, 10)
+----
+19	201
+
+# the inlined deletions are read before the files, and the files in one statement of the server
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+query I
+SELECT count(*) FROM ducklake_table_deletions('lake', 'main', 't', 8, 8)
+----
+2
+
+statement ok
+CALL disable_logging()
+
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%postgres_query(%main_results%'),
+       count(*) FILTER (WHERE query LIKE '%main_results%' AND query NOT LIKE '%postgres_query(%'),
+       min(timestamp) FILTER (WHERE query LIKE '%SELECT file_id, row_id, begin_snapshot FROM%') <=
+       min(timestamp) FILTER (WHERE query LIKE '%main_results%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0	true
+
+# PostgreSQL 15 wants a name for every file source of that statement
+query II
+SELECT len(regexp_extract_all(query, 'f\.\w+_file_id\)')) > 0,
+       len(regexp_extract_all(query, 'f\.\w+_file_id\)')) =
+       len(regexp_extract_all(query, 'f\.\w+_file_id\) (del_src|data_src|data)\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%postgres_query(%main_results%'
+----
+true	true

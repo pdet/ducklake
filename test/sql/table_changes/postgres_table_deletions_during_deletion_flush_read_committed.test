@@ -1,0 +1,86 @@
+# name: test/sql/table_changes/postgres_table_deletions_during_deletion_flush_read_committed.test
+# description: The deletions of a change feed at READ COMMITTED on Postgres stay complete while a flush moves them
+# group: [table_changes]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+	DATA_PATH '{DATA_PATH}/table_deletions_during_deletion_flush_read_committed', DATA_INLINING_ROW_LIMIT 10,
+	META_ISOLATION_LEVEL 'READ COMMITTED'
+)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.other (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(400)
+
+# the feed starts at the snapshot of this delete
+statement ok
+DELETE FROM dl.t WHERE i = 399
+
+statement ok
+CREATE TABLE first AS SELECT id AS snapshot FROM ducklake_current_snapshot('dl')
+
+statement ok
+CREATE TABLE wrong (reader INTEGER, round INTEGER, commits BIGINT, deletions BIGINT, changes BIGINT)
+
+concurrentloop k 0 4
+
+loop j 0 200
+
+statement ok
+SET VARIABLE first_snapshot = (SELECT snapshot FROM first)
+
+statement ok
+SET VARIABLE last_snapshot = (SELECT id FROM ducklake_current_snapshot('dl'))
+
+# three connections read the deletions and the changes up to a snapshot and compare with the deletes committed until
+# then, one read per statement
+statement ok
+SET VARIABLE deletions = (
+	SELECT count(*)
+	FROM ducklake_table_deletions('dl', 'main', 't', getvariable('first_snapshot'), getvariable('last_snapshot'))
+)
+
+statement ok
+INSERT INTO wrong SELECT {k}, {j}, commits, getvariable('deletions'), changes
+FROM (SELECT getvariable('last_snapshot') - getvariable('first_snapshot') AS commits,
+             (SELECT count(*) FROM ducklake_table_changes('dl', 'main', 't', getvariable('first_snapshot'),
+                                                          getvariable('last_snapshot'))) AS changes)
+WHERE {k} < 3 AND (getvariable('deletions') <> 1 + 2 * (commits // 3) + least(commits % 3, 2) OR
+                   changes <> 1 + 2 * (commits // 3) + least(commits % 3, 2))
+
+# the fourth connection deletes a row, which is inlined, and flushes the inlined deletions after every second delete
+statement ok
+DELETE FROM dl.t WHERE i = {j} AND {k} = 3
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => CASE WHEN {k} = 3 AND {j} % 2 = 1 THEN 't' ELSE 'other' END)
+
+endloop
+
+endloop
+
+query IIIII
+SELECT * FROM wrong ORDER BY ALL LIMIT 10
+----
+
+query I
+SELECT count(*) FROM dl.t
+----
+199

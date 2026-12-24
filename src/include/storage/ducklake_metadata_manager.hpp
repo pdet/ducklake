@@ -504,6 +504,8 @@ public:
 
 	virtual unique_ptr<QueryResult> Query(DuckLakeSnapshot snapshot, string &query);
 	virtual unique_ptr<QueryResult> Query(string &query);
+	//! Runs a read whose tables have to come from the same state of the catalog
+	virtual unique_ptr<QueryResult> QueryInOneStatement(DuckLakeSnapshot snapshot, string &query);
 
 	//! Rvalue sugar so call sites can pass `R"(...)"` and `StringUtil::Format(...)` directly.
 	//! Named-rvalue decays to an lvalue inside, so the virtual dispatch still picks up the
@@ -1529,6 +1531,10 @@ public:
 	map<idx_t, set<idx_t>>
 	ReadInlinedFileDeletions(TableIndex table_id, DuckLakeSnapshot snapshot, bool include_local_changes = true,
 	                         optional_ptr<map<idx_t, unordered_map<idx_t, idx_t>>> inherited_deletions = nullptr);
+	//! The snapshots of the inlined file deletions of a table by file and row in the view of the chain
+	map<idx_t, unordered_map<idx_t, idx_t>> ReadInlinedFileDeletionSnapshots(const Identifier &inlined_table_name,
+	                                                                         DuckLakeSnapshot snapshot,
+	                                                                         const DuckLakeBranchChain &chain);
 	//! Clear inlined table caches (needed after rollback so retry re-creates the tables)
 	void ClearInlinedTableCaches();
 

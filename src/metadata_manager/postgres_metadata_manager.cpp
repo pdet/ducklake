@@ -565,6 +565,16 @@ string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnaps
 	return PostgresQuery(remote_query);
 }
 
+unique_ptr<QueryResult> PostgresMetadataManager::QueryInOneStatement(DuckLakeSnapshot snapshot, string &query) {
+	if (!ShowsConcurrentCommits()) {
+		return DuckLakeMetadataManager::QueryInOneStatement(snapshot, query);
+	}
+	// the scanner reads each table with a statement of its own, the server reads all of them in one
+	SubstituteCatalogPlaceholders(query, SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
+	SubstituteSnapshotPlaceholders(snapshot, query);
+	return Query(snapshot, PostgresQuery(query));
+}
+
 bool PostgresMetadataManager::MaterializeStatsCTEs() const {
 	// Postgres misplans several inlined stats joins and rescans the stats for every surviving file
 	return true;
