@@ -4,7 +4,7 @@ statement ok
 CREATE TEMP TABLE IF NOT EXISTS lake_state (meta VARCHAR, main VARCHAR, branch_1 VARCHAR, table_stats VARCHAR,
     id_counter VARCHAR, row_counters VARCHAR, files BIGINT)
 
-# a file row belongs to the branch of its file, a scheduled file, the id counter and a row counter to none, else main
+# a row of a file or macro belongs to its branch, a scheduled file, the id counter and a row counter to none, else main
 statement ok
 INSERT INTO lake_state (meta, main, branch_1, table_stats, id_counter, row_counters)
 SELECT md5(string_agg(r, chr(10) ORDER BY r)), md5(string_agg(r, chr(10) ORDER BY r) FILTER (WHERE b = 0)),
@@ -41,8 +41,10 @@ FROM (
 	UNION ALL SELECT 0, 'inlined_data_tables ' || t::VARCHAR FROM meta.ducklake_inlined_data_tables t
 	UNION ALL SELECT branch_id, 'inlined_data_visibility ' || t::VARCHAR FROM meta.ducklake_inlined_data_visibility t
 	UNION ALL SELECT branch_id, 'macro ' || t::VARCHAR FROM meta.ducklake_macro t
-	UNION ALL SELECT 0, 'macro_impl ' || t::VARCHAR FROM meta.ducklake_macro_impl t
-	UNION ALL SELECT 0, 'macro_parameters ' || t::VARCHAR FROM meta.ducklake_macro_parameters t
+	UNION ALL SELECT m.branch_id, 'macro_impl ' || t::VARCHAR FROM meta.ducklake_macro_impl t
+		LEFT JOIN meta.ducklake_macro m ON m.macro_id = t.macro_id
+	UNION ALL SELECT m.branch_id, 'macro_parameters ' || t::VARCHAR FROM meta.ducklake_macro_parameters t
+		LEFT JOIN meta.ducklake_macro m ON m.macro_id = t.macro_id
 	UNION ALL SELECT branch_id, 'macro_visibility ' || t::VARCHAR FROM meta.ducklake_macro_visibility t
 	UNION ALL SELECT 0, 'metadata ' || t::VARCHAR FROM meta.ducklake_metadata t
 	UNION ALL SELECT 0, 'name_mapping ' || t::VARCHAR FROM meta.ducklake_name_mapping t

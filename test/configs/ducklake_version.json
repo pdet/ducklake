@@ -1048,7 +1048,20 @@
         "test/sql/branches/sqlite_wal_branch_born_rows_reset_writer.test",
         "test/sql/branches/branch_drop_born_inlined.test",
         "test/sql/branches/branch_snapshot_tags_inlined.test",
-        "test/sql/branches/branch_merge_kept_born_rows.test"
+        "test/sql/branches/branch_merge_kept_born_rows.test",
+        "test/sql/branches/branch_ddl_schemas.test",
+        "test/sql/branches/branch_ddl_views_macros.test",
+        "test/sql/branches/branch_ddl_comments.test",
+        "test/sql/branches/branch_ddl_ids_by_kind.test",
+        "test/sql/branches/branch_ddl_change_words.test",
+        "test/sql/branches/branch_ddl_statements.test",
+        "test/sql/branches/branch_ddl_conflict.test",
+        "test/sql/branches/sqlite_wal_branch_ddl_conflict.test",
+        "test/sql/branches/branch_drop_ddl_writes.test",
+        "test/sql/branches/branch_merge_ddl.test",
+        "test/sql/branches/branch_merge_ddl_conflicts.test",
+        "test/sql/branches/branch_merge_ddl_kept.test",
+        "test/sql/branches/branch_rebase_ddl.test"
       ]
     }
   ]
