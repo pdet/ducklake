@@ -14,7 +14,7 @@ statement ok
 INSERT INTO dl.o VALUES (1)
 
 # the listings of a branch, its snapshots again in autocommit, and its reads at a version, a tag, its name and a time
-foreach held,event files,rebase snapshots,rebase tags,rebase info,rebase size,rebase auto,rebase version,drop tag,drop name,rebase time,drop
+foreach held files snapshots tags info size auto version tag name time
 
 statement ok
 CALL ducklake_create_branch('dl', 'held_{held}', version => 3)
@@ -244,8 +244,26 @@ statement ok
 {began}
 
 onlyif threadid=1
+skipif held=version
+skipif held=tag
+skipif held=time
 statement ok
-CALL ducklake_{event}_branch('dl', 'held_{held}')
+CALL ducklake_rebase_branch('dl', 'held_{held}')
+
+onlyif threadid=1
+onlyif held=version
+statement ok
+CALL ducklake_drop_branch('dl', 'held_version')
+
+onlyif threadid=1
+onlyif held=tag
+statement ok
+CALL ducklake_drop_branch('dl', 'held_tag')
+
+onlyif threadid=1
+onlyif held=time
+statement ok
+CALL ducklake_drop_branch('dl', 'held_time')
 
 onlyif threadid=1
 statement ok
