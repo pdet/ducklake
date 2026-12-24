@@ -207,9 +207,9 @@ void ConflictCheck(const set<T> &indexes, const char *action, std::initializer_l
 }
 
 [[noreturn]] void ThrowPickConflict(const DuckLakePickedCommit &commit, const char *conflict_action) {
-	throw TransactionException("Transaction conflict - attempting to cherry pick snapshot %d of branch %s"
+	throw TransactionException("Transaction conflict - attempting to %s snapshot %d of branch %s"
 	                           " - but another transaction has %s",
-	                           commit.snapshot.snapshot_id, commit.branch_name, conflict_action);
+	                           commit.Operation(), commit.snapshot.snapshot_id, commit.branch_name, conflict_action);
 }
 
 void NameConflictCheck(const string &name, const case_insensitive_set_t &conflict_set, const char *action,
@@ -5225,7 +5225,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			}
 			context.verify_branch_writes();
 			if (i > 0 || files_owned_by_client || attempt_changes.HasRefChanges() || !picked_commits.empty()) {
-				// a retry, a commit of catalog-wide names, a pick or one from a client's older snapshot checks first
+				// a retry, catalog-wide names, a pick, a revert or a commit from a client's older snapshot checks first
 				commit_stats_snapshot = CheckForConflicts(attempt_changes, context);
 				stats = &commit_stats_snapshot.stats;
 			} else {

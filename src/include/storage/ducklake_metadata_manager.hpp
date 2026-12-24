@@ -914,7 +914,7 @@ public:
 	[[noreturn]] static void ThrowSnapshotNotFound(const BoundAtClause &at_clause);
 	//! The newest snapshot a chain reads, unset when it reads none
 	unique_ptr<DuckLakeSnapshot> GetHeadSnapshot(const DuckLakeBranchChain &chain);
-	//! Reads the commit a pick names by the branch and the id of its snapshot, false when the branch holds none
+	//! Reads the commit a pick or a revert names by its branch and snapshot id, false when the branch holds none
 	bool ReadPickedCommit(DuckLakePickedCommit &commit);
 	//! Reads the commits the chain of a picked commit holds between two snapshot ids, by their snapshot id
 	map<idx_t, DuckLakePickedCommit> ReadPickedCommits(const DuckLakePickedCommit &commit, idx_t first_snapshot_id,
