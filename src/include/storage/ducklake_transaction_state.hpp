@@ -351,9 +351,8 @@ public:
 	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches,
 	                          const map<idx_t, optional_ptr<const DuckLakeBranchInfo>> &continuing) const;
 	//! Checks the branch changes again by the branch rows as they stand now, for a refusal that rests on later reads,
-	//! true when a branch that moves along left its row since the listing
-	bool RecheckBranchConflicts(const DuckLakeCommitContext &context,
-	                            const vector<DuckLakeBranchInfo> &listed = {}) const;
+	//! true when a branch that moves along left its row since the commit attempt listed the branches
+	bool RecheckBranchConflicts(const DuckLakeCommitContext &context) const;
 	//! Fails when a new branch continues from a snapshot that was expired, or dropped with its branch, meanwhile
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
 	//! The newest snapshot row of each parent other than main, read for a new, a merged and a rebased branch
@@ -583,6 +582,8 @@ public:
 	vector<DuckLakeBranchInfo> merged_branches;
 	//! The committed branches this transaction rebases onto the head of the branch they continue from
 	vector<DuckLakeBranchInfo> rebased_branches;
+	//! The branches as the commit attempt listed them
+	vector<DuckLakeBranchInfo> listed_branches;
 	//! What the commit attempt read of the branches it merges or rebases
 	vector<DuckLakeBranchMerge> branch_merges;
 	//! The lineage of every branch the commit attempt merges or rebases, by the id of the branch
