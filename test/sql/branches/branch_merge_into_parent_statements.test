@@ -166,8 +166,8 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 query II
 SELECT len(regexp_extract_all(commit_batch(), 'INSERT INTO \S*ducklake_snapshot \(')),
     regexp_matches(commit_batch(), insert_of('ducklake_snapshot', '5, [^;]*, 0') ||
-        'INSERT INTO \S*ducklake_snapshot_remap \([^;]*\) SELECT 1, 5, branch_id, snapshot_id, snapshot_id \+ 1 ' ||
-        'FROM \S*ducklake_snapshot WHERE branch_id = 2; ?' ||
+        'INSERT INTO \S*ducklake_snapshot_remap \([^;]*\) SELECT 1, 5, [^;]*, made.snapshot_id \+ 1 FROM ' ||
+        '\S*ducklake_snapshot_changes made [^;]* WHERE made.branch_id = 2 AND made.snapshot_id <= 8; ?' ||
         'UPDATE \S*ducklake_snapshot SET branch_id = 1, snapshot_id = snapshot_id \+ 1, schema_version = ' ||
         'schema_version \+ 0, next_catalog_id = \d+, next_file_id = \d+, snapshot_time = \(SELECT snapshot_time ' ||
         'FROM \S*ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 5\) WHERE branch_id = 2; ?' ||
