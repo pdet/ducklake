@@ -225,3 +225,42 @@ query TTI
 FROM lake_state()
 ----
 [0, 3, 4, 5, 7, 9, 11, 12, 13, 14, 15, 16, 17, 18]	bcefid	0
+
+# the snapshot before the reverted one is expired, then the snapshot of that expiry, whose number is free again
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 5)
+----
+main	t	0	0	1
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [4])
+----
+4
+
+statement ok con2
+INSERT INTO lake.u VALUES (2)
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [19])
+----
+19
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*revert snapshot 5 of branch main - but another transaction has removed the snapshot before it\n
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 18 ORDER BY snapshot_id
+----
+19	expired_snapshot:4
+20	inserted_into_table:2
+21	expired_snapshot:19
+
+query TTI
+FROM lake_state()
+----
+[0, 3, 5, 7, 9, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21]	bcefid	0
