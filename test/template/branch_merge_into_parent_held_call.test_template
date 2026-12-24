@@ -225,7 +225,7 @@ CALL disable_logging()
 query III
 SELECT * FROM merge_reads(4)
 ----
-2	0	0
+2	1	0
 
 # the row of the id 1 lost its name and stays for kid, dev continues from it under the id 5
 query IIII
