@@ -58,7 +58,7 @@ statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 6)
 
 query IIT
-SELECT branch_id, begin_snapshot, table_name FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY ALL
 ----
 2	5	ducklake_inlined_data_1_3_2
 2	6	ducklake_inlined_data_2_5_2
@@ -104,7 +104,7 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 true	1	1	0
 
 query IIT
-SELECT branch_id, begin_snapshot, table_name FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY ALL
 ----
 1	6	ducklake_inlined_data_1_3_1
 1	7	ducklake_inlined_data_2_5_1

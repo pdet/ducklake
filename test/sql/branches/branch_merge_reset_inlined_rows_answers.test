@@ -128,7 +128,8 @@ SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 10)), (SELECT list(i 
 
 # no table and no row of the branch is left
 query II
-SELECT (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables), (SELECT count(*) FROM meta.ducklake_branch)
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0), (SELECT count(*) FROM meta.ducklake_branch)
 ----
 0	1
 

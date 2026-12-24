@@ -116,7 +116,8 @@ FROM ducklake_branches('dl') ORDER BY branch_id
 10	late	8	12
 
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 1	4	1	ducklake_inlined_data_1_3_1	3
 1	6	2	ducklake_inlined_data_2_4_1	4
@@ -162,7 +163,8 @@ FROM ducklake_branches('dl') ORDER BY branch_id
 12	late	11	12
 
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 1	4	1	ducklake_inlined_data_1_3_1	3
 1	6	2	ducklake_inlined_data_2_4_1	4
@@ -227,7 +229,8 @@ SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_bran
 8	13	NULL	dev
 
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 1	4	1	ducklake_inlined_data_1_3_1	3
 1	6	2	ducklake_inlined_data_2_4_1	4
@@ -257,6 +260,6 @@ SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
 [1, 5, 10, 11, 12, 13, 20]	[0, 1, 2, 3, 4, 5, 6]
 
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 0

@@ -31,7 +31,7 @@ set variable schema branch_merge_children_tables_rr
 
 include test/template/branch_listing_gate.test_template
 
-# an attempt keeps its snapshot, its read of the table that is gone fails and the next attempt lists the branches
+# an attempt keeps its snapshot, the refusal of the table that is gone is asked behind its rollback
 include test/template/branch_merge_children_inlined_held_tables.test_template
 
 statement ok
@@ -48,7 +48,7 @@ set variable schema branch_merge_children_tables_rc
 
 include test/template/branch_listing_gate.test_template
 
-# every statement reads the rows of the moment, the commit misses the table and the next attempt lists the branches
+# every statement reads the rows of the moment, the refusal of the table that is gone lists the branches a second time
 include test/template/branch_merge_children_inlined_held_tables.test_template
 
 statement ok

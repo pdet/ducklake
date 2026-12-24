@@ -70,7 +70,8 @@ statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 5)
 
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 1	3	1	ducklake_inlined_data_1_2_1	2
 2	4	1	ducklake_inlined_data_1_3_2	3
@@ -93,7 +94,8 @@ FROM ducklake_branches('dl') ORDER BY branch_id
 7	kid	6	7
 
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 1	3	1	ducklake_inlined_data_1_2_1	2
 2	4	1	ducklake_inlined_data_1_3_2	3
@@ -136,7 +138,8 @@ SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_bran
 7	8	NULL	kid
 
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 1	3	1	ducklake_inlined_data_1_2_1	2
 1	5	1	ducklake_inlined_data_1_3_1	3
@@ -188,7 +191,8 @@ FROM ducklake_branches('dl') ORDER BY branch_id
 11	kid	10	15
 
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 10	15	1	ducklake_inlined_data_1_4_10	4
 
@@ -222,6 +226,6 @@ SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
 [1, 5, 6, 10, 11]	[0, 1, 2, 3, 4]
 
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 0

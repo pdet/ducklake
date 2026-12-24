@@ -120,7 +120,8 @@ FROM ducklake_branches('dl') ORDER BY branch_id
 6	kid	5	10
 
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 1	5	2	ducklake_inlined_data_2_4_1	4
 1	7	1	ducklake_inlined_data_1_2_1	2
@@ -199,7 +200,8 @@ SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_base.v
 [1, 5, 11, 13, 14]	[0, 1, 2, 3, 4]
 
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 1	5	2	ducklake_inlined_data_2_4_1	4
 1	7	1	ducklake_inlined_data_1_2_1	2

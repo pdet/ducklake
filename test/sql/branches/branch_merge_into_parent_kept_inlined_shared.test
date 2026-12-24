@@ -92,7 +92,8 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 5	kid	1	6
 
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 1	3	1	ducklake_inlined_data_1_2_1	2
 1	5	1	ducklake_inlined_data_1_3_1	3

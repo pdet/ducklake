@@ -1,19 +1,4 @@
-# A merge of dev whose branch kid is dropped behind the list of the tables at a commit, needs the listing gate
-
-# the gate moves from the listing of the branches to the list of the tables a branch registered
-statement ok
-CALL postgres_execute('pg', 'DROP VIEW {schema}.ducklake_branch')
-
-statement ok
-CALL postgres_execute('pg', 'ALTER TABLE {schema}.ducklake_branch_rows RENAME TO ducklake_branch')
-
-statement ok
-CALL postgres_execute('pg', 'ALTER TABLE {schema}.ducklake_branch_inlined_data_tables
-    RENAME TO ducklake_branch_inlined_data_table_rows')
-
-statement ok
-CALL postgres_execute('pg', 'CREATE VIEW {schema}.ducklake_branch_inlined_data_tables AS
-    SELECT * FROM {schema}.ducklake_branch_inlined_data_table_rows WHERE {schema}.hold_first_listing()')
+# A merge of dev whose branch kid is dropped behind the list of the tables of a second attempt, needs the listing gate
 
 # t has the id 1
 statement ok
@@ -22,9 +7,18 @@ CREATE TABLE dl.t (i INTEGER)
 statement ok
 INSERT INTO dl.t VALUES (1), (2)
 
-# mid continues from main, dev from mid and kid from dev, the last two inline a row each
+# mid continues from main, dev from mid and kid from dev, each inlines a row
 statement ok
 CALL ducklake_create_branch('dl', 'mid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_mid (METADATA_SCHEMA '{schema}', BRANCH 'mid', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_mid.t VALUES (5)
+
+statement ok
+DETACH at_mid
 
 statement ok
 CALL ducklake_create_branch('dl', 'dev', from_branch => 'mid')
@@ -50,7 +44,46 @@ INSERT INTO at_kid.t VALUES (20)
 statement ok
 DETACH at_kid
 
-# the commit of a merge of dev into mid lists the tables of dev and kid, then a drop of kid lands
+# a second gate holds the list of the tables of kid, which an attempt reads behind the one of dev
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE {schema}.tables_read')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE {schema}.tables_released')
+
+# the transaction of the call holds a lock on the table of kid that stops a drop, a later attempt has none yet
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION {schema}.hold_tables() RETURNS BOOLEAN LANGUAGE plpgsql VOLATILE AS $f$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_locks l JOIN pg_class c ON c.oid = l.relation JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE l.pid = pg_backend_pid() AND n.nspname = ''{schema}'' AND c.relname LIKE ''ducklake_inlined_data_1_%_3'')
+    THEN
+        RETURN true;
+    END IF;
+    IF nextval(''{schema}.tables_read'') = 2 THEN
+        FOR tick IN 1..2400 LOOP
+            IF (SELECT is_called FROM {schema}.tables_released) THEN
+                RETURN true;
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END LOOP;
+        RAISE EXCEPTION ''the list of the tables was never released'';
+    END IF;
+    RETURN true;
+END $f$')
+
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''{schema}.tables_read'', 1000)')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE {schema}.ducklake_inlined_data_tables
+    RENAME TO ducklake_inlined_data_table_rows')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE VIEW {schema}.ducklake_inlined_data_tables AS
+    SELECT * FROM {schema}.ducklake_inlined_data_table_rows WHERE branch_id = 0 OR {schema}.hold_tables()')
+
+# the first attempt of a merge of dev into mid meets an insert of main, a drop of kid lands in the second one
 concurrentloop threadid 0 2
 
 onlyif threadid=0
@@ -76,7 +109,7 @@ SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed.csv', 1, {wait})
 
 endloop
 
-# the table of kid that the list named left with its branch, the next attempt merges dev alone
+# the table of kid that the list named left with its branch, the third attempt merges dev alone
 onlyif threadid=0
 statement ok
 COMMIT
@@ -103,11 +136,39 @@ statement ok
 
 onlyif threadid=1
 statement ok
-CALL ducklake_drop_branch('dl', 'kid')
+INSERT INTO dl.t VALUES (3)
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''{schema}.tables_read'', 1, false)')
 
 onlyif threadid=1
 statement ok
 {release}
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called AND last_value >= 2 FROM {schema}.tables_read) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''no list of the tables waited'';
+END $w$')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $r$
+BEGIN
+    PERFORM nextval(''{schema}.tables_released'');
+END $r$')
 
 endloop
 
@@ -117,13 +178,18 @@ SELECT branch_name, parent_id FROM ducklake_branches('dl') ORDER BY branch_id
 main	NULL
 mid	0
 
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_mid (METADATA_SCHEMA '{schema}', BRANCH 'mid')
 
 query I
 SELECT list(i ORDER BY i) FROM at_mid.t
 ----
-[1, 2, 10]
+[1, 2, 5, 10]
 
 statement ok
 DETACH at_mid
