@@ -141,6 +141,12 @@ SELECT list(i ORDER BY i) FROM kid.t
 ----
 [1, 2, 3, 4, 5, 10, 11, 12, 20]
 
+# the newest snapshot of up names kid, whose row without a name continues from up now
+query T
+SELECT changes FROM ducklake_snapshots('up') ORDER BY snapshot_id DESC LIMIT 1
+----
+{branches_created=[kid]}
+
 statement ok
 DETACH up
 
@@ -150,13 +156,13 @@ DETACH kid
 query TII
 SELECT branch_name, source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
 ----
-kid	11	12
-kid	12	13
+kid	11	13
+kid	12	14
 
 query TII
 SELECT branch_name, count(*), count(DISTINCT snapshot) FROM ducklake_merge_branch('dl', 'up') GROUP BY ALL
 ----
-up	7	7
+up	8	8
 
 query II
 SELECT count(*), count(DISTINCT snapshot_id) FROM dl.t WHERE i > 4

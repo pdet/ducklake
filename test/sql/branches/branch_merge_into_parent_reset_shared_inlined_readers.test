@@ -147,10 +147,10 @@ DETACH at_base
 query IITT
 SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_branch('dl', 'mid') ORDER BY ALL
 ----
-9	9	NULL	mid
-10	10	NULL	mid
-11	11	NULL	late
-12	12	NULL	late
+9	10	NULL	mid
+10	11	NULL	mid
+11	12	NULL	late
+12	13	NULL	late
 
 query ITII
 SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
@@ -159,8 +159,8 @@ FROM ducklake_branches('dl') ORDER BY branch_id
 0	main	NULL	NULL
 1	base	0	3
 7	dev	1	7
-11	NULL	1	10
-12	late	11	12
+11	NULL	1	11
+12	late	11	13
 
 query IIIII
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
@@ -170,14 +170,14 @@ WHERE branch_id <> 0 ORDER BY ALL
 1	6	2	ducklake_inlined_data_2_4_1	4
 1	7	1	ducklake_inlined_data_1_5_1	5
 7	8	1	ducklake_inlined_data_1_6_7	6
-11	11	1	ducklake_inlined_data_1_5_11	5
+11	12	1	ducklake_inlined_data_1_5_11	5
 
 query IIII
 SELECT * FROM meta.ducklake_inlined_data_1_5_1 ORDER BY ALL
 ----
 2	7	10	1
 3	8	11	1
-4	10	12	1
+4	11	12	1
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_base (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -220,13 +220,13 @@ DETACH at_late
 query IITT
 SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_branch('dl', 'late') ORDER BY ALL
 ----
-11	11	NULL	late
-12	12	NULL	late
+12	13	NULL	late
+13	14	NULL	late
 
 query IITT
 SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_branch('dl', 'dev') ORDER BY ALL
 ----
-8	13	NULL	dev
+8	15	NULL	dev
 
 query IIIII
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
@@ -235,7 +235,7 @@ WHERE branch_id <> 0 ORDER BY ALL
 1	4	1	ducklake_inlined_data_1_3_1	3
 1	6	2	ducklake_inlined_data_2_4_1	4
 1	7	1	ducklake_inlined_data_1_5_1	5
-1	13	1	ducklake_inlined_data_1_6_1	6
+1	15	1	ducklake_inlined_data_1_6_1	6
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_base (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',

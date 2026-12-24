@@ -181,9 +181,9 @@ DETACH at_base
 query IITT
 SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_branch('dl', 'kid') ORDER BY ALL
 ----
-9	11	NULL	kid
-10	12	NULL	kid
-11	13	NULL	kid
+9	12	NULL	kid
+10	13	NULL	kid
+11	14	NULL	kid
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_base (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',

@@ -136,6 +136,7 @@ SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_bran
 5	6	NULL	mid
 6	7	NULL	mid
 7	8	NULL	kid
+7	8	NULL	mid
 
 query IIIII
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
@@ -180,7 +181,9 @@ SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_bran
 5	12	NULL	base
 6	13	NULL	base
 7	14	NULL	base
+8	15	NULL	base
 8	15	NULL	kid
+9	16	NULL	base
 
 query ITII
 SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
@@ -218,7 +221,7 @@ DETACH at_kid
 query IITT
 SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_branch('dl', 'kid') ORDER BY ALL
 ----
-15	16	NULL	kid
+15	18	NULL	kid
 
 query II
 SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
