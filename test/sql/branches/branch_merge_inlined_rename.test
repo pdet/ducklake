@@ -56,7 +56,8 @@ DETACH dl_files
 
 # the rename of t wrote a new inlined data table of main, the rename of v none
 query ITI
-SELECT * FROM meta.ducklake_inlined_data_tables WHERE schema_version > 2 ORDER BY ALL
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id = 0 AND schema_version > 2 ORDER BY ALL
 ----
 1	ducklake_inlined_data_1_3	3
 
@@ -81,7 +82,8 @@ SELECT * FROM meta.ducklake_inlined_data_1_3
 
 # the row of v lands in a table the merge created under the number of the rename
 query ITI
-SELECT * FROM meta.ducklake_inlined_data_tables WHERE table_id = 2 AND schema_version > 2
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id = 0 AND table_id = 2 AND schema_version > 2
 ----
 2	ducklake_inlined_data_2_4	4
 
@@ -96,6 +98,6 @@ SELECT (SELECT list(i ORDER BY i) FROM dl.r), (SELECT list(j) FROM dl.w)
 [1, 2, 3, 40]	[7]
 
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 0

@@ -30,7 +30,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 set variable schema branch_merge_inlined_held_read_rr
 
 # the inlined data tables of the branch are first read behind the read of its head in an attempt
-set variable gated ducklake_branch_inlined_data_tables
+set variable gated ducklake_inlined_data_tables
 
 include test/template/branch_read_gate.test_template
 
