@@ -102,7 +102,12 @@ SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)), (SELECT list(i O
 ----
 [1, 2, 3, 4, 5, 6]	[2, 3, 4, 5, 6]	[3, 4, 5, 6]	[4, 5, 6]
 
-query IT
-SELECT (SELECT count(*) FROM dl.t), (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch)
+query I
+SELECT count(*) FROM dl.t
 ----
-3	[0]
+3
+
+query T
+SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch
+----
+[0]
