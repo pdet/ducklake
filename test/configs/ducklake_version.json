@@ -1075,7 +1075,14 @@
         "test/sql/branches/branch_ddl_name_maps.test",
         "test/sql/branches/branch_merge_ddl_tables.test",
         "test/sql/branches/branch_rebase_ddl_tables.test",
-        "test/sql/branches/branch_reset_ddl_tables.test"
+        "test/sql/branches/branch_reset_ddl_tables.test",
+        "test/sql/branches/branch_ddl_alter_inherited.test",
+        "test/sql/branches/branch_ddl_alter_fields.test",
+        "test/sql/branches/branch_ddl_type_changes.test",
+        "test/sql/branches/branch_ddl_specs_defaults.test",
+        "test/sql/branches/branch_ddl_column_ids.test",
+        "test/sql/branches/branch_ddl_dropped_column_ids.test",
+        "test/sql/branches/branch_ddl_no_table_stats.test"
       ]
     }
   ]
