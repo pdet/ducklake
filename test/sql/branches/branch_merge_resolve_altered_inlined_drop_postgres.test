@@ -1,0 +1,52 @@
+# name: test/sql/branches/branch_merge_resolve_altered_inlined_drop_postgres.test
+# description: on PostgreSQL one statement deletes the registration of an inlined data table and looks for its rows
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('dl')
+----
+1
+
+statement ok
+CALL disable_logging()
+
+# a merge of another client can register and fill the table anew behind the snapshot of this transaction
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query,
+    'DELETE FROM [^;]*inlined_data_tables [^;]* NOT EXISTS [^;]* OR EXISTS [^;]*data_1_1\b[^;]*;\s*' ||
+    'DROP TABLE [^;]*data_1_1\b[^;]*;')
+----
+1
+
+query II
+SELECT * FROM dl.t
+----
+1	NULL

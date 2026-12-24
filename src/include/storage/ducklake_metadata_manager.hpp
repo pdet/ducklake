@@ -818,6 +818,8 @@ public:
 	//! Drops an inlined data table of main with its registration
 	static string DropInlinedTableSql(idx_t table_id, idx_t schema_version, const Identifier &table_name,
 	                                  bool row_visibility);
+	//! The same statements with a check that fails if the table holds a row
+	virtual string DropEmptyInlinedTableSql(idx_t table_id, idx_t schema_version, const Identifier &table_name) const;
 	//! The inlined data table that takes new rows of a table, the current one or one the batch creates
 	Identifier InlinedTableForNewRows(DuckLakeSnapshot &commit_snapshot, TableIndex table_id,
 	                                  const DuckLakeTableSchemaVersions &schema_versions,
@@ -1157,12 +1159,17 @@ public:
 	                                               const DuckLakeBranchSegment &rows);
 	//! The statement that tells whether a table of a branch holds a row, and one that is no row of it above its fork
 	static string MergedInlinedTableProbe(const Identifier &table_name, idx_t branch_id, idx_t fork);
+	//! The statement that tells whether a row of an inlined data table holds a NULL in a column
+	static string InlinedNullProbe(const Identifier &table_name, const Identifier &column_name);
 	//! The statement that reads aggregates over the rows a branch holds in an inlined data table it registered
 	static string MergedInlinedAggregatesQuery(const Identifier &table_name, const string &select_list,
 	                                           idx_t branch_id);
 	//! The inlined data table of main for the inlined rows a merge moves, a new one begins at first_snapshot
 	Identifier MergedInlinedTarget(DuckLakeSnapshot &commit_snapshot, TableIndex table_id, idx_t first_snapshot,
 	                               string &batch_query);
+	//! The inlined data table of main with the columns a table had at a snapshot, registered anew by the batch
+	Identifier InlinedTableAtSnapshot(const DuckLakeSnapshot &snapshot, TableIndex table_id, idx_t first_snapshot,
+	                                  string &batch_query);
 	//! Whether a registered inlined data table exists
 	bool RegisteredInlinedTableExists(const Identifier &table_name);
 	//! The statement that counts the data files of a table that main reads at its head
@@ -1208,10 +1215,15 @@ public:
 	                                     idx_t target, idx_t fork);
 	//! The statement that reads the tables in which the branch set a column that allowed NULL to NOT NULL
 	static string MergedNotNullColumnsQuery(const DuckLakeBranchChain &rows);
+	//! The top level columns of a table the target set NOT NULL since the fork, as a query
+	static string NotNullColumnsSince(TableIndex table_id, const DuckLakeBranchChain &target, idx_t fork, idx_t head);
 	//! The columns of a table the target set NOT NULL since the fork, with their type, the first data file the branch
 	//! added to the table and the first of these that counts a NULL or has no count
 	static string TargetNotNullColumnsQuery(TableIndex table_id, const DuckLakeBranchChain &source,
 	                                        const DuckLakeBranchChain &target, idx_t fork, idx_t head);
+	//! The names of the columns of a table the target set NOT NULL since the fork, now and at the fork
+	static string TargetNotNullNamesQuery(TableIndex table_id, const DuckLakeBranchChain &target, idx_t fork,
+	                                      idx_t head);
 	//! The columns of a table the target gave another type since the fork, each with its older and its newer type
 	static string TargetRetypedColumnsQuery(TableIndex table_id, const DuckLakeBranchChain &target, idx_t fork,
 	                                        idx_t head);

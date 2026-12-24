@@ -609,6 +609,8 @@ struct DuckLakeBranchMerge {
 	//! How far the target has moved since the fork, its snapshots and schema versions the branch lands above
 	idx_t snapshot_offset = 0;
 	idx_t schema_version_offset = 0;
+	//! The schema version of the snapshot the branch continues from, read where main has committed since
+	idx_t fork_schema_version = 0;
 	//! The snapshots the merge replays, oldest first
 	vector<DuckLakeMergedSnapshot> snapshots;
 	//! The delete files of the branch, read where the snapshots of the branch move
@@ -654,6 +656,11 @@ struct DuckLakeBranchMerge {
 	bool MovesInlinedRows(const DuckLakeMergedInlinedTable &table) const {
 		auto answer = answers.find(table.table_id);
 		return table.holds_rows && (answer == answers.end() || answer->second != DuckLakeMergeAnswer::MAIN);
+	}
+
+	//! Whether the target altered a table since the fork that keeps the rows of both sides
+	bool TargetAltered(TableIndex table_id) const {
+		return target_altered_tables.find(table_id) != target_altered_tables.end();
 	}
 
 	//! The verb that names the operation in the texts of its refusals

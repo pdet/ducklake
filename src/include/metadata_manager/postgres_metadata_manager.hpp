@@ -56,6 +56,7 @@ public:
 	bool ProbeMetadataColumns() override;
 	string ConfigOptionLockSql() const override;
 	string BoundedLockWaitSql(const string &statements) const override;
+	string DropEmptyInlinedTableSql(idx_t table_id, idx_t schema_version, const Identifier &table_name) const override;
 	string RowCompanionRenameSql(const string &kind) const override;
 
 	using DuckLakeMetadataManager::Query;

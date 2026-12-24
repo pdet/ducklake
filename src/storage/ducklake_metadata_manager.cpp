@@ -1777,6 +1777,11 @@ string DuckLakeMetadataManager::MergedInlinedTableProbe(const Identifier &table_
 	                          col_names.begin_snapshot, col_names.begin_snapshot, fork);
 }
 
+string DuckLakeMetadataManager::InlinedNullProbe(const Identifier &table_name, const Identifier &column_name) {
+	return StringUtil::Format("SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s WHERE %s IS NULL);", table_name,
+	                          column_name);
+}
+
 string DuckLakeMetadataManager::MergedInlinedAggregatesQuery(const Identifier &table_name, const string &select_list,
                                                              idx_t branch_id) {
 	DuckLakeInlinedColNames col_names(true);
@@ -2198,26 +2203,42 @@ WHERE %s AND fresh.nulls_allowed = FALSE AND COALESCE(replaced.nulls_allowed, TR
 	                          ChainConjunct(rows, "fresh", "begin_snapshot"));
 }
 
+string DuckLakeMetadataManager::NotNullColumnsSince(TableIndex table_id, const DuckLakeBranchChain &target, idx_t fork,
+                                                    idx_t head) {
+	// a row of before reads a column that main added behind the fork by its initial default
+	return StringUtil::Format(R"(
+SELECT col.table_id, col.column_id, col.column_order, col.column_name, col.column_type, forked.column_name AS fork_name
+FROM {METADATA_CATALOG}.ducklake_column col
+LEFT JOIN (
+	SELECT col.column_id, col.column_name, col.nulls_allowed FROM {METADATA_CATALOG}.ducklake_column col
+	WHERE col.table_id = %d AND %s
+) forked ON forked.column_id = col.column_id
+WHERE col.table_id = %d AND col.parent_column IS NULL AND col.nulls_allowed = FALSE AND %s
+  AND COALESCE(forked.nulls_allowed, col.initial_default IS NULL))",
+	                          table_id.index, RowVisibility(target, "col", RowKind("column"), to_string(fork)),
+	                          table_id.index, RowVisibility(target, "col", RowKind("column"), to_string(head)));
+}
+
 string DuckLakeMetadataManager::TargetNotNullColumnsQuery(TableIndex table_id, const DuckLakeBranchChain &source,
                                                           const DuckLakeBranchChain &target, idx_t fork, idx_t head) {
-	// a file reads a column that main added behind the fork by its initial default
 	return StringUtil::Format(R"(
 SELECT col.column_name, col.column_type, MIN(added.data_file_id),
        MIN(CASE WHEN COALESCE(stats.null_count, 1) > 0 THEN added.data_file_id END)
-FROM {METADATA_CATALOG}.ducklake_column col
+FROM (%s) col
 JOIN {METADATA_CATALOG}.ducklake_file_visibility added ON added.table_id = col.table_id
-LEFT JOIN (
-	SELECT col.column_id, col.nulls_allowed FROM {METADATA_CATALOG}.ducklake_column col WHERE col.table_id = %d AND %s
-) forked ON forked.column_id = col.column_id
 LEFT JOIN {METADATA_CATALOG}.ducklake_file_column_stats stats
     ON stats.data_file_id = added.data_file_id AND stats.table_id = col.table_id AND stats.column_id = col.column_id
-WHERE col.table_id = %d AND col.parent_column IS NULL AND col.nulls_allowed = FALSE AND %s
-  AND %s AND added.is_delete = FALSE AND COALESCE(forked.nulls_allowed, col.initial_default IS NULL)
+WHERE %s AND added.is_delete = FALSE
 GROUP BY col.column_order, col.column_name, col.column_type
 ORDER BY col.column_order;)",
-	                          table_id.index, RowVisibility(target, "col", RowKind("column"), to_string(fork)),
-	                          table_id.index, RowVisibility(target, "col", RowKind("column"), to_string(head)),
+	                          NotNullColumnsSince(table_id, target, fork, head),
 	                          ChainConjunct(source, "added", "snapshot_id"));
+}
+
+string DuckLakeMetadataManager::TargetNotNullNamesQuery(TableIndex table_id, const DuckLakeBranchChain &target,
+                                                        idx_t fork, idx_t head) {
+	return StringUtil::Format("SELECT column_name, fork_name FROM (%s) col ORDER BY column_order;",
+	                          NotNullColumnsSince(table_id, target, fork, head));
 }
 
 string DuckLakeMetadataManager::TargetRetypedColumnsQuery(TableIndex table_id, const DuckLakeBranchChain &target,
@@ -3752,6 +3773,25 @@ static DuckLakeColumnInfo &GetColumnByPath(vector<DuckLakeColumnInfo> &columns, 
 	return result.get();
 }
 
+//! Adds a column to those of a table or below its parent, whose path has to be known
+static void AddTableColumn(vector<DuckLakeColumnInfo> &columns, unordered_map<idx_t, vector<idx_t>> &column_paths,
+                           DuckLakeColumnInfo column_info, optional_idx parent_id) {
+	vector<idx_t> column_path;
+	reference<vector<DuckLakeColumnInfo>> siblings = columns;
+	if (parent_id.IsValid()) {
+		auto parent_path = column_paths.find(parent_id.GetIndex());
+		if (parent_path == column_paths.end()) {
+			throw InvalidInputException("Failed to load DuckLake - Could not find parent column for column %s",
+			                            column_info.name);
+		}
+		column_path = parent_path->second;
+		siblings = GetColumnByPath(columns, column_path).children;
+	}
+	column_path.push_back(siblings.get().size());
+	column_paths.emplace(column_info.id.index, std::move(column_path));
+	siblings.get().push_back(std::move(column_info));
+}
+
 vector<DuckLakeTag> DuckLakeMetadataManager::LoadTags(const Value &tag_map) {
 	vector<DuckLakeTag> result;
 	for (auto &tag : ListValue::GetChildren(tag_map)) {
@@ -4130,13 +4170,13 @@ string DuckLakeMetadataManager::GetTableColumnSchemaSql(TableIndex table_id, boo
                                                         const DuckLakeBranchChain &chain, bool initial_defaults) {
 	// Return the full flattened schema: top-level roots (parent_column IS NULL) and every nested leaf, each with its
 	// own column_id (== FieldIndex) and its own leaf column_type. Callers distinguish roots from leaves via
-	// parent_column. column_order == column_id for every row, so the ordering stays deterministic.
+	// parent_column. The roots come first and every parent before its children, as the catalog is loaded.
 	return StringUtil::Format(R"(
 SELECT column_id, column_name, column_type, parent_column%s
 FROM {METADATA_CATALOG}.ducklake_column col
 WHERE table_id = %d
   AND %s
-ORDER BY column_order ASC)",
+ORDER BY parent_column ASC NULLS FIRST, column_order ASC)",
 	                          initial_defaults ? ", initial_default" : "", table_id.index,
 	                          LiveRowFilter(row_visibility, chain, "col", "column"));
 }
@@ -4424,26 +4464,7 @@ ORDER BY table_id ASC, parent_column ASC NULLS FIRST, column_order ASC
 			auto tags = row.GetValue<Value>(COLUMN_INDEX_START + 7);
 			column_info.tags = LoadTags(tags);
 		}
-
-		vector<idx_t> column_path;
-		if (row.IsNull(COLUMN_INDEX_START + 6)) {
-			// base column - add the column to this table
-			column_path.push_back(table_entry.columns.size());
-			column_paths.emplace(column_info.id.index, std::move(column_path));
-			table_entry.columns.push_back(std::move(column_info));
-		} else {
-			auto parent_id = FieldIndex(row.GetValue<idx_t>(COLUMN_INDEX_START + 6));
-			auto parent_path = column_paths.find(parent_id.index);
-			if (parent_path == column_paths.end()) {
-				throw InvalidInputException("Failed to load DuckLake - Could not find parent column for column %s",
-				                            column_info.name);
-			}
-			auto &parent = GetColumnByPath(table_entry.columns, parent_path->second);
-			column_path = parent_path->second;
-			column_path.push_back(parent.children.size());
-			column_paths.emplace(column_info.id.index, std::move(column_path));
-			parent.children.push_back(std::move(column_info));
-		}
+		AddTableColumn(table_entry.columns, column_paths, std::move(column_info), OptIdx(row, COLUMN_INDEX_START + 6));
 	}
 	// load view information
 	auto view_column_tags_select =
@@ -7514,12 +7535,26 @@ string DuckLakeMetadataManager::InlinedTableHasRowsQuery(const Identifier &table
 	return StringUtil::Format("SELECT 1 FROM {METADATA_CATALOG}.%s LIMIT 1;", table_name);
 }
 
+static string UnregisterInlinedTableSql(idx_t table_id, idx_t schema_version, bool row_visibility) {
+	return StringUtil::Format(
+	    "DELETE FROM {METADATA_CATALOG}.ducklake_inlined_data_tables WHERE table_id=%d AND schema_version=%d%s;\n",
+	    table_id, schema_version, BirthChainFilter(row_visibility, DuckLakeBranchChain::Main(), ""));
+}
+
 string DuckLakeMetadataManager::DropInlinedTableSql(idx_t table_id, idx_t schema_version, const Identifier &table_name,
                                                     bool row_visibility) {
-	return StringUtil::Format(
-	    "DELETE FROM {METADATA_CATALOG}.ducklake_inlined_data_tables WHERE table_id=%d AND schema_version=%d%s;\n"
-	    "DROP TABLE IF EXISTS {METADATA_CATALOG}.%s;\n",
-	    table_id, schema_version, BirthChainFilter(row_visibility, DuckLakeBranchChain::Main(), ""), table_name);
+	return UnregisterInlinedTableSql(table_id, schema_version, row_visibility) +
+	       StringUtil::Format("DROP TABLE IF EXISTS {METADATA_CATALOG}.%s;\n", table_name);
+}
+
+string DuckLakeMetadataManager::DropEmptyInlinedTableSql(idx_t table_id, idx_t schema_version,
+                                                         const Identifier &table_name) const {
+	// a merge that moves rows into the table registers it anew, which the delete or the check meets
+	return UnregisterInlinedTableSql(table_id, schema_version, transaction.GetCatalog().SupportsRowVisibility()) +
+	       StringUtil::Format("SELECT CASE WHEN EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s) "
+	                          "THEN error('The inlined data table is in use') END;\n"
+	                          "DROP TABLE IF EXISTS {METADATA_CATALOG}.%s;\n",
+	                          table_name, table_name);
 }
 
 string DuckLakeMetadataManager::DropInlinedTableIfEmpty(TableIndex table_id, const DuckLakeTableEntry &table) {
@@ -7890,9 +7925,56 @@ Identifier DuckLakeMetadataManager::MergedInlinedTarget(DuckLakeSnapshot &commit
 	string new_table;
 	auto target = InlinedTableForNewRows(commit_snapshot, table_id, schema_versions, nullptr,
 	                                     vector<DuckLakeTableInfo>(), true, false, new_schema_version, new_table);
-	// a branch reads the tables registered up to its fork, which can be any of the replayed snapshots
+	// a branch reads the tables main registered up to its fork, which can be any of the replayed snapshots
 	batch_query += DuckLakeUtil::ReplacePlaceholders(new_table, {{"{SNAPSHOT_ID}", to_string(first_snapshot)}});
 	return target;
+}
+
+Identifier DuckLakeMetadataManager::InlinedTableAtSnapshot(const DuckLakeSnapshot &snapshot, TableIndex table_id,
+                                                           idx_t first_snapshot, string &batch_query) {
+	// the number of a version is right where a migration dated its row wrong
+	auto schema_version = GetSchemaVersionRowSnapshot(table_id, snapshot.schema_version).schema_version;
+	auto registered = Query(StringUtil::Format("SELECT table_name, schema_version, begin_snapshot FROM "
+	                                           "{METADATA_CATALOG}.ducklake_inlined_data_tables WHERE table_id = %d "
+	                                           "AND branch_id = 0 AND schema_version BETWEEN %d AND %d "
+	                                           "ORDER BY schema_version DESC LIMIT 1;",
+	                                           table_id.index, schema_version, snapshot.schema_version));
+	registered->ThrowIfError("Failed to read the inlined data tables of a table from DuckLake: ");
+	// on a DuckDB file main drops an inlined table without rows when it alters the data table
+	auto table_name = InlinedTableNameFor(table_id.index, schema_version);
+	// a branch reads the tables main registered up to its fork
+	auto begin_snapshot = first_snapshot;
+	for (auto &row : *registered) {
+		table_name = row.GetValue<Identifier>(0);
+		schema_version = row.GetValue<idx_t>(1);
+		VerifyInlinedTableName(table_name, table_id, 0, schema_version);
+		begin_snapshot = row.GetValue<idx_t>(2);
+	}
+	// a schema cached for the version can hold the columns of another snapshot
+	auto &catalog = transaction.GetCatalog();
+	auto columns =
+	    Query(snapshot, GetTableColumnSchemaSql(table_id, catalog.SupportsRowVisibility(), catalog.AttachedChain()));
+	columns->ThrowIfError("Failed to read the columns of a table from DuckLake: ");
+	DuckLakeTableInfo table;
+	unordered_map<idx_t, vector<idx_t>> column_paths;
+	for (auto &row : *columns) {
+		DuckLakeColumnInfo column_info;
+		column_info.id = FieldIndex(row.GetValue<idx_t>(0));
+		column_info.name = row.GetValue<Identifier>(1);
+		column_info.type = row.GetValue<string>(2);
+		AddTableColumn(table.columns, column_paths, std::move(column_info), OptIdx(row, 3));
+	}
+	if (table.columns.empty()) {
+		throw InternalException("Inlined rows are moved for a table that cannot be found in the catalog");
+	}
+	// the cleanup behind a flush drops a table without rows, a new registration makes it conflict with this commit
+	batch_query += UnregisterInlinedTableSql(table_id.index, schema_version, true);
+	auto registration =
+	    InsertValuesSql("ducklake_inlined_data_tables",
+	                    {InlinedTableRegistrationTuple(table_id.index, table_name, schema_version, true, 0)});
+	batch_query += DuckLakeUtil::ReplacePlaceholders(registration, {{"{SNAPSHOT_ID}", to_string(begin_snapshot)}});
+	batch_query += GetInlinedTableQuery(table, table_name) + "\n";
+	return table_name;
 }
 
 string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, DuckLakeSnapshot &commit_snapshot,

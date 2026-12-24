@@ -1790,6 +1790,9 @@ void DuckLakeTransaction::DropEmptySupersededInlinedTablesClientSide() {
 	context.execute_in_transaction = [&](string q) {
 		return metadata_manager->ExecuteDropInTransaction(q);
 	};
+	context.drop_empty_inlined_table_sql = [&](idx_t table_id, idx_t schema_version, const Identifier &table_name) {
+		return metadata_manager->DropEmptyInlinedTableSql(table_id, schema_version, table_name);
+	};
 	context.invalidate_schema_cache = [&](idx_t schema_version) {
 		ducklake_catalog.InvalidateSchemaCache(schema_version);
 	};
@@ -1858,6 +1861,10 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.merged_inlined_target = [&](DuckLakeSnapshot &snapshot, TableIndex table_id, idx_t first_snapshot,
 	                                    string &batch_query) {
 		return metadata_manager->MergedInlinedTarget(snapshot, table_id, first_snapshot, batch_query);
+	};
+	context.inlined_table_at_snapshot = [&](const DuckLakeSnapshot &snapshot, TableIndex table_id, idx_t first_snapshot,
+	                                        string &batch_query) {
+		return metadata_manager->InlinedTableAtSnapshot(snapshot, table_id, first_snapshot, batch_query);
 	};
 	context.list_inlined_tables = [&](const vector<idx_t> &branch_ids) {
 		return metadata_manager->ListInlinedTables(branch_ids);
@@ -2088,6 +2095,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	};
 	context.execute_in_transaction = [&](string q) {
 		return metadata_manager->ExecuteDropInTransaction(q);
+	};
+	context.drop_empty_inlined_table_sql = [&](idx_t table_id, idx_t schema_version, const Identifier &table_name) {
+		return metadata_manager->DropEmptyInlinedTableSql(table_id, schema_version, table_name);
 	};
 	context.query_metadata_with_snapshot = [&](DuckLakeSnapshot s, string q) {
 		return metadata_manager->Query(s, q);
