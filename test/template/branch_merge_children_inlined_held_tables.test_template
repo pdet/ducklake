@@ -1,0 +1,132 @@
+# A merge of dev whose branch kid is dropped behind the list of the tables at a commit, needs the listing gate
+
+# the gate moves from the listing of the branches to the list of the tables a branch registered
+statement ok
+CALL postgres_execute('pg', 'DROP VIEW {schema}.ducklake_branch')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE {schema}.ducklake_branch_rows RENAME TO ducklake_branch')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE {schema}.ducklake_branch_inlined_data_tables
+    RENAME TO ducklake_branch_inlined_data_table_rows')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE VIEW {schema}.ducklake_branch_inlined_data_tables AS
+    SELECT * FROM {schema}.ducklake_branch_inlined_data_table_rows WHERE {schema}.hold_first_listing()')
+
+# t has the id 1
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# mid continues from main, dev from mid and kid from dev, the last two inline a row each
+statement ok
+CALL ducklake_create_branch('dl', 'mid')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev', from_branch => 'mid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (METADATA_SCHEMA '{schema}', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+DETACH at_kid
+
+# the commit of a merge of dev into mid lists the tables of dev and kid, then a drop of kid lands
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TI
+SELECT branch_name, count(*) FROM ducklake_merge_branch('dl', 'dev') GROUP BY ALL ORDER BY ALL
+----
+dev	2
+kid	1
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed.csv', 1, {wait})
+
+endloop
+
+# the table of kid that the list named left with its branch, the next attempt merges dev alone
+onlyif threadid=0
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query II
+SELECT branch_name, parent_id FROM ducklake_branches('dl') ORDER BY branch_id
+----
+main	NULL
+mid	0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_mid (METADATA_SCHEMA '{schema}', BRANCH 'mid')
+
+query I
+SELECT list(i ORDER BY i) FROM at_mid.t
+----
+[1, 2, 10]
+
+statement ok
+DETACH at_mid
+
+statement ok
+DETACH dl

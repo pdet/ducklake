@@ -844,6 +844,7 @@
         "test/sql/branches/branch_merge_inlined_mixed_kinds.test",
         "test/sql/branches/branch_rebase_inlined_mixed_kinds.test",
         "test/sql/branches/postgres_branch_merge_inlined_held_tables.test",
+        "test/sql/branches/postgres_branch_merge_children_inlined_held_tables.test",
         "test/sql/branches/branch_merge_inlined_json.test",
         "test/sql/branches/branch_merge_inlined_stats_types.test",
         "test/sql/branches/branch_merge_inlined_types.test",

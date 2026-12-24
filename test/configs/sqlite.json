@@ -208,6 +208,7 @@
         "test/sql/branches/postgres_branch_merge_flush_held_read.test",
         "test/sql/branches/postgres_branch_merge_held_call.test",
         "test/sql/branches/postgres_branch_merge_inlined_held_tables.test",
+        "test/sql/branches/postgres_branch_merge_children_inlined_held_tables.test",
         "test/sql/branches/postgres_branch_merge_inlined_held_read.test",
         "test/sql/branches/postgres_branch_merge_held_listing.test",
         "test/sql/branches/postgres_branch_merge_into_parent_held.test",

@@ -1028,9 +1028,18 @@ bool DuckLakeTransactionState::RecheckBranchConflicts(const DuckLakeCommitContex
 
 string DuckLakeTransactionState::MergeMetCommit(const DuckLakeCommitContext &context) const {
 	try {
+		// a branch that moves along can leave its row without a commit on the branches whose heads the attempt read
+		vector<DuckLakeBranchInfo> branches;
+		bool listed = merge_heads.size() > 2 && TryListBranches(context.conflict_query_executor, branches);
 		for (bool rebase : {false, true}) {
 			auto verb = DuckLakeBranchMerge::Verb(rebase);
 			for (const auto &branch : rebase ? rebased_branches : merged_branches) {
+				if (listed && MovedBranchLeft(listed_branches, branches, branch.branch_id, rebase)) {
+					return StringUtil::Format(
+					    "Transaction conflict - attempting to %s branch \"%s\" - but another transaction has dropped, "
+					    "merged, rebased or reset a branch that moves with it while the %s was planned",
+					    verb, branch.name, verb);
+				}
 				for (const auto &head : merge_heads) {
 					auto result =
 					    context.conflict_query_executor(DuckLakeMetadataManager::NewestOwnSnapshotQuery(head.first));
