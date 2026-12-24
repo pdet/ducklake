@@ -347,3 +347,21 @@ SELECT list(id ORDER BY id), list(a ORDER BY id), count(*) - count(DISTINCT rowi
 [0, 1, 4, 5, 6, 7, 8, 9, 10, 11, 20, 21, 22, 23, 30]	[0, 101, 104, 105, 106, 700, 80, 9, 10, 11, NULL, 21, 22, 23, 30]	0
 
 endloop
+
+# the rows of one insert get their new row ids in the order main gave them
+statement ok
+INSERT INTO lake.u SELECT i FROM range(30, 40) r(i)
+
+foreach branch dev files
+
+query TTIII
+CALL ducklake_cherry_pick('{branch}', 'main', 19)
+----
+main	u	10	0	0
+
+query T
+SELECT list(a ORDER BY rowid) FROM {branch}.u WHERE a BETWEEN 30 AND 39
+----
+[30, 31, 32, 33, 34, 35, 36, 37, 38, 39]
+
+endloop

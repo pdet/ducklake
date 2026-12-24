@@ -8319,18 +8319,16 @@ ORDER BY %s ASC;)",
 	return result;
 }
 
-unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataChanges(DuckLakeSnapshot start_snapshot,
-                                                                        DuckLakeSnapshot end_snapshot,
-                                                                        const Identifier &inlined_table_name,
-                                                                        const vector<string> &columns_to_read,
-                                                                        const Identifier &snapshot_column) {
+unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataChanges(
+    DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot, const Identifier &inlined_table_name,
+    const vector<string> &columns_to_read, const Identifier &snapshot_column, const string &order) {
 	auto projection = GetProjection(columns_to_read);
 	return Query(end_snapshot, StringUtil::Format(R"(
 SELECT %s
 FROM %s inlined_data
-WHERE inlined_data.%s >= %d AND inlined_data.%s <= {SNAPSHOT_ID};)",
+WHERE inlined_data.%s >= %d AND inlined_data.%s <= {SNAPSHOT_ID}%s;)",
 	                                              projection, InlinedRowSource(inlined_table_name), snapshot_column,
-	                                              start_snapshot.snapshot_id, snapshot_column));
+	                                              start_snapshot.snapshot_id, snapshot_column, order));
 }
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataInsertions(
@@ -8348,8 +8346,10 @@ WHERE %s AND inlined_data.%s >= %d;)",
 		                                              InlinedBirthView(chain, col_names), col_names.begin_snapshot,
 		                                              start_snapshot.snapshot_id));
 	}
+	// a cherry pick writes the rows in the order it reads them, the join with their ends keeps none
+	auto order = read_chain ? StringUtil::Format("\nORDER BY inlined_data.%s ASC", col_names.row_id) : string();
 	return ReadInlinedDataChanges(start_snapshot, end_snapshot, inlined_table_name, columns_to_read,
-	                              col_names.begin_snapshot);
+	                              col_names.begin_snapshot, order);
 }
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataDeletions(
