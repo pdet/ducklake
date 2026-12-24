@@ -129,19 +129,7 @@ SELECT files_of_a()
 # other is a second attach of main, the gate holds an armed read of a table in the server until its release
 include test/template/branch_cherry_pick_quack_read_gate.test_template
 
-# the statements of the log, each is logged when it returns, its span begins where the one before of its attach ends
-statement ok
-CREATE MACRO logged() AS TABLE SELECT catalog, query, timestamp AS ended, COALESCE(lag(timestamp) OVER (
-    PARTITION BY catalog ORDER BY timestamp), '-infinity') AS idle_since FROM duckdb_logs_parsed('DuckLakeMetadata')
-
-# where the listings of the inlined data tables by lake stand to the commit of the flush, around it when they span it
-statement ok
-CREATE MACRO listings_beside_flush() AS (
-    SELECT format('{} before {} around {} behind', count(*) FILTER (l.ended < c.began),
-        count(*) FILTER (l.idle_since < c.began AND l.ended > c.ended), count(*) FILTER (l.idle_since > c.ended))
-    FROM logged() l, (SELECT min(idle_since) AS began, max(ended) AS ended FROM logged() WHERE catalog = 'other'
-        AND (query LIKE '%BEGIN TRANSACTION;%COMMIT;%' OR contains(query, 'ducklake_commit('))) c
-    WHERE l.catalog = 'lake' AND contains(l.query, 'SELECT DISTINCT table_name'))
+include test/template/branch_cherry_pick_range_quack_log.test_template
 
 # a range that nothing disturbs lists the inlined data tables of b, c and d for its plan, then twice for each table
 statement ok
@@ -291,20 +279,20 @@ RESET default_transaction_invalidation_policy
 # the listing that waited stands around the commit of the flush, those of the plan and of the tables ahead before it
 onlyif flushed=b
 query T
-SELECT listings_beside_flush()
+SELECT reads_beside('lake', 'other', 'SELECT DISTINCT table_name')
 ----
 3 before 1 around 0 behind
 
 onlyif flushed=c
 query T
-SELECT listings_beside_flush()
+SELECT reads_beside('lake', 'other', 'SELECT DISTINCT table_name')
 ----
 5 before 1 around 0 behind
 
 # the read inside the open transaction lists the tables of b and of c once more
 onlyif flushed=d
 query T
-SELECT listings_beside_flush()
+SELECT reads_beside('lake', 'other', 'SELECT DISTINCT table_name')
 ----
 7 before 1 around 2 behind
 

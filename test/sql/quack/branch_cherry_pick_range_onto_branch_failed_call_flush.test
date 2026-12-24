@@ -127,19 +127,7 @@ SELECT count(*), rows_changed_on_tgt() FROM rows_before
 # other is a second attach of main, the gate holds an armed read of a table in the server until its release
 include test/template/branch_cherry_pick_quack_read_gate.test_template
 
-# the statements of the log, each is logged when it returns, its span begins where the one before of its attach ends
-statement ok
-CREATE MACRO logged() AS TABLE SELECT catalog, query, timestamp AS ended, COALESCE(lag(timestamp) OVER (
-    PARTITION BY catalog ORDER BY timestamp), '-infinity') AS idle_since FROM duckdb_logs_parsed('DuckLakeMetadata')
-
-# where the listings of the inlined data tables by tgt stand to the commit of the flush, around it when they span it
-statement ok
-CREATE MACRO listings_beside_flush() AS (
-    SELECT format('{} before {} around {} behind', count(*) FILTER (l.ended < c.began),
-        count(*) FILTER (l.idle_since < c.began AND l.ended > c.ended), count(*) FILTER (l.idle_since > c.ended))
-    FROM logged() l, (SELECT min(idle_since) AS began, max(ended) AS ended FROM logged() WHERE catalog = 'other'
-        AND (query LIKE '%BEGIN TRANSACTION;%COMMIT;%' OR contains(query, 'ducklake_commit('))) c
-    WHERE l.catalog = 'tgt' AND contains(l.query, 'SELECT DISTINCT idt.table_name'))
+include test/template/branch_cherry_pick_range_quack_log.test_template
 
 # a range onto a branch that nothing disturbs reads the registrations of the inlined data tables twelve times
 statement ok
@@ -250,7 +238,7 @@ RESET default_transaction_invalidation_policy
 
 # the held listing spans the flush, the four of d and c stand before it, the nine of the read in the transaction behind
 query T
-SELECT listings_beside_flush()
+SELECT reads_beside('tgt', 'other', 'SELECT DISTINCT idt\.table_name')
 ----
 4 before 1 around 9 behind
 
