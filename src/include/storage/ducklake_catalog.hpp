@@ -245,7 +245,7 @@ public:
 	}
 	//! Whether a DuckLake that is attached under its name has the metadata catalog of this one
 	bool SharesMetadataCatalog();
-	//! Keeps the attached metadata database for the DuckLakes that share it, unless the registration has found it
+	//! Records the attached metadata database for the DuckLakes that share it, unless the registration has found it
 	void SetMetadataDatabase(DuckLakeTransaction &transaction);
 	bool IsInitialized() const {
 		return initialized;
@@ -617,7 +617,7 @@ private:
 	//! Fails when the name or the metadata catalog is taken, or the calling transaction holds writes under the name
 	void RegisterCatalog(ClientContext &context);
 	//! Finds a DuckLake whose metadata database this one shares, an ATTACH that names no metadata catalog takes it
-	void FindMetadataCatalog();
+	void FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &lookups);
 	//! Fails when the metadata catalog of the other DuckLake is not committed or lacks an option besides the type
 	void TakeMetadataCatalog(DuckLakeCatalog &other);
 	//! Returns whether no other DuckLake uses the metadata catalog

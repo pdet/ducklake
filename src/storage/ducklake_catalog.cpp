@@ -1985,8 +1985,10 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 	}
 	attached_catalogs =
 	    GetObjectCacheInstance().GetOrCreate<DuckLakeAttachedCatalogs>(DuckLakeAttachedCatalogs::ObjectType());
+	// released after the registry lock, a database that loses its last reference unregisters its DuckLake
+	vector<shared_ptr<AttachedDatabase>> lookups;
 	lock_guard<mutex> guard(attached_catalogs->lock);
-	FindMetadataCatalog();
+	FindMetadataCatalog(lookups);
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
 		auto &other_name = other.GetAttached().GetName();
@@ -2015,15 +2017,22 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 	attached_catalogs->catalogs.push_back(*this);
 }
 
-void DuckLakeCatalog::FindMetadataCatalog() {
+void DuckLakeCatalog::FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &lookups) {
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
-		bool same_name = other.MetadataDatabaseName() == MetadataDatabaseName();
 		// a DETACH takes the registry lock and a rollback drops the name, each before it closes the database
 		auto database = other.metadata_database.lock();
+		if (!database) {
+			continue;
+		}
+		auto named_database = DatabaseManager::Get(GetDatabase()).GetDatabase(other.MetadataDatabaseName());
+		if (named_database != database) {
+			lookups.push_back(std::move(named_database));
+			continue;
+		}
+		bool same_name = other.MetadataDatabaseName() == MetadataDatabaseName();
 		// a file that is attached READ_ONLY is not shared, DuckDB opens it again for each READ_ONLY ATTACH
-		if (!database || !(same_name || (options.hide_metadata_catalog && !database->IsReadOnly())) ||
-		    DatabaseManager::Get(GetDatabase()).GetDatabase(other.MetadataDatabaseName()) != database ||
+		if (!(same_name || (options.hide_metadata_catalog && !database->IsReadOnly())) ||
 		    !DuckLakeInitializer::IsMetadataDatabase(*this, *database)) {
 			continue;
 		}
