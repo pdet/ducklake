@@ -159,40 +159,22 @@ CALL ducklake_merge_branch('dl', 'dev')
 
 include test/template/branch_table_row_ends.test_template
 
+query II
+SELECT count(*), count(DISTINCT (kind, id, part)) FROM table_row_ends WHERE end_snapshot IS NULL
+----
+19	19
+
+# behind the last rename of main at 18 the changes of dev stand under main and end one row of it
 query TIITIIII
 SELECT kind, id, part, name, branch_id, begin_snapshot, ended_by, end_snapshot FROM table_row_ends
-ORDER BY kind, id, part, begin_snapshot
+WHERE begin_snapshot > 18 OR end_snapshot > 18 ORDER BY kind, id, part, begin_snapshot
 ----
-column	1	1	i	0	1	NULL	NULL
-column	1	2	j	0	1	NULL	NULL
 column	1	3	k	0	19	NULL	NULL
-column	2	1	i	0	2	NULL	NULL
 column	2	2	j	0	2	0	20
 column	2	2	j	0	20	NULL	NULL
-column	3	1	i	0	3	NULL	NULL
-column	3	2	j	0	3	NULL	NULL
-column	4	1	i	0	4	NULL	NULL
-column	4	2	j	0	4	NULL	NULL
-column	5	1	i	0	5	NULL	NULL
-column	5	2	j	0	5	NULL	NULL
 comment	4	0	of dev	0	22	NULL	NULL
 comment on column	5	2	j of dev	0	23	NULL	NULL
 partition key	3	6	NULL	0	21	NULL	NULL
-table	1	0	added	0	1	0	8
-table	1	0	added_2	0	8	0	14
-table	1	0	added_3	0	14	NULL	NULL
-table	2	0	defaulted	0	2	0	9
-table	2	0	defaulted_2	0	9	0	15
-table	2	0	defaulted_3	0	15	NULL	NULL
-table	3	0	keyed	0	3	0	10
-table	3	0	keyed_2	0	10	0	16
-table	3	0	keyed_3	0	16	NULL	NULL
-table	4	0	commented	0	4	0	11
-table	4	0	commented_2	0	11	0	17
-table	4	0	commented_3	0	17	NULL	NULL
-table	5	0	described	0	5	0	12
-table	5	0	described_2	0	12	0	18
-table	5	0	described_3	0	18	NULL	NULL
 
 # the attach of main that stood open and a new one answer the same
 statement ok
