@@ -1,6 +1,6 @@
 # A merge whose branch is dropped behind the list of its tables at a commit, needs the listing gate
 
-# the gate moves from the listing of the branches to the list of the tables a branch registered
+# the gate moves from the listing of the branches to the list of the registered tables
 statement ok
 CALL postgres_execute('pg', 'DROP VIEW {schema}.ducklake_branch')
 
@@ -8,12 +8,12 @@ statement ok
 CALL postgres_execute('pg', 'ALTER TABLE {schema}.ducklake_branch_rows RENAME TO ducklake_branch')
 
 statement ok
-CALL postgres_execute('pg', 'ALTER TABLE {schema}.ducklake_branch_inlined_data_tables
-    RENAME TO ducklake_branch_inlined_data_table_rows')
+CALL postgres_execute('pg', 'ALTER TABLE {schema}.ducklake_inlined_data_tables
+    RENAME TO ducklake_inlined_data_table_rows')
 
 statement ok
-CALL postgres_execute('pg', 'CREATE VIEW {schema}.ducklake_branch_inlined_data_tables AS
-    SELECT * FROM {schema}.ducklake_branch_inlined_data_table_rows WHERE {schema}.hold_first_listing()')
+CALL postgres_execute('pg', 'CREATE VIEW {schema}.ducklake_inlined_data_tables AS
+    SELECT * FROM {schema}.ducklake_inlined_data_table_rows WHERE {schema}.hold_first_listing()')
 
 # t has the id 1
 statement ok
