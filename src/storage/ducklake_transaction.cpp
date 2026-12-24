@@ -2695,7 +2695,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &n
 	// an attach at a snapshot name takes the tag lock to resolve the name
 	auto target_head = GetSnapshot();
 	auto newest_snapshot_id = GetNewestVisibleSnapshotId();
-	lock_guard<mutex> guard(snapshot_tag_lock);
+	unique_lock<mutex> guard(snapshot_tag_lock);
 	auto verb = DuckLakeBranchMerge::Verb(rebase);
 	if (DuckLakeBranchChain::FindBranch(state->new_branches, name)) {
 		if (state->ResetsBranch(name)) {
@@ -2724,6 +2724,11 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &n
 					listed.parent_id = target->branch_id;
 				}
 				DuckLakeTransactionState::CheckMergedBranchRow(rows, listed, rebase, parent_named);
+				if (DuckLakeTransactionState::MovedBranchLeft(branches, rows, committed.branch_id, rebase)) {
+					// a branch that moves along left its row, the branches are listed and planned again
+					guard.unlock();
+					return ReplayBranch(name, dry_run, changes_made, rebase);
+				}
 			}
 		}
 		throw;
