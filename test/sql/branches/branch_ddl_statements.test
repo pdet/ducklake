@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_ddl_statements.test
-# description: the statements of a commit of schemas, views and macros on a branch, and those of the drop of that branch
+# description: the statements of a commit of schemas, views, macros and tables on a branch, and those of the drop of it
 # group: [branches]
 
 require ducklake
@@ -373,5 +373,227 @@ SELECT (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_impl),
        (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_parameters)
 ----
 [4, 5]	[4, 5]
+
+include test/template/branch_write_invariants.test_template
+
+# main bears the table 13 with the bucket key 14 and the sort key 15 and comments on it and on its column j
+statement ok
+CREATE TABLE dl.t (i INTEGER, j VARCHAR) PARTITIONED BY (bucket(3, i)) SORTED BY (j)
+
+statement ok
+COMMENT ON TABLE dl.t IS 'main'
+
+statement ok
+COMMENT ON COLUMN dl.t.j IS 'main j'
+
+# tab forks from main at 12
+statement ok
+CALL ducklake_create_branch('dl', 'tab')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tab (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'tab', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the changes of tab at 13 to 29, the one at 28 replaces the partition key twice and drops the column it adds
+statement ok
+SET VARIABLE changes = [
+    'CREATE TABLE tab.a (i INTEGER, j VARCHAR) PARTITIONED BY (i) SORTED BY (j) WITH (parquet_compression = ''zstd'')',
+    'ALTER TABLE tab.t ADD COLUMN k INTEGER', 'ALTER TABLE tab.t DROP COLUMN k',
+    'ALTER TABLE tab.t RENAME COLUMN j TO l', 'ALTER TABLE tab.t SET SORTED BY (i)',
+    'ALTER TABLE tab.t RESET SORTED BY', 'ALTER TABLE tab.t RENAME COLUMN l TO m',
+    'ALTER TABLE tab.t ALTER COLUMN i TYPE DOUBLE', 'ALTER TABLE tab.t RESET PARTITIONED BY',
+    'ALTER TABLE tab.t SET PARTITIONED BY (m)', 'ALTER TABLE tab.t ALTER COLUMN m SET DEFAULT ''x''',
+    'ALTER TABLE tab.t ALTER COLUMN m SET NOT NULL', 'COMMENT ON TABLE tab.t IS ''tab''',
+    'COMMENT ON COLUMN tab.t.m IS ''tab m''', 'ALTER TABLE tab.t RENAME TO t2',
+    'ALTER TABLE tab.t2 ADD COLUMN n INTEGER; ALTER TABLE tab.t2 DROP COLUMN n;
+     ALTER TABLE tab.t2 SET PARTITIONED BY (i); ALTER TABLE tab.t2 SET PARTITIONED BY (bucket(2, m))',
+    'CREATE TABLE tab.q AS SELECT 1 AS i']
+
+foreach change <variable:changes>
+
+statement ok
+BEGIN
+
+statement ok
+{change}
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+endloop
+
+# the logged statements as above, a segment of the chain of tab that is capped at its fork is a token
+statement ok
+CREATE OR REPLACE TEMP TABLE logged AS
+SELECT position, query, query LIKE '%INSERT INTO %ducklake_snapshot_changes %' AS batch,
+       13 + count(*) FILTER (WHERE batch) OVER (ORDER BY position ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
+           AS snapshot
+FROM (SELECT row_number() OVER (ORDER BY timestamp) AS position,
+             regexp_replace(regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g'),
+                 '\(([a-z_]+\.)?"?_?[a-z_]*branch_id"? = 0 AND ([a-z_]+\.)?"?[a-z_]*snapshot[a-z_]*"? <= 12\)',
+                 'CAPPED', 'g') AS query
+      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'tab')
+
+# the rows of the file of the last commit are left out, on a DuckDB file no statement writes them
+statement ok
+CREATE OR REPLACE TEMP TABLE statements AS
+SELECT snapshot, row_number() OVER (ORDER BY position, place) AS place, statement
+FROM (SELECT snapshot, position, trim(unnest(string_split(query, ';'))) AS statement,
+             generate_subscripts(string_split(query, ';'), 1) AS place
+      FROM logged)
+WHERE statement LIKE '%ducklake_%' AND NOT regexp_matches(statement, 'INTO \S*ducklake_(data_file|file_\w+)')
+
+# a commit reads the counters it moves, and in front of a new key and a key that ends the catalog in six statements
+query IT
+SELECT snapshot,
+       replace(string_agg(regexp_extract(statement, '\b(SELECT|INSERT|UPDATE|DELETE|CREATE|DROP|ALTER)\b', 1) || ' ' ||
+                          regexp_extract(statement, 'ducklake_(\w+)', 1), ', ' ORDER BY place),
+           'SELECT schema, SELECT tag, SELECT tag, SELECT macro, SELECT partition_info, SELECT sort_info',
+           'SELECT catalog')
+FROM statements GROUP BY snapshot ORDER BY snapshot
+----
+13	SELECT branch, SELECT id_counter, SELECT schema, SELECT catalog, INSERT snapshot, UPDATE id_counter, INSERT table, INSERT column, INSERT column_id_counter, INSERT metadata, INSERT partition_visibility, INSERT partition_info, INSERT partition_column, INSERT sort_visibility, INSERT sort_info, INSERT sort_expression, INSERT schema_versions, INSERT snapshot_changes
+14	SELECT branch, SELECT column_id_counter, INSERT snapshot, UPDATE column_id_counter, INSERT column, INSERT schema_versions, INSERT snapshot_changes
+15	SELECT branch, INSERT snapshot, INSERT column_visibility, INSERT column_tag_visibility, INSERT schema_versions, INSERT snapshot_changes
+16	SELECT branch, SELECT id_counter, SELECT catalog, INSERT snapshot, UPDATE id_counter, INSERT column_visibility, INSERT column, INSERT sort_visibility, INSERT sort_info, INSERT sort_expression, INSERT schema_versions, INSERT snapshot_changes
+17	SELECT branch, SELECT id_counter, SELECT catalog, INSERT snapshot, UPDATE id_counter, INSERT sort_visibility, INSERT sort_info, INSERT sort_expression, INSERT snapshot_changes
+18	SELECT branch, SELECT catalog, INSERT snapshot, INSERT sort_visibility, INSERT snapshot_changes
+19	SELECT branch, INSERT snapshot, INSERT column_visibility, INSERT column, INSERT schema_versions, INSERT snapshot_changes
+20	SELECT branch, SELECT id_counter, SELECT column_visibility, SELECT catalog, INSERT snapshot, UPDATE id_counter, INSERT partition_visibility, INSERT partition_info, INSERT partition_column, INSERT column_visibility, INSERT column, INSERT schema_versions, INSERT snapshot_changes
+21	SELECT branch, SELECT id_counter, SELECT catalog, INSERT snapshot, UPDATE id_counter, INSERT partition_visibility, INSERT partition_info, INSERT schema_versions, INSERT snapshot_changes
+22	SELECT branch, SELECT id_counter, SELECT catalog, INSERT snapshot, UPDATE id_counter, INSERT partition_visibility, INSERT partition_info, INSERT partition_column, INSERT schema_versions, INSERT snapshot_changes
+23	SELECT branch, INSERT snapshot, INSERT column_visibility, INSERT column, INSERT schema_versions, INSERT snapshot_changes
+24	SELECT branch, INSERT snapshot, INSERT column_visibility, INSERT column, INSERT schema_versions, INSERT snapshot_changes
+25	SELECT branch, INSERT snapshot, INSERT tag_visibility, INSERT tag, INSERT snapshot_changes
+26	SELECT branch, INSERT snapshot, INSERT column_tag_visibility, INSERT column_tag, INSERT snapshot_changes
+27	SELECT branch, SELECT schema, INSERT snapshot, INSERT table_visibility, INSERT table, INSERT schema_versions, INSERT snapshot_changes
+28	SELECT branch, SELECT column_id_counter, SELECT id_counter, SELECT catalog, INSERT snapshot, UPDATE id_counter, UPDATE column_id_counter, INSERT partition_visibility, INSERT partition_info, INSERT partition_visibility, INSERT partition_column, INSERT column, INSERT column_visibility, INSERT schema_versions, INSERT snapshot_changes
+29	SELECT branch, SELECT id_counter, SELECT schema, SELECT table_stats, INSERT snapshot, UPDATE id_counter, INSERT table, INSERT column, INSERT column_id_counter, INSERT table_stats, INSERT schema_versions, INSERT snapshot_changes
+
+# every row is a row of branch 2 and every end an end of branch 2, of a row of its chain or beside a row of the commit
+query IIIIIIII
+SELECT count(*) FILTER (WHERE regexp_matches(statement, 'INTO \S*ducklake_snapshot(_changes)? \(')),
+       count(*) FILTER (WHERE regexp_matches(statement, 'INTO \S*ducklake_snapshot(_changes)? \(.*, 2\)$')),
+       count(*) FILTER (WHERE regexp_matches(statement,
+           'INTO \S*ducklake_(table|column|partition_info|sort_info|\w*tag) \(')),
+       count(*) FILTER (WHERE regexp_matches(statement,
+           'INTO \S*ducklake_(table|column|partition_info|sort_info|\w*tag) \(.*, 2\)$')),
+       count(*) FILTER (WHERE regexp_matches(statement, 'INTO \S*ducklake_\w+_visibility ')),
+       count(*) FILTER (WHERE regexp_matches(statement, 'INTO \S*ducklake_\w+_visibility \(branch_id, [^)]*\) ' ||
+           'SELECT 2, .* AND \(CAPPED OR t\.branch_id = 2\) AND .* AND \(CAPPED OR vis\.branch_id = 2\) AND ')),
+       count(*) FILTER (WHERE regexp_matches(statement, 'INTO \S*ducklake_\w+_visibility \(branch_id, [^)]*\) ' ||
+           'VALUES \(2, [0-9, ]*, 2, 28, 28\)$')),
+       count(*) FILTER (WHERE statement LIKE '%branch_id = 0%')
+FROM statements
+----
+34	34	22	22	21	19	2	0
+
+# a new key takes an id and a new column a number, the other commits store the ids of the snapshot they continue
+query ITTT
+SELECT snapshot, max(regexp_extract(statement, 'ducklake_snapshot \(.* VALUES \(\d+, .*, (\d+, \d+, \d+, 2)\)$', 1)),
+       max(regexp_extract(statement, 'CASE WHEN next_catalog_id = (\d+ AND next_file_id = \d+ THEN ''\d+'') ELSE', 1)),
+       max(regexp_extract(statement, 'CASE WHEN next_column_id = (\d+ THEN ''\d+'') ELSE', 1))
+FROM statements GROUP BY snapshot ORDER BY snapshot
+----
+13	11, 19, 0, 2	16 AND next_file_id = 0 THEN '19'	(empty)
+14	12, 19, 0, 2	(empty)	3 THEN '4'
+15	13, 19, 0, 2	(empty)	(empty)
+16	14, 20, 0, 2	19 AND next_file_id = 0 THEN '20'	(empty)
+17	15, 21, 0, 2	20 AND next_file_id = 0 THEN '21'	(empty)
+18	16, 21, 0, 2	(empty)	(empty)
+19	17, 21, 0, 2	(empty)	(empty)
+20	18, 22, 0, 2	21 AND next_file_id = 0 THEN '22'	(empty)
+21	19, 23, 0, 2	22 AND next_file_id = 0 THEN '23'	(empty)
+22	20, 24, 0, 2	23 AND next_file_id = 0 THEN '24'	(empty)
+23	21, 24, 0, 2	(empty)	(empty)
+24	22, 24, 0, 2	(empty)	(empty)
+25	23, 24, 0, 2	(empty)	(empty)
+26	24, 24, 0, 2	(empty)	(empty)
+27	25, 24, 0, 2	(empty)	(empty)
+28	26, 26, 0, 2	24 AND next_file_id = 0 THEN '26'	4 THEN '5'
+29	27, 27, 1, 2	26 AND next_file_id = 0 THEN '27'	(empty)
+
+foreach catalog <variable:catalog_type>
+
+onlyif catalog=quack
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, '^CALL \S*quack_query_by_name\(''meta'', ''BEGIN TRANSACTION; ' ||
+           'INSERT INTO \S*ducklake_snapshot \(.* COMMIT;''\)$')),
+       count(*) FILTER (WHERE query LIKE '%ducklake_commit(%')
+FROM logged
+----
+17	0
+
+onlyif catalog=postgres
+query I
+SELECT count(*) FROM logged
+WHERE regexp_matches(query, '^CALL postgres_execute\(''meta'', ''SET LOCAL extra_float_digits = 3;INSERT INTO ' ||
+          '\S*ducklake_snapshot \(')
+----
+17
+
+endloop
+
+# an ALTER that numbers a column reads the counter row of its table when it runs and again in its commit
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ALTER TABLE tab.t2 ADD COLUMN o INTEGER
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%SELECT table_id, next_column_id FROM %ducklake_column_id_counter WHERE table_id IN (13);%'
+----
+2
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH tab
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'tab')
+
+statement ok
+CALL disable_logging()
+
+# the drop of tab deletes the fields of its keys and the options of its tables by the ids that no other branch has
+query TT
+SELECT regexp_extract_all(query, 'DELETE FROM \S+ducklake_(\w+) WHERE [^;]*\b(?:partition|sort|scope|table)_id IN ' ||
+                                 '\([0-9, ]+\)\)?;', 1),
+       regexp_extract_all(query, 'DELETE FROM \S+ducklake_\w+ WHERE [^;]*\b(?:partition|sort|scope|table)_id IN ' ||
+                                 '\(([0-9, ]+)\)\)?;', 1)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+[partition_column, sort_expression, metadata, name_mapping, column_mapping]	['17, 21, 22, 23, 24, 25', '18, 19, 20', '16, 26', '16, 26', '16, 26']
+
+query TTI
+SELECT (SELECT list(partition_id ORDER BY partition_id) FROM meta.ducklake_partition_column),
+       (SELECT list(sort_id ORDER BY sort_id) FROM meta.ducklake_sort_expression),
+       (SELECT count(*) FROM meta.ducklake_metadata WHERE scope = 'table')
+----
+[14]	[15]	0
 
 include test/template/branch_write_invariants.test_template

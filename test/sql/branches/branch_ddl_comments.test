@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_ddl_comments.test
-# description: a branch comments on inherited and own views and their columns, each lineage reads its own comments
+# description: a branch comments on inherited and own views, tables and columns, each lineage reads its own comments
 # group: [branches]
 
 require ducklake
@@ -239,5 +239,249 @@ dl	bare	main bare
 dl	v	main again
 kid	bare	dev bare
 kid	v	kid
+
+include test/template/branch_write_invariants.test_template
+
+# main expired at 17, it drops its views at 18, comments on t and its column at 19 and 20 and creates plain at 21
+statement ok
+BEGIN
+
+statement ok
+DROP VIEW dl.v
+
+statement ok
+DROP VIEW dl.bare
+
+statement ok
+COMMIT
+
+statement ok
+COMMENT ON TABLE dl.t IS 'main'
+
+statement ok
+COMMENT ON COLUMN dl.t.i IS 'main i'
+
+statement ok
+CREATE TABLE dl.plain (k INTEGER)
+
+# tab forks from main at 21
+statement ok
+CALL ducklake_create_branch('dl', 'tab')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tab (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'tab', DATA_INLINING_ROW_LIMIT 0)
+
+# main comments on the same tables and column at 23 to 25
+statement ok
+COMMENT ON TABLE dl.t IS 'main again'
+
+statement ok
+COMMENT ON COLUMN dl.t.i IS NULL
+
+statement ok
+COMMENT ON TABLE dl.plain IS 'main plain'
+
+include test/template/branch_lake_state.test_template
+
+# the comments of tab at 22 to 25 are the second on the inherited table and its column and the first on the bare one
+statement ok
+COMMENT ON TABLE tab.t IS 'tab'
+
+statement ok
+COMMENT ON COLUMN tab.t.i IS 'tab i'
+
+statement ok
+COMMENT ON TABLE tab.plain IS 'tab plain'
+
+statement ok
+COMMENT ON COLUMN tab.plain.k IS 'tab k'
+
+# tab clears its two comments on t at 26 and 27, above the comments of main
+statement ok
+COMMENT ON TABLE tab.t IS NULL
+
+statement ok
+COMMENT ON COLUMN tab.t.i IS NULL
+
+# a table of tab and its column take two comments each at 29 to 32
+statement ok
+CREATE TABLE tab.mine (n INTEGER)
+
+statement ok
+COMMENT ON TABLE tab.mine IS 'first'
+
+statement ok
+COMMENT ON TABLE tab.mine IS 'second'
+
+statement ok
+COMMENT ON COLUMN tab.mine.n IS 'first n'
+
+statement ok
+COMMENT ON COLUMN tab.mine.n IS 'second n'
+
+# leaf continues from the snapshot 25 of tab, the function creates no child of a branch
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (4, 'leaf', 3, 25)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS leaf (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'leaf', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+COMMENT ON TABLE leaf.t IS 'leaf'
+
+statement ok
+COMMENT ON COLUMN leaf.plain.k IS NULL
+
+include test/template/branch_lake_state.test_template
+
+# no commit of a branch changed a row of main
+query II
+SELECT count(*), count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+2	1
+
+include test/template/branch_write_invariants.test_template
+
+# a comment is a change of its table, it takes no id and adds no version row, the one here is of the table of tab
+query IIIIT
+SELECT s.branch_id, s.snapshot_id, s.schema_version, s.next_catalog_id, c.changes_made FROM meta.ducklake_snapshot s
+JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id) WHERE branch_id > 2 ORDER BY ALL
+----
+3	22	13	6	altered_table:3
+3	23	14	6	altered_table:3
+3	24	15	6	altered_table:5
+3	25	16	6	altered_table:5
+3	26	17	6	altered_table:3
+3	27	18	6	altered_table:3
+3	28	19	7	created_table:"main"."mine"
+3	29	20	7	altered_table:6
+3	30	21	7	altered_table:6
+3	31	22	7	altered_table:6
+3	32	23	7	altered_table:6
+4	26	17	6	altered_table:3
+4	27	18	6	altered_table:5
+
+query IIII
+SELECT branch_id, begin_snapshot, schema_version, table_id FROM meta.ducklake_schema_versions WHERE branch_id > 2
+----
+3	28	19	6
+
+# each comment with the branch it was written on and the branches that ended it, a cleared one is a row with NULL
+include test/template/branch_table_row_ends.test_template
+
+query TIITIIII
+SELECT kind, id, part, name, branch_id, begin_snapshot, ended_by, end_snapshot FROM table_row_ends
+WHERE starts_with(kind, 'comment') AND id IN (3, 5, 6) ORDER BY kind, id, begin_snapshot, branch_id, ended_by
+----
+comment	3	0	main	0	19	0	23
+comment	3	0	main	0	19	3	22
+comment	3	0	tab	3	22	3	26
+comment	3	0	tab	3	22	4	26
+comment	3	0	main again	0	23	NULL	NULL
+comment	3	0	NULL	3	26	NULL	NULL
+comment	3	0	leaf	4	26	NULL	NULL
+comment	5	0	tab plain	3	24	NULL	NULL
+comment	5	0	main plain	0	25	NULL	NULL
+comment	6	0	first	3	29	3	30
+comment	6	0	second	3	30	NULL	NULL
+comment on column	3	1	main i	0	20	0	24
+comment on column	3	1	main i	0	20	3	23
+comment on column	3	1	tab i	3	23	3	27
+comment on column	3	1	NULL	0	24	NULL	NULL
+comment on column	3	1	NULL	3	27	NULL	NULL
+comment on column	5	1	tab k	3	25	4	27
+comment on column	5	1	NULL	4	27	NULL	NULL
+comment on column	6	1	first n	3	31	3	32
+comment on column	6	1	second n	3	32	NULL	NULL
+
+# main commits up to the last snapshot of tab and reads its own comments
+loop i 0 7
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+endloop
+
+statement ok
+TRUNCATE catalog_reads
+
+foreach lineage,version main,21 main,23 main,24 main,25 main,32
+
+include test/template/branch_catalog_reads.test_template
+
+endloop
+
+query IIT
+SELECT lineage, version, comments FROM catalog_reads ORDER BY version
+----
+main	21	t.i=main i t=main
+main	23	t.i=main i t=main again
+main	24	t=main again
+main	25	plain=main plain t=main again
+main	32	plain=main plain t=main again
+
+# an expiry and a cleanup of main leave the comments on tables the branches read at their versions
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+statement ok
+TRUNCATE catalog_reads
+
+set variable lineage tab
+
+loop version 21 33
+
+include test/template/branch_catalog_reads.test_template
+
+endloop
+
+set variable lineage leaf
+
+loop version 25 28
+
+include test/template/branch_catalog_reads.test_template
+
+endloop
+
+query IIT
+SELECT lineage, version, comments FROM catalog_reads ORDER BY lineage, version
+----
+leaf	25	plain.k=tab k plain=tab plain t.i=tab i t=tab
+leaf	26	plain.k=tab k plain=tab plain t.i=tab i t=leaf
+leaf	27	plain=tab plain t.i=tab i t=leaf
+tab	21	t.i=main i t=main
+tab	22	t.i=main i t=tab
+tab	23	t.i=tab i t=tab
+tab	24	plain=tab plain t.i=tab i t=tab
+tab	25	plain.k=tab k plain=tab plain t.i=tab i t=tab
+tab	26	plain.k=tab k plain=tab plain t.i=tab i
+tab	27	plain.k=tab k plain=tab plain
+tab	28	plain.k=tab k plain=tab plain
+tab	29	mine=first plain.k=tab k plain=tab plain
+tab	30	mine=second plain.k=tab k plain=tab plain
+tab	31	mine.n=first n mine=second plain.k=tab k plain=tab plain
+tab	32	mine.n=second n mine=second plain.k=tab k plain=tab plain
+
+# the attaches that wrote list the comments of their heads
+query TTT
+SELECT database_name, table_name, comment FROM duckdb_tables()
+WHERE database_name IN ('dl', 'tab', 'leaf') AND comment IS NOT NULL
+UNION ALL SELECT database_name, table_name || '.' || column_name, comment FROM duckdb_columns()
+WHERE database_name IN ('dl', 'tab', 'leaf') AND comment IS NOT NULL ORDER BY ALL
+----
+dl	plain	main plain
+dl	t	main again
+leaf	plain	tab plain
+leaf	t	leaf
+leaf	t.i	tab i
+tab	mine	second
+tab	mine.n	second n
+tab	plain	tab plain
+tab	plain.k	tab k
 
 include test/template/branch_write_invariants.test_template
