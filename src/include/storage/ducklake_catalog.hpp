@@ -245,8 +245,8 @@ public:
 	}
 	//! Whether a DuckLake that is attached under its name has the metadata catalog of this one
 	bool SharesMetadataCatalog();
-	//! Records the attached metadata database for the DuckLakes that share it, unless the registration has found it
-	void SetMetadataDatabase(DuckLakeTransaction &transaction);
+	//! Records the attached metadata database for the DuckLakes that share it, and its file if this ATTACH opened it
+	void SetMetadataDatabase(DuckLakeTransaction &transaction, bool opened);
 	bool IsInitialized() const {
 		return initialized;
 	}
@@ -618,7 +618,7 @@ private:
 	void RegisterCatalog(ClientContext &context);
 	//! Finds the metadata database that this DuckLake shares with an attached one
 	void FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &lookups);
-	//! Takes the metadata catalog of another DuckLake, which is committed and has the options of this ATTACH
+	//! Takes the metadata catalog of another DuckLake, fails if it is not committed or lacks an option of this ATTACH
 	void TakeMetadataCatalog(DuckLakeCatalog &other);
 	//! Returns whether no other DuckLake uses the metadata catalog
 	bool UnregisterCatalog();
@@ -701,7 +701,7 @@ private:
 	QueryCallback query_callback;
 	//! Set once this DuckLake is registered
 	shared_ptr<DuckLakeAttachedCatalogs> attached_catalogs;
-	//! The metadata database of DuckDB, its file if it is writable, the options and transaction of its first DuckLake
+	//! The metadata database of DuckDB, the file a DuckLake opened to write, the options and transaction of the first
 	weak_ptr<AttachedDatabase> metadata_database;
 	pair<optional_idx, optional_idx> metadata_file;
 	case_insensitive_map_t<Value> attached_parameters;
