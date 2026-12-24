@@ -1127,7 +1127,9 @@
         "test/sql/branches/branch_ddl_drop_table_inlined.test",
         "test/sql/branches/branch_ddl_drop_table_flush.test",
         "test/sql/branches/branch_ddl_drop_table_expiry.test",
-        "test/sql/branches/branch_ddl_defining.test"
+        "test/sql/branches/branch_ddl_defining.test",
+        "test/sql/branches/branch_ddl_main_maintenance_frame.test",
+        "test/sql/branches/sqlite_wal_branch_ddl_main_maintenance_frame.test"
       ]
     }
   ]
