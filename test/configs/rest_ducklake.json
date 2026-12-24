@@ -1734,7 +1734,6 @@
         "test/sql/branches/branch_reset_ddl_tables.test",
         "test/sql/branches/branch_ddl_expiry.test",
         "test/sql/branches/branch_ddl_reset_again.test",
-        "test/sql/branches/branch_ddl_column_comments.test",
         "test/sql/branches/branch_ddl_beside_inlined_rows.test",
         "test/sql/branches/branch_ddl_beside_main.test",
         "test/sql/branches/branch_merge_ddl_own_ends.test",
