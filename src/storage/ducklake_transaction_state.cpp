@@ -2444,13 +2444,10 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		    .tables_set_not_null.insert(TableIndex(row.GetValue<idx_t>(0)));
 	}
 	auto inlined_row_ends =
-	    read(DuckLakeMetadataManager::MergedInlinedRowEndsQuery(source), "the inlined row ends of the branch");
+	    read(DuckLakeMetadataManager::MergedInlinedRowEndsQuery(source, fork), "the inlined row ends of the branch");
 	for (auto &row : *inlined_row_ends) {
-		// main reads no row that was born on the branch, so it can neither end nor flush one
-		if (row.GetValue<idx_t>(2) != source.BranchId()) {
-			side_snapshot(source.BranchId(), row.GetValue<idx_t>(1))
-			    .tables_deleted_inlined_rows.insert(TableIndex(row.GetValue<idx_t>(0)));
-		}
+		side_snapshot(source.BranchId(), row.GetValue<idx_t>(1))
+		    .tables_deleted_inlined_rows.insert(TableIndex(row.GetValue<idx_t>(0)));
 	}
 	// the data files each side deleted from or ended, the inlined deletions of main apart as a commit reads them
 	set<TableIndex> own_deleted_tables;

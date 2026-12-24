@@ -1189,7 +1189,7 @@ public:
 	//! The statement that reads the tables in which the branch set a column that allowed NULL to NOT NULL
 	static string MergedNotNullColumnsQuery(const DuckLakeBranchChain &rows);
 	//! The statement that reads the tables whose inlined rows the branch ended
-	static string MergedInlinedRowEndsQuery(const DuckLakeBranchChain &rows);
+	static string MergedInlinedRowEndsQuery(const DuckLakeBranchChain &rows, idx_t fork);
 	//! The statement that reads every schema with its name and the schema it lies in
 	static string SchemaPathsQuery();
 	//! The data files a branch deleted from or ended, with table, dates, delete file and its newest deletion

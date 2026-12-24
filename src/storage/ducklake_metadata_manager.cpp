@@ -2179,10 +2179,11 @@ WHERE %s AND fresh.nulls_allowed = FALSE AND COALESCE(replaced.nulls_allowed, TR
 	                          ChainConjunct(rows, "fresh", "begin_snapshot"));
 }
 
-string DuckLakeMetadataManager::MergedInlinedRowEndsQuery(const DuckLakeBranchChain &rows) {
+string DuckLakeMetadataManager::MergedInlinedRowEndsQuery(const DuckLakeBranchChain &rows, idx_t fork) {
+	// main reads no row that was born above the fork, so it can neither end nor flush one
 	return StringUtil::Format(
-	    "SELECT DISTINCT table_id, end_snapshot, row_branch_id FROM {METADATA_CATALOG}.%s WHERE %s;",
-	    RowVisibilityTableName("inlined_data"), ChainConjunct(rows, "", "end_snapshot"));
+	    "SELECT DISTINCT table_id, end_snapshot FROM {METADATA_CATALOG}.%s WHERE %s AND row_snapshot <= %llu;",
+	    RowVisibilityTableName("inlined_data"), ChainConjunct(rows, "", "end_snapshot"), fork);
 }
 
 string DuckLakeMetadataManager::SchemaPathsQuery() {
