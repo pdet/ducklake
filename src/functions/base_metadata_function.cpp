@@ -292,9 +292,12 @@ DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext 
 
 void DuckLakeTableFunctionUtil::VerifyBranchSide(ClientContext &context, DuckLakeCatalog &catalog,
                                                  const DuckLakeBranchSide &side, const TableFunctionBindInput &input) {
+	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	auto branch_id = side.chain.BranchId();
-	if (branch_id != catalog.AttachedBranchId()) {
-		VerifyBranchRow(DuckLakeTransaction::Get(context, catalog), branch_id, GetStringOption(input, "branch"));
+	if (branch_id == catalog.AttachedBranchId()) {
+		transaction.VerifyAttachedBranchRow();
+	} else {
+		VerifyBranchRow(transaction, branch_id, GetStringOption(input, "branch"));
 	}
 }
 
