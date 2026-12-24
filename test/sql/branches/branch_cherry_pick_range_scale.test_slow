@@ -124,19 +124,7 @@ SELECT count(*), min(row_id), max(row_id) FROM dev_rows
 ----
 2000	0	1999
 
-# every file under the data path is one that a row of the catalog names
-foreach rows data_file delete_file files_scheduled_for_deletion
-
-statement ok
-SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
-
-endloop
-
-query I
-SELECT count(*) - getvariable('data_file') - getvariable('delete_file') - getvariable('files_scheduled_for_deletion')
-FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
-----
-0
+include test/template/branch_stored_files.test_template
 
 include test/template/branch_named_files.test_template
 
