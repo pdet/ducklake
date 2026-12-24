@@ -121,12 +121,12 @@ DETACH b_vw
 statement error
 CALL ducklake_merge_branch('dl', 'b_vw')
 ----
-the view "numbered" of the branch reads a table at a version above that snapshot or at one the merge cannot judge, drop or replace it and expire the snapshots of the branch that show it, or reset the branch in front of them
+the view "numbered" of the branch reads a table at a version above that snapshot or at one the merge cannot judge: drop or replace it and expire the snapshots of the branch that show it, or reset the branch to a snapshot before them
 
 statement error
 CALL ducklake_rebase_branch('dl', 'b_vw')
 ----
-the view "numbered" of the branch reads a table at a version above that snapshot or at one the rebase cannot judge, drop or replace it and expire the snapshots of the branch that show it
+the view "numbered" of the branch reads a table at a version above that snapshot or at one the rebase cannot judge: drop or replace it and expire the snapshots of the branch that show it
 
 # each branch forks from main at 2 and reads its own snapshot 3
 statement ok

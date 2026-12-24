@@ -1575,16 +1575,14 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		                  "the views, macros and defaults of the branch");
 		for (auto &row : *texts) {
 			if (ReadsMovedVersion(row.GetValue<string>(2), fork)) {
-				string way_out = "drop or replace it and expire the snapshots of the branch that show it";
-				if (!merge.rebase) {
-					// a rebase takes no branch that continues from commits a reset kept
-					way_out += ", or reset the branch in front of them";
-				}
+				// a rebase takes no branch that continues from commits a reset kept
+				auto reset = merge.rebase ? "" : ", or reset the branch to a snapshot before them";
 				throw NotImplementedException(
 				    refusal + StringUtil::Format("the %s \"%s\" of the branch reads a table at a version above that "
-				                                 "snapshot or at one the %s cannot judge, %s",
+				                                 "snapshot or at one the %s cannot judge: drop or replace it and "
+				                                 "expire the snapshots of the branch that show it%s",
 				                                 row.GetValue<string>(0), row.GetValue<string>(1), merge.Verb(),
-				                                 way_out));
+				                                 reset));
 			}
 		}
 	}
