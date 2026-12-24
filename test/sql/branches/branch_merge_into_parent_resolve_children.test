@@ -148,7 +148,7 @@ query TITIIT
 SELECT table_name, len(tables_in_same_snapshots), answers, first_source_snapshot, main_snapshot, branch_name
 FROM ducklake_merge_conflicts('dl', 'kid2') ORDER BY ALL
 ----
-t	0	[main, both]	9	10	kid2
+t	0	[main, both]	10	11	kid2
 
 # low2 moves with kid2, its change takes main away
 statement ok
@@ -165,15 +165,15 @@ query TITIIT
 SELECT table_name, len(tables_in_same_snapshots), answers, first_source_snapshot, main_snapshot, branch_name
 FROM ducklake_merge_conflicts('dl', 'kid2') ORDER BY ALL
 ----
-t	0	[both]	9	10	kid2
+t	0	[both]	10	11	kid2
 
 query IITTTT
 SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
 FROM ducklake_merge_branch('dl', 'kid2', resolve_tables => MAP {1: 'both'}) ORDER BY branch_name, source_snapshot
 ----
-9	11	kid2	{tables_deleted_from=[1]}	{both=[1]}	NULL
-10	12	kid2	{branches_created=[low2]}	{}	NULL
-10	12	low2	{tables_inserted_into=[1]}	{}	NULL
+10	12	kid2	{tables_deleted_from=[1]}	{both=[1]}	NULL
+11	13	kid2	{branches_created=[low2]}	{}	NULL
+11	13	low2	{tables_inserted_into=[1]}	{}	NULL
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
