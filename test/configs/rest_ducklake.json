@@ -1799,6 +1799,7 @@
         "test/sql/branches/branch_merge_reset_nested.test",
         "test/sql/branches/branch_merge_reset_old_attach.test",
         "test/sql/branches/branch_merge_reset_superseded_no_offset.test",
+        "test/sql/branches/branch_merge_reset_superseded_carried.test",
         "test/sql/branches/branch_merge_reset_schema_head.test",
         "test/sql/branches/branch_merge_reset_sweep.test",
         "test/sql/branches/branch_merge_reset_table_versions.test",
