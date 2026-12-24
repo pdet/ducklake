@@ -181,8 +181,8 @@ SELECT count(*), count(DISTINCT (lake, version, value, row_ids)) FROM reads
 40	20
 
 query TTTT
-SELECT lake, list(version ORDER BY version), row_ids, value FROM reads WHERE attach = 'open' GROUP BY lake, row_ids, value
-ORDER BY 1, 2
+SELECT lake, list(version ORDER BY version), row_ids, value FROM reads WHERE attach = 'open'
+GROUP BY lake, row_ids, value ORDER BY 1, 2
 ----
 dev	[3]	[0, 1, 2, 3]	[{'i': 1, 'j': 10, 'k': 100, 'd': 7}, {'i': 2, 'j': 20, 'k': 200, 'd': 7}, {'i': 3, 'j': 30, 'k': 300, 'd': 7}, {'i': 7, 'j': 70, 'k': 700, 'd': 7}]
 dev	[4]	[0, 1, 2, 4, 3]	[{'i': 1, 'j': 10, 'k': 100, 'd': 7}, {'i': 2, 'j': 20, 'k': 200, 'd': 7}, {'i': 3, 'j': 30, 'k': 300, 'd': 7}, {'i': 4, 'j': 40, 'k': 400, 'd': 4}, {'i': 7, 'j': 70, 'k': 700, 'd': 7}]

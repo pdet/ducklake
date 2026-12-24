@@ -95,7 +95,8 @@ SELECT begin_snapshot, table_name FROM meta.ducklake_inlined_data_tables WHERE b
 14	ducklake_inlined_data_1_8_1
 
 query III
-SELECT (SELECT list(row_id) FROM meta.ducklake_inlined_delete_1), (SELECT list(row_id) FROM meta.ducklake_inlined_delete_2),
+SELECT (SELECT list(row_id) FROM meta.ducklake_inlined_delete_1),
+       (SELECT list(row_id) FROM meta.ducklake_inlined_delete_2),
        (SELECT list((row_id, end_snapshot)) FROM meta.ducklake_inlined_data_visibility)
 ----
 [0]	[0]	[(2, 11)]

@@ -140,7 +140,8 @@ statement ok
 CALL ducklake_merge_branch('dl', 'dev')
 
 query TTTT
-SELECT (SELECT list(c ORDER BY i) FROM dl.t AT (VERSION => 13)), (SELECT list(c ORDER BY i) FROM dl.k AT (VERSION => 15)),
+SELECT (SELECT list(c ORDER BY i) FROM dl.t AT (VERSION => 13)),
+       (SELECT list(c ORDER BY i) FROM dl.k AT (VERSION => 15)),
        (SELECT list(s.b ORDER BY i) FROM dl.f AT (VERSION => 17)),
        (SELECT list((snapshot_id, i, c) ORDER BY i) FROM dl.table_changes('t', 9, 13))
 ----

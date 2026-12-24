@@ -42,7 +42,7 @@ DELETE FROM dev.u WHERE i = 1
 statement ok
 DELETE FROM dev.t WHERE i = 1
 
-# kid forks from dev at 6, the snapshot 4 of main and 7 of dev name it
+# kid forks from dev at 6, its creation is the snapshot 4 of main and 7 of dev
 statement ok
 CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
 
@@ -151,7 +151,7 @@ statement ok
 CHECKPOINT dl
 
 query TTTTTT
-FROM dev_reads()
+FROM dev_reads() -- {step}
 ----
 [3, 4, 5]	[2, 3, 4, 5]	[1, 2, 3, 4, 5]	[5 1, 8 2]	[3, 4, 5]	[2, 3, 4, 5]
 
@@ -173,7 +173,7 @@ statement ok
 DETACH again
 
 query T
-SELECT list(i ORDER BY i) FROM dl.t
+SELECT list(i ORDER BY i) FROM dl.t -- {step}
 ----
 [1, 2, 4, 5, 10, 11]
 

@@ -38,7 +38,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 statement ok
 INSERT INTO dev.t VALUES (10, 10)
 
-# kid forks from dev at 5, the snapshot 6 of main and of dev name it
+# kid forks from dev at 5, its creation is the snapshot 6 of main and of dev
 statement ok
 CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
 

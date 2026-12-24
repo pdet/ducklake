@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_inlined_shared_begin_compact.test
-# description: a compaction of a branch that inlined a row keeps columns whose version row begins with the table
+# description: a compaction of a branch keeps the columns and finds the partition key of version rows that share a begin
 # group: [branches]
 
 require ducklake
