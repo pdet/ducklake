@@ -1,0 +1,199 @@
+# name: test/sql/branches/branch_rebase_kept_inlined.test
+# description: a rebase moves the inlined rows of the commits a reset kept
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with three inlined rows of main, dev is branch 1 and continues from snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines 10 and 11 at its snapshots 3 and 4 and deletes 10 at 5, its snapshots 6 and 7 are undone
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 10
+
+statement ok
+INSERT INTO at_dev.t VALUES (12)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 11
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# behind the reset dev is branch 2 and registers a table of its own, it reads the rows of the one it left
+statement ok
+INSERT INTO at_dev.t VALUES (20), (21)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 20
+
+statement ok
+UPDATE at_dev.t SET i = 210 WHERE i = 21
+
+statement ok
+DETACH at_dev
+
+query IIIII
+SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+----
+1	3	1	ducklake_inlined_data_1_2_1	2
+2	6	1	ducklake_inlined_data_1_3_2	3
+
+# main raises the schema version at its snapshot 5, three snapshots since the fork
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+3	6	NULL
+4	7	NULL
+5	8	NULL
+6	9	NULL
+7	10	NULL
+8	11	NULL
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1
+----
+3
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev')
+----
+3	6	NULL
+4	7	NULL
+5	8	NULL
+6	9	NULL
+7	10	NULL
+8	11	NULL
+
+query IIII
+SELECT * FROM meta.ducklake_branch WHERE branch_id > 0
+----
+3	dev	0	5
+
+# both tables are those of the branch, each at the schema version its commit has behind main
+query IIIII
+SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+----
+3	6	1	ducklake_inlined_data_1_3_3	3
+3	9	1	ducklake_inlined_data_1_4_3	4
+
+# the row of the undone commit is gone, the others keep their row ids
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_3_3 ORDER BY ALL
+----
+3	6	10	3
+4	7	11	3
+
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_4_3 ORDER BY ALL
+----
+6	9	20	3
+7	9	21	3
+7	11	210	3
+
+query IIIII
+SELECT row_id, row_branch_id, row_snapshot, branch_id, end_snapshot FROM meta.ducklake_inlined_data_visibility
+ORDER BY ALL
+----
+3	3	6	3	8
+6	3	9	3	10
+7	3	9	3	11
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 7))
+----
+[1, 2, 3]	[1, 2, 3, 10]	[1, 2, 3, 10, 11]
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 8)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 9)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 10)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 11))
+----
+[1, 2, 3, 11]	[1, 2, 3, 11, 20, 21]	[1, 2, 3, 11, 21]	[1, 2, 3, 11, 210]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM at_dev.table_changes('t', 6, 11) ORDER BY ALL
+----
+6	3	insert	10
+7	4	insert	11
+8	3	delete	10
+9	6	insert	20
+9	7	insert	21
+10	6	delete	20
+11	7	update_postimage	210
+11	7	update_preimage	21
+
+# the branch owns the rows it kept, it deletes one and flushes the others
+statement ok
+DELETE FROM at_dev.t WHERE i = 11
+
+statement ok
+INSERT INTO at_dev.t VALUES (30)
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 2, 3, 30, 210]
+
+statement ok
+CALL ducklake_flush_inlined_data('at_dev')
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 2, 3, 30, 210]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 9))
+----
+[1, 2, 3, 10, 11]	[1, 2, 3, 11, 20, 21]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]

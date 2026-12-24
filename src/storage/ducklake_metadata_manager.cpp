@@ -1733,11 +1733,17 @@ vector<string> DuckLakeMetadataManager::BranchInlinedRowsQueries(const vector<Id
 	return queries;
 }
 
-string DuckLakeMetadataManager::MergedInlinedTableProbe(const Identifier &table_name, idx_t branch_id, idx_t fork) {
+string DuckLakeMetadataManager::MergedInlinedTableProbe(const Identifier &table_name, idx_t branch_id, idx_t fork,
+                                                        optional_idx cap) {
 	DuckLakeInlinedColNames col_names(true);
-	return StringUtil::Format("SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s), EXISTS (SELECT 1 FROM "
+	string kept;
+	if (cap.IsValid()) {
+		// a row above the snapshot its branch row was reset to is no row the merge reads
+		kept = StringUtil::Format(" WHERE %s <= %llu", col_names.begin_snapshot, cap.GetIndex());
+	}
+	return StringUtil::Format("SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s%s), EXISTS (SELECT 1 FROM "
 	                          "{METADATA_CATALOG}.%s WHERE %s IS NULL OR %s <> %llu OR %s IS NULL OR %s <= %llu);",
-	                          table_name, table_name, col_names.branch_id, col_names.branch_id, branch_id,
+	                          table_name, kept, table_name, col_names.branch_id, col_names.branch_id, branch_id,
 	                          col_names.begin_snapshot, col_names.begin_snapshot, fork);
 }
 
@@ -2131,10 +2137,11 @@ WHERE %s AND fresh.nulls_allowed = FALSE AND COALESCE(replaced.nulls_allowed, TR
 	                          ChainConjunct(rows, "fresh", "begin_snapshot"));
 }
 
-string DuckLakeMetadataManager::MergedInlinedRowEndsQuery(const DuckLakeBranchChain &rows) {
+string DuckLakeMetadataManager::MergedInlinedRowEndsQuery(const DuckLakeBranchChain &rows, idx_t fork) {
+	// the target reads no row that was born above the fork, so it can neither end nor flush one
 	return StringUtil::Format(
-	    "SELECT DISTINCT table_id, end_snapshot, row_branch_id FROM {METADATA_CATALOG}.%s WHERE %s;",
-	    RowVisibilityTableName("inlined_data"), ChainConjunct(rows, "", "end_snapshot"));
+	    "SELECT DISTINCT table_id, end_snapshot FROM {METADATA_CATALOG}.%s WHERE %s AND row_snapshot <= %llu;",
+	    RowVisibilityTableName("inlined_data"), ChainConjunct(rows, "", "end_snapshot"), fork);
 }
 
 string DuckLakeMetadataManager::SchemaPathsQuery() {
@@ -7171,6 +7178,7 @@ string DuckLakeMetadataManager::MoveInlinedTablesSql(const DuckLakeBranchMerge &
 	string renames;
 	string updates;
 	string drops;
+	set<Identifier> moved_tables;
 	for (auto &table : merge.inlined_tables) {
 		auto schema_version = table.schema_version;
 		if (schema_version > merge.fork_schema_version) {
@@ -7178,25 +7186,34 @@ string DuckLakeMetadataManager::MoveInlinedTablesSql(const DuckLakeBranchMerge &
 			schema_version += merge.schema_version_offset;
 		}
 		auto table_name = InlinedTableNameFor(table.table_id.index, schema_version, merge.moved_to);
-		if (!merge.rebase && RegisteredInlinedTableExists(table_name)) {
-			// both branches registered a table at a version they share, so the two have the same columns
+		// a branch and its parent, or two rows of a branch that was reset, can share a version and with it the columns
+		bool taken = !moved_tables.insert(table_name).second;
+		if (taken || (!merge.rebase && RegisteredInlinedTableExists(table_name))) {
 			updates += StringUtil::Format("INSERT INTO {METADATA_CATALOG}.%s SELECT * FROM {METADATA_CATALOG}.%s;\n",
 			                              table_name, table.table_name);
 			drops += StringUtil::Format("DROP TABLE {METADATA_CATALOG}.%s;\n", table.table_name);
 		} else {
+			auto registered = StringUtil::Format("branch_id = %llu AND table_name = %s", table.branch_id,
+			                                     SQLString(table.table_name.GetIdentifierName()));
+			if (table.cap.IsValid()) {
+				registered += StringUtil::Format(" AND begin_snapshot <= %llu", table.cap.GetIndex());
+			}
 			renames +=
 			    StringUtil::Format("ALTER TABLE {METADATA_CATALOG}.%s RENAME TO %s;\n", table.table_name, table_name);
-			updates += StringUtil::Format(
-			    "UPDATE {METADATA_CATALOG}.%s SET branch_id = %llu, table_name = %s, schema_version = %llu%s WHERE "
-			    "branch_id = %llu AND table_name = %s;\n",
-			    registrations, merge.moved_to, SQLString(table_name.GetIdentifierName()), schema_version,
-			    MovedSnapshotColumn("begin_snapshot", merge), merge.branch.branch_id,
-			    SQLString(table.table_name.GetIdentifierName()));
+			updates += StringUtil::Format("UPDATE {METADATA_CATALOG}.%s SET branch_id = %llu, table_name = %s, "
+			                              "schema_version = %llu%s WHERE %s;\n",
+			                              registrations, merge.moved_to, SQLString(table_name.GetIdentifierName()),
+			                              schema_version, MovedSnapshotColumn("begin_snapshot", merge), registered);
 		}
-		updates += StringUtil::Format("UPDATE {METADATA_CATALOG}.%s SET %s = %llu%s WHERE %s = %llu;\n", table_name,
-		                              col_names.branch_id, merge.moved_to,
-		                              MovedSnapshotColumn(col_names.begin_snapshot.GetIdentifierName(), merge),
-		                              col_names.branch_id, merge.branch.branch_id);
+		auto own_rows = StringUtil::Format("%s = %llu", col_names.branch_id, table.branch_id);
+		if (table.cap.IsValid()) {
+			// the rows of the commits a reset undid do not move
+			updates += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s AND %s > %llu;\n", table_name,
+			                              own_rows, col_names.begin_snapshot, table.cap.GetIndex());
+		}
+		updates += StringUtil::Format(
+		    "UPDATE {METADATA_CATALOG}.%s SET %s = %llu%s WHERE %s;\n", table_name, col_names.branch_id, merge.moved_to,
+		    MovedSnapshotColumn(col_names.begin_snapshot.GetIdentifierName(), merge), own_rows);
 	}
 	MarkPendingCacheClear();
 	auto result = renames.empty() ? string() : BoundedLockWaitSql(renames);

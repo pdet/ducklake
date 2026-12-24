@@ -106,6 +106,7 @@
       "reason": "Test only for Postgres as catalog",
       "paths": [
         "test/sql/branches/branch_merge_into_parent_inlined_held_postgres.test",
+        "test/sql/branches/branch_rebase_kept_inlined_held_postgres.test",
         "test/sql/branches/branch_merge_read_committed_postgres.test",
         "test/sql/metadata/ducklake_settings_postgres.test",
         "test/sql/metadata/postgres_long_metadata_schema.test",
@@ -510,7 +511,8 @@
         "test/sql/branches/branch_merge_replay_data_files_retried.test",
         "test/sql/branches/branch_merge_replay_delete_files_retried.test",
         "test/sql/branches/branch_merge_inlined_retried.test",
-        "test/sql/branches/branch_rebase_inlined_retried.test"
+        "test/sql/branches/branch_rebase_inlined_retried.test",
+        "test/sql/branches/branch_rebase_kept_inlined_retried.test"
       ]
     },
     {

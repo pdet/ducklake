@@ -1136,8 +1136,8 @@ public:
 	//! The statements that tell whether an inlined data table holds a row of the segment, one per group of tables
 	static vector<string> BranchInlinedRowsQueries(const vector<Identifier> &payloads,
 	                                               const DuckLakeBranchSegment &rows);
-	//! The statement that tells whether a table of a branch holds a row, and one that is no row of it above its fork
-	static string MergedInlinedTableProbe(const Identifier &table_name, idx_t branch_id, idx_t fork);
+	//! The statement that tells whether a table of a branch holds a row up to the cap, and one it cannot hold
+	static string MergedInlinedTableProbe(const Identifier &table_name, idx_t branch_id, idx_t fork, optional_idx cap);
 	//! The statement that reads aggregates over the rows a branch holds in an inlined data table it registered
 	static string MergedInlinedAggregatesQuery(const Identifier &table_name, const string &select_list,
 	                                           idx_t branch_id);
@@ -1186,8 +1186,8 @@ public:
 	                                     idx_t target, idx_t fork);
 	//! The statement that reads the tables in which the branch set a column that allowed NULL to NOT NULL
 	static string MergedNotNullColumnsQuery(const DuckLakeBranchChain &rows);
-	//! The statement that reads the tables whose inlined rows the branch ended
-	static string MergedInlinedRowEndsQuery(const DuckLakeBranchChain &rows);
+	//! The statement that reads the tables in which the branch ended inlined rows that it inherited
+	static string MergedInlinedRowEndsQuery(const DuckLakeBranchChain &rows, idx_t fork);
 	//! The statement that reads every schema with its name and the schema it lies in
 	static string SchemaPathsQuery();
 	//! The statement that reads the data files a branch deleted from or ended, each with the snapshots that date it

@@ -1,0 +1,104 @@
+# name: test/sql/branches/branch_rebase_kept_inlined_beside_flush.test
+# description: the end of an inlined row that a branch bore is no conflict with a flush of main, before a reset too
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev bears 10 and 11 at its snapshot 3 and ends 10 at 4, its snapshot 5 is undone
+statement ok
+INSERT INTO at_dev.t VALUES (10), (11)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 10
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 11
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (12)
+
+statement ok
+DETACH at_dev
+
+# main flushes its rows of the table at its snapshot 5
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+3	6	NULL
+4	7	NULL
+5	8	NULL
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev')
+----
+3	6	NULL
+4	7	NULL
+5	8	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 6)), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+[1, 2, 3]	[1, 2, 3, 10, 11]	[1, 2, 3, 11, 12]
+
+# the branch flushes every row it holds, those of the kept commits too
+statement ok
+CALL ducklake_flush_inlined_data('at_dev')
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 6)), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+[1, 2, 3, 10, 11]	[1, 2, 3, 11, 12]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id > 0
+----
+0
+
+statement ok
+DETACH at_dev

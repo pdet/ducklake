@@ -1,0 +1,127 @@
+# name: test/sql/branches/branch_rebase_kept_inlined_expired.test
+# description: the inlined rows of kept commits whose snapshots expired move with a rebase
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t and u are the tables 1 and 2, dev is branch 1 and continues from snapshot 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev inlines a row of each table, ends that of u at 6 and expires 4 and 5 as its snapshot 7
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+INSERT INTO at_dev.u VALUES (20)
+
+statement ok
+DELETE FROM at_dev.u WHERE i = 20
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_dev', versions => [4, 5]) ORDER BY snapshot_id
+----
+4
+5
+
+# the expiry took the row that no snapshot reads and left its table
+query II
+SELECT (SELECT list(i) FROM meta.ducklake_inlined_data_1_3_1), (SELECT count(*) FROM meta.ducklake_inlined_data_2_4_1)
+----
+[10]	0
+
+# the reset undoes the insert of 11
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 7)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (12)
+
+statement ok
+DETACH at_dev
+
+# main is three snapshots ahead of the fork
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev')
+----
+4	7	NULL
+5	8	NULL
+6	9	NULL
+7	10	NULL
+8	11	NULL
+
+# the table of u went with the row that registered it, the row of t from an expired snapshot moved
+query IIIII
+SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+----
+3	7	1	ducklake_inlined_data_1_4_3	4
+3	11	1	ducklake_inlined_data_1_6_3	6
+
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_4_3
+----
+1	7	10	3
+
+include test/template/table_count_by_name.test_template
+
+foreach table 1_3_1 2_4_1 2_5_3 1_5_2
+
+query I
+{table_count_begin}ducklake_inlined_data_{table}{table_count_end}
+----
+0
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 9)), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+[1, 10]	[1, 10, 12]
+
+query I
+SELECT count(*) FROM at_dev.u
+----
+0
+
+statement ok
+DETACH at_dev

@@ -1,0 +1,13 @@
+# name: test/sql/branches/branch_rebase_kept_inlined_retried.test
+# description: a rebase whose first batch lost against main names the inlined tables of every row of its branch anew
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_rebase_kept_inlined_retried.test_template

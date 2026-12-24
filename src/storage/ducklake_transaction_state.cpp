@@ -1676,13 +1676,10 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		    .tables_set_not_null.insert(TableIndex(row.GetValue<idx_t>(0)));
 	}
 	auto inlined_row_ends =
-	    read(DuckLakeMetadataManager::MergedInlinedRowEndsQuery(source), "the inlined row ends of the branch");
+	    read(DuckLakeMetadataManager::MergedInlinedRowEndsQuery(source, fork), "the inlined row ends of the branch");
 	for (auto &row : *inlined_row_ends) {
-		// main reads no row that was born on the branch, so it can neither end nor flush one
-		if (row.GetValue<idx_t>(2) != source.BranchId()) {
-			side_snapshot(source.BranchId(), row.GetValue<idx_t>(1))
-			    .tables_deleted_inlined_rows.insert(TableIndex(row.GetValue<idx_t>(0)));
-		}
+		side_snapshot(source.BranchId(), row.GetValue<idx_t>(1))
+		    .tables_deleted_inlined_rows.insert(TableIndex(row.GetValue<idx_t>(0)));
 	}
 	// the data files each side deleted from or ended, the inlined deletions of the target apart as a commit reads them
 	set<TableIndex> own_deleted_tables;
@@ -1897,50 +1894,61 @@ void DuckLakeTransactionState::ReadMergedInlinedTables(DuckLakeBranchMerge &merg
                                                        const DuckLakeInlinedTables &inlined_tables,
                                                        const std::function<bool(const Identifier &)> &table_exists,
                                                        const std::function<unique_ptr<QueryResult>(string)> &executor) {
-	auto source = merge.branch.branch_id;
 	auto fork = merge.branch.parent_branch_snapshot.GetIndex();
 	auto &name = merge.branch.name;
 	merge.inlined_tables.clear();
+	// each row of the branch registers its own tables, a row a reset left gives its rows up to its cap
 	for (auto &rows : merge.source.Segments()) {
 		if (HoldsInlinedRows(inlined_tables.payloads, rows, executor)) {
 			throw NotImplementedException("Cannot %s branch \"%s\" yet, an inlined data table of main holds rows of "
 			                              "the branch",
 			                              merge.Verb(), name);
 		}
-		if (rows.branch_id != source &&
-		    HoldsInlinedRows(inlined_tables.branch_payloads.at(rows.branch_id), rows, executor)) {
-			// the rows of one row of the branch move, the row that holds its name
-			throw NotImplementedException(
-			    "Cannot merge branch \"%s\" yet, the commits its reset kept hold inlined rows", name);
+		auto row_fork = fork;
+		if (rows.last_snapshot.IsValid()) {
+			// the next row continues from the snapshot this one was reset to
+			fork = rows.last_snapshot.GetIndex();
 		}
-	}
-	// a registration that stands twice names its table once
-	const auto &registered = inlined_tables.branch_payloads.at(source);
-	set<Identifier> table_names(registered.begin(), registered.end());
-	for (const auto &table_name : table_names) {
-		DuckLakeMergedInlinedTable table;
-		table.table_name = table_name;
-		optional_idx registrar;
-		// the listing checked that the name carries its table, its schema version and its branch
-		table.table_id = TableIndex(DuckLakeMetadataManager::ParseInlinedTableName(table_name.GetIdentifierName(),
-		                                                                           table.schema_version, registrar)
-		                                .GetIndex());
-		if (!table_exists(table_name)) {
-			throw InvalidInputException("Cannot %s branch \"%s\", its inlined data table %s is registered and "
-			                            "does not exist",
-			                            merge.Verb(), name, table_name.GetIdentifierName());
-		}
-		auto probe = executor(DuckLakeMetadataManager::MergedInlinedTableProbe(table_name, source, fork));
-		probe->ThrowIfError("Failed to read an inlined data table of a merged branch from DuckLake: ");
-		for (auto &row : *probe) {
-			if (row.GetValue<bool>(1)) {
-				throw InvalidInputException("Cannot %s branch \"%s\", its inlined data table %s holds a row that "
-				                            "is not a row of the branch above its fork",
+		// a registration that stands twice names its table once
+		const auto &registered = inlined_tables.branch_payloads.at(rows.branch_id);
+		set<Identifier> table_names(registered.begin(), registered.end());
+		for (const auto &table_name : table_names) {
+			DuckLakeMergedInlinedTable table;
+			table.table_name = table_name;
+			table.branch_id = rows.branch_id;
+			table.cap = rows.last_snapshot;
+			optional_idx registrar;
+			// the listing checked that the name carries its table, its schema version and its branch
+			table.table_id = TableIndex(DuckLakeMetadataManager::ParseInlinedTableName(table_name.GetIdentifierName(),
+			                                                                           table.schema_version, registrar)
+			                                .GetIndex());
+			if (!table_exists(table_name)) {
+				throw InvalidInputException("Cannot %s branch \"%s\", its inlined data table %s is registered and "
+				                            "does not exist",
 				                            merge.Verb(), name, table_name.GetIdentifierName());
 			}
-			table.holds_rows = row.GetValue<bool>(0);
+			auto probe = executor(
+			    DuckLakeMetadataManager::MergedInlinedTableProbe(table_name, rows.branch_id, row_fork, table.cap));
+			probe->ThrowIfError("Failed to read an inlined data table of a merged branch from DuckLake: ");
+			for (auto &row : *probe) {
+				if (row.GetValue<bool>(1)) {
+					throw InvalidInputException("Cannot %s branch \"%s\", its inlined data table %s holds a row that "
+					                            "is not a row of the branch above its fork",
+					                            merge.Verb(), name, table_name.GetIdentifierName());
+				}
+				table.holds_rows = row.GetValue<bool>(0);
+			}
+			if (table.cap.IsValid() && !table.holds_rows) {
+				// it holds no row of a kept commit, so it goes with the row that registered it
+				continue;
+			}
+			if (table.cap.IsValid() && merge.LandsOnCommit()) {
+				// the rows of one row of the branch land on main, the row that holds its name
+				throw NotImplementedException(
+				    "Cannot merge branch \"%s\" yet, the commits its reset kept hold inlined rows", name);
+			}
+			merge.inlined_tables.push_back(std::move(table));
 		}
-		merge.inlined_tables.push_back(std::move(table));
 	}
 }
 
@@ -4725,8 +4733,11 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			created_branches.push_back(std::move(rebased));
 		}
 		if (!merge.LandsOnCommit()) {
-			// its inlined data tables moved with it, the end of the branch drops none of them
-			inlined_tables.branch_payloads.erase(merge.branch.branch_id);
+			// the inlined data tables that moved are none of those the end of a row of the branch drops
+			for (auto &table : merge.inlined_tables) {
+				auto &payloads = inlined_tables.branch_payloads[table.branch_id];
+				payloads.erase(std::remove(payloads.begin(), payloads.end(), table.table_name), payloads.end());
+			}
 		}
 	}
 	if (!branch_merges.empty() && !commit_state.took_file_id) {

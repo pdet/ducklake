@@ -1,0 +1,164 @@
+# name: test/sql/branches/branch_rebase_kept_inlined_two_resets.test
+# description: a rebase moves the inlined tables of every row a branch reset twice left, those without a kept row go
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t and u are tables 1 and 2, dev is branch 1 and continues from snapshot 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the first reset keeps the commit into t and undoes the one into u
+statement ok
+INSERT INTO at_dev.t VALUES (10), (11)
+
+statement ok
+INSERT INTO at_dev.u VALUES (100)
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the second one keeps the commit into u and undoes the one into t
+statement ok
+INSERT INTO at_dev.u VALUES (200)
+
+statement ok
+INSERT INTO at_dev.t VALUES (20)
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_dev.u VALUES (300)
+
+statement ok
+INSERT INTO at_dev.t VALUES (30)
+
+statement ok
+DETACH at_dev
+
+query IIIII
+SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+----
+1	4	1	ducklake_inlined_data_1_3_1	3
+1	5	2	ducklake_inlined_data_2_4_1	4
+2	5	2	ducklake_inlined_data_2_4_2	4
+2	6	1	ducklake_inlined_data_1_5_2	5
+3	6	2	ducklake_inlined_data_2_5_3	5
+3	7	1	ducklake_inlined_data_1_6_3	6
+
+# main raises the schema version at its snapshot 7, four snapshots since the fork
+statement ok
+CREATE TABLE dl.w (k INTEGER)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev')
+----
+4	8	NULL
+5	9	NULL
+6	10	NULL
+7	11	NULL
+
+query IIIII
+SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+----
+4	8	1	ducklake_inlined_data_1_4_4	4
+4	9	2	ducklake_inlined_data_2_5_4	5
+4	10	2	ducklake_inlined_data_2_6_4	6
+4	11	1	ducklake_inlined_data_1_7_4	7
+
+# the tables of the undone commits went with the rows that registered them
+include test/template/table_count_by_name.test_template
+
+foreach table 1_3_1 2_4_1 2_4_2 1_5_2 2_5_3 1_6_3
+
+query I
+{table_count_begin}ducklake_inlined_data_{table}{table_count_end}
+----
+0
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 8)),
+    (SELECT list(j ORDER BY j) FROM at_dev.u AT (VERSION => 9)),
+    (SELECT list(j ORDER BY j) FROM at_dev.u AT (VERSION => 10)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 11))
+----
+[1, 10, 11]	[200]	[200, 300]	[1, 10, 11, 30]
+
+# the branch deletes and updates the rows it kept, a second rebase moves the tables again
+statement ok
+DELETE FROM at_dev.t WHERE i = 10
+
+statement ok
+UPDATE at_dev.u SET j = 201 WHERE j = 200
+
+statement ok
+DETACH at_dev
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev')
+----
+8	9	NULL
+9	10	NULL
+10	11	NULL
+11	12	NULL
+12	13	NULL
+13	14	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT list(j ORDER BY j) FROM at_dev.u)
+----
+[1, 11, 30]	[201, 300]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 12)),
+    (SELECT list(j ORDER BY j) FROM at_dev.u AT (VERSION => 13))
+----
+[1, 10, 11, 30]	[200, 300]

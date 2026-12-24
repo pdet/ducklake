@@ -1,0 +1,211 @@
+# name: test/sql/branches/branch_merge_into_parent_kept_inlined.test
+# description: a merge into a branch takes the inlined rows of the commits a reset of the merged branch kept
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t and u are the tables 1 and 2, main changed t at the schema version 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+# dev is branch 1 and continues from snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10, 1)
+
+# kid is branch 2 and continues from snapshot 4 of dev, its reset to 6 undoes a row of each table
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_kid.t VALUES (20, 2)
+
+statement ok
+INSERT INTO at_kid.u VALUES (30)
+
+statement ok
+INSERT INTO at_kid.t VALUES (21, 2)
+
+statement ok
+INSERT INTO at_kid.u VALUES (31)
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_reset_branch('dl', 'kid', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_kid.t VALUES (22, 2), (23, 2)
+
+statement ok
+INSERT INTO at_kid.u VALUES (32)
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 23
+
+statement ok
+DETACH at_kid
+
+query IIII
+SELECT branch_id, begin_snapshot, table_name, schema_version
+FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+----
+1	4	ducklake_inlined_data_1_3_1	3
+2	5	ducklake_inlined_data_1_3_2	3
+2	6	ducklake_inlined_data_2_6_2	6
+3	7	ducklake_inlined_data_1_3_3	3
+3	8	ducklake_inlined_data_2_8_3	8
+
+# dev recorded the creation of kid as its snapshot 5, the commits land one snapshot above their own
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'kid')
+----
+5	6	NULL
+6	7	NULL
+7	8	NULL
+8	9	NULL
+9	10	NULL
+
+# the table of dev takes the rows of both tables of t, each table of u becomes one of dev
+query IIII
+SELECT branch_id, begin_snapshot, table_name, schema_version
+FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+----
+1	4	ducklake_inlined_data_1_3_1	3
+1	7	ducklake_inlined_data_2_6_1	6
+1	9	ducklake_inlined_data_2_8_1	8
+
+query IIIII
+SELECT _ducklake_begin_snapshot, _ducklake_row_id, i, j, _ducklake_branch_id
+FROM meta.ducklake_inlined_data_1_3_1 ORDER BY ALL
+----
+4	0	10	1	1
+6	1	20	2	1
+8	3	22	2	1
+8	4	23	2	1
+
+query I
+SELECT list(i) FROM meta.ducklake_inlined_data_2_6_1
+----
+[30]
+
+# no table of kid is left
+include test/template/table_count_by_name.test_template
+
+foreach table 1_3_2 2_6_2 1_3_3 2_8_3
+
+query I
+{table_count_begin}ducklake_inlined_data_{table}{table_count_end}
+----
+0
+
+endloop
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 8)), (SELECT list(i ORDER BY i) FROM at_dev.t),
+    (SELECT list(i ORDER BY i) FROM at_dev.u)
+----
+[10, 20]	[10, 20, 22, 23]	[10, 20, 22]	[30, 32]
+
+# late is branch 4 and continues from snapshot 10 of dev, which commits beside it
+statement ok
+CALL ducklake_create_branch('dl', 'late', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_late.u VALUES (40)
+
+statement ok
+INSERT INTO at_late.u VALUES (41)
+
+statement ok
+DETACH at_late
+
+statement ok
+CALL ducklake_reset_branch('dl', 'late', version => 11)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_late.t VALUES (42, 4)
+
+statement ok
+DETACH at_late
+
+statement ok
+INSERT INTO at_dev.t VALUES (11, 1)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'late')
+----
+11	13	NULL
+12	14	NULL
+
+query IIII
+SELECT branch_id, begin_snapshot, table_name, schema_version
+FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+----
+1	4	ducklake_inlined_data_1_3_1	3
+1	7	ducklake_inlined_data_2_6_1	6
+1	9	ducklake_inlined_data_2_8_1	8
+1	13	ducklake_inlined_data_2_9_1	9
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT list(i ORDER BY i) FROM at_dev.u)
+----
+[10, 11, 20, 22, 42]	[30, 32, 40]
+
+# dev owns the rows, it updates one of each branch it took in
+statement ok
+UPDATE at_dev.t SET j = 5 WHERE i IN (20, 42)
+
+query III
+SELECT rowid, i, j FROM at_dev.t ORDER BY i
+----
+0	10	1
+6	11	1
+1	20	5
+3	22	2
+5	42	5
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_dev
