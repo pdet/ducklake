@@ -408,10 +408,15 @@ SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 statement ok
 ALTER TABLE dl.t ADD COLUMN l INTEGER
 
-query III
-SELECT i, l, (SELECT column_id FROM meta.ducklake_column WHERE column_name = 'l') FROM dl.t
+query II
+SELECT i, l FROM dl.t
 ----
-1	NULL	3
+1	NULL
+
+query I
+SELECT column_id FROM meta.ducklake_column WHERE column_name = 'l'
+----
+3
 
 statement ok
 CALL ducklake_expire_snapshots('dl', older_than => now())

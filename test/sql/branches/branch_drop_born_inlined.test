@@ -77,11 +77,15 @@ INSERT INTO dev.t VALUES (11)
 statement ok
 INSERT INTO dev.born VALUES (6)
 
-query TTT
-SELECT (SELECT list(i ORDER BY rowid) FROM dev.t), (SELECT list(k ORDER BY rowid) FROM dev.born),
-       (SELECT list(table_name ORDER BY table_name) FROM meta.ducklake_inlined_data_tables WHERE branch_id IN (1, 4))
+query TT
+SELECT (SELECT list(i ORDER BY rowid) FROM dev.t), (SELECT list(k ORDER BY rowid) FROM dev.born)
 ----
-[1, 2, 10, 11]	[5, 6]	[ducklake_inlined_data_1_2_1, ducklake_inlined_data_1_5_4, ducklake_inlined_data_2_4_1, ducklake_inlined_data_2_6_4]
+[1, 2, 10, 11]	[5, 6]
+
+query T
+SELECT list(table_name ORDER BY table_name) FROM meta.ducklake_inlined_data_tables WHERE branch_id IN (1, 4)
+----
+[ducklake_inlined_data_1_2_1, ducklake_inlined_data_1_5_4, ducklake_inlined_data_2_4_1, ducklake_inlined_data_2_6_4]
 
 statement ok
 DETACH dev

@@ -60,10 +60,15 @@ FROM child_ids
 statement ok
 INSERT INTO dl.kept VALUES (7)
 
-query III
-SELECT dl.m_kept(k), k, (SELECT partition_value FROM meta.ducklake_file_partition_value) FROM dl.kept
+query II
+SELECT dl.m_kept(k), k FROM dl.kept
 ----
-9	7	7
+9	7
+
+query I
+SELECT partition_value FROM meta.ducklake_file_partition_value
+----
+7
 
 query IT
 SELECT value, scope_entry FROM ducklake_options('dl') WHERE scope = 'TABLE'
