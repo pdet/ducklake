@@ -17,6 +17,7 @@
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "common/ducklake_branch_chain.hpp"
+#include "common/ducklake_commit_outcome.hpp"
 #include "common/ducklake_row_helpers.hpp"
 #include "common/ducklake_snapshot.hpp"
 #include "storage/ducklake_partition_data.hpp"
@@ -331,6 +332,11 @@ public:
 	}
 	//! Whether the catalog rejected the commit with the error: it rolled back, so the commit is not in it
 	bool IsCatalogRejection(const string &message) const;
+	//! Whether a commit that was sent and failed is in the catalog, the unique names of its created files identify it
+	virtual DuckLakeCommitOutcome ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
+	                                                const vector<string> &created_files) {
+		return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
+	}
 	//! Advice added to the error of a commit that failed for good
 	virtual string CommitErrorHint(const string &message) const;
 	//! SQL that the commit of a transaction that changed options runs, so two commits cannot both insert an option
@@ -598,9 +604,9 @@ public:
 	                  bool include_local_changes = true,
 	                  optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
 	                  optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
-	//! The earlier delete files of the view dating the rows the undated chosen files of the entries copied
+	//! The earlier delete files of the view dating the rows the chosen files of the entries copied
 	void ReadEarlierDeleteFiles(DuckLakeTableEntry &table, DuckLakeSnapshot end_snapshot,
-	                            vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &undated_entries,
+	                            vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &copied_entries,
 	                            const DuckLakeBranchChain &chain);
 	//! The snapshots of the range that rewrote data files of the table and still exist, memoized for the attached chain
 	set<idx_t> GetTableRewriteSnapshots(TableIndex table_id, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
@@ -929,6 +935,9 @@ public:
 	unique_ptr<DuckLakeSnapshot> GetHeadSnapshot(const DuckLakeBranchChain &chain);
 	//! Reads the commit a pick names by the branch and the id of its snapshot, false when the branch holds none
 	bool ReadPickedCommit(DuckLakePickedCommit &commit);
+	//! Reads the commits the chain of a picked commit holds between two snapshot ids, by their snapshot id
+	map<idx_t, DuckLakePickedCommit> ReadPickedCommits(const DuckLakePickedCommit &commit, idx_t first_snapshot_id,
+	                                                   idx_t last_snapshot_id);
 	//! The columns and nested fields a table has at a snapshot of a chain, by their column id
 	map<idx_t, DuckLakeColumnRow> GetTableColumnRows(TableIndex table_id, DuckLakeSnapshot snapshot,
 	                                                 const DuckLakeBranchChain &chain);

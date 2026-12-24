@@ -84,6 +84,10 @@ struct DuckLakeCommitContext {
 	// LCOV_EXCL_START
 	std::function<void()> commit_connection = []() {
 	};
+	//! Asks the catalog whether a commit of the snapshot that was sent and failed is in it.
+	std::function<DuckLakeCommitOutcome(const DuckLakeSnapshot &)> read_commit_outcome = [](const DuckLakeSnapshot &) {
+		return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
+	};
 	//! Rolls back the metadata connection if a transaction is active.
 	std::function<void()> try_rollback = []() {
 	};
@@ -316,15 +320,19 @@ public:
 	void CheckTaggedSnapshotsExist(const DuckLakeCommitContext &context) const;
 	//! The snapshot of a picked commit, then the snapshot before it in its lineage if it has one, each with its branch
 	static vector<pair<idx_t, idx_t>> PickedSnapshots(const DuckLakePickedCommit &commit);
-	//! Fails with a conflict unless the rows hold the snapshot of a picked commit and the snapshot before it
+	//! Adds the snapshot rows a picked call rests on, the pairs of one commit or the stretch of a range over its chain
+	static void AddPickedSnapshots(const DuckLakePickedCommit &commit, vector<pair<idx_t, idx_t>> &targets,
+	                               vector<string> &stretches);
+	//! Fails with a conflict unless the rows hold the snapshot of each commit of a picked call and the one before it
 	static void CheckPickedSnapshotRows(const DuckLakePickedCommit &commit, const set<pair<idx_t, idx_t>> &existing);
 	//! Fails when a commit picked by this transaction or the snapshot before it lost its snapshot row meanwhile
 	void CheckPickedSnapshotsExist(const DuckLakeCommitContext &context) const;
 	//! Fails with a conflict when the branch row a cherry pick listed is gone or holds another name
 	static void CheckPickedBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakePickedCommit &commit);
-	//! The pairs of branch and snapshot that still exist among the given ones
+	//! The pairs of branch and snapshot that still exist among the given ones and inside the given stretches
 	static set<pair<idx_t, idx_t>> ExistingSnapshots(const std::function<unique_ptr<QueryResult>(string)> &executor,
-	                                                 const vector<pair<idx_t, idx_t>> &targets);
+	                                                 const vector<pair<idx_t, idx_t>> &targets,
+	                                                 const vector<string> &stretches = {});
 	//! Validates the branch changes against the committed branches, takes new ids, old keys, retired and deleted rows
 	void PrepareBranchChanges(const DuckLakeCommitContext &context, const DuckLakeSnapshot &latest_snapshot);
 	//! Whether this transaction resets the branch of the id
@@ -404,8 +412,8 @@ public:
 	void RemoveMergedFiles();
 	//! Forgets the files the attempt wrote for the merged and rebased branches
 	void KeepMergedFiles();
-	//! The files this transaction wrote that no committed snapshot names yet
-	void GetWrittenFiles(vector<string> &result) const;
+	//! The files this transaction wrote that no committed snapshot names yet, and on request those it only adds
+	void GetWrittenFiles(vector<string> &result, bool include_added_files) const;
 	//! The rows of the data files that were written again name the new files, the old files are scheduled for deletion
 	string MergedDataFilesSql(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context,
 	                          DuckLakeCommitState &commit_state) const;
