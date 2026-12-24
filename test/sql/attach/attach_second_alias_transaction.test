@@ -22,18 +22,28 @@ BEGIN
 statement ok con1
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS first
 
-statement error con2
+statement error con1
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
 ----
 Resource In Use Error: Failed to attach database: database "first" has the same metadata database and its ATTACH is not committed - attach this one after that COMMIT
 
-statement error con1
+# an alias that names the metadata catalog shares it at once, beside it the others wait for the same COMMIT
+statement ok con2
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS named (METADATA_CATALOG '__ducklake_metadata_first')
+
+statement ok con2
+DETACH first
+
+statement error con2
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
 ----
-database "first" has the same metadata database and its ATTACH is not committed - attach this one after that COMMIT
+database "named" has the same metadata database and its ATTACH is not committed
 
 statement ok con1
 COMMIT
+
+statement ok con2
+DETACH named
 
 statement ok con1
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
