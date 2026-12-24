@@ -32,7 +32,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held (DATA_PATH '{DATA_PATH}/{BASE_TE
     METADATA_CATALOG 'meta', BRANCH 'held', DATA_INLINING_ROW_LIMIT 10)
 
 query I
-SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE table_id = 1
+SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 AND table_id = 1
 ----
 ducklake_inlined_data_1_1
 

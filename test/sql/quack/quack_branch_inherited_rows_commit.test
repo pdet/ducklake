@@ -220,7 +220,7 @@ statement ok
 CALL ducklake_flush_inlined_data('dl', table_name => 'x')
 
 query I
-SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE table_id = 4
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 AND table_id = 4
 ----
 1
 
@@ -260,7 +260,7 @@ DELETE FROM held.w WHERE i = 1
 1
 
 query I
-SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE table_id = 5
+SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 AND table_id = 5
 ----
 ducklake_inlined_data_5_6
 
