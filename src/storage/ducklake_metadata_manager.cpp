@@ -2110,14 +2110,14 @@ string DuckLakeMetadataManager::MergedVersionRowsQuery(const string &table, cons
 }
 
 string DuckLakeMetadataManager::MergedNotNullColumnsQuery(const DuckLakeBranchChain &rows) {
-	// the version a column row replaced is the one whose end the same commit wrote, no field takes NOT NULL
+	// a new column replaced no version, any other row the one whose end its commit wrote, no field takes NOT NULL
 	return StringUtil::Format(R"(
 SELECT DISTINCT fresh.table_id, fresh.begin_snapshot
 FROM {METADATA_CATALOG}.ducklake_column fresh
-JOIN {METADATA_CATALOG}.ducklake_column_visibility ended
+LEFT JOIN {METADATA_CATALOG}.ducklake_column_visibility ended
   ON ended.branch_id = fresh.branch_id AND ended.end_snapshot = fresh.begin_snapshot
  AND ended.table_id = fresh.table_id AND ended.column_id = fresh.column_id
-JOIN {METADATA_CATALOG}.ducklake_column replaced
+LEFT JOIN {METADATA_CATALOG}.ducklake_column replaced
   ON replaced.table_id = ended.table_id AND replaced.column_id = ended.column_id
  AND replaced.branch_id = ended.row_branch_id AND replaced.begin_snapshot = ended.row_snapshot
 WHERE %s AND fresh.parent_column IS NULL
