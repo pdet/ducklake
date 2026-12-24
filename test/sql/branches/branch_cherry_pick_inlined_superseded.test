@@ -176,16 +176,19 @@ statement ok
 INSERT INTO lake.dropped VALUES (2)
 
 statement ok
+CALL ducklake_create_branch('lake', 'newest')
+
+statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS later (METADATA_CATALOG 'meta', BRANCH 'later', DATA_INLINING_ROW_LIMIT 10)
 
-# a pick of the first two rows onto later leaves the inlined tables of the new columns out
+# a pick of the first two rows onto later leaves the inlined tables of the new columns out, also through newest
 query TTIII
 CALL ducklake_cherry_pick('later', 'main', getvariable('fork') + 1)
 ----
 main	renamed	1	0	0
 
 query TTIII
-CALL ducklake_cherry_pick('later', 'main', getvariable('fork') + 2)
+CALL ducklake_cherry_pick('later', 'newest', getvariable('fork') + 2)
 ----
 main	dropped	1	0	0
 

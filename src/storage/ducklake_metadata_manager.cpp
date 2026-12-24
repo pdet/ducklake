@@ -4045,10 +4045,6 @@ WHERE idt.table_id = %d)",
 		DuckLakeInlinedTableInfo table;
 		table.table_name = row.GetValue<Identifier>(0);
 		table.schema_version = row.GetValue<idx_t>(1);
-		if (!chain.OnBranch() && table.schema_version > snapshot.schema_version) {
-			// main registered the table behind the read snapshot and may have changed the columns since
-			continue;
-		}
 		// the branch part of a name is its registrar, a name of two parts is a table of main
 		idx_t named_version;
 		optional_idx registrar;
@@ -4057,6 +4053,10 @@ WHERE idt.table_id = %d)",
 			table.branch_id = registrar.GetIndex();
 		}
 		VerifyInlinedTableName(table.table_name, table_id, table.branch_id, table.schema_version);
+		if (table.schema_version > snapshot.schema_version) {
+			// the table was registered behind the read snapshot, its columns may have changed since
+			continue;
+		}
 		if (DuckLakeTableEntry::IsCurrentInlinedDataTable(table.schema_version, OptIdx(row, 2))) {
 			// the table entry of the reader holds the columns of a current table
 			table.schema_version = DConstants::INVALID_INDEX;
