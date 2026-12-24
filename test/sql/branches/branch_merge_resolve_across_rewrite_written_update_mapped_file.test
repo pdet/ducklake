@@ -111,8 +111,8 @@ query TIIT
 SELECT unit, table_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
 ORDER BY table_id, unit
 ----
-data file	5	17	[main]
-table	5	17	[main]
+data file	5	17	[main, prefer_main, prefer_branch]
+table	5	17	[main, prefer_main, prefer_branch]
 data file	6	18	[main, both]
 table	6	18	[main, both]
 

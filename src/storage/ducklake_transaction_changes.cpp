@@ -34,6 +34,8 @@ enum class ChangeType {
 	MERGED_BRANCH,
 	RESOLVED_MAIN,
 	RESOLVED_BOTH,
+	RESOLVED_PREFER_MAIN,
+	RESOLVED_PREFER_BRANCH,
 	EXPIRED_SNAPSHOT
 };
 
@@ -67,6 +69,8 @@ constexpr StringUtil::EnumStringLiteral CHANGE_TYPE_NAMES[] = {
     {static_cast<uint32_t>(ChangeType::MERGED_BRANCH), "merged_branch"},
     {static_cast<uint32_t>(ChangeType::RESOLVED_MAIN), "resolved_main"},
     {static_cast<uint32_t>(ChangeType::RESOLVED_BOTH), "resolved_both"},
+    {static_cast<uint32_t>(ChangeType::RESOLVED_PREFER_MAIN), "resolved_prefer_main"},
+    {static_cast<uint32_t>(ChangeType::RESOLVED_PREFER_BRANCH), "resolved_prefer_branch"},
     {static_cast<uint32_t>(ChangeType::EXPIRED_SNAPSHOT), "expired_snapshot"}};
 
 //! A change that names a table or view by its id, with the set that collects it
@@ -90,7 +94,9 @@ constexpr TableChange TABLE_CHANGES[] = {
     {ChangeType::DELETED_FROM_TABLE_INLINED, &SnapshotChangeInformation::tables_deleted_inlined},
     {ChangeType::FLUSHED_INLINE_DATA_FOR_TABLE, &SnapshotChangeInformation::tables_flushed_inlined},
     {ChangeType::RESOLVED_MAIN, &SnapshotChangeInformation::tables_resolved_main},
-    {ChangeType::RESOLVED_BOTH, &SnapshotChangeInformation::tables_resolved_both}};
+    {ChangeType::RESOLVED_BOTH, &SnapshotChangeInformation::tables_resolved_both},
+    {ChangeType::RESOLVED_PREFER_MAIN, &SnapshotChangeInformation::tables_resolved_prefer_main},
+    {ChangeType::RESOLVED_PREFER_BRANCH, &SnapshotChangeInformation::tables_resolved_prefer_branch}};
 
 set<TableIndex> &ChangedTables(SnapshotChangeInformation &changes, ChangeType type) {
 	for (auto &change : TABLE_CHANGES) {

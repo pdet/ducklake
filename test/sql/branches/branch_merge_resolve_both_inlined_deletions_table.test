@@ -97,14 +97,14 @@ query TIITT
 SELECT unit, table_id, data_file_id, regexp_extract(rule, 'but another transaction has (.*)$', 1), answers::VARCHAR
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id, unit, data_file_id, rule
 ----
-data file	1	0	deleted from it	[main]
+data file	1	0	deleted from it	[main, prefer_main, prefer_branch]
 data file	1	1	deleted from it	[main, both]
-table	1	NULL	inserted into it	[main]
+table	1	NULL	inserted into it	[main, prefer_main, prefer_branch]
 data file	2	2	deleted from it	[main, both]
 table	2	NULL	altered it	[main]
-data file	3	3	deleted from it	[main]
+data file	3	3	deleted from it	[main, prefer_main, prefer_branch]
 data file	3	4	deleted from it	[main, both]
-table	3	NULL	inserted into it	[main]
+table	3	NULL	inserted into it	[main, prefer_main, prefer_branch]
 
 # the table of a data file that takes both does not take it beside a row in doubt on another data file
 statement error

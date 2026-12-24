@@ -51,9 +51,11 @@ struct TransactionChangeInformation {
 	case_insensitive_set_t created_branches;
 	case_insensitive_set_t dropped_branches;
 	case_insensitive_set_t merged_branches;
-	//! The tables a merge of the commit leaves out by the answer main, and those whose conflicts it passes by both
+	//! The tables with an answer in a merge of the commit, by answer
 	set<TableIndex> tables_resolved_main;
 	set<TableIndex> tables_resolved_both;
+	set<TableIndex> tables_resolved_prefer_main;
+	set<TableIndex> tables_resolved_prefer_branch;
 	//! The snapshots the commit expires, read in each commit attempt
 	set<idx_t> expired_snapshots;
 
@@ -124,9 +126,11 @@ struct SnapshotChangeInformation {
 	case_insensitive_set_t created_branches;
 	case_insensitive_set_t dropped_branches;
 	case_insensitive_set_t merged_branches;
-	//! The tables a merge left out by the answer main or passed by the answer both, no rule of a commit reads them
+	//! The tables with an answer in a merge, by answer, a later merge alone reads them
 	set<TableIndex> tables_resolved_main;
 	set<TableIndex> tables_resolved_both;
+	set<TableIndex> tables_resolved_prefer_main;
+	set<TableIndex> tables_resolved_prefer_branch;
 	set<idx_t> expired_snapshots;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
 	//! Whether a change list holds an entry that a cherry pick does not take, the first such entry is returned

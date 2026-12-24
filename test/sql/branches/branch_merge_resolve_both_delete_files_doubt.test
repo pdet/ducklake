@@ -77,8 +77,8 @@ query TIIIIT
 SELECT unit, table_id, data_file_id, first_source_snapshot, main_snapshot, answers::VARCHAR
 FROM ducklake_merge_conflicts('dl', 'dev') WHERE unit = 'data file' ORDER BY table_id
 ----
-data file	1	0	7	8	[main]
-data file	2	1	8	9	[main]
+data file	1	0	7	8	[main, prefer_main, prefer_branch]
+data file	2	1	8	9	[main, prefer_main, prefer_branch]
 data file	3	2	9	10	[main, both]
 
 # the branch replaced the rows main deleted

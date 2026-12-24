@@ -1,0 +1,177 @@
+# name: test/sql/branches/branch_merge_resolve_rows_later_rows.test
+# description: rows that main added behind the fork to a data file of the fork are no rows both sides changed
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# each of the tables 1 to 4 holds six inlined rows, each of four branches changes one of them
+foreach t a b c d
+
+statement ok
+CREATE TABLE dl.{t} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{t} SELECT range FROM range(6)
+
+endloop
+
+foreach t a b c d
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev_{t}')
+
+endloop
+
+# main adds six rows to each and flushes: a data file of the fork holds the rows from before and behind it
+foreach t a b c d
+
+statement ok
+INSERT INTO dl.{t} SELECT range FROM range(6, 12)
+
+endloop
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query III
+SELECT table_id, record_count, partial_max FROM meta.ducklake_data_file ORDER BY table_id
+----
+1	12	13
+2	12	14
+3	12	15
+4	12	16
+
+# dev_d updates a row it reads, then dev_a, dev_b and dev_d remove the file of their table with the rows left in it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev_d', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+UPDATE dev.d SET i = 50 WHERE i = 0
+
+statement ok
+DETACH dev
+
+foreach t a b d
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev_{t}', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT count(*) FROM dev.{t}
+----
+6
+
+statement ok
+SET VARIABLE removed = (SELECT data_file FROM ducklake_list_files('dl', '{t}'))
+
+statement ok
+CALL ducklake_remove_data_files('dev', '{t}', [getvariable('removed')])
+
+statement ok
+DETACH dev
+
+endloop
+
+# dev_c updates three of the rows it reads
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev_c', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+UPDATE dev.c SET i = i + 50 WHERE i < 3
+
+statement ok
+DETACH dev
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0)
+
+# main deletes the rows of the fork from a and updates the later ones, which ends the file
+statement ok
+DELETE FROM dl.a WHERE i < 6
+
+statement ok
+UPDATE dl.a SET i = i + 100
+
+# it updates one later row of b and deletes the others, which ends the file as well
+statement ok
+UPDATE dl.b SET i = 107 WHERE i = 7
+
+statement ok
+DELETE FROM dl.b WHERE i < 100
+
+# it updates all rows of c
+statement ok
+UPDATE dl.c SET i = i + 100
+
+# it deletes all rows of d but the one dev_d updated and updates that one
+statement ok
+DELETE FROM dl.d WHERE i > 0
+
+statement ok
+UPDATE dl.d SET i = 100
+
+# the end of a branch does not tell which rows of such a file it took
+foreach t a b
+
+query T
+SELECT answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev_{t}') WHERE unit = 'data file'
+----
+[main]
+
+endloop
+
+foreach t c d
+
+query T
+SELECT answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev_{t}') WHERE unit = 'data file'
+----
+[main, prefer_main, prefer_branch]
+
+endloop
+
+foreach answer prefer_main prefer_branch
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev_a', resolve_tables => MAP {1: '{answer}'})
+----
+data file 8 holds rows main added since snapshot 8, and snapshot 9 of the branch ended the file
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev_b', resolve_tables => MAP {2: '{answer}'})
+----
+data file 9 holds rows main added since snapshot 9, and snapshot 10 of the branch ended the file
+
+endloop
+
+# a row that a branch deleted by its position is one it read, also where it ended the file afterwards
+query T
+SELECT resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev_c', resolve_tables => MAP {3: 'prefer_branch'})
+----
+{prefer_branch=[3]}
+
+query T
+SELECT DISTINCT resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev_d', resolve_tables => MAP {4: 'prefer_branch'})
+----
+{prefer_branch=[4]}
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.a), (SELECT list(i ORDER BY i) FROM dl.b),
+    (SELECT list(i ORDER BY i) FROM dl.c), (SELECT list(i ORDER BY i) FROM dl.d)
+----
+[106, 107, 108, 109, 110, 111]	[107]	[50, 51, 52, 103, 104, 105, 106, 107, 108, 109, 110, 111]	[50]
+
+statement ok
+DETACH dl

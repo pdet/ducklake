@@ -1082,9 +1082,8 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
 			merge.commit_attempt = true;
 		}
 		// the plan reads the deletion tables, delete files of a side and the row ids a rewritten data file stores
-		PlanBranchMerge(
-		    merge, target_head, [&]() { return context.list_inlined_tables({}); }, context.conflict_query_executor,
-		    read_delete_file, read_row_ids, first_deletion_after, deleted_positions);
+		PlanBranchMerge(merge, target_head, context.list_inlined_tables, context.conflict_query_executor,
+		                read_delete_file, read_row_ids, first_deletion_after, deleted_positions);
 		ThrowMergeConflict(merge);
 		merges.push_back(std::move(merge));
 	};
@@ -1168,6 +1167,51 @@ void DuckLakeTransactionState::RemoveMergedFiles() {
 	KeepMergedFiles();
 }
 
+//! Takes the rows a merge deletes from data files into the delete files of the branch on them, returns those data files
+static set<DataFileIndex> MergeLeftOutRows(DuckLakeBranchMerge &merge, const DuckLakeMergedRewrite &rewrite) {
+	set<DataFileIndex> merged_files;
+	for (auto &file : merge.delete_files) {
+		auto rows = rewrite.left_out_rows.find(file.data_file_id);
+		if (rows != rewrite.left_out_rows.end() && merged_files.insert(file.data_file_id).second) {
+			file.merged_positions.insert(rows->second.begin(), rows->second.end());
+		}
+	}
+	return merged_files;
+}
+
+//! Takes the rows the files of a merged branch give up into its delete files, and takes the files they fill out
+static void LeaveOutRows(DuckLakeBranchMerge &merge, const DuckLakeMergedRewrite &rewrite) {
+	auto goes = [&](DataFileIndex data_file) {
+		return rewrite.left_out_files.find(data_file) != rewrite.left_out_files.end();
+	};
+	merge.data_files.erase(std::remove_if(merge.data_files.begin(), merge.data_files.end(),
+	                                      [&](const DuckLakeMergedDataFile &file) { return goes(file.data_file_id); }),
+	                       merge.data_files.end());
+	for (auto &file : merge.delete_files) {
+		file.data_file_ended = file.data_file_ended || goes(file.data_file_id);
+	}
+	auto merged_files = MergeLeftOutRows(merge, rewrite);
+	for (const auto &output : rewrite.outputs) {
+		auto rows = rewrite.left_out_rows.find(output.data_file_id);
+		if (rows == rewrite.left_out_rows.end() || merged_files.find(output.data_file_id) != merged_files.end()) {
+			continue;
+		}
+		// the branch holds no delete file on the data file, the merge adds one beside it
+		DuckLakeMergedDeleteFile added;
+		added.table_id = rewrite.table_id;
+		added.data_file_id = output.data_file_id;
+		added.path = output.path;
+		added.path_is_relative = output.path_is_relative;
+		added.data_file_path = output.path;
+		added.data_file_path_is_relative = output.path_is_relative;
+		added.format = rewrite.delete_file_format;
+		added.encryption_key = output.encryption_key;
+		added.begin_snapshot = output.begin_snapshot;
+		added.merged_positions = rows->second;
+		merge.delete_files.push_back(std::move(added));
+	}
+}
+
 void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &context,
                                                   const DuckLakeSnapshot &commit_snapshot) {
 	// an attempt that did not commit planned for another head of main, a file of it that cannot be removed ends it
@@ -1187,7 +1231,7 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 			}
 		}
 		for (const auto &rewrite : merge.rewrites) {
-			if (!rewrite.sources.empty()) {
+			if (!rewrite.IsEmpty()) {
 				tables.insert(rewrite.table_id);
 			}
 		}
@@ -1216,7 +1260,64 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 				table_types.emplace(row.GetValue<idx_t>(0), DuckLakeTypes::FromString(row.GetValue<string>(2)));
 			}
 		}
+		// what is followed with the full paths of its files
+		auto with_full_paths = [&](const DuckLakeMergedRewrite &rewrite) {
+			auto &table_path = table_paths[rewrite.table_id.index];
+			auto resolve = [&](DuckLakeRewriteFile &file) {
+				file.path = DuckLakeMetadataManager::FromRelativePath(DuckLakePath {file.path, file.path_is_relative},
+				                                                      table_path, separator);
+			};
+			auto followed = rewrite;
+			for (auto &output : followed.outputs) {
+				resolve(output);
+			}
+			for (auto &entry : followed.sources) {
+				resolve(entry.second.file);
+			}
+			for (auto &entry : followed.rewritten_again) {
+				resolve(entry.second.file);
+			}
+			return followed;
+		};
 		try {
+			// first what a rewrite deletes from data files, a delete file of the branch can take it in
+			for (idx_t rewrite_idx = 0; rewrite_idx < merge.rewrites.size(); rewrite_idx++) {
+				auto &rewrite = merge.rewrites[rewrite_idx];
+				if (rewrite.IsEmpty()) {
+					continue;
+				}
+				// the files of the rewrite and the delete files of the branch on its sources, by their full paths
+				auto &table_path = table_paths[rewrite.table_id.index];
+				auto followed = with_full_paths(rewrite);
+				if (rewrite.leaves_out_rows) {
+					context.find_left_out_rows(followed, merge.snapshot_offset);
+					rewrite.contested_inlined_rows = std::move(followed.contested_inlined_rows);
+					rewrite.left_out_rows = std::move(followed.left_out_rows);
+					rewrite.left_out_files = std::move(followed.left_out_files);
+					rewrite.delete_file_format = followed.delete_file_format;
+					LeaveOutRows(merge, rewrite);
+					continue;
+				}
+				vector<DuckLakeMergedDeleteFile> delete_files;
+				for (const auto &file : merge.delete_files) {
+					if (!file.FollowsRewrite() || file.rewrite.GetIndex() != rewrite_idx) {
+						continue;
+					}
+					auto committed_file = file;
+					committed_file.path = DuckLakeMetadataManager::FromRelativePath(
+					    DuckLakePath {file.path, file.path_is_relative}, table_path, separator);
+					delete_files.push_back(std::move(committed_file));
+				}
+				context.follow_rewrite(followed, delete_files, fork, merge.snapshot_offset);
+				rewrite.delete_files = std::move(followed.delete_files);
+				rewrite.replaced_outputs = std::move(followed.replaced_outputs);
+				rewrite.ended_outputs = std::move(followed.ended_outputs);
+				rewrite.moved_inlined_deletions = std::move(followed.moved_inlined_deletions);
+				rewrite.dropped_inlined_deletions = followed.dropped_inlined_deletions;
+				rewrite.contested_inlined_rows = std::move(followed.contested_inlined_rows);
+				rewrite.left_out_rows = std::move(followed.left_out_rows);
+				MergeLeftOutRows(merge, rewrite);
+			}
 			for (auto &file : merge.data_files) {
 				auto committed_file = file;
 				committed_file.column_types = column_types[file.table_id];
@@ -1226,7 +1327,7 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 				moved_data_files[file.data_file_id.index] = file.rewritten.file_name;
 			}
 			for (auto &file : merge.delete_files) {
-				// a file whose data file main rewrote is written with the rewrite below
+				// a file whose data file main rewrote is written with the rewrite above
 				if (file.FollowsRewrite() || !file.IsWrittenAgain()) {
 					continue;
 				}
@@ -1250,45 +1351,6 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 					                            "ids for the deletions main made on its data file before the fork",
 					                            merge.Verb(), merge.branch.name, file.path);
 				}
-			}
-			for (idx_t rewrite_idx = 0; rewrite_idx < merge.rewrites.size(); rewrite_idx++) {
-				auto &rewrite = merge.rewrites[rewrite_idx];
-				if (rewrite.sources.empty()) {
-					continue;
-				}
-				// the files of the rewrite and the delete files of the branch on its sources, by their full paths
-				auto &table_path = table_paths[rewrite.table_id.index];
-				auto followed = rewrite;
-				for (auto &output : followed.outputs) {
-					output.path = DuckLakeMetadataManager::FromRelativePath(
-					    DuckLakePath {output.path, output.path_is_relative}, table_path, separator);
-				}
-				for (auto &entry : followed.sources) {
-					auto &file = entry.second.file;
-					file.path = DuckLakeMetadataManager::FromRelativePath(
-					    DuckLakePath {file.path, file.path_is_relative}, table_path, separator);
-				}
-				for (auto &entry : followed.rewritten_again) {
-					auto &file = entry.second.file;
-					file.path = DuckLakeMetadataManager::FromRelativePath(
-					    DuckLakePath {file.path, file.path_is_relative}, table_path, separator);
-				}
-				vector<DuckLakeMergedDeleteFile> delete_files;
-				for (const auto &file : merge.delete_files) {
-					if (!file.FollowsRewrite() || file.rewrite.GetIndex() != rewrite_idx) {
-						continue;
-					}
-					auto committed_file = file;
-					committed_file.path = DuckLakeMetadataManager::FromRelativePath(
-					    DuckLakePath {file.path, file.path_is_relative}, table_path, separator);
-					delete_files.push_back(std::move(committed_file));
-				}
-				context.follow_rewrite(followed, delete_files, fork, merge.snapshot_offset);
-				rewrite.delete_files = std::move(followed.delete_files);
-				rewrite.replaced_outputs = std::move(followed.replaced_outputs);
-				rewrite.ended_outputs = std::move(followed.ended_outputs);
-				rewrite.moved_inlined_deletions = std::move(followed.moved_inlined_deletions);
-				rewrite.dropped_inlined_deletions = followed.dropped_inlined_deletions;
 			}
 		} catch (...) {
 			// what the rewrite of a file finds is not retried by its text, which holds a path
@@ -1388,12 +1450,14 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 		if (written_file.file_name.empty() && !file.IsEmptied()) {
 			continue;
 		}
-		DuckLakeOverwrittenDeleteFile predecessor;
-		predecessor.delete_file_id = file.delete_file_id;
-		predecessor.path = DuckLakeMetadataManager::FromRelativePath(DuckLakePath {file.path, file.path_is_relative},
-		                                                             table_path, separator);
-		rewritten_paths.push_back(DuckLakeMetadataManager::GetRelativePath(predecessor.path, data_path, separator));
-		rewritten_files.push_back(std::move(predecessor));
+		if (!file.IsAdded()) {
+			DuckLakeOverwrittenDeleteFile predecessor;
+			predecessor.delete_file_id = file.delete_file_id;
+			predecessor.path = DuckLakeMetadataManager::FromRelativePath(
+			    DuckLakePath {file.path, file.path_is_relative}, table_path, separator);
+			rewritten_paths.push_back(DuckLakeMetadataManager::GetRelativePath(predecessor.path, data_path, separator));
+			rewritten_files.push_back(std::move(predecessor));
+		}
 		if (file.IsEmptied()) {
 			// main holds every row the file held or ended its data file, it goes without a successor
 			continue;
@@ -1509,10 +1573,49 @@ string SharedDeletionDoubt(const vector<MergeSideSnapshot> &side, idx_t snapshot
 			return StringUtil::Format("snapshot %d of %s lists no %sdeletion from the table", snapshot_id, owner,
 			                          in_delete_file ? "" : "inlined ");
 		}
+		// a merge that preferred a branch can have brought a deleted row back
+		for (auto &later : side) {
+			auto &resolved = later.changes.tables_resolved_prefer_branch;
+			if (later.snapshot_id > snapshot_id && resolved.find(table_id) != resolved.end()) {
+				return StringUtil::Format("snapshot %d of %s merged rows of a branch in place of its own",
+				                          later.snapshot_id, owner);
+			}
+		}
 		return string();
 	}
 	return StringUtil::Format("%s holds no change list of snapshot %d", owner, snapshot_id);
 }
+
+//! Why a commit of a side that deleted a row is not known to have only changed rows of the table, empty when it did
+string MovedRowsDoubt(const vector<MergeSideSnapshot> &side, idx_t snapshot_id, TableIndex table_id,
+                      const char *owner) {
+	for (auto &snapshot : side) {
+		if (snapshot.snapshot_id != snapshot_id) {
+			continue;
+		}
+		auto lists = [&](const set<TableIndex> &tables) {
+			return tables.find(table_id) != tables.end();
+		};
+		auto &changes = snapshot.changes;
+		if (!lists(changes.tables_deleted_from) && !lists(changes.tables_deleted_inlined)) {
+			return StringUtil::Format("snapshot %d of %s lists no deletion from the table", snapshot_id, owner);
+		}
+		if (lists(changes.tables_compacted) || lists(changes.tables_merge_adjacent) ||
+		    lists(changes.tables_rewrite_delete)) {
+			return StringUtil::Format("snapshot %d of %s also moved rows of the table", snapshot_id, owner);
+		}
+		return string();
+	}
+	return StringUtil::Format("%s holds no change list of snapshot %d", owner, snapshot_id);
+}
+
+//! What the change lists of two commits that deleted the same row leave in doubt
+struct SharedDeletionJudgment {
+	//! Why the two are not known to have only deleted it, empty when they agree
+	string doubt;
+	//! Why no answer can prefer a side of a row in doubt, empty when one can
+	string kept_out;
+};
 
 //! What CheckChangeConflicts reads of a commit of main, commits with equal keys get equal answers from it
 string MergeSideKey(const MergeSideSnapshot &snapshot) {
@@ -1657,6 +1760,13 @@ struct MergeBothObstacle {
 	optional_idx written_position;
 };
 
+//! The data files that keep the answer both from a table, as its test finds them for the list
+struct RefusedDataFiles {
+	set<DataFileIndex> files;
+	//! Those of them that only a row in doubt keeps out, which the answers that prefer a side take
+	set<DataFileIndex> in_doubt;
+};
+
 //! An inlined row both sides deleted since the fork, with the snapshot of each deletion
 struct SharedInlinedRowEnd {
 	idx_t row_id;
@@ -1705,21 +1815,22 @@ string BothObstacleText(const MergeBothObstacle &obstacle, idx_t fork, bool ende
 	                          obstacle.source_snapshot);
 }
 
-//! Refuses a merge with the answer both for a table that cannot take it, yet where a later merge may take it
+//! Refuses an answer that keeps both sides for a table that cannot take it, with yet where a later merge may take it
 [[noreturn]] void ThrowCannotTakeBoth(const DuckLakeBranchMerge &merge, TableIndex table_id, const string &reason,
                                       bool yet) {
 	auto &name = merge.branch.name;
+	auto answer = MergeAnswerName(merge.answers.at(table_id));
 	if (merge.commit_attempt) {
 		// the call took the answer, so a commit of main behind it keeps both from the table
 		throw TransactionException("Transaction conflict - attempting to merge branch \"%s\" with answers - but table "
-		                           "%d cannot take both any more: %s. Run the dry run again, in a new transaction",
-		                           name, table_id.index, reason);
+		                           "%d cannot take %s any more: %s. Run the dry run again, in a new transaction",
+		                           name, table_id.index, answer, reason);
 	}
 	if (yet) {
-		throw NotImplementedException("Cannot merge branch \"%s\" yet, table %d cannot take both: %s", name,
-		                              table_id.index, reason);
+		throw NotImplementedException("Cannot merge branch \"%s\" yet, table %d cannot take %s: %s", name,
+		                              table_id.index, answer, reason);
 	}
-	throw InvalidInputException("Cannot merge branch \"%s\", table %d cannot take both: %s", name, table_id.index,
+	throw InvalidInputException("Cannot merge branch \"%s\", table %d cannot take %s: %s", name, table_id.index, answer,
 	                            reason);
 }
 
@@ -1817,7 +1928,7 @@ idx_t AddedFileCount(const map<TableIndex, idx_t> &files, TableIndex table_id) {
 
 //! Gives each conflict with a table its answers, the tables in the same snapshots and what main leaves out
 void AnswerMergeConflicts(vector<DuckLakeMergeConflict> &conflicts, const MergedTableChanges &changes,
-                          const map<TableIndex, set<DataFileIndex>> &refused_files) {
+                          const map<TableIndex, RefusedDataFiles> &refused_files) {
 	for (auto &conflict : conflicts) {
 		if (conflict.unit == DuckLakeMergeConflictUnit::OTHER) {
 			continue;
@@ -1847,10 +1958,18 @@ void AnswerMergeConflicts(vector<DuckLakeMergeConflict> &conflicts, const Merged
 		if (tested == refused_files.end()) {
 			continue;
 		}
-		bool file_passes = conflict.unit == DuckLakeMergeConflictUnit::DATA_FILE &&
-		                   tested->second.find(conflict.data_file_id) == tested->second.end();
-		if (file_passes || (conflict.row_rule && tested->second.empty())) {
+		auto &refused = tested->second;
+		bool of_file = conflict.unit == DuckLakeMergeConflictUnit::DATA_FILE;
+		bool file_passes = of_file && refused.files.find(conflict.data_file_id) == refused.files.end();
+		if (file_passes || (conflict.row_rule && refused.files.empty())) {
 			conflict.answers.emplace_back("both");
+			continue;
+		}
+		// a row in doubt that alone keeps both out is given to one side
+		bool file_in_doubt = of_file && refused.in_doubt.find(conflict.data_file_id) != refused.in_doubt.end();
+		if (file_in_doubt || (conflict.row_rule && refused.files == refused.in_doubt)) {
+			conflict.answers.emplace_back(MergeAnswerName(DuckLakeMergeAnswer::PREFER_MAIN));
+			conflict.answers.emplace_back(MergeAnswerName(DuckLakeMergeAnswer::PREFER_BRANCH));
 		}
 	}
 }
@@ -1871,8 +1990,7 @@ void CheckMergeAnswers(const DuckLakeBranchMerge &merge, const MergedTableChange
                        const set<TableIndex> &conflict_tables) {
 	auto &name = merge.branch.name;
 	auto takes_main = [&](TableIndex table_id) {
-		auto answer = merge.answers.find(table_id);
-		return answer != merge.answers.end() && answer->second == DuckLakeMergeAnswer::MAIN;
+		return merge.HasAnswer(table_id, DuckLakeMergeAnswer::MAIN);
 	};
 	for (auto &answer : merge.answers) {
 		if (answer.second != DuckLakeMergeAnswer::MAIN) {
@@ -2148,9 +2266,24 @@ static void GetOtherFileChanges(const set<TableIndex> &tables, const SnapshotCha
 	}
 }
 
+//! The inlined data tables of each table, by the table id in their names
+static map<TableIndex, set<Identifier>> InlinedTablesByTable(const vector<Identifier> &payloads) {
+	map<TableIndex, set<Identifier>> result;
+	for (const auto &payload : payloads) {
+		idx_t schema_version;
+		optional_idx branch_id;
+		auto table_id =
+		    DuckLakeMetadataManager::ParseInlinedTableName(payload.GetIdentifierName(), schema_version, branch_id);
+		if (table_id.IsValid()) {
+			result[TableIndex(table_id.GetIndex())].insert(payload);
+		}
+	}
+	return result;
+}
+
 void DuckLakeTransactionState::PlanBranchMerge(
     DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head,
-    const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
+    const std::function<DuckLakeInlinedTables(const vector<idx_t> &)> &list_inlined_tables,
     const std::function<unique_ptr<QueryResult>(string)> &executor,
     const std::function<map<idx_t, optional_idx>(const DuckLakeMergedDeleteFile &)> &read_delete_file,
     const std::function<vector<idx_t>(TableIndex, const DuckLakeRewriteFile &, bool)> &read_row_ids,
@@ -2220,7 +2353,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			}
 			deleted_twice = true;
 		}
-		for (auto &table : list_inlined_tables().deletion_tables) {
+		for (auto &table : list_inlined_tables({}).deletion_tables) {
 			if (deleted_twice) {
 				break;
 			}
@@ -2241,8 +2374,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	bool answered = !merge.answers.empty();
 	bool collect = merge.collect_conflicts || answered;
 	auto left_out = merge.LeftOutTables();
-	// the rows of a table that takes both are replayed, the rules that set them against rows of main are passed
-	auto passed = merge.TablesWithAnswer(DuckLakeMergeAnswer::BOTH);
+	// the rows of a table that keeps both sides are replayed, the rules that set them against rows of main are passed
+	auto passed = merge.PassedTables();
 	// an attempt of a commit holds answers that its call checked against the same head of the branch
 	bool check_answers = answered && !merge.commit_attempt;
 	if (check_answers && (merge.snapshot_offset == 0 || merge.snapshots.empty())) {
@@ -2294,7 +2427,18 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			}
 		}
 	}
-	auto inlined_tables = list_inlined_tables();
+	auto inlined_tables = list_inlined_tables({});
+	// those of main or of the branch by their table, listed for the first answer that looks for newer rows in them
+	map<bool, map<TableIndex, set<Identifier>>> side_payloads;
+	auto payloads_by_table = [&](bool of_branch) -> const map<TableIndex, set<Identifier>> & {
+		auto payloads = side_payloads.find(of_branch);
+		if (payloads == side_payloads.end()) {
+			auto listed = of_branch ? list_inlined_tables({source.BranchId()}).BranchPayloads(source.BranchId())
+			                        : inlined_tables.payloads;
+			payloads = side_payloads.emplace(of_branch, InlinedTablesByTable(listed)).first;
+		}
+		return payloads->second;
+	};
 	set<string> deletion_tables;
 	for (auto &table : inlined_tables.deletion_tables) {
 		deletion_tables.insert(table.GetIdentifierName());
@@ -2616,6 +2760,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	// the rewrites main deleted from a written file of, by a delete file or inlined, and ended no written file of
 	set<pair<TableIndex, idx_t>> deleted_rewrites;
 	map<pair<TableIndex, idx_t>, idx_t> rewrite_places;
+	// the written files each rewrite of the merge holds, by its place
+	map<idx_t, set<DataFileIndex>> held_outputs;
 	// the rewrites of main on each table behind the fork, by their snapshots
 	map<TableIndex, vector<idx_t>> table_rewrites;
 	for (const auto &other : others) {
@@ -2751,7 +2897,23 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	};
 	// the place among the rewrites of the merge of the group a data file follows
 	auto rewrite_place_of = [&](TableIndex table_id, DataFileIndex file) {
+		if (merge.HasAnswer(table_id, DuckLakeMergeAnswer::PREFER_BRANCH)) {
+			// each file main wrote takes one delete file, so all the branch did to the table is followed at once
+			return make_pair(table_id, idx_t(0));
+		}
 		return make_pair(table_id, rewrite_group(table_id, other_ends.at(file.index)));
+	};
+	// the place among the rewrites of the merge of what is followed under a key
+	auto add_rewrite = [&](const pair<TableIndex, idx_t> &key, SchemaIndex schema_id) {
+		auto place = rewrite_places.find(key);
+		if (place != rewrite_places.end()) {
+			return place->second;
+		}
+		DuckLakeMergedRewrite merged;
+		merged.table_id = key.first;
+		merged.schema_id = schema_id;
+		merge.rewrites.push_back(std::move(merged));
+		return rewrite_places.emplace(key, merge.rewrites.size() - 1).first->second;
 	};
 	// the positions of a data file that main deleted, by its delete files on the file and inlined
 	auto other_deleted_positions = [&](TableIndex table_id, DataFileIndex file) {
@@ -2773,25 +2935,13 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	// adds what the branch did to a data file to the rewrite of main it follows, without the rows main deleted as well
 	auto add_followed_source = [&](DataFileIndex file, TableIndex table_id, optional_idx own_end_snapshot,
 	                               const set<idx_t> &shared_positions, const set<idx_t> &dead_positions) {
-		auto key = rewrite_place_of(table_id, file);
 		const auto &rewrite = rewrite_files.at(make_pair(table_id, other_ends.at(file.index))).first;
-		auto place = rewrite_places.find(key);
-		if (place == rewrite_places.end()) {
-			DuckLakeMergedRewrite merged;
-			merged.table_id = table_id;
-			merged.schema_id = rewrite.schema_id;
-			merge.rewrites.push_back(std::move(merged));
-			place = rewrite_places.emplace(key, merge.rewrites.size() - 1).first;
-		}
+		auto place = add_rewrite(rewrite_place_of(table_id, file), rewrite.schema_id);
 		// the written files of rewrites that share one are scanned once
-		auto &outputs = merge.rewrites[place->second].outputs;
+		auto &outputs = held_outputs[place];
 		for (const auto &output : written_files_of(table_id, file)) {
-			bool held = false;
-			for (const auto &held_output : outputs) {
-				held = held || held_output.data_file_id == output.data_file_id;
-			}
-			if (!held) {
-				outputs.push_back(output);
+			if (outputs.insert(output.data_file_id).second) {
+				merge.rewrites[place].outputs.push_back(output);
 			}
 		}
 		if (left_out.find(table_id) == left_out.end()) {
@@ -2807,9 +2957,9 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			}
 			followed_source.shared_positions = shared_positions;
 			followed_source.dead_positions = dead_positions;
-			merge.rewrites[place->second].sources.emplace(file, followed_source);
+			merge.rewrites[place].sources.emplace(file, followed_source);
 		}
-		return place->second;
+		return place;
 	};
 	// the rewrite of main that a data file the branch deleted from follows, none where main did more to its rows
 	map<DataFileIndex, optional_idx> followed_rewrites;
@@ -3253,31 +3403,79 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		}
 		shared_row_ends_read = true;
 	};
+	// the changes an answer adds to the lists of the snapshots of the branch, which end rows of main
+	map<idx_t, set<string>> added_changes;
 	// the test of the answer both for a table, on the rows of both sides whatever their lists say: a call stops at
 	// the first data file that keeps both from the table, the list is given every such file
-	auto both_obstacle = [&](TableIndex table_id, optional_ptr<set<DataFileIndex>> refused_files) {
+	auto both_obstacle = [&](TableIndex table_id, optional_ptr<RefusedDataFiles> refused_files) {
 		MergeBothObstacle obstacle;
+		// an answer that prefers a side takes the rows in doubt, kept here by the data file that held them at the fork
+		bool prefers_main = merge.HasAnswer(table_id, DuckLakeMergeAnswer::PREFER_MAIN);
+		bool prefers_side = prefers_main || merge.HasAnswer(table_id, DuckLakeMergeAnswer::PREFER_BRANCH);
+		map<DataFileIndex, DuckLakeRewriteSource> contested_files;
+		// and those that were inlined there, by row id
+		map<idx_t, idx_t> contested_rows;
+		// two commits that deleted a row, each with whether a delete file holds the row, judged once for all their rows
+		map<pair<pair<idx_t, bool>, pair<idx_t, bool>>, SharedDeletionJudgment> judgments;
+		auto judge = [&](const pair<idx_t, bool> &own_commit,
+		                 const pair<idx_t, bool> &other_commit) -> const SharedDeletionJudgment & {
+			auto entry = judgments.emplace(make_pair(own_commit, other_commit), SharedDeletionJudgment());
+			auto &judgment = entry.first->second;
+			if (!entry.second) {
+				return judgment;
+			}
+			judgment.doubt = SharedDeletionDoubt(own, own_commit.first, table_id, "the branch", own_commit.second);
+			if (judgment.doubt.empty()) {
+				judgment.doubt = SharedDeletionDoubt(others, other_commit.first, table_id, "main", other_commit.second);
+			}
+			if (judgment.doubt.empty()) {
+				return judgment;
+			}
+			judgment.kept_out = MovedRowsDoubt(own, own_commit.first, table_id, "the branch");
+			if (judgment.kept_out.empty()) {
+				judgment.kept_out = MovedRowsDoubt(others, other_commit.first, table_id, "main");
+			}
+			return judgment;
+		};
+		// notes a data file that holds a row in doubt, or none for an inlined row
+		auto refuse_row = [&](DataFileIndex file, bool contested) {
+			if (!refused_files) {
+				return;
+			}
+			bool first = refused_files->files.insert(file).second;
+			if (first && contested) {
+				refused_files->in_doubt.insert(file);
+			} else if (!contested) {
+				refused_files->in_doubt.erase(file);
+			}
+		};
+		// whether the list holds what keeps every answer but main from a file, a row in doubt alone does not
+		auto is_refused = [&](DataFileIndex file) {
+			return refused_files && refused_files->files.find(file) != refused_files->files.end() &&
+			       refused_files->in_doubt.find(file) == refused_files->in_doubt.end();
+		};
 		if (ended_inherited_tables.find(table_id) != ended_inherited_tables.end()) {
 			read_shared_row_ends();
 			for (const auto &end : shared_row_ends[table_id]) {
-				auto doubt = SharedDeletionDoubt(own, end.source_snapshot, table_id, "the branch");
-				if (doubt.empty()) {
-					doubt = SharedDeletionDoubt(others, end.main_snapshot, table_id, "main");
+				const auto &judgment = judge({end.source_snapshot, false}, {end.main_snapshot, false});
+				if (judgment.doubt.empty()) {
+					continue;
 				}
-				if (doubt.empty()) {
+				bool contested = judgment.kept_out.empty();
+				if (prefers_side && contested) {
+					contested_rows.emplace(end.row_id, end.source_snapshot);
 					continue;
 				}
 				obstacle.kind = MergeBothObstacle::Kind::SHARED_ROW;
 				obstacle.position = end.row_id;
 				obstacle.source_snapshot = end.source_snapshot;
 				obstacle.main_snapshot = end.main_snapshot;
-				obstacle.doubt = std::move(doubt);
+				obstacle.doubt = prefers_side ? judgment.kept_out : judgment.doubt;
 				if (!refused_files) {
 					return obstacle;
 				}
 				// a row in doubt lies in no data file, the unset one keeps both from the rules on the rows
-				refused_files->insert(DataFileIndex());
-				break;
+				refuse_row(DataFileIndex(), contested);
 			}
 			if (!shared_row_ends[table_id].empty() && passed.find(table_id) != passed.end()) {
 				merge.shared_row_end_tables.insert(table_id);
@@ -3290,7 +3488,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				obstacle.source_snapshot = source_snapshot;
 			}
 			if (refused_files) {
-				refused_files->insert(file);
+				refused_files->files.insert(file);
 			}
 			return !refused_files;
 		};
@@ -3305,14 +3503,14 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				}
 			}
 		}
-		if (files.empty()) {
+		if (files.empty() && contested_rows.empty()) {
 			return obstacle;
 		}
 		read_other_inlined_files(table_id);
 		// the read of the compacted files holds the files the lists of the branch name
 		bool rows_read =
 		    compacted_files_read && std::includes(own_files.begin(), own_files.end(), file_ids.begin(), file_ids.end());
-		auto missing_files = rows_read ? compacted_files : files_without_row(file_ids);
+		auto missing_files = rows_read || files.empty() ? compacted_files : files_without_row(file_ids);
 		set<DataFileIndex> inlined_pairs;
 		set<DataFileIndex> file_pairs;
 		set<DataFileIndex> own_file_pairs;
@@ -3411,7 +3609,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			}
 			own_ends.erase(file.first);
 		}
-		if (inlined_pairs.empty() && file_pairs.empty() && ended_pairs.empty() && rewritten_pairs.empty()) {
+		bool no_pairs = inlined_pairs.empty() && file_pairs.empty() && ended_pairs.empty() && rewritten_pairs.empty();
+		if (no_pairs && contested_rows.empty()) {
 			return obstacle;
 		}
 		// the files a rewrite wrote that main deleted from, each with the data files of the table whose rows it holds
@@ -3611,28 +3810,36 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				return obstacle;
 			}
 		}
+		// whether the branch ended a data file at a snapshot with rows main added behind the fork, which it never read
+		auto ends_later_rows = [&](DataFileIndex file, idx_t own_snapshot) {
+			auto own_end = own_ends.find(file);
+			return own_end != own_ends.end() && own_end->second == own_snapshot && later_rows_end(file).IsValid();
+		};
 		// whether a row both sides deleted is in doubt by the lists of its two commits, the first such row is told
 		auto in_doubt = [&](DataFileIndex file, optional_idx position, idx_t own_snapshot, bool own_in_file,
 		                    idx_t other_snapshot, bool other_in_file) {
-			auto doubt = SharedDeletionDoubt(own, own_snapshot, table_id, "the branch", own_in_file);
-			if (doubt.empty()) {
-				doubt = SharedDeletionDoubt(others, other_snapshot, table_id, "main", other_in_file);
-			}
-			if (doubt.empty()) {
+			const auto &judgment = judge({own_snapshot, own_in_file}, {other_snapshot, other_in_file});
+			if (judgment.doubt.empty()) {
 				// two commits that each only deleted the row agree, main keeps its date
 				return false;
 			}
+			bool later_rows = ends_later_rows(file, own_snapshot);
+			bool contested = judgment.kept_out.empty() && !later_rows;
+			if (prefers_side && contested) {
+				// main keeps its date here as well, the answer decides between the newer versions of the row
+				contested_files[file].contested_positions.emplace(position.GetIndex(), own_snapshot);
+				return false;
+			}
 			if (obstacle.kind == MergeBothObstacle::Kind::NONE) {
-				obstacle.kind = MergeBothObstacle::Kind::SHARED_DELETION;
+				obstacle.kind = prefers_side && later_rows ? MergeBothObstacle::Kind::LATER_ROWS
+				                                           : MergeBothObstacle::Kind::SHARED_DELETION;
 				obstacle.data_file_id = file;
 				obstacle.position = position;
 				obstacle.source_snapshot = own_snapshot;
 				obstacle.main_snapshot = other_snapshot;
-				obstacle.doubt = std::move(doubt);
+				obstacle.doubt = prefers_side ? judgment.kept_out : judgment.doubt;
 			}
-			if (refused_files) {
-				refused_files->insert(file);
-			}
+			refuse_row(file, contested);
 			return true;
 		};
 		bool shared = false;
@@ -3643,8 +3850,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		for (auto in_delete_file : {false, true}) {
 			for (const auto &own_deletion : in_delete_file ? own_file_deletions : own_deletions) {
 				DataFileIndex file(own_deletion.first.first);
-				if (refused_files && refused_files->find(file) != refused_files->end()) {
-					// the list holds what keeps both from this file
+				if (is_refused(file)) {
 					continue;
 				}
 				// what main deleted of the row: its inlined deletions first, then its delete file
@@ -3706,8 +3912,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				own_positions.insert(own_deletion.first);
 			}
 		}
-		// whether the two ends of a data file took a row that no store of either side holds
-		auto ends_share_row = [&](DataFileIndex file) {
+		// the rows of a data file that a store of either side holds as deleted, two ends took the others
+		auto held_positions = [&](DataFileIndex file) {
 			set<idx_t> held;
 			auto file_deletions = other_file_deletions.find(file.index);
 			if (file_deletions != other_file_deletions.end()) {
@@ -3724,34 +3930,43 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				held.insert(position->second);
 			}
 			// the inlined deletions main made before the fork hold rows of their own
-			idx_t older = 0;
 			if (deletion_table_exists(table_id)) {
 				auto table = DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id);
-				auto rows = read(DuckLakeMetadataManager::InlinedDeletionCountQuery(table, target, file, fork),
-				                 "the inlined deletions main made before the fork");
+				auto rows = read(DuckLakeMetadataManager::InlinedDeletionPositionsQuery(table, target, file),
+				                 "the inlined deletions of main on a data file it ended");
 				for (auto &row : *rows) {
-					older = row.GetValue<idx_t>(0);
+					held.insert(row.GetValue<idx_t>(0));
 				}
 			}
+			return held;
+		};
+		// whether the two ends of a data file took a row
+		auto ends_share_row = [&](DataFileIndex file, idx_t held_rows) {
 			// a file without a count keeps both out
 			idx_t record_count = DConstants::INVALID_INDEX;
 			auto counts = read(DuckLakeMetadataManager::DataFileRecordCountQuery(file), "the rows of a data file");
 			for (auto &row : *counts) {
 				record_count = row.GetValue<idx_t>(0);
 			}
-			return held.size() + older < record_count;
+			return held_rows < record_count;
 		};
 		for (const auto &own_end : own_ends) {
 			auto file = own_end.first;
-			if (refused_files && refused_files->find(file) != refused_files->end()) {
+			if (is_refused(file)) {
 				continue;
 			}
-			// one row of each commit of main is tested, a list tells nothing of single rows
+			// one row of each commit of main is tested, an answer that prefers a side takes each row
 			map<pair<idx_t, bool>, idx_t> other_commits;
+			bool doubted = false;
 			auto shared_with_end = [&](idx_t position, idx_t other_snapshot, bool in_delete_file) {
-				if (own_positions.find(make_pair(file.index, position)) == own_positions.end()) {
-					other_commits.emplace(make_pair(other_snapshot, in_delete_file), position);
+				if (own_positions.find(make_pair(file.index, position)) != own_positions.end()) {
+					return;
 				}
+				if (prefers_side) {
+					doubted = in_doubt(file, position, own_end.second, true, other_snapshot, in_delete_file) || doubted;
+					return;
+				}
+				other_commits.emplace(make_pair(other_snapshot, in_delete_file), position);
 			};
 			for (auto row = other_deletions.lower_bound(make_pair(file.index, idx_t(0)));
 			     row != other_deletions.end() && row->first.first == file.index; row++) {
@@ -3767,21 +3982,28 @@ void DuckLakeTransactionState::PlanBranchMerge(
 					}
 				}
 			}
-			bool doubted = false;
 			for (const auto &other_commit : other_commits) {
 				doubted = in_doubt(file, other_commit.second, own_end.second, true, other_commit.first.first,
 				                   other_commit.first.second);
-				if (doubted) {
-					break;
+				if (doubted && !refused_files) {
+					return obstacle;
 				}
 			}
 			auto ended = ended_pairs.find(file);
-			if (!doubted && ended != ended_pairs.end()) {
+			if (ended != ended_pairs.end()) {
 				// the two ends are tested where they took a row, which is read only for two commits that do not agree
-				bool agree = SharedDeletionDoubt(own, own_end.second, table_id, "the branch", true).empty() &&
-				             SharedDeletionDoubt(others, ended->second, table_id, "main", true).empty();
-				doubted = !agree && ends_share_row(file) &&
-				          in_doubt(file, optional_idx(), own_end.second, true, ended->second, true);
+				const auto &judgment = judge({own_end.second, true}, {ended->second, true});
+				bool agree = judgment.doubt.empty();
+				auto held = agree ? set<idx_t>() : held_positions(file);
+				bool share_row = !agree && ends_share_row(file, held.size());
+				bool contested = judgment.kept_out.empty() && !ends_later_rows(file, own_end.second);
+				if (share_row && prefers_side && contested) {
+					// each row that no store holds is in doubt
+					contested_files[file].end_snapshot = own_end.second;
+					contested_files[file].dead_positions = std::move(held);
+				} else if (share_row) {
+					doubted = in_doubt(file, optional_idx(), own_end.second, true, ended->second, true);
+				}
 			}
 			if (doubted && !refused_files) {
 				return obstacle;
@@ -3828,7 +4050,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			// the rows main deleted from the written file by row id, each with its position
 			map<idx_t, idx_t> other_rows;
 			for (const auto &file : written.second) {
-				if (refused_files && refused_files->find(file) != refused_files->end()) {
+				if (is_refused(file)) {
 					continue;
 				}
 				// what the branch deleted from the old file by position, each with its commit, and its end
@@ -3902,19 +4124,19 @@ void DuckLakeTransactionState::PlanBranchMerge(
 					}
 					return false;
 				};
-				bool doubted = false;
 				for (const auto &own_row : own_rows) {
-					doubted = doubted || shared_in_doubt(own_row.first, own_row.second);
+					if (shared_in_doubt(own_row.first, own_row.second) && !refused_files) {
+						return obstacle;
+					}
 				}
 				// an end took every row the branch had left, none that main had deleted from the old file
 				const auto &dead_positions = deleted_and_rewritten.at(file).second;
-				for (idx_t position = 0; own_end != own_ends.end() && !doubted && position < row_count; position++) {
-					doubted = own_rows.find(position) == own_rows.end() &&
-					          dead_positions.find(position) == dead_positions.end() &&
-					          shared_in_doubt(position, make_pair(own_end->second, true));
-				}
-				if (doubted && !refused_files) {
-					return obstacle;
+				for (idx_t position = 0; own_end != own_ends.end() && position < row_count; position++) {
+					bool taken = own_rows.find(position) == own_rows.end() &&
+					             dead_positions.find(position) == dead_positions.end();
+					if (taken && shared_in_doubt(position, make_pair(own_end->second, true)) && !refused_files) {
+						return obstacle;
+					}
 				}
 			}
 		}
@@ -3953,22 +4175,25 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				}
 				follow_delete_file(merge.delete_files[own_delete_files.at(file).GetIndex()], place);
 			}
-			for (const auto &written : written_files) {
-				// what main deleted from a written file goes with the rewrite, whose commit reads the file
-				auto place = rewrite_places.at(rewrite_place_of(table_id, *written.second.begin()));
-				auto &deletions = merge.rewrites[place].target_deletions[written.first];
-				for (auto row = other_deletions.lower_bound(make_pair(written.first.index, idx_t(0)));
-				     row != other_deletions.end() && row->first.first == written.first.index; row++) {
+			// what main deleted from a file it wrote goes with what is followed, whose commit reads the file
+			auto add_target_deletions = [&](idx_t place, DataFileIndex written) {
+				auto &deletions = merge.rewrites[place].target_deletions[written];
+				for (auto row = other_deletions.lower_bound(make_pair(written.index, idx_t(0)));
+				     row != other_deletions.end() && row->first.first == written.index; row++) {
 					deletions.inlined_positions.insert(row->first.second);
 				}
-				auto delete_file = written_delete_files.find(written.first);
+				auto delete_file = written_delete_files.find(written);
 				if (delete_file == written_delete_files.end()) {
-					continue;
+					return;
 				}
-				deletions.file_positions = other_file_deletions[written.first.index];
+				deletions.file_positions = other_file_deletions[written.index];
 				deletions.delete_file.delete_file_id = delete_file->second.delete_file_id;
 				deletions.delete_file.path = delete_file->second.path;
 				deletions.path_is_relative = delete_file->second.path_is_relative;
+			};
+			for (const auto &written : written_files) {
+				add_target_deletions(rewrite_places.at(rewrite_place_of(table_id, *written.second.begin())),
+				                     written.first);
 			}
 			for (const auto &again : rewritten_again) {
 				// the rows main deleted from a file it rewrote again stand in no file, the commit reads their row ids
@@ -4009,6 +4234,111 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				}
 				delete_file.shared_positions = std::move(shared_rows->second);
 			}
+			if (contested_files.empty() && contested_rows.empty()) {
+				return obstacle;
+			}
+			// the newer versions of the rows in doubt are looked for in what the side that gives way wrote
+			set<DataFileIndex> held_files;
+			for (const auto &contested : contested_files) {
+				held_files.insert(contested.first);
+			}
+			auto data_files = read(DuckLakeMetadataManager::ContestedDataFilesQuery(
+			                           table_id, held_files, prefers_main ? source : target_rows, fork, !prefers_main),
+			                       "the data files with rows both sides changed");
+			auto found = DuckLakeMetadataManager::ReadRewriteFiles(*data_files);
+			idx_t place = merge.rewrites.size();
+			if (prefers_main) {
+				DuckLakeMergedRewrite left_out_rows;
+				left_out_rows.table_id = table_id;
+				left_out_rows.schema_id = found.schema_id;
+				left_out_rows.leaves_out_rows = true;
+				merge.rewrites.push_back(std::move(left_out_rows));
+			} else {
+				place = add_rewrite(make_pair(table_id, idx_t(0)), found.schema_id);
+			}
+			auto &followed = merge.rewrites[place];
+			// the snapshots of the branch that first changed a row in doubt
+			set<idx_t> first_changes;
+			for (const auto &contested : contested_rows) {
+				first_changes.insert(contested.second);
+			}
+			followed.contested_rows = std::move(contested_rows);
+			// every version of the branch goes, of those of main the live one alone
+			const auto &payloads = payloads_by_table(prefers_main);
+			auto table_payloads = payloads.find(table_id);
+			if (table_payloads != payloads.end()) {
+				for (const auto &payload : table_payloads->second) {
+					auto newer_rows = read(DuckLakeMetadataManager::NewerInlinedRowsQuery(
+					                           payload, prefers_main ? source.BranchId() : target, fork, !prefers_main),
+					                       "the inlined rows of a table with rows both sides changed");
+					for (auto &row : *newer_rows) {
+						followed.newer_inlined_rows.emplace(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1));
+					}
+				}
+			}
+			for (auto &contested : contested_files) {
+				for (const auto &position : contested.second.contested_positions) {
+					first_changes.insert(position.second);
+				}
+				if (contested.second.end_snapshot.IsValid()) {
+					first_changes.insert(contested.second.end_snapshot.GetIndex());
+				}
+				auto held = found.sources.find(contested.first);
+				if (held == found.sources.end()) {
+					keeps_both_out(contested.first, MergeBothObstacle::Kind::NO_ROW, files.at(contested.first));
+					return obstacle;
+				}
+				auto &contested_source =
+				    followed.sources.emplace(contested.first, std::move(held->second)).first->second;
+				contested_source.contested_positions = std::move(contested.second.contested_positions);
+				if (contested.second.end_snapshot.IsValid()) {
+					contested_source.end_snapshot = contested.second.end_snapshot;
+					contested_source.dead_positions = std::move(contested.second.dead_positions);
+				}
+			}
+			auto &outputs = held_outputs[place];
+			set<DataFileIndex> added_outputs;
+			for (auto &output : found.outputs) {
+				if (!outputs.insert(output.data_file_id).second) {
+					continue;
+				}
+				added_outputs.insert(output.data_file_id);
+				// the file of an INSERT stores no row ids and holds none of these rows
+				output.row_ids_optional = true;
+				output.branch_deletes = !prefers_main && holds_delete_file(output.data_file_id);
+				followed.outputs.push_back(std::move(output));
+			}
+			if (prefers_main) {
+				for (const auto &own_deletion : own_deletions) {
+					DataFileIndex written(own_deletion.first.first);
+					if (outputs.find(written) != outputs.end()) {
+						followed.target_deletions[written].inlined_positions.insert(own_deletion.first.second);
+					}
+				}
+				return obstacle;
+			}
+			if (!added_outputs.empty()) {
+				// an earlier merge can have dated one in front of the fork, no read of the changes since then lists it
+				auto live_files = read(DuckLakeMetadataManager::LiveDeleteFilesQuery(target, added_outputs),
+				                       "the delete files of main on the files it wrote");
+				for (const auto &delete_file : DuckLakeMetadataManager::ReadLiveDeleteFiles(*live_files)) {
+					read_other_file(delete_file);
+					written_delete_files.emplace(delete_file.data_file_id, delete_file);
+				}
+			}
+			for (const auto &output : outputs) {
+				add_target_deletions(place, output);
+			}
+			// a commit of main that meets one of these snapshots finds what they delete from the rows of main
+			for (const auto &snapshot_id : first_changes) {
+				const auto &changes = FindSideSnapshot(own, snapshot_id)->changes;
+				if (!outputs.empty() && !changes.tables_deleted_from.count(table_id)) {
+					added_changes[snapshot_id].insert(StringUtil::Format("deleted_from_table:%d", table_id.index));
+				}
+				if (!followed.newer_inlined_rows.empty() && !changes.tables_deleted_inlined.count(table_id)) {
+					added_changes[snapshot_id].insert(StringUtil::Format("inlined_delete:%d", table_id.index));
+				}
+			}
 		}
 		return obstacle;
 	};
@@ -4041,12 +4371,18 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		}
 		for (auto &snapshot : merge.snapshots) {
 			// the list of a snapshot as it is replayed, and the tables of it that have an answer
-			snapshot.changes_made = SnapshotChangeInformation::WithoutRowChanges(snapshot.changes_made, left_out);
-			const auto &changed = table_changes.tables.at(snapshot.source_snapshot);
-			std::set_intersection(changed.begin(), changed.end(), left_out.begin(), left_out.end(),
-			                      std::inserter(snapshot.resolved_main, snapshot.resolved_main.end()));
-			std::set_intersection(changed.begin(), changed.end(), passed.begin(), passed.end(),
-			                      std::inserter(snapshot.resolved_both, snapshot.resolved_both.end()));
+			auto replayed = SnapshotChangeInformation::WithoutRowChanges(snapshot.changes_made, left_out);
+			for (const auto &change : added_changes[snapshot.source_snapshot]) {
+				replayed += "," + change;
+			}
+			snapshot.changes_answered = replayed != snapshot.changes_made;
+			snapshot.changes_made = std::move(replayed);
+			for (const auto &table_id : table_changes.tables.at(snapshot.source_snapshot)) {
+				auto answer = merge.answers.find(table_id);
+				if (answer != merge.answers.end()) {
+					snapshot.resolved[answer->second].insert(table_id);
+				}
+			}
 		}
 		return;
 	}
@@ -4070,7 +4406,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	}
 	// the test is made once for each table with a rule on rows or a conflict of a data file, it names the data files
 	// that keep both from the table
-	map<TableIndex, set<DataFileIndex>> refused_files;
+	map<TableIndex, RefusedDataFiles> refused_files;
 	for (auto &kept : merge.conflicts) {
 		bool on_rows = kept.row_rule || kept.unit == DuckLakeMergeConflictUnit::DATA_FILE;
 		if (on_rows && refused_files.find(kept.table_id) == refused_files.end()) {
@@ -4407,6 +4743,51 @@ string DuckLakeTransactionState::StoredFilePath(TableIndex table_id, const DuckL
 	return DuckLakeMetadataManager::FromRelativePath(path, table_paths[table_id.index], separator);
 }
 
+string DuckLakeTransactionState::LeftOutRowsSql(const DuckLakeBranchMerge &merge,
+                                                const DuckLakeCommitContext &context) const {
+	string result;
+	for (const auto &rewrite : merge.rewrites) {
+		if (!rewrite.leaves_out_rows) {
+			continue;
+		}
+		result += DuckLakeMetadataManager::LeaveOutInlinedRowsSql(merge, rewrite.table_id);
+		// the branch deleted some of these rows again, their one deletion is the one that leaves them out
+		map<DataFileIndex, set<idx_t>> deleted_again;
+		for (const auto &deletions : rewrite.target_deletions) {
+			bool whole_file = rewrite.left_out_files.find(deletions.first) != rewrite.left_out_files.end();
+			auto rows = rewrite.left_out_rows.find(deletions.first);
+			for (const auto &position : deletions.second.inlined_positions) {
+				bool left_out = rows != rewrite.left_out_rows.end() && rows->second.count(position) > 0;
+				if (whole_file || left_out) {
+					deleted_again[deletions.first].insert(position);
+				}
+			}
+		}
+		if (!deleted_again.empty()) {
+			result += DuckLakeMetadataManager::DeleteInlinedDeletionsSql(
+			    DuckLakeMetadataManager::InlinedFileDeletionTableName(rewrite.table_id), merge.branch.branch_id,
+			    deleted_again);
+		}
+		if (rewrite.left_out_files.empty()) {
+			continue;
+		}
+		DuckLakeBranchFiles files;
+		for (const auto &output : rewrite.outputs) {
+			if (rewrite.left_out_files.find(output.data_file_id) == rewrite.left_out_files.end()) {
+				continue;
+			}
+			DuckLakeBranchFile file;
+			file.id = output.data_file_id;
+			file.table_id = rewrite.table_id;
+			file.path = DuckLakePath {output.path, output.path_is_relative};
+			files.data_files.push_back(std::move(file));
+		}
+		result +=
+		    DuckLakeMetadataManager::DeleteFileEventsSql(rewrite.left_out_files) + DropBranchFilesSql(files, context);
+	}
+	return result;
+}
+
 string DuckLakeTransactionState::LeftOutTablesSql(const DuckLakeBranchMerge &merge,
                                                   const DuckLakeInlinedTables &inlined_tables,
                                                   const DuckLakeCommitContext &context) const {
@@ -4533,6 +4914,8 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 	}
 	AddChangeInfo(commit_state, changes_made, changes.tables_resolved_main, "resolved_main");
 	AddChangeInfo(commit_state, changes_made, changes.tables_resolved_both, "resolved_both");
+	AddChangeInfo(commit_state, changes_made, changes.tables_resolved_prefer_main, "resolved_prefer_main");
+	AddChangeInfo(commit_state, changes_made, changes.tables_resolved_prefer_branch, "resolved_prefer_branch");
 	for (auto &snapshot_id : changes.expired_snapshots) {
 		changes_made.push_back("expired_snapshot:" + to_string(snapshot_id));
 	}
@@ -5795,7 +6178,10 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 	auto left_out = merge.LeftOutTables();
 	// an end of a file main rewrote counts for the written files it ends
 	set<DataFileIndex> followed_ends;
+	// main gains none of the files of the branch that hold left out rows alone
+	set<DataFileIndex> left_out_files;
 	for (const auto &rewrite : merge.rewrites) {
+		left_out_files.insert(rewrite.left_out_files.begin(), rewrite.left_out_files.end());
 		for (const auto &entry : rewrite.sources) {
 			if (entry.second.end_snapshot.IsValid()) {
 				followed_ends.insert(entry.first);
@@ -5814,6 +6200,9 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 			continue;
 		}
 		DataFileIndex file_id(row.GetValue<idx_t>(1));
+		if (left_out_files.find(file_id) != left_out_files.end()) {
+			continue;
+		}
 		if (row.GetValue<bool>(2) && merge.left_out_ends.find(file_id) != merge.left_out_ends.end()) {
 			// main ended the data file itself and counted its rows out
 			continue;
@@ -5969,7 +6358,8 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 				sources.assign(root_columns.begin(), root_columns.end());
 			}
 			auto aggregates = context.conflict_query_executor(DuckLakeMetadataManager::MergedInlinedAggregatesQuery(
-			    inlined_table.table_name, InlinedAggregatesSelectList(sources, context), merge.branch.branch_id));
+			    inlined_table.table_name, InlinedAggregatesSelectList(sources, context), merge.branch.branch_id,
+			    merge.LeftOutInlinedRows(table_id)));
 			aggregates->ThrowIfError("Failed to read the inlined rows of a merged branch from DuckLake: ");
 			for (const auto &row : *aggregates) {
 				added_rows +=
@@ -6088,6 +6478,8 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 	auto result = DuckLakeMetadataManager::FoldKeptInlinedDeletionsSql(merge, inlined_tables);
 	// what the branch wrote for the tables that take main goes before anything of the branch moves
 	result += LeftOutTablesSql(merge, inlined_tables, context);
+	// so do the rows and the files of the branch that an answer gives to main
+	result += LeftOutRowsSql(merge, context);
 	result += MergedDataFilesSql(merge, context, commit_state);
 	// the delete files and the stats name the branch, so they come before its other rows move
 	result += MergedDeleteFilesSql(merge, context, commit_state);
@@ -6120,6 +6512,10 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 		result += DuckLakeMetadataManager::MoveFileEndsSql(rewrite, merge.branch.branch_id, merge.snapshot_offset);
 		// an inlined deletion names the written file that holds its row
 		result += DuckLakeMetadataManager::MoveInlinedDeletionsSql(rewrite, merge.branch.branch_id);
+		if (!rewrite.leaves_out_rows) {
+			result += DuckLakeMetadataManager::EndInlinedRowsSql(
+			    rewrite, merge.branch.branch_id, merge.branch.parent_id.GetIndex(), merge.snapshot_offset);
+		}
 	}
 	result += DuckLakeMetadataManager::MoveBranchRowsSql(merge, inlined_tables);
 	return result;

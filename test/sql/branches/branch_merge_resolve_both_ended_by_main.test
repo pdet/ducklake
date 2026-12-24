@@ -158,10 +158,10 @@ ORDER BY ALL
 1	0	[main, both]
 2	1	[main, both]
 3	2	[main, both]
-4	4	[main]
+4	4	[main, prefer_main, prefer_branch]
 5	5	[main, both]
 6	6	[main, both]
-7	7	[main]
+7	7	[main, prefer_main, prefer_branch]
 
 # the rows of w that dev deleted are rows the commit of main replaced
 statement error

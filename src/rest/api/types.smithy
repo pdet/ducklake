@@ -832,7 +832,7 @@ structure DeleteScanEntry {
     /// The snapshot of the deletes.
     snapshot_id: UInt64
 
-    /// The snapshot that inserted every row of the data file, unset when its rows carry their own.
+    /// The snapshot the data file begins at, a row deleted at that snapshot was never visible.
     insert_snapshot: UInt64
 
     /// Whether the data file was deleted entirely.

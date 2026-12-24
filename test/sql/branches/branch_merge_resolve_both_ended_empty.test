@@ -140,7 +140,7 @@ SELECT table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('d
 ORDER BY ALL
 ----
 1	0	[main, both]
-2	1	[main]
+2	1	[main, prefer_main, prefer_branch]
 3	2	[main, both]
 
 statement error

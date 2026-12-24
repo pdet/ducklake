@@ -51,7 +51,7 @@ SELECT list(step ORDER BY timestamp) FROM (
     SELECT timestamp, CASE WHEN query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 3 AND%' THEN 'end'
         WHEN query LIKE '%FROM %ducklake_table tbl%' THEN 'table'
         WHEN query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 2 AND%' THEN 'start'
-        WHEN query LIKE '%del.begin_snapshot = data.begin_snapshot AND data.partial_max IS NULL%' THEN 'files'
+        WHEN query LIKE '%del.begin_snapshot = data.begin_snapshot%' THEN 'files'
         END AS step
     FROM duckdb_logs_parsed('DuckLakeMetadata')) WHERE step IS NOT NULL
 ----

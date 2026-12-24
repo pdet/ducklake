@@ -1,0 +1,315 @@
+# name: test/sql/branches/branch_merge_resolve_rows_whole_file.test
+# description: prefer_main and prefer_branch where an update of one side or of both took every row of a data file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the ids are 1 to 8: main wins the rows of m1 to m4 and the branch those of b1 to b4
+foreach name m1 m2 m3 m4 b1 b2 b3 b4
+
+statement ok
+CREATE TABLE dl.{name} (id INTEGER, v VARCHAR)
+
+endloop
+
+# a data file of four rows, one of them deleted before the fork, and a second one
+statement ok
+BEGIN
+
+foreach name m1 m2 m3 m4 b1 b2 b3 b4
+
+statement ok
+INSERT INTO dl.{name} SELECT i, 'fork' FROM range(1, 5) r(i)
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+foreach name m1 m2 m3 m4 b1 b2 b3 b4
+
+statement ok
+INSERT INTO dl.{name} VALUES (5, 'fork'), (6, 'fork')
+
+statement ok
+DELETE FROM dl.{name} WHERE id = 4
+
+endloop
+
+statement ok
+COMMIT
+
+# the branch continues from snapshot 10
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# m1 and b1: main deletes one row and updates the others, the branch updates them all
+statement ok
+BEGIN
+
+foreach name m1 b1
+
+statement ok
+DELETE FROM dl.{name} WHERE id = 1
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+foreach name m1 b1
+
+statement ok
+UPDATE dl.{name} SET v = 'main'
+
+endloop
+
+# m2 and b2: main updates every row, the branch updates one and deletes another
+foreach name m2 b2
+
+statement ok
+UPDATE dl.{name} SET v = 'main'
+
+endloop
+
+# m3 and b3: main updates one row and deletes two others, the branch updates every row
+foreach name m3 b3
+
+statement ok
+UPDATE dl.{name} SET v = 'main' WHERE id = 2
+
+statement ok
+DELETE FROM dl.{name} WHERE id IN (1, 5)
+
+endloop
+
+# m4 and b4: main updates one row, the branch updates it twice together with another one
+foreach name m4 b4
+
+statement ok
+UPDATE dl.{name} SET v = 'main' WHERE id = 1
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+foreach name m1 b1 m3 b3
+
+statement ok
+UPDATE dev.{name} SET v = 'branch'
+
+endloop
+
+foreach name m2 b2
+
+statement ok
+UPDATE dev.{name} SET v = 'branch' WHERE id = 2
+
+statement ok
+DELETE FROM dev.{name} WHERE id = 5
+
+endloop
+
+foreach name m4 b4
+
+statement ok
+UPDATE dev.{name} SET v = 'branch' WHERE id IN (1, 2)
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+foreach name m4 b4
+
+statement ok
+UPDATE dev.{name} SET v = 'branch again' WHERE id IN (1, 2)
+
+endloop
+
+# m1 gets a second file of the branch, without a row that main changed
+statement ok
+INSERT INTO dev.m1 VALUES (16, 'branch')
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dev
+
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	[main, prefer_main, prefer_branch]
+2	[main, prefer_main, prefer_branch]
+3	[main, prefer_main, prefer_branch]
+4	[main, prefer_main, prefer_branch]
+5	[main, prefer_main, prefer_branch]
+6	[main, prefer_main, prefer_branch]
+7	[main, prefer_main, prefer_branch]
+8	[main, prefer_main, prefer_branch]
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_main', 3: 'prefer_main',
+    4: 'prefer_main', 5: 'prefer_branch', 6: 'prefer_branch', 7: 'prefer_branch', 8: 'prefer_branch'})
+----
+11	14	2	{prefer_main=[1, 2, 3, 4], prefer_branch=[5, 6, 7, 8]}
+12	15	0	{prefer_main=[1, 4], prefer_branch=[8]}
+
+foreach name m1 m2 m3 m4 b1 b2 b3 b4
+
+query I
+SELECT count(*) = count(DISTINCT rowid) AND bool_and(rowid = id - 1) FROM dl.{name}
+----
+true
+
+endloop
+
+query TTTT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM dl.m1), (SELECT list(id || ' ' || v ORDER BY id) FROM dl.m2),
+    (SELECT list(id || ' ' || v ORDER BY id) FROM dl.m3), (SELECT list(id || ' ' || v ORDER BY id) FROM dl.m4)
+----
+[2 main, 3 main, 5 main, 6 main, 16 branch]	[1 main, 2 main, 3 main, 5 main, 6 main]	[2 main, 3 branch, 6 branch]	[1 main, 2 branch again, 3 fork, 5 fork, 6 fork]
+
+query TTTT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM dl.b1), (SELECT list(id || ' ' || v ORDER BY id) FROM dl.b2),
+    (SELECT list(id || ' ' || v ORDER BY id) FROM dl.b3), (SELECT list(id || ' ' || v ORDER BY id) FROM dl.b4)
+----
+[1 branch, 2 branch, 3 branch, 5 branch, 6 branch]	[1 main, 2 branch, 3 main, 6 main]	[1 branch, 2 branch, 3 branch, 5 branch, 6 branch]	[1 branch again, 2 branch again, 3 fork, 5 fork, 6 fork]
+
+# the lists of the replayed snapshots keep the changes that went to main
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 13
+ORDER BY snapshot_id
+----
+14	inserted_into_table:1,inserted_into_table:2,inserted_into_table:3,inserted_into_table:4,inserted_into_table:5,inserted_into_table:6,inserted_into_table:7,inserted_into_table:8,deleted_from_table:1,deleted_from_table:2,deleted_from_table:3,deleted_from_table:4,deleted_from_table:5,deleted_from_table:6,deleted_from_table:7,deleted_from_table:8
+15	inserted_into_table:1,inserted_into_table:4,inserted_into_table:8,deleted_from_table:4,deleted_from_table:8
+16	merged_branch:"dev",resolved_prefer_main:1,resolved_prefer_main:2,resolved_prefer_main:3,resolved_prefer_main:4,resolved_prefer_branch:5,resolved_prefer_branch:6,resolved_prefer_branch:7,resolved_prefer_branch:8
+
+# the statistics of main count its live files, none the branch gave up
+query III
+SELECT table_id, stats.record_count - live.records, stats.file_size_bytes - live.bytes
+FROM meta.ducklake_table_stats stats JOIN (
+    SELECT table_id, sum(record_count) AS records, sum(file_size_bytes) AS bytes FROM meta.ducklake_data_file
+    WHERE data_file_id IN (SELECT data_file_id FROM meta.ducklake_file_visibility WHERE branch_id = 0
+        GROUP BY data_file_id HAVING max(is_delete::INTEGER) = 0)
+    GROUP BY table_id) live USING (table_id) ORDER BY table_id
+----
+1	0	0
+2	0	0
+3	0	0
+4	0	0
+5	0	0
+6	0	0
+7	0	0
+8	0	0
+
+# the snapshot before the first one of the branch reads as main had it
+query TTT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM dl.b1 AT (VERSION => 13)),
+    (SELECT list(id || ' ' || v ORDER BY id) FROM dl.b2 AT (VERSION => 13)),
+    (SELECT list(id || ' ' || v ORDER BY id) FROM dl.b3 AT (VERSION => 13))
+----
+[2 main, 3 main, 5 main, 6 main]	[1 main, 2 main, 3 main, 5 main, 6 main]	[2 main, 3 fork, 6 fork]
+
+query TIITIT
+SELECT 'm1', * FROM ducklake_table_changes('dl', 'main', 'm1', 14, 16)
+UNION ALL SELECT 'm2', * FROM ducklake_table_changes('dl', 'main', 'm2', 14, 16)
+UNION ALL SELECT 'm3', * FROM ducklake_table_changes('dl', 'main', 'm3', 14, 16)
+UNION ALL SELECT 'm4', * FROM ducklake_table_changes('dl', 'main', 'm4', 14, 16) ORDER BY ALL
+----
+m1	15	15	insert	16	branch
+m3	14	2	update_postimage	3	branch
+m3	14	2	update_preimage	3	fork
+m3	14	5	update_postimage	6	branch
+m3	14	5	update_preimage	6	fork
+m4	14	1	update_postimage	2	branch
+m4	14	1	update_preimage	2	fork
+m4	15	1	update_postimage	2	branch again
+m4	15	1	update_preimage	2	branch
+
+query TIITIT
+SELECT 'b1', * FROM ducklake_table_changes('dl', 'main', 'b1', 14, 16)
+UNION ALL SELECT 'b2', * FROM ducklake_table_changes('dl', 'main', 'b2', 14, 16)
+UNION ALL SELECT 'b3', * FROM ducklake_table_changes('dl', 'main', 'b3', 14, 16)
+UNION ALL SELECT 'b4', * FROM ducklake_table_changes('dl', 'main', 'b4', 14, 16) ORDER BY ALL
+----
+b1	14	0	insert	1	branch
+b1	14	1	update_postimage	2	branch
+b1	14	1	update_preimage	2	main
+b1	14	2	update_postimage	3	branch
+b1	14	2	update_preimage	3	main
+b1	14	4	update_postimage	5	branch
+b1	14	4	update_preimage	5	main
+b1	14	5	update_postimage	6	branch
+b1	14	5	update_preimage	6	main
+b2	14	1	update_postimage	2	branch
+b2	14	1	update_preimage	2	main
+b2	14	4	delete	5	main
+b3	14	0	insert	1	branch
+b3	14	1	update_postimage	2	branch
+b3	14	1	update_preimage	2	main
+b3	14	2	update_postimage	3	branch
+b3	14	2	update_preimage	3	fork
+b3	14	4	insert	5	branch
+b3	14	5	update_postimage	6	branch
+b3	14	5	update_preimage	6	fork
+b4	14	0	update_postimage	1	branch
+b4	14	0	update_preimage	1	main
+b4	14	1	update_postimage	2	branch
+b4	14	1	update_preimage	2	fork
+b4	15	0	update_postimage	1	branch again
+b4	15	0	update_preimage	1	branch
+b4	15	1	update_postimage	2	branch again
+b4	15	1	update_preimage	2	branch
+
+# a file of the branch without a row for main is gone, its other file of m1 stays, what main keeps no row of goes
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => range(10, 16))
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+query TTTTTTTT
+SELECT (SELECT list(v ORDER BY id) FROM dl.m1), (SELECT list(v ORDER BY id) FROM dl.m2),
+    (SELECT list(v ORDER BY id) FROM dl.m3), (SELECT list(v ORDER BY id) FROM dl.m4),
+    (SELECT list(v ORDER BY id) FROM dl.b1), (SELECT list(v ORDER BY id) FROM dl.b2),
+    (SELECT list(v ORDER BY id) FROM dl.b3), (SELECT list(v ORDER BY id) FROM dl.b4)
+----
+[main, main, main, main, branch]	[main, main, main, main, main]	[main, branch, branch]	[main, branch again, fork, fork, fork]	[branch, branch, branch, branch, branch]	[main, branch, main, main]	[branch, branch, branch, branch, branch]	[branch again, branch again, fork, fork, fork]
+
+statement ok
+DETACH dl

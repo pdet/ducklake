@@ -19,6 +19,7 @@ class DuckLakeCatalog;
 class DuckLakeTableEntry;
 struct DuckLakeBranchSide;
 struct DuckLakeSnapshotInfo;
+enum class DuckLakeMergeAnswer : uint8_t;
 
 class DuckLakeTableFunctionUtil {
 public:
@@ -130,7 +131,7 @@ public:
 	//! The change list of a snapshot as the snapshots function shows it
 	static Value ChangesMadeToValue(const string &changes_made);
 	//! The tables of a merged snapshot that an answer of the merge resolved, by answer
-	static Value ResolvedTablesToValue(const set<TableIndex> &main_tables, const set<TableIndex> &both_tables);
+	static Value ResolvedTablesToValue(const map<DuckLakeMergeAnswer, set<TableIndex>> &resolved);
 };
 
 class DuckLakeSnapshotsSinceFunction : public DuckLakeBaseMetadataFunction {

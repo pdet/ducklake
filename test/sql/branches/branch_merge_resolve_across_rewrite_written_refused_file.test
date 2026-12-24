@@ -58,13 +58,21 @@ query TIIIT
 SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
 ORDER BY unit, data_file_id
 ----
-data file	1	0	5	[main]
+data file	1	0	5	[main, prefer_main, prefer_branch]
 data file	1	1	5	[main, both]
-table	1	NULL	5	[main]
+table	1	NULL	5	[main, prefer_main, prefer_branch]
 
-# by hand the first file has no first row id: the list asks for no row id of a file that keeps both out already
+# by hand the first file has no first row id, and the list of the update names no deletion, so no side can be preferred
+# in the file: the list asks for no row id of a file that keeps all answers but main out already
 statement ok
 UPDATE meta.ducklake_data_file SET row_id_start = NULL WHERE data_file_id = 0
+
+statement ok
+SET VARIABLE update_changes = (SELECT changes_made FROM meta.ducklake_snapshot_changes
+    WHERE branch_id = 1 AND snapshot_id = 4)
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1' WHERE branch_id = 1 AND snapshot_id = 4
 
 query IT
 SELECT data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') WHERE unit = 'data file' ORDER BY ALL
@@ -74,6 +82,10 @@ SELECT data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
 
 statement ok
 UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE data_file_id = 0
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = getvariable('update_changes')
+WHERE branch_id = 1 AND snapshot_id = 4
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})

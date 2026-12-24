@@ -1,0 +1,119 @@
+# name: test/sql/branches/branch_merge_resolve_rows_delete_file.test
+# description: a data file that holds a row in doubt and has a delete file of the branch keeps one delete file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the tables m and b have the ids 1 and 2, main wins the rows of m and the branch those of b
+foreach name m b
+
+statement ok
+CREATE TABLE dl.{name} (id INTEGER, v VARCHAR)
+
+endloop
+
+foreach name m b
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 'fork'), (2, 'fork'), (3, 'fork'), (4, 'fork')
+
+endloop
+
+# the branch continues from snapshot 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main flushes the old rows and its new version to one data file, which begins ahead of the fork
+foreach name m b
+
+statement ok
+UPDATE dl.{name} SET v = 'main' WHERE id = 1
+
+endloop
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+# so the branch holds a delete file on the data file that has the version of main of the row 1
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name m b
+
+statement ok
+UPDATE dev.{name} SET v = 'branch' WHERE id = 1
+
+statement ok
+DELETE FROM dev.{name} WHERE id = 2
+
+endloop
+
+statement ok
+DETACH dev
+
+query III
+SELECT data_file.table_id, count(DISTINCT data_file.data_file_id), count(*)
+FROM meta.ducklake_delete_file delete_file JOIN meta.ducklake_data_file data_file USING (data_file_id)
+GROUP BY data_file.table_id ORDER BY data_file.table_id
+----
+1	1	2
+2	1	2
+
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	[main, prefer_main, prefer_branch]
+2	[main, prefer_main, prefer_branch]
+
+query IITIT
+SELECT source_snapshot, snapshot, changes, rewritten_files, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_branch'})
+----
+5	9	{tables_inserted_into=[1], tables_deleted_from=[1]}	1	{prefer_main=[1]}
+6	10	{tables_deleted_from=[1]}	0	{prefer_main=[1]}
+7	11	{tables_inserted_into=[2], tables_deleted_from=[2]}	1	{prefer_branch=[2]}
+8	12	{tables_deleted_from=[2]}	0	{prefer_branch=[2]}
+
+query TT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM dl.m), (SELECT list(id || ' ' || v ORDER BY id) FROM dl.b)
+----
+[1 main, 3 fork, 4 fork]	[1 branch, 3 fork, 4 fork]
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, id, v FROM ducklake_table_changes('dl', 'main', 'm', 5, 12) ORDER BY ALL
+----
+6	0	update_postimage	1	main
+6	0	update_preimage	1	fork
+10	1	delete	2	fork
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, id, v FROM ducklake_table_changes('dl', 'main', 'b', 5, 12) ORDER BY ALL
+----
+7	0	update_postimage	1	main
+7	0	update_preimage	1	fork
+11	0	update_postimage	1	branch
+11	0	update_preimage	1	main
+12	1	delete	2	fork
+
+# each data file has one live delete file
+query I
+SELECT count(*) FROM (SELECT data_file_id FROM meta.ducklake_delete_file delete_file
+WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_delete_file_visibility ended
+    WHERE ended.delete_file_id = delete_file.delete_file_id AND ended.is_delete)
+GROUP BY data_file_id HAVING count(*) > 1)
+----
+0
+
+statement ok
+DETACH dl

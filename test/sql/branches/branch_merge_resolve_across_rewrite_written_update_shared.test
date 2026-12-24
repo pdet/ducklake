@@ -68,10 +68,10 @@ query TIIIT
 SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
 ORDER BY table_id, unit
 ----
-data file	1	0	10	[main]
-table	1	NULL	10	[main]
-data file	2	1	11	[main]
-table	2	NULL	11	[main]
+data file	1	0	10	[main, prefer_main, prefer_branch]
+table	1	NULL	10	[main, prefer_main, prefer_branch]
+data file	2	1	11	[main, prefer_main, prefer_branch]
+table	2	NULL	11	[main, prefer_main, prefer_branch]
 
 # the dry run and the call refuse alike
 statement error

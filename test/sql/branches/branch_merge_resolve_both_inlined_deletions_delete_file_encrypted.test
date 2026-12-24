@@ -65,7 +65,7 @@ SELECT unit, table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_confli
 WHERE unit = 'data file' ORDER BY table_id
 ----
 data file	1	0	[main, both]
-data file	2	1	[main]
+data file	2	1	[main, prefer_main, prefer_branch]
 
 # the plan read the rows of the delete file of u: it names the one the branch replaced
 statement error

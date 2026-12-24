@@ -90,8 +90,8 @@ ORDER BY table_id, unit
 ----
 data file	1	2	14	[main, both]
 table	1	NULL	14	[main, both]
-data file	2	3	15	[main]
-table	2	NULL	15	[main]
+data file	2	3	15	[main, prefer_main, prefer_branch]
+table	2	NULL	15	[main, prefer_main, prefer_branch]
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 2: 'both'})

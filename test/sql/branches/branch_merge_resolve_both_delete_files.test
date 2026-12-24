@@ -99,7 +99,7 @@ WHERE unit = 'data file' ORDER BY table_id
 ----
 data file	1	0	[main, both]
 data file	2	1	[main, both]
-data file	3	2	[main]
+data file	3	2	[main, prefer_main, prefer_branch]
 data file	4	3	[main, both]
 
 statement error

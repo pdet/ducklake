@@ -1,0 +1,153 @@
+# name: test/sql/branches/branch_merge_resolve_rows_back.test
+# description: a row that a merge with prefer_branch brought back is in doubt for the next branch that deleted it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables m, b, im and ib have the ids 1 to 4, im and ib keep their rows inlined
+foreach name m b im ib
+
+statement ok
+CREATE TABLE dl.{name} (id INTEGER, v VARCHAR)
+
+endloop
+
+foreach name im ib
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => '{name}')
+
+endloop
+
+foreach name m b im ib
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 'fork'), (2, 'fork'), (3, 'fork')
+
+endloop
+
+foreach branch dev dev2
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# main and both branches change the row 1, dev alone keeps it
+foreach name m b im ib
+
+statement ok
+DELETE FROM dl.{name} WHERE id = 1
+
+statement ok
+UPDATE dev.{name} SET v = 'dev' WHERE id = 1
+
+statement ok
+DELETE FROM dev2.{name} WHERE id = 1
+
+statement ok
+DELETE FROM dev2.{name} WHERE id = 3
+
+endloop
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dev2
+
+# main and dev2 agree on the row up to the merge that brings it back
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'dev2') ORDER BY ALL
+----
+1	[main, both]
+2	[main, both]
+3	[main, both]
+4	[main, both]
+
+query IIT
+SELECT source_snapshot, snapshot, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_branch', 2: 'prefer_branch',
+    3: 'prefer_branch', 4: 'prefer_branch'})
+----
+9	15	{prefer_branch=[1]}
+10	16	{prefer_branch=[2]}
+11	17	{prefer_branch=[3]}
+12	18	{prefer_branch=[4]}
+
+query TTTT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM dl.m), (SELECT list(id || ' ' || v ORDER BY id) FROM dl.b),
+    (SELECT list(id || ' ' || v ORDER BY id) FROM dl.im), (SELECT list(id || ' ' || v ORDER BY id) FROM dl.ib)
+----
+[1 dev, 2 fork, 3 fork]	[1 dev, 2 fork, 3 fork]	[1 dev, 2 fork, 3 fork]	[1 dev, 2 fork, 3 fork]
+
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'dev2') ORDER BY ALL
+----
+1	[main, prefer_main, prefer_branch]
+2	[main, prefer_main, prefer_branch]
+3	[main, prefer_main, prefer_branch]
+4	[main, prefer_main, prefer_branch]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev2', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'prefer_main', 4: 'prefer_main'})
+----
+Cannot merge branch "dev2", table 1 cannot take both: snapshot 10 of the branch and snapshot 11 of main both deleted position 0 of data file 0, and snapshot 19 of main merged rows of a branch in place of its own
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev2', resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_main', 3: 'both', 4: 'both'})
+----
+Cannot merge branch "dev2", table 3 cannot take both: snapshot 14 of the branch and snapshot 13 of main both deleted the inlined row with the id 0, and snapshot 19 of main merged rows of a branch in place of its own
+
+query IIT
+SELECT source_snapshot, snapshot, resolved
+FROM ducklake_merge_branch('dl', 'dev2', resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_branch',
+    3: 'prefer_main', 4: 'prefer_branch'})
+----
+10	20	{prefer_main=[1]}
+11	21	{prefer_main=[1]}
+12	22	{prefer_branch=[2]}
+13	23	{prefer_branch=[2]}
+14	24	{prefer_main=[3]}
+15	25	{prefer_main=[3]}
+16	26	{prefer_branch=[4]}
+17	27	{prefer_branch=[4]}
+
+query TTTT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM dl.m), (SELECT list(id || ' ' || v ORDER BY id) FROM dl.b),
+    (SELECT list(id || ' ' || v ORDER BY id) FROM dl.im), (SELECT list(id || ' ' || v ORDER BY id) FROM dl.ib)
+----
+[1 dev, 2 fork]	[2 fork]	[1 dev, 2 fork]	[2 fork]
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, id, v FROM ducklake_table_changes('dl', 'main', 'b', 11, 27) ORDER BY ALL
+----
+12	0	delete	1	fork
+16	0	insert	1	dev
+22	0	delete	1	dev
+23	2	delete	3	fork
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, id, v FROM ducklake_table_changes('dl', 'main', 'ib', 11, 27) ORDER BY ALL
+----
+14	0	delete	1	fork
+18	0	insert	1	dev
+26	0	delete	1	dev
+27	2	delete	3	fork
+
+statement ok
+DETACH dl

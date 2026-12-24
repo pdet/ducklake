@@ -77,7 +77,7 @@ SELECT unit, table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_confli
 WHERE unit = 'data file' ORDER BY table_id
 ----
 data file	1	0	[main, both]
-data file	2	1	[main]
+data file	2	1	[main, prefer_main, prefer_branch]
 
 statement error
 CALL ducklake_merge_branch('dl', 'second', resolve_tables => MAP {1: 'both', 2: 'both'})

@@ -1,0 +1,101 @@
+# name: test/sql/branches/branch_merge_resolve_rows_moved.test
+# description: prefer_main and prefer_branch where both sides emptied a data file that a row left before the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables m and b have the ids 1 and 2, an update moves the rows 2 and 3 of each to a second data file
+foreach name m b
+
+statement ok
+CREATE TABLE dl.{name} (id INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 'fork'), (2, 'fork'), (3, 'fork')
+
+statement ok
+UPDATE dl.{name} SET v = 'moved' WHERE id > 1
+
+endloop
+
+# the branch continues from snapshot 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# both sides take the last row of the first data file, and one side the row 2 as well
+statement ok
+UPDATE dl.m SET v = 'main' WHERE id = 1
+
+statement ok
+UPDATE dl.b SET v = 'main' WHERE id < 3
+
+statement ok
+UPDATE dev.m SET v = 'branch' WHERE id < 3
+
+statement ok
+UPDATE dev.b SET v = 'branch' WHERE id = 1
+
+statement ok
+DETACH dev
+
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	[main, prefer_main, prefer_branch]
+2	[main, prefer_main, prefer_branch]
+
+query IIT
+SELECT source_snapshot, snapshot, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_branch'})
+----
+7	10	{prefer_main=[1]}
+8	11	{prefer_branch=[2]}
+
+query IIT
+SELECT rowid, id, v FROM dl.m ORDER BY ALL
+----
+0	1	main
+1	2	branch
+2	3	moved
+
+query IIT
+SELECT rowid, id, v FROM dl.b ORDER BY ALL
+----
+0	1	branch
+1	2	main
+2	3	moved
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, id, v FROM ducklake_table_changes('dl', 'main', 'm', 8, 11) ORDER BY ALL
+----
+8	0	update_postimage	1	main
+8	0	update_preimage	1	fork
+10	1	update_postimage	2	branch
+10	1	update_preimage	2	moved
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, id, v FROM ducklake_table_changes('dl', 'main', 'b', 8, 11) ORDER BY ALL
+----
+9	0	update_postimage	1	main
+9	0	update_preimage	1	fork
+9	1	update_postimage	2	main
+9	1	update_preimage	2	moved
+11	0	update_postimage	1	branch
+11	0	update_preimage	1	main
+
+statement ok
+DETACH dl

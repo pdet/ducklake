@@ -1106,7 +1106,7 @@ A data file whose rows were deleted between two snapshots.
 | `row_id_start` | `uint64` (optional) | The row id of the first row. |
 | `mapping_id` | `uint64` (optional) | The name map of the file. |
 | `snapshot_id` | `uint64` (optional) | The snapshot of the deletes. |
-| `insert_snapshot` | `uint64` (optional) | The snapshot that inserted every row of the data file, unset when its rows carry their own. |
+| `insert_snapshot` | `uint64` (optional) | The snapshot the data file begins at, a row deleted at that snapshot was never visible. |
 | `file_deleted` | `bool` (default `false`) | Whether the data file was deleted entirely. |
 | `start_snapshot` | `uint64` (optional) | The first snapshot of the range. |
 | `end_snapshot` | `uint64` (optional) | The last snapshot of the range. |

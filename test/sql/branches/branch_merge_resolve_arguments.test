@@ -55,18 +55,18 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'theirs'})
 ----
-The resolve_tables option must map table ids to 'main' or 'both', each table once
+The resolve_tables option must map table ids to 'main', 'both', 'prefer_main' or 'prefer_branch', each table once
 
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: NULL})
 ----
-The resolve_tables option must map table ids to 'main' or 'both', each table once
+The resolve_tables option must map table ids to 'main', 'both', 'prefer_main' or 'prefer_branch', each table once
 
 # a key is the id of a table
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {-1: 'main'})
 ----
-The resolve_tables option must map table ids to 'main' or 'both', each table once
+The resolve_tables option must map table ids to 'main', 'both', 'prefer_main' or 'prefer_branch', each table once
 
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {'t': 'main'})
@@ -92,7 +92,7 @@ The resolve_tables option must be a non-null map.
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'theirs'})
 ----
-The resolve_tables option must map table ids to 'main' or 'both', each table once
+The resolve_tables option must map table ids to 'main', 'both', 'prefer_main' or 'prefer_branch', each table once
 
 # an empty map answers nothing: the rows of a dry run and the refusal of a merge are those of a call without it
 query IIT
@@ -196,7 +196,7 @@ A DuckLake attached at a branch does not support merging branches yet: merge bra
 statement error
 SELECT * FROM ducklake_merge_branch('dev', 'dev', dry_run => true, resolve_tables => MAP {1: 'theirs'})
 ----
-The resolve_tables option must map table ids to 'main' or 'both', each table once
+The resolve_tables option must map table ids to 'main', 'both', 'prefer_main' or 'prefer_branch', each table once
 
 statement ok
 DETACH dev

@@ -93,7 +93,7 @@ query IIT
 SELECT table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') WHERE unit = 'data file'
 ORDER BY ALL
 ----
-1	0	[main]
+1	0	[main, prefer_main, prefer_branch]
 1	4	[main]
 
 statement error

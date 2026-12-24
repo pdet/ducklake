@@ -1319,9 +1319,20 @@ TransactionChangeInformation DuckLakeTransaction::GetTransactionChanges() const 
 	for (const auto &call : state->merge_calls) {
 		// the snapshot of a merge records the tables of its answers, by answer
 		for (const auto &answer : call.second.answers) {
-			auto &resolved = answer.second == DuckLakeMergeAnswer::MAIN ? changes.tables_resolved_main
-			                                                            : changes.tables_resolved_both;
-			resolved.insert(answer.first);
+			switch (answer.second) {
+			case DuckLakeMergeAnswer::MAIN:
+				changes.tables_resolved_main.insert(answer.first);
+				break;
+			case DuckLakeMergeAnswer::BOTH:
+				changes.tables_resolved_both.insert(answer.first);
+				break;
+			case DuckLakeMergeAnswer::PREFER_MAIN:
+				changes.tables_resolved_prefer_main.insert(answer.first);
+				break;
+			case DuckLakeMergeAnswer::PREFER_BRANCH:
+				changes.tables_resolved_prefer_branch.insert(answer.first);
+				break;
+			}
 		}
 	}
 	for (auto &branch : state->rebased_branches) {
@@ -1921,6 +1932,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	};
 	context.read_stored_row_ids = [&](const DuckLakeRewriteFile &file, bool required) {
 		return DuckLakeDeleteFileWriter::ReadStoredRowIds(*GetConnection().context, file, required);
+	};
+	context.find_left_out_rows = [&](DuckLakeMergedRewrite &rewrite, idx_t offset) {
+		DuckLakeDeleteFileWriter::FindLeftOutRows(*GetConnection().context, *this, rewrite, offset);
 	};
 	context.follow_rewrite = [&, add_merged_file](DuckLakeMergedRewrite &rewrite,
 	                                              const vector<DuckLakeMergedDeleteFile> &files, idx_t fork,
@@ -2877,7 +2891,8 @@ DuckLakeTransaction::ReplayCommittedBranch(ClientContext &context, const vector<
 		    ducklake_catalog.Separator());
 	};
 	DuckLakeTransactionState::PlanBranchMerge(
-	    merge, target_head, [&]() { return GetMetadataManager().ListInlinedTables({}); },
+	    merge, target_head,
+	    [&](const vector<idx_t> &branch_ids) { return GetMetadataManager().ListInlinedTables(branch_ids); },
 	    [&](string query) { return GetMetadataManager().Query(std::move(query)); },
 	    [&](const DuckLakeMergedDeleteFile &file) {
 		    auto committed_file = file;

@@ -72,8 +72,8 @@ table	inlined_delete	inlined_delete	[main, both]
 query TTTT
 SELECT unit, branch_change, main_change, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'on_updated') ORDER BY ALL
 ----
-table	inlined_delete	inlined_delete	[main]
-table	inlined_insert	inlined_delete	[main]
+table	inlined_delete	inlined_delete	[main, prefer_main, prefer_branch]
+table	inlined_insert	inlined_delete	[main, prefer_main, prefer_branch]
 
 # the flush moves the ends of main and of the branches to deletions on the files it writes
 statement ok
@@ -98,8 +98,8 @@ data file	NULL	NULL	[main, both]
 query TTTT
 SELECT unit, branch_change, main_change, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'on_updated') ORDER BY ALL
 ----
-data file	NULL	NULL	[main]
-table	inlined_insert	inlined_delete	[main]
+data file	NULL	NULL	[main, prefer_main, prefer_branch]
+table	inlined_insert	inlined_delete	[main, prefer_main, prefer_branch]
 
 query T
 SELECT resolved::VARCHAR FROM ducklake_merge_branch('dl', 'on_inserted', resolve_tables => MAP {1: 'both'})

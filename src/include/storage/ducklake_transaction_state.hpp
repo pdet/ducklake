@@ -59,7 +59,9 @@ struct DuckLakeCommitContext {
 	std::function<vector<idx_t>(const DuckLakeRewriteFile &, bool)> read_stored_row_ids;
 	//! Writes a delete file of a merged or rebased branch again with its snapshots above the fork moved by the offset
 	std::function<DuckLakeDeleteFile(const DuckLakeMergedDeleteFile &, idx_t, idx_t)> rewrite_merged_delete_file;
-	//! Writes the deletions of a merged branch for the files a rewrite of main wrote for their data files
+	//! Finds the versions a merged branch gives up to main, in its files and inlined, by their row ids
+	std::function<void(DuckLakeMergedRewrite &, idx_t)> find_left_out_rows;
+	//! Writes the deletions of a merged branch for the files main wrote for their rows
 	std::function<void(DuckLakeMergedRewrite &, const vector<DuckLakeMergedDeleteFile> &, idx_t, idx_t)> follow_rewrite;
 	//! The oldest deletion a delete file of main holds above a snapshot, read from the file through the executor
 	std::function<optional_idx(const std::function<unique_ptr<QueryResult>(string)> &, idx_t, idx_t)>
@@ -409,6 +411,8 @@ public:
 	//! The statements that take what a merged branch wrote for the tables that take main out of the catalog
 	string LeftOutTablesSql(const DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables,
 	                        const DuckLakeCommitContext &context) const;
+	//! The statements that take out what a merged branch wrote for the rows an answer gives to main
+	string LeftOutRowsSql(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context) const;
 	//! The next key of each dropped branch, whether a deleted one committed, fails behind a commit a reset did not read
 	map<idx_t, idx_t> DroppedBranchKeys(const DuckLakeCommitContext &context,
 	                                    const vector<DuckLakeBranchInfo> &branches, const set<idx_t> &deleted_ids,
@@ -420,7 +424,7 @@ public:
 	//! Reads the snapshots a merge or a rebase replays, how far they move and the conflict each meets on main
 	static void
 	PlanBranchMerge(DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head,
-	                const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
+	                const std::function<DuckLakeInlinedTables(const vector<idx_t> &)> &list_inlined_tables,
 	                const std::function<unique_ptr<QueryResult>(string)> &executor,
 	                const std::function<map<idx_t, optional_idx>(const DuckLakeMergedDeleteFile &)> &read_delete_file,
 	                const std::function<vector<idx_t>(TableIndex, const DuckLakeRewriteFile &, bool)> &read_row_ids,

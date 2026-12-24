@@ -1,0 +1,199 @@
+# name: test/sql/branches/branch_merge_resolve_rows_stored_ids.test
+# description: prefer_main and prefer_branch where the data file of the rows both sides changed stores their row ids
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the ids are 1 to 4: main wins the rows of m1 and the branch those of b1, b2 and b3
+foreach name m1 b1 b2 b3
+
+statement ok
+CREATE TABLE dl.{name} (id INTEGER, v VARCHAR)
+
+endloop
+
+statement ok
+BEGIN
+
+foreach name m1 b1 b2 b3
+
+statement ok
+INSERT INTO dl.{name} SELECT i, 'insert' FROM range(1, 9) r(i)
+
+endloop
+
+statement ok
+COMMIT
+
+# an update writes the rows to a data file that stores the row ids
+statement ok
+BEGIN
+
+foreach name m1 b1
+
+statement ok
+UPDATE dl.{name} SET v = 'fork' WHERE id > 1
+
+endloop
+
+statement ok
+COMMIT
+
+# the branch continues from snapshot 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# both sides update every row of m1 and b1
+statement ok
+BEGIN
+
+foreach name m1 b1
+
+statement ok
+UPDATE dl.{name} SET v = 'main'
+
+endloop
+
+# main writes the data file of b2 and b3 again
+foreach name b2 b3
+
+statement ok
+DELETE FROM dl.{name} WHERE id > 4
+
+endloop
+
+statement ok
+COMMIT
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', delete_threshold => 0.25)
+----
+1	1
+1	1
+
+statement ok
+DETACH dl
+
+# then it updates rows of it, their new versions are inlined
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+BEGIN
+
+foreach name b2 b3
+
+statement ok
+UPDATE dl.{name} SET v = 'main' WHERE id <= 3
+
+endloop
+
+statement ok
+COMMIT
+
+# the branch deletes and updates rows of b2 by a delete file and those of b3 inlined
+foreach name,rows b2,0 b3,10
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT {rows})
+
+statement ok
+DELETE FROM dev.{name} WHERE id = 1
+
+statement ok
+UPDATE dev.{name} SET v = 'branch' WHERE id = 2
+
+statement ok
+DETACH dev
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name m1 b1
+
+statement ok
+UPDATE dev.{name} SET v = 'branch'
+
+endloop
+
+statement ok
+DETACH dev
+
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	[main, prefer_main, prefer_branch]
+2	[main, prefer_main, prefer_branch]
+3	[main, prefer_main, prefer_branch]
+4	[main, prefer_main, prefer_branch]
+
+query IIT
+SELECT source_snapshot, snapshot, resolved FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_branch', 3: 'prefer_branch', 4: 'prefer_branch'})
+----
+7	11	{prefer_branch=[3]}
+8	12	{prefer_branch=[3]}
+9	13	{prefer_branch=[4]}
+10	14	{prefer_branch=[4]}
+11	15	{prefer_main=[1]}
+12	16	{prefer_branch=[2]}
+
+query TT
+SELECT (SELECT list(rowid || ' ' || id || ' ' || v ORDER BY id) FROM dl.m1),
+    (SELECT list(rowid || ' ' || id || ' ' || v ORDER BY id) FROM dl.b1)
+----
+[0 1 main, 1 2 main, 2 3 main, 3 4 main, 4 5 main, 5 6 main, 6 7 main, 7 8 main]	[0 1 branch, 1 2 branch, 2 3 branch, 3 4 branch, 4 5 branch, 5 6 branch, 6 7 branch, 7 8 branch]
+
+query TT
+SELECT (SELECT list(rowid || ' ' || id || ' ' || v ORDER BY id) FROM dl.b2),
+    (SELECT list(rowid || ' ' || id || ' ' || v ORDER BY id) FROM dl.b3)
+----
+[1 2 branch, 2 3 main, 3 4 insert]	[1 2 branch, 2 3 main, 3 4 insert]
+
+# the change feed behind the head of main shows the changes that took effect
+query TIITIT
+SELECT 'b1', * FROM ducklake_table_changes('dl', 'main', 'b1', 11, 17)
+UNION ALL SELECT 'b2', * FROM ducklake_table_changes('dl', 'main', 'b2', 11, 17)
+UNION ALL SELECT 'b3', * FROM ducklake_table_changes('dl', 'main', 'b3', 11, 17)
+UNION ALL SELECT 'm1', * FROM ducklake_table_changes('dl', 'main', 'm1', 11, 17) ORDER BY ALL
+----
+b1	16	0	update_postimage	1	branch
+b1	16	0	update_preimage	1	main
+b1	16	1	update_postimage	2	branch
+b1	16	1	update_preimage	2	main
+b1	16	2	update_postimage	3	branch
+b1	16	2	update_preimage	3	main
+b1	16	3	update_postimage	4	branch
+b1	16	3	update_preimage	4	main
+b1	16	4	update_postimage	5	branch
+b1	16	4	update_preimage	5	main
+b1	16	5	update_postimage	6	branch
+b1	16	5	update_preimage	6	main
+b1	16	6	update_postimage	7	branch
+b1	16	6	update_preimage	7	main
+b1	16	7	update_postimage	8	branch
+b1	16	7	update_preimage	8	main
+b2	11	0	delete	1	main
+b2	12	1	update_postimage	2	branch
+b2	12	1	update_preimage	2	main
+b3	13	0	delete	1	main
+b3	14	1	update_postimage	2	branch
+b3	14	1	update_preimage	2	main
+
+statement ok
+DETACH dl

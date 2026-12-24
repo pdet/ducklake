@@ -94,9 +94,9 @@ SELECT unit, table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_confli
 WHERE unit = 'data file' ORDER BY table_id
 ----
 data file	1	0	[main, both]
-data file	2	1	[main]
+data file	2	1	[main, prefer_main, prefer_branch]
 data file	3	2	[main, both]
-data file	4	3	[main]
+data file	4	3	[main, prefer_main, prefer_branch]
 
 # the branch replaced a row the delete file of main holds
 statement error

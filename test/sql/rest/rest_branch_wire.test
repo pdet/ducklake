@@ -513,14 +513,14 @@ FROM (SELECT unnest(from_json(response->'$.deletions', '["JSON"]')) AS entry
 7	NULL	false
 10	8	false
 
-# the merged file dates its rows and main dated one behind the fork, its rows count up to the fork
+# the merged file begins at 5 and dates its rows, main dated one behind the fork, its rows count up to the fork
 query IIIII
 SELECT snapshot_id, insert_snapshot, delete_file.path LIKE '%dev_delete_2.parquet', row_snapshot_max,
     previous_delete_snapshot_max
 FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/2/changes',
     '{"start_snapshot_id": 0, "changes": "deletions"}', part := 'deletions')
 ----
-11	NULL	true	8	NULL
+11	5	true	8	NULL
 
 # its delete file has no dates, the delete file of the 9 of dev dates the row both hold and comes with its row counts
 query IIIII

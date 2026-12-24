@@ -164,14 +164,16 @@ static map<TableIndex, DuckLakeMergeAnswer> BindMergeAnswers(const TableFunction
 		if (!table_id.IsNull() && !answer.IsNull() && table_id.GetValue<int64_t>() >= 0) {
 			TableIndex table(NumericCast<idx_t>(table_id.GetValue<int64_t>()));
 			auto &word = StringValue::Get(answer);
-			if (StringUtil::CIEquals(word, "main")) {
-				taken = answers.emplace(table, DuckLakeMergeAnswer::MAIN).second;
-			} else if (StringUtil::CIEquals(word, "both")) {
-				taken = answers.emplace(table, DuckLakeMergeAnswer::BOTH).second;
+			for (auto named : {DuckLakeMergeAnswer::MAIN, DuckLakeMergeAnswer::BOTH, DuckLakeMergeAnswer::PREFER_MAIN,
+			                   DuckLakeMergeAnswer::PREFER_BRANCH}) {
+				if (StringUtil::CIEquals(word, MergeAnswerName(named))) {
+					taken = answers.emplace(table, named).second;
+				}
 			}
 		}
 		if (!taken) {
-			throw BinderException("The resolve_tables option must map table ids to 'main' or 'both', each table once");
+			throw BinderException("The resolve_tables option must map table ids to 'main', 'both', 'prefer_main' or "
+			                      "'prefer_branch', each table once");
 		}
 	}
 	return answers;
@@ -273,8 +275,7 @@ static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_
 			row.push_back(snapshot.conflict.empty() ? Value(LogicalType::VARCHAR) : Value(snapshot.conflict));
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.rewritten_files)));
 			if (!data.rebase) {
-				row.push_back(
-				    DuckLakeSnapshotsFunction::ResolvedTablesToValue(snapshot.resolved_main, snapshot.resolved_both));
+				row.push_back(DuckLakeSnapshotsFunction::ResolvedTablesToValue(snapshot.resolved));
 			}
 			state.rows.push_back(std::move(row));
 		}

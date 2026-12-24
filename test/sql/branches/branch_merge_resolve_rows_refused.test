@@ -1,0 +1,132 @@
+# name: test/sql/branches/branch_merge_resolve_rows_refused.test
+# description: what else keeps both from a table keeps prefer_main and prefer_branch from it, beside a row in doubt
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 5)
+
+# t, u and w hold a data file, t three inlined rows as well
+foreach name t u w
+
+statement ok
+CREATE TABLE dl.{name} (id INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.{name} SELECT i, 'fork' FROM range(100, 110) r(i)
+
+endloop
+
+statement ok
+SET VARIABLE old_file = (SELECT data_file FROM ducklake_list_files('dl', 't'))
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'fork'), (2, 'fork'), (3, 'fork')
+
+# the branch continues from snapshot 7
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main flushes the inlined rows with one it added behind the fork: the data file begins ahead of the fork
+statement ok
+INSERT INTO dl.t VALUES (4, 'main')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name t u w
+
+statement ok
+UPDATE dl.{name} SET v = 'main' WHERE id = 100
+
+statement ok
+UPDATE dev.{name} SET v = 'branch' WHERE id = 100
+
+endloop
+
+# main changes a second row of w in a commit whose list is emptied by hand: nothing tells what it did to the row
+statement ok
+UPDATE dl.w SET v = 'main' WHERE id = 101
+
+statement ok
+UPDATE dev.w SET v = 'branch' WHERE id = 101
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = ''
+WHERE snapshot_id = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 0) AND branch_id = 0
+
+# the branch removes the flushed file, with the row of main that it never read
+statement ok
+SET VARIABLE flushed_file = (SELECT data_file FROM ducklake_list_files('dl', 't')
+    WHERE data_file <> getvariable('old_file'))
+
+statement ok
+CALL ducklake_remove_data_files('dev', 't', [getvariable('flushed_file')])
+
+statement ok
+DETACH dev
+
+# the row in doubt alone would leave t and w the two answers, the removed file and the second row do not
+query ITTIT
+SELECT table_id, unit, main_change, main_snapshot, answers
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	data file	NULL	11	[main, prefer_main, prefer_branch]
+1	table	inlined_delete	11	[main]
+1	table	inlined_insert	9	[main]
+2	data file	NULL	12	[main, prefer_main, prefer_branch]
+2	table	inlined_delete	12	[main, prefer_main, prefer_branch]
+2	table	inlined_insert	12	[main, prefer_main, prefer_branch]
+3	data file	NULL	13	[main]
+3	table	inlined_delete	13	[main]
+3	table	inlined_insert	13	[main]
+
+foreach answer prefer_main prefer_branch both
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: '{answer}', 2: 'prefer_main', 3: 'main'})
+----
+<REGEX>:.*table 1 cannot take (prefer_main|prefer_branch|both): data file \d+ holds rows main added since snapshot 7, and snapshot \d+ of the branch ended the file.*
+
+endloop
+
+foreach answer prefer_main prefer_branch
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'prefer_main', 3: '{answer}'})
+----
+<REGEX>:.*table 3 cannot take prefer_(main|branch): snapshot \d+ of the branch and snapshot \d+ of main both deleted position 1 of data file \d+, and snapshot \d+ of main lists no deletion from the table.*
+
+endloop
+
+# u alone takes the answer
+query IIT
+SELECT source_snapshot, snapshot, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'prefer_branch', 3: 'main'})
+----
+8	15	{main=[1]}
+9	16	{prefer_branch=[2]}
+10	17	{main=[3]}
+11	18	{main=[3]}
+12	19	{main=[1]}
+
+query TTT
+SELECT (SELECT list(v ORDER BY id) FROM dl.t WHERE id < 101), (SELECT v FROM dl.u WHERE id = 100),
+    (SELECT list(v ORDER BY id) FROM dl.w WHERE id < 103)
+----
+[fork, fork, fork, main, main]	branch	[main, main, fork]
+
+statement ok
+DETACH dl

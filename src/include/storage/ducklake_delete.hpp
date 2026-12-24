@@ -90,7 +90,10 @@ struct DuckLakeDeleteFileWriter {
 	static DuckLakeDeleteFile MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
 	                                        const DuckLakeMergedDeleteFile &delete_file, idx_t fork, idx_t offset,
 	                                        const std::function<void(const string &)> &on_create);
-	//! Write the deletions of a merged branch for the files a rewrite of the target wrote for their data files
+	//! Find the versions a merged branch gives up to the target, in its files and inlined, by their row ids
+	static void FindLeftOutRows(ClientContext &context, DuckLakeTransaction &transaction,
+	                            DuckLakeMergedRewrite &rewrite, idx_t offset);
+	//! Write the deletions of a merged branch for the files the target wrote for their rows
 	static void FollowRewrite(ClientContext &context, DuckLakeTransaction &transaction, DuckLakeMergedRewrite &rewrite,
 	                          const vector<DuckLakeMergedDeleteFile> &delete_files, idx_t fork, idx_t offset,
 	                          const std::function<void(const string &)> &on_create);

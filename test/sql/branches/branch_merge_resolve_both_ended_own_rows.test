@@ -88,8 +88,8 @@ data file	1	0	8	[main, both]
 table	1	NULL	8	[main, both]
 data file	2	1	9	[main, both]
 table	2	NULL	9	[main, both]
-data file	3	2	10	[main]
-table	3	NULL	10	[main]
+data file	3	2	10	[main, prefer_main, prefer_branch]
+table	3	NULL	10	[main, prefer_main, prefer_branch]
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both'})

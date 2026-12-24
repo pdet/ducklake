@@ -1,0 +1,226 @@
+# name: test/sql/branches/branch_merge_resolve_rows_formats.test
+# description: prefer_main and prefer_branch on a partitioned table, with deletion vectors and with added files
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables pm, pb, vm and vb have the ids 1 to 4, main wins the rows of pm and vm and the branch those of pb and vb
+foreach name pm pb
+
+statement ok
+CREATE TABLE dl.{name} (id INTEGER, k INTEGER, v VARCHAR) WITH (write_deletion_vectors = false)
+
+endloop
+
+foreach name vm vb
+
+statement ok
+CREATE TABLE dl.{name} (id INTEGER, v VARCHAR) WITH (write_deletion_vectors = true)
+
+endloop
+
+foreach name pm pb
+
+statement ok
+ALTER TABLE dl.{name} SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO dl.{name} SELECT i, i % 2, 'fork' FROM range(1, 9) r(i)
+
+endloop
+
+# files that others wrote store row ids of their own, which are none of the table
+foreach first 1 101 201
+
+statement ok
+COPY (SELECT ({first} + i)::INTEGER AS id, 'added' AS v, i AS _ducklake_internal_row_id FROM range(3) r(i))
+TO '{TEST_DIR}/{BASE_TEST_NAME}_{first}.parquet' (FIELD_IDS {id: 1, v: 2, _ducklake_internal_row_id: 2147483540})
+
+endloop
+
+foreach name vm vb
+
+statement ok
+CALL ducklake_add_data_files('dl', '{name}', '{TEST_DIR}/{BASE_TEST_NAME}_1.parquet', ignore_extra_columns => true)
+
+statement ok
+INSERT INTO dl.{name} VALUES (4, 'fork'), (5, 'fork'), (6, 'fork')
+
+endloop
+
+# the branch continues from snapshot 12
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch moves the row 1 to a partition of its own
+foreach name pm pb
+
+statement ok
+UPDATE dl.{name} SET v = 'main' WHERE id IN (1, 2, 3)
+
+statement ok
+UPDATE dev.{name} SET v = 'branch', k = 5 WHERE id IN (1, 4)
+
+statement ok
+DELETE FROM dev.{name} WHERE id = 2
+
+endloop
+
+# each side adds a file behind the fork, whose rows are in doubt for nobody
+foreach name vm vb
+
+statement ok
+UPDATE dl.{name} SET v = 'main' WHERE id IN (1, 4, 6)
+
+statement ok
+CALL ducklake_add_data_files('dl', '{name}', '{TEST_DIR}/{BASE_TEST_NAME}_101.parquet', ignore_extra_columns => true)
+
+statement ok
+UPDATE dev.{name} SET v = 'branch' WHERE id IN (1, 5)
+
+statement ok
+DELETE FROM dev.{name} WHERE id = 5
+
+statement ok
+UPDATE dev.{name} SET v = 'branch' WHERE id IN (2, 4)
+
+statement ok
+CALL ducklake_add_data_files('dev', '{name}', '{TEST_DIR}/{BASE_TEST_NAME}_201.parquet', ignore_extra_columns => true)
+
+endloop
+
+statement ok
+DETACH dev
+
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	[main, prefer_main, prefer_branch]
+2	[main, prefer_main, prefer_branch]
+3	[main, prefer_main, prefer_branch]
+4	[main, prefer_main, prefer_branch]
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_branch', 3: 'prefer_main', 4: 'prefer_branch'})
+
+query IIT
+SELECT id, k, v FROM dl.pm ORDER BY id
+----
+1	1	main
+2	0	main
+3	1	main
+4	5	branch
+5	1	fork
+6	0	fork
+7	1	fork
+8	0	fork
+
+query IIT
+SELECT id, k, v FROM dl.pb ORDER BY id
+----
+1	5	branch
+3	1	main
+4	5	branch
+5	1	fork
+6	0	fork
+7	1	fork
+8	0	fork
+
+query TT
+SELECT (SELECT list(id ORDER BY id) FROM dl.pm WHERE k = 5), (SELECT list(id ORDER BY id) FROM dl.pb WHERE k = 5)
+----
+[4]	[1, 4]
+
+query IIT
+SELECT rowid, id, v FROM dl.vm ORDER BY id
+----
+0	1	main
+1	2	branch
+2	3	added
+3	4	main
+5	6	main
+9	101	added
+10	102	added
+11	103	added
+16	201	added
+17	202	added
+18	203	added
+
+query IIT
+SELECT rowid, id, v FROM dl.vb ORDER BY id
+----
+0	1	branch
+1	2	branch
+2	3	added
+3	4	branch
+5	6	main
+9	101	added
+10	102	added
+11	103	added
+16	201	added
+17	202	added
+18	203	added
+
+# the delete files of the tables with deletion vectors that the merge wrote are such
+query IT
+SELECT delete_file.table_id, list(DISTINCT delete_file.format)
+FROM meta.ducklake_delete_file delete_file GROUP BY delete_file.table_id ORDER BY delete_file.table_id
+----
+1	[parquet]
+2	[parquet]
+3	[puffin]
+4	[puffin]
+
+query TIITIT
+SELECT 'vm', * FROM ducklake_table_changes('dl', 'main', 'vm', 24, 30)
+UNION ALL SELECT 'vb', * FROM ducklake_table_changes('dl', 'main', 'vb', 24, 30) ORDER BY ALL
+----
+vb	28	0	update_postimage	1	branch
+vb	28	0	update_preimage	1	main
+vb	28	4	update_postimage	5	branch
+vb	28	4	update_preimage	5	fork
+vb	29	4	delete	5	branch
+vb	30	1	update_postimage	2	branch
+vb	30	1	update_preimage	2	added
+vb	30	3	update_postimage	4	branch
+vb	30	3	update_preimage	4	main
+vm	24	4	update_postimage	5	branch
+vm	24	4	update_preimage	5	fork
+vm	25	4	delete	5	branch
+vm	26	1	update_postimage	2	branch
+vm	26	1	update_preimage	2	added
+vm	27	16	insert	201	added
+vm	27	17	insert	202	added
+vm	27	18	insert	203	added
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0)
+
+query TT
+SELECT (SELECT list(id || ' ' || k || ' ' || v ORDER BY id) FROM dl.pm WHERE id < 5),
+    (SELECT list(id || ' ' || k || ' ' || v ORDER BY id) FROM dl.pb WHERE id < 5)
+----
+[1 1 main, 2 0 main, 3 1 main, 4 5 branch]	[1 5 branch, 3 1 main, 4 5 branch]
+
+query TT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM dl.vm), (SELECT list(id || ' ' || v ORDER BY id) FROM dl.vb)
+----
+[1 main, 2 branch, 3 added, 4 main, 6 main, 101 added, 102 added, 103 added, 201 added, 202 added, 203 added]	[1 branch, 2 branch, 3 added, 4 branch, 6 main, 101 added, 102 added, 103 added, 201 added, 202 added, 203 added]
+
+statement ok
+DETACH dl

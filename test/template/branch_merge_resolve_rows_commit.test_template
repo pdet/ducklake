@@ -1,0 +1,140 @@
+# What a merge that gives rows to one side does at its commit when main committed between its call and its commit
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a commit behind a commit of main is tried again, the default number of retries is set here
+statement ok
+SET ducklake_max_retry_count = 10
+
+# the tables m and b have the ids 1 and 2, main wins the rows of m and the branch those of b
+foreach name m b
+
+statement ok
+CREATE TABLE dl.{name} (id INTEGER, v VARCHAR)
+
+endloop
+
+foreach name m b
+
+statement ok
+INSERT INTO dl.{name} SELECT i, 'fork' FROM range(1, 7) r(i)
+
+endloop
+
+# dev and dev2 continue from snapshot 4 and 5
+foreach branch dev dev2
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+foreach name m b
+
+statement ok
+UPDATE dl.{name} SET v = 'main' WHERE id = 1
+
+statement ok
+UPDATE dev.{name} SET v = 'branch' WHERE id IN (1, 2, 3)
+
+statement ok
+DELETE FROM dev.{name} WHERE id = 4
+
+statement ok
+UPDATE dev2.{name} SET v = 'second branch' WHERE id = 5
+
+endloop
+
+# the row 1 of each table is in doubt at the call
+statement ok con1
+BEGIN
+
+query IIIT con1
+SELECT source_snapshot, snapshot, rewritten_files, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_branch'})
+----
+5	9	1	{prefer_main=[1]}
+6	10	0	{prefer_main=[1]}
+7	11	1	{prefer_branch=[2]}
+8	12	0	{prefer_branch=[2]}
+
+# main changes it once more behind the call, and three rows that the branch alone had changed
+foreach name m b
+
+statement ok con2
+UPDATE dl.{name} SET v = 'main later' WHERE id IN (1, 2, 4)
+
+statement ok con2
+DELETE FROM dl.{name} WHERE id = 3
+
+statement ok con2
+INSERT INTO dl.{name} VALUES (7, 'main later')
+
+endloop
+
+statement ok con1
+COMMIT
+
+# the commit takes the answer of the table for each row that is in doubt by then
+query TT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM dl.m), (SELECT list(id || ' ' || v ORDER BY id) FROM dl.b)
+----
+[1 main later, 2 main later, 4 main later, 5 fork, 6 fork, 7 main later]	[1 branch, 2 branch, 3 branch, 5 fork, 6 fork, 7 main later]
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, id, v FROM ducklake_table_changes('dl', 'main', 'm', 15, 19) ORDER BY ALL
+----
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, id, v FROM ducklake_table_changes('dl', 'main', 'b', 15, 19) ORDER BY ALL
+----
+17	0	update_postimage	1	branch
+17	0	update_preimage	1	main later
+17	1	update_postimage	2	branch
+17	1	update_preimage	2	main later
+17	2	insert	3	branch
+18	3	delete	4	main later
+
+# the catalog names every file
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+# an ALTER of main behind the next call keeps the answer from the table
+statement ok
+UPDATE dl.b SET v = 'main' WHERE id = 5
+
+statement ok con1
+BEGIN
+
+query IIIT con1
+SELECT source_snapshot, snapshot, rewritten_files, resolved
+FROM ducklake_merge_branch('dl', 'dev2', resolve_tables => MAP {1: 'both', 2: 'prefer_branch'})
+----
+6	21	1	{both=[1]}
+7	22	1	{prefer_branch=[2]}
+
+statement ok con2
+ALTER TABLE dl.b ADD COLUMN j INTEGER
+
+statement error con1
+COMMIT
+----
+table 2 cannot take prefer_branch any more: snapshot 21 of main altered it
+
+query II
+SELECT (SELECT v FROM dl.b WHERE id = 5), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+main	2
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0

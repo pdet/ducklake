@@ -75,15 +75,15 @@ query ITTIIIT
 SELECT table_id, branch_change, main_change, first_source_snapshot, main_snapshot, snapshots, answers::VARCHAR
 FROM ducklake_merge_conflicts('dl', 'on_updated_on_branch') ORDER BY ALL
 ----
-2	inlined_delete	inlined_delete	6	11	1	[main]
-2	inlined_insert	inlined_delete	6	11	1	[main]
+2	inlined_delete	inlined_delete	6	11	1	[main, prefer_main, prefer_branch]
+2	inlined_insert	inlined_delete	6	11	1	[main, prefer_main, prefer_branch]
 
 query ITTIIIT
 SELECT table_id, branch_change, main_change, first_source_snapshot, main_snapshot, snapshots, answers::VARCHAR
 FROM ducklake_merge_conflicts('dl', 'on_updated_on_main') ORDER BY ALL
 ----
-3	inlined_delete	inlined_delete	9	12	1	[main]
-3	inlined_delete	inlined_insert	9	12	1	[main]
+3	inlined_delete	inlined_delete	9	12	1	[main, prefer_main, prefer_branch]
+3	inlined_delete	inlined_insert	9	12	1	[main, prefer_main, prefer_branch]
 
 statement error
 CALL ducklake_merge_branch('dl', 'on_updated_on_branch', resolve_tables => MAP {2: 'both'})

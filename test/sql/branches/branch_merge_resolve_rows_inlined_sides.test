@@ -1,0 +1,133 @@
+# name: test/sql/branches/branch_merge_resolve_rows_inlined_sides.test
+# description: prefer_main and prefer_branch where one side holds its version of a row inlined, the other in a file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables m, b and i have the ids 1 to 3, main wins the row of m and the branch those of b and i
+foreach name m b i
+
+statement ok
+CREATE TABLE dl.{name} (id INTEGER, v VARCHAR)
+
+endloop
+
+foreach name m b i
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 'fork'), (2, 'fork')
+
+endloop
+
+# the branch continues from snapshot 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# main writes its version to a data file, the branch holds its version inlined
+foreach name m b
+
+statement ok
+UPDATE dl.{name} SET v = 'main' WHERE id = 1
+
+statement ok
+UPDATE dev.{name} SET v = 'branch' WHERE id = 1
+
+endloop
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
+
+# the other way round, main has two versions behind the fork
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+UPDATE dl.i SET v = 'main first' WHERE id = 1
+
+statement ok
+UPDATE dl.i SET v = 'main' WHERE id = 1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+UPDATE dev.i SET v = 'branch' WHERE id = 1
+
+statement ok
+DETACH dev
+
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	[main, prefer_main, prefer_branch]
+2	[main, prefer_main, prefer_branch]
+3	[main, prefer_main, prefer_branch]
+
+query IIT
+SELECT source_snapshot, snapshot, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_branch', 3: 'prefer_branch'})
+----
+7	12	{prefer_main=[1]}
+8	13	{prefer_branch=[2]}
+9	14	{prefer_branch=[3]}
+
+query TTT
+SELECT (SELECT list(v ORDER BY id) FROM dl.m), (SELECT list(v ORDER BY id) FROM dl.b),
+    (SELECT list(v ORDER BY id) FROM dl.i)
+----
+[main, fork]	[branch, fork]	[branch, fork]
+
+# the branch gave up all it held inlined of m, so main has no inlined table of it
+query I
+SELECT table_id FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 ORDER BY table_id
+----
+2
+3
+
+# the snapshot that ends the inlined version of main says so
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 11
+ORDER BY snapshot_id
+----
+12	inlined_insert:1,inlined_delete:1
+13	inlined_insert:2,inlined_delete:2,deleted_from_table:2
+14	inserted_into_table:3,deleted_from_table:3,inlined_delete:3
+15	merged_branch:"dev",resolved_prefer_main:1,resolved_prefer_branch:2,resolved_prefer_branch:3
+
+# the first version of main still ends where main ended it
+query IITIT
+SELECT snapshot_id, rowid, change_type, id, v FROM ducklake_table_changes('dl', 'main', 'i', 8, 15) ORDER BY ALL
+----
+10	0	update_postimage	1	main first
+10	0	update_preimage	1	fork
+11	0	update_postimage	1	main
+11	0	update_preimage	1	main first
+14	0	update_postimage	1	branch
+14	0	update_preimage	1	main
+
+query T
+SELECT v FROM dl.i AT (VERSION => 10) WHERE id = 1
+----
+main first
+
+statement ok
+DETACH dl

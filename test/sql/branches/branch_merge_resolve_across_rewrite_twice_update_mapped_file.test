@@ -83,8 +83,8 @@ query TIIIT
 SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'one')
 ORDER BY unit
 ----
-data file	3	3	11	[main]
-table	3	NULL	11	[main]
+data file	3	3	11	[main, prefer_main, prefer_branch]
+table	3	NULL	11	[main, prefer_main, prefer_branch]
 
 statement error
 CALL ducklake_merge_branch('dl', 'one', resolve_tables => MAP {3: 'both'})

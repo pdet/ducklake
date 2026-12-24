@@ -1,0 +1,123 @@
+# name: test/sql/branches/branch_merge_resolve_rows_rewrites.test
+# description: prefer_main and prefer_branch where main wrote two data files of a table again in two calls
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables m and b have the ids 1 and 2 and two data files each, main wins the rows of m and the branch those of b
+foreach name m b
+
+statement ok
+CREATE TABLE dl.{name} (id INTEGER, v VARCHAR)
+
+endloop
+
+foreach name m b
+
+statement ok
+INSERT INTO dl.{name} SELECT i, 'fork' FROM range(1, 11) r(i)
+
+statement ok
+INSERT INTO dl.{name} SELECT i, 'fork' FROM range(11, 21) r(i)
+
+endloop
+
+# the branch continues from snapshot 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main changes rows of both data files into a third one, writes the first and the third again, then the second
+foreach name m b
+
+statement ok
+UPDATE dl.{name} SET v = 'main' WHERE id IN (1, 2, 11, 12)
+
+statement ok
+DELETE FROM dl.{name} WHERE id = 2 OR id BETWEEN 5 AND 10
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', '{name}', delete_threshold => 0.25)
+----
+2	1
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', '{name}', delete_threshold => 0.1)
+----
+1	1
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name m b
+
+statement ok
+UPDATE dev.{name} SET v = 'branch' WHERE id IN (1, 11, 20)
+
+statement ok
+DELETE FROM dev.{name} WHERE id IN (3, 19)
+
+endloop
+
+statement ok
+DETACH dev
+
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	[main, prefer_main, prefer_branch]
+2	[main, prefer_main, prefer_branch]
+
+query IIT
+SELECT source_snapshot, snapshot, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_branch'})
+----
+7	16	{prefer_main=[1]}
+8	17	{prefer_main=[1]}
+9	18	{prefer_branch=[2]}
+10	19	{prefer_branch=[2]}
+
+query IIT
+SELECT rowid, id, v FROM dl.m ORDER BY ALL
+----
+0	1	main
+3	4	fork
+10	11	main
+11	12	main
+12	13	fork
+13	14	fork
+14	15	fork
+15	16	fork
+16	17	fork
+17	18	fork
+19	20	branch
+
+query IIT
+SELECT rowid, id, v FROM dl.b ORDER BY ALL
+----
+0	1	branch
+3	4	fork
+10	11	branch
+11	12	main
+12	13	fork
+13	14	fork
+14	15	fork
+15	16	fork
+16	17	fork
+17	18	fork
+19	20	branch
+
+statement ok
+DETACH dl

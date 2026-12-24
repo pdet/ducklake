@@ -158,6 +158,10 @@ Value DuckLakeSnapshotsFunction::ChangesMadeToValue(const string &changes_made) 
 	PushNameChangeList(change_keys, change_values, other_changes.merged_branches, "branches_merged");
 	PushIDChangeList(change_keys, change_values, other_changes.tables_resolved_main, "tables_resolved_main");
 	PushIDChangeList(change_keys, change_values, other_changes.tables_resolved_both, "tables_resolved_both");
+	PushIDChangeList(change_keys, change_values, other_changes.tables_resolved_prefer_main,
+	                 "tables_resolved_prefer_main");
+	PushIDChangeList(change_keys, change_values, other_changes.tables_resolved_prefer_branch,
+	                 "tables_resolved_prefer_branch");
 	if (!other_changes.expired_snapshots.empty()) {
 		vector<Value> expired;
 		for (auto &snapshot_id : other_changes.expired_snapshots) {
@@ -171,12 +175,12 @@ Value DuckLakeSnapshotsFunction::ChangesMadeToValue(const string &changes_made) 
 	                  std::move(change_values));
 }
 
-Value DuckLakeSnapshotsFunction::ResolvedTablesToValue(const set<TableIndex> &main_tables,
-                                                       const set<TableIndex> &both_tables) {
+Value DuckLakeSnapshotsFunction::ResolvedTablesToValue(const map<DuckLakeMergeAnswer, set<TableIndex>> &resolved) {
 	vector<Value> answers;
 	vector<Value> tables;
-	PushIDChangeList(answers, tables, main_tables, "main");
-	PushIDChangeList(answers, tables, both_tables, "both");
+	for (auto &entry : resolved) {
+		PushIDChangeList(answers, tables, entry.second, MergeAnswerName(entry.first));
+	}
 	return Value::MAP(LogicalType::VARCHAR, LogicalType::LIST(LogicalType::VARCHAR), std::move(answers),
 	                  std::move(tables));
 }
