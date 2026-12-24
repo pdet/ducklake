@@ -105,7 +105,10 @@ ALTER TABLE dev.strict ALTER COLUMN i TYPE BIGINT
 statement ok
 CREATE TABLE dev.born (i INTEGER NOT NULL)
 
-# main commits the other half of each pair at 19 to 33
+# main commits the other half of each pair at 19 to 33, the row of the second one is inlined
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'checked')
+
 statement ok
 INSERT INTO dl.at_once VALUES (1, 1)
 
@@ -155,6 +158,18 @@ include test/template/branch_write_invariants.test_template
 
 statement ok
 DETACH dev
+
+query I
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 20
+----
+inlined_insert:2
+
+# the tables both sides created behind the fork take their ids from one series, the keys take 16 and 18
+query TII
+SELECT table_name, table_id, branch_id FROM meta.ducklake_table WHERE table_id > 15 ORDER BY table_id
+----
+born	17	1
+wanted	19	0
 
 include test/template/branch_lake_state.test_template
 
@@ -239,10 +254,19 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev
 statement ok
 CALL ducklake_merge_branch('dl', 'dev')
 
-query III
-SELECT i, j, k FROM dl.at_once
+query T
+SELECT at_once FROM dl.at_once AT (VERSION => 35)
 ----
-1	1	5
+{'i': 1, 'j': 1}
+
+foreach version 36 37
+
+query T
+SELECT at_once FROM dl.at_once AT (VERSION => {version})
+----
+{'i': 1, 'j': 1, 'k': 5}
+
+endloop
 
 statement error
 INSERT INTO dl.at_once VALUES (2, 2, NULL)
