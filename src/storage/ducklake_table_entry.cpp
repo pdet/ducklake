@@ -1153,7 +1153,8 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::TypePromotion(const DuckLakeFiel
 	bool refines_timestamp = IsTimestampWithoutTimeZone(source_type) && IsTimestampWithoutTimeZone(target);
 	if ((widens_float || refines_timestamp) && ParentCatalog().Cast<DuckLakeCatalog>().OnBranch()) {
 		// the bounds of a file are one row for every lineage that reads it
-		DuckLakeCatalog::ThrowUnsupportedOnBranch("type changes that rewrite file statistics");
+		DuckLakeCatalog::ThrowUnsupportedOnBranch("type changes that rewrite file statistics",
+		                                          "replace the table with CREATE OR REPLACE TABLE ... AS");
 	}
 	// field id is unchanged - but the column is changed
 	// we need to drop and recreate the column
