@@ -1387,12 +1387,12 @@ protected:
 	enum class FileListType : uint8_t { SCAN, EXTENDED };
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
-	//! The query for the newest snapshot a chain reads
-	virtual string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const;
 	//! The query in the form that reads one state of the metadata catalog at any isolation level
 	virtual string OneStateQuery(string query) const {
 		return query;
 	}
+	//! The query for the newest snapshot a chain reads
+	virtual string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const;
 	//! The branch conjunct of a lookup on the snapshots of main, preceded by AND, empty before 2.0
 	string MainSnapshotFilter() const;
 	//! The same for the snapshots of the attached branch
