@@ -429,12 +429,10 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 	auto &fs = FileSystem::GetFileSystem(context);
 	unordered_set<idx_t> found_rows;
 	for (const auto &output : rewrite.outputs) {
-		set<PositionWithSnapshot> positions;
+		DuckLakeDeletesWithSnapshots deletions(context);
 		idx_t row_count = 0;
 		DuckLakeInsert::ScanStoredRowIds(context, RewriteFileData(output), [&](idx_t position, idx_t row_id) {
 			row_count++;
-			PositionWithSnapshot deletion;
-			deletion.position = NumericCast<int64_t>(position);
 			auto deleted = deleted_rows.find(row_id);
 			if (deleted != deleted_rows.end()) {
 				if (!found_rows.insert(row_id).second) {
@@ -442,35 +440,38 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 					                            "twice",
 					                            output.path, row_id);
 				}
-				deletion.snapshot_id = NumericCast<int64_t>(deleted->second);
-				positions.insert(deletion);
+				deletions.Add(position, deleted->second);
 				return;
 			}
 			auto ended_row = ended_rows.find(row_id);
 			auto ended_range = ended_ranges.upper_bound(row_id);
 			if (ended_row != ended_rows.end()) {
-				deletion.snapshot_id = NumericCast<int64_t>(ended_row->second);
+				deletions.Add(position, ended_row->second);
 			} else if (ended_range != ended_ranges.begin() && row_id < (--ended_range)->second.first &&
 			           dead_rows.find(row_id) == dead_rows.end()) {
-				deletion.snapshot_id = NumericCast<int64_t>(ended_range->second.second);
-			} else {
-				return;
+				deletions.Add(position, ended_range->second.second);
 			}
-			positions.insert(deletion);
 		});
-		if (positions.empty()) {
+		deletions.Finalize();
+		if (deletions.Count() == 0) {
 			continue;
 		}
-		auto last_snapshot = NumericCast<int64_t>(MaxSnapshotId(positions));
-		if (positions.size() == row_count) {
+		auto last_snapshot = deletions.MaxSnapshot();
+		if (deletions.Count() == row_count) {
 			// the branch deleted every row of the file: it ends, its earlier deletions stay a delete file
-			rewrite.ended_outputs.emplace(output.data_file_id, NumericCast<idx_t>(last_snapshot));
-			for (auto position = positions.begin(); position != positions.end();) {
-				position = position->snapshot_id == last_snapshot ? positions.erase(position) : std::next(position);
-			}
-			if (positions.empty()) {
+			rewrite.ended_outputs.emplace(output.data_file_id, last_snapshot);
+			DuckLakeDeletesWithSnapshots earlier(context);
+			deletions.ForEach([&](const PositionWithSnapshot &deletion) {
+				auto snapshot_id = NumericCast<idx_t>(deletion.snapshot_id);
+				if (snapshot_id != last_snapshot) {
+					earlier.Add(NumericCast<idx_t>(deletion.position), snapshot_id);
+				}
+			});
+			earlier.Finalize();
+			if (earlier.Count() == 0) {
 				continue;
 			}
+			deletions = std::move(earlier);
 		}
 		// the file goes where the delete files of the branch on the table stand, beside the data file without one
 		auto &written_like = delete_files.empty() ? output.path : delete_files[0].path;
@@ -479,31 +480,30 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 		DuckLakeOptionScope table_scope(rewrite.schema_id, rewrite.table_id);
 		bool use_deletion_vectors = delete_files.empty() ? transaction.GetCatalog().WriteDeletionVectors(table_scope)
 		                                                 : delete_files[0].format == DeleteFileFormat::PUFFIN;
-		auto first_snapshot = positions.begin()->snapshot_id;
-		bool dated = false;
-		for (const auto &position : positions) {
-			dated = dated || position.snapshot_id != first_snapshot;
-			first_snapshot = MinValue(first_snapshot, position.snapshot_id);
-		}
+		auto first_snapshot = last_snapshot;
+		deletions.ForEach([&](const PositionWithSnapshot &deletion) {
+			first_snapshot = MinValue(first_snapshot, NumericCast<idx_t>(deletion.snapshot_id));
+		});
 		DuckLakeDeleteFile written_file;
-		if (dated) {
+		if (deletions.HasMultipleSnapshots()) {
 			WriteDeleteFileWithSnapshotsInput input {
 			    context,        transaction, fs,        StringUtil::GetFilePath(written_like),
-			    encryption_key, output.path, positions, DeleteFileSource::REGULAR,
+			    encryption_key, output.path, deletions, DeleteFileSource::REGULAR,
 			    on_create};
 			written_file = Write(input, use_deletion_vectors);
-			written_file.max_snapshot = MaxSnapshotId(positions);
+			written_file.max_snapshot = deletions.MaxSnapshot();
 		} else {
-			WriteDeleteFileInput input {context,        transaction, fs, StringUtil::GetFilePath(written_like),
-			                            encryption_key, output.path, {}, DeleteFileSource::REGULAR,
+			DuckLakeDeletedRows positions(context, row_count, deletions.Count());
+			deletions.ForEach(
+			    [&](const PositionWithSnapshot &deletion) { positions.Add(NumericCast<idx_t>(deletion.position)); });
+			positions.Finalize();
+			WriteDeleteFileInput input {context,        transaction, fs,        StringUtil::GetFilePath(written_like),
+			                            encryption_key, output.path, positions, DeleteFileSource::REGULAR,
 			                            on_create};
-			for (const auto &position : positions) {
-				input.positions.insert(NumericCast<idx_t>(position.position));
-			}
 			written_file = Write(input, use_deletion_vectors);
 		}
 		written_file.data_file_id = output.data_file_id;
-		written_file.begin_snapshot = NumericCast<idx_t>(first_snapshot);
+		written_file.begin_snapshot = first_snapshot;
 		rewrite.delete_files.push_back(std::move(written_file));
 	}
 	for (const auto &deleted : deleted_rows) {
