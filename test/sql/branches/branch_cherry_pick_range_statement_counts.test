@@ -114,13 +114,14 @@ endloop
 
 # 14 of main adds a file of three rows to f by its name, 18 inserts the same rows into g, three commits change them
 statement ok
-COPY (SELECT * FROM (VALUES (10, 'x'), (11, 'y'), (12, 'z')) r(i, v)) TO '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet'
+COPY (SELECT * FROM (VALUES (10, 'x'), (11, 'y'), (12, 'z')) r(i, v))
+    TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/f/added.parquet'
 
 foreach tbl f g
 
 onlyif tbl=f
 statement ok
-CALL ducklake_add_data_files('lake', 'f', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet')
+CALL ducklake_add_data_files('lake', 'f', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/f/added.parquet')
 
 onlyif tbl=g
 statement ok
@@ -449,20 +450,7 @@ SELECT id FROM tgt.current_snapshot()
 ----
 9
 
-# the catalog names every file under the data path and the added file, which stands beside the data path
-statement ok
-SET VARIABLE file_rows = (SELECT count(*) FROM meta.ducklake_data_file)
-
-statement ok
-SET VARIABLE file_rows = getvariable('file_rows') + (SELECT count(*) FROM meta.ducklake_delete_file)
-
-statement ok
-SET VARIABLE file_rows = getvariable('file_rows') + (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
-
-query I
-SELECT count(*) - getvariable('file_rows') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
-----
--1
+include test/template/branch_stored_files.test_template
 
 include test/template/branch_named_files.test_template
 
