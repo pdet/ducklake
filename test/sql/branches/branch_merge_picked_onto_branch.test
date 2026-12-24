@@ -137,6 +137,10 @@ ORDER BY snapshot_id
 13	inserted_into_table:1
 14	merged_branch:"gone"
 
+# dev picks 11 of main as its snapshot 10, main made that commit though it is a pick itself
+statement ok
+CALL ducklake_cherry_pick('dev', 'main', 11)
+
 # a pick is found by the name its commit has behind the rebase and behind the merge
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'dev', dry_run => true)
@@ -145,6 +149,7 @@ WHERE source_snapshot > 6
 7	19	snapshot 11 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
 8	20	snapshot 12 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
 9	21	snapshot 13 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked
+10	22	snapshot 11 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked
 
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'src', dry_run => true)
@@ -191,7 +196,7 @@ statement ok
 CALL ducklake_cherry_pick('lake', 'dev', 6)
 
 statement ok
-CALL ducklake_reset_branch('lake', 'dev', version => 2, expected_snapshot => 9)
+CALL ducklake_reset_branch('lake', 'dev', version => 2, expected_snapshot => 10)
 
 statement ok
 COMMIT

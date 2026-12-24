@@ -1178,6 +1178,11 @@ void CheckPickedConflicts(const MergeSideSnapshot &snapshot, const MergeSideSnap
 		ConflictCheck(changes.inserted_tables, "insert into table", {{tables, conflict_action}});
 		ConflictCheck(changes.tables_deleted_from, "delete from table", {{tables, conflict_action}});
 	};
+	// a commit of main that the snapshot picked made the change, also where that commit is a cherry pick itself
+	auto picked_other = changes.picked_snapshots.find(other.name);
+	if (picked_other != changes.picked_snapshots.end()) {
+		check(picked_other->second, "made this change, which the branch cherry picked");
+	}
 	for (auto &picked : other.changes.picked_snapshots) {
 		auto own = changes.picked_snapshots.find(picked.first);
 		bool both_picked = own != changes.picked_snapshots.end();
@@ -1189,10 +1194,6 @@ void CheckPickedConflicts(const MergeSideSnapshot &snapshot, const MergeSideSnap
 			}
 		}
 		check(tables, "cherry picked this change already");
-	}
-	auto picked = changes.picked_snapshots.find(other.name);
-	if (picked != changes.picked_snapshots.end()) {
-		check(picked->second, "made this change, which the branch cherry picked");
 	}
 }
 
