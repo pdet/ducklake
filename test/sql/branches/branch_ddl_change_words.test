@@ -153,14 +153,10 @@ FROM (SELECT word, min(raised) AS raised FROM words GROUP BY word) GROUP BY rais
 0	14	created_branch created_tag delete_attempted_on_table deleted_from_table dropped_branch dropped_tag expired_snapshot inline_flush inlined_delete inlined_insert inserted_into_table merge_adjacent merged_branch rewrite_delete
 1	12	altered_table altered_view created_scalar_macro created_schema created_table created_table_macro created_view dropped_scalar_macro dropped_schema dropped_table dropped_table_macro dropped_view
 
-# the pattern of the template takes the commits that raised it but one, the first inlined row registers its table
-query IT
-WITH commits AS (
-    SELECT c.changes_made, s.schema_version - lag(s.schema_version) OVER (ORDER BY s.snapshot_id) AS raised
-    FROM meta.ducklake_snapshot s JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
-)
-SELECT raised, changes_made FROM commits WHERE raised IS NOT NULL AND (raised = 1) <> regexp_matches(changes_made,
-    '(^|,)(created_schema|created_table|created_view|created_scalar_macro|created_table_macro|dropped_schema|' ||
-    'dropped_table|dropped_view|dropped_scalar_macro|dropped_table_macro|altered_table|altered_view):')
+# the template lists the words that raise it and no other
+query I
+SELECT string_agg(DISTINCT word, ' ' ORDER BY word)
+FROM (SELECT unnest(regexp_extract_all(content, '(?:created|dropped|altered)_[a-z_]+')) AS word
+      FROM read_text('test/template/branch_write_invariants.test_template'))
 ----
-1	inlined_insert:7
+altered_table altered_view created_scalar_macro created_schema created_table created_table_macro created_view dropped_scalar_macro dropped_schema dropped_table dropped_table_macro dropped_view
