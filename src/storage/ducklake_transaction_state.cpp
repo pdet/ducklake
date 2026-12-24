@@ -1123,8 +1123,9 @@ struct MergeSideSnapshot {
 	//! The tables in which a column lost its NULL values and those whose inlined rows were ended
 	set<TableIndex> tables_set_not_null;
 	set<TableIndex> tables_deleted_inlined_rows;
-	//! The data files that were deleted from or ended
+	//! The data files that were deleted from or rewritten, and those that ended, also with their table
 	set<DataFileIndex> files;
+	set<DataFileIndex> ended_files;
 	//! Whether the other side deleted from or compacted a table this snapshot deleted from
 	bool deleted_by_others = false;
 	bool compacted_by_others = false;
@@ -1659,9 +1660,21 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	auto own_file_rows = read(DuckLakeMetadataManager::MergedFileChangesQuery(source, fork, 0),
 	                          "the data files the branch deleted from");
 	for (auto &row : *own_file_rows) {
-		side_snapshot(source.BranchId(), row.GetValue<idx_t>(1)).files.insert(DataFileIndex(row.GetValue<idx_t>(0)));
+		auto &snapshot = side_snapshot(source.BranchId(), row.GetValue<idx_t>(1));
+		auto &changes = snapshot.changes;
+		DataFileIndex file_id(row.GetValue<idx_t>(0));
+		TableIndex table_id(row.GetValue<idx_t>(2));
+		if (row.GetValue<bool>(3)) {
+			snapshot.ended_files.insert(file_id);
+		}
+		// the drop of a table ends its files without a delete from them
+		if (changes.dropped_tables.find(table_id) == changes.dropped_tables.end() ||
+		    changes.tables_deleted_from.find(table_id) != changes.tables_deleted_from.end()) {
+			snapshot.files.insert(file_id);
+		}
 	}
 	map<idx_t, idx_t> other_files;
+	map<idx_t, idx_t> other_ended_files;
 	auto other_file_rows = read(DuckLakeMetadataManager::MergedFileChangesQuery(target_rows, fork, fork_next_file_id),
 	                            "the data files main deleted from");
 	for (auto &row : *other_file_rows) {
@@ -1670,6 +1683,9 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		// the oldest commit above the fork that deleted from a file is the one a snapshot meets
 		if (snapshot_id > fork && (entry->second <= fork || snapshot_id < entry->second)) {
 			entry->second = snapshot_id;
+		}
+		if (row.GetValue<bool>(3)) {
+			other_ended_files.emplace(row.GetValue<idx_t>(0), snapshot_id);
 		}
 	}
 	map<idx_t, idx_t> other_inlined_files;
@@ -1731,6 +1747,11 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			message = message.substr(prefix.size());
 		}
 		return StringUtil::Format("snapshot %d of main - %s", other_snapshot, message);
+	};
+	auto describe_file = [&](idx_t other_snapshot, const DataFileIndex &file, const string &conflict_action) {
+		return StringUtil::Format("snapshot %d of main - attempting to delete from file with index \"%d\" - "
+		                          "but another transaction has %s",
+		                          other_snapshot, file.index, conflict_action);
 	};
 	// a commit of main with the key of an older one meets a snapshot as the older one does
 	vector<const_reference<MergeSideSnapshot>> distinct_others;
@@ -1803,9 +1824,16 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				continue;
 			}
 			conflict_snapshot = other_snapshot;
-			conflict = StringUtil::Format("snapshot %d of main - attempting to delete from file with index \"%d\" - "
-			                              "but another transaction has %s",
-			                              other_snapshot, file.index, conflict_action);
+			conflict = describe_file(other_snapshot, file, conflict_action);
+		}
+		for (auto &file : snapshot.ended_files) {
+			// a branch holds one end of a file, the merge would add a second one to main
+			auto other_end = other_ended_files.find(file.index);
+			if (other_end == other_ended_files.end() || other_end->second >= conflict_snapshot) {
+				continue;
+			}
+			conflict_snapshot = other_end->second;
+			conflict = describe_file(conflict_snapshot, file, "removed it");
 		}
 		conflicts = conflicts || !conflict.empty();
 	}
