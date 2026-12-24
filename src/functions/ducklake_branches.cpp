@@ -70,7 +70,9 @@ static unique_ptr<FunctionData> RenameBranchBind(ClientContext &context, TableFu
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(
 	    context, input, DatabaseModificationType::DROP_CATALOG_ENTRY | DatabaseModificationType::CREATE_CATALOG_ENTRY);
-	RefuseBranchAttach(catalog, "renaming branches", "rename a branch on an attach of main");
+	if (catalog.OnBranch()) {
+		catalog.ThrowUnsupportedOnBranch("renaming branches", "rename a branch on an attach of main");
+	}
 	auto result =
 	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
 	result->new_name = DuckLakeTableFunctionUtil::NameFromInput(input.inputs[2], "New branch");
