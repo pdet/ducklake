@@ -100,7 +100,7 @@ query ITIIIT
 SELECT table_id, rule, first_source_snapshot, main_snapshot, snapshots, answers
 FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-1	attempting to delete from file with index "0" - but another transaction has compacted it	5	6	2	[]
+1	attempting to delete from file with index "0" - but another transaction has compacted it	5	6	2	[main]
 
 query IITT
 SELECT source_snapshot, snapshot, changes, conflict IS NOT NULL
@@ -120,3 +120,38 @@ query III
 SELECT (SELECT id FROM dl.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
 ----
 7	[2, 3, 4, 5]	[1, 2, 3, 4]
+
+# the table cannot take both, with main nothing the branch did to it lands
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+table 1 cannot take both
+
+query IITT
+SELECT source_snapshot, snapshot, changes, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+5	8	{}	{main=[1]}
+6	9	{tables_inserted_into=[2]}	{}
+7	10	{tables_inserted_into=[2]}	{}
+8	11	{}	{main=[1]}
+
+query III
+SELECT (SELECT id FROM dl.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+12	[2, 3, 4, 5]	[1, 2, 3, 4]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.u
+----
+[10, 11]
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1
+----
+0
+
+query I
+SELECT delete_count FROM meta.ducklake_delete_file ORDER BY ALL
+----
+1

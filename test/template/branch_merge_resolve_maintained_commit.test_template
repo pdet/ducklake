@@ -146,11 +146,15 @@ COMMIT
 with answers - but the branch has committed since the call, its newest snapshot was 18 and is 19
 
 # main and the branch stay as they were
-query III
-SELECT (SELECT count(*) FROM ducklake_branches('dl')), (SELECT count(*) FROM dl.t WHERE i = 300),
-    (SELECT count(*) FROM moved.t WHERE i = 300)
+query II
+SELECT (SELECT count(*) FROM ducklake_branches('dl')), (SELECT count(*) FROM dl.t WHERE i = 300)
 ----
-2	0	1
+2	0
+
+query I
+SELECT count(*) FROM moved.t WHERE i = 300
+----
+1
 
 statement ok
 DETACH moved

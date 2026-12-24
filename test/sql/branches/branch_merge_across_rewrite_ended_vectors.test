@@ -1,0 +1,80 @@
+# name: test/sql/branches/branch_merge_across_rewrite_ended_vectors.test
+# description: an end of the branch that follows a rewrite of main is written in the format its schema asks for
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the catalog writes Parquet delete files, one schema asks for deletion vectors
+statement ok
+CREATE SCHEMA dl.s
+
+statement ok
+CALL dl.set_option('write_deletion_vectors', false)
+
+statement ok
+CALL dl.set_option('write_deletion_vectors', true, schema => 's')
+
+# two data files of a table of that schema, main deletes 200 rows of each before the branch and rewrites both
+# into one file
+statement ok
+CREATE TABLE dl.s.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.s.t SELECT range FROM range(1000)
+
+statement ok
+INSERT INTO dl.s.t SELECT range FROM range(1000, 2000)
+
+statement ok
+DELETE FROM dl.s.t WHERE i < 200 OR i >= 1800
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query II
+SELECT files_processed, files_created
+FROM ducklake_rewrite_data_files('dl', 't', schema => 's', delete_threshold => 0.1)
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes every row it reads of the second old file, which ends that file without a delete file
+statement ok
+DELETE FROM dev.s.t WHERE i >= 1000
+
+statement ok
+DETACH dev
+
+query TI
+SELECT format, count(*) FROM meta.ducklake_delete_file GROUP BY format
+----
+puffin	2
+
+query IT
+SELECT rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+0	NULL
+
+# the 800 rows are a delete file on the written file, a deletion vector as the deletions of the table are
+query TI
+SELECT format, count(*) FROM meta.ducklake_delete_file GROUP BY format
+----
+puffin	3
+
+query IT
+SELECT count(*), list(i ORDER BY i) FILTER (i IN (199, 200, 999, 1000, 1799, 1800)) FROM dl.s.t
+----
+800	[200, 999]

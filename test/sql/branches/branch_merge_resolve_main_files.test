@@ -78,6 +78,11 @@ SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/
 ----
 0
 
+query I
+SELECT count(*) FROM (SELECT * FROM files_before EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0
+
 query IT
 SELECT data_file_id, regexp_replace(regexp_replace(regexp_extract(replace(path, '\', '/'), '(^|/)(main/t/[^/]+)$', 2),
     'ducklake-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}', 'ducklake-<id>'), '\.(parquet|puffin)$', '')

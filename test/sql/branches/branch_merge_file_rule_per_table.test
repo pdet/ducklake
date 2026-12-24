@@ -153,12 +153,16 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'apa
 10	15	NULL
 
 # the file of w was only rewritten and meets nothing, the file of t meets the deletion of main in both snapshots
+statement ok
+CREATE TEMP TABLE shared_plan AS
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'shared', dry_run => true)
+
 query IIIT
 SELECT source_snapshot, snapshot,
     (SELECT table_id FROM meta.ducklake_data_file
      WHERE data_file_id = TRY_CAST(regexp_extract(conflict, 'file with index "(\d+)"', 1) AS BIGINT)),
     regexp_replace(conflict, 'index "\d+"', 'index "N"')
-FROM ducklake_merge_branch('dl', 'shared', dry_run => true)
+FROM shared_plan ORDER BY source_snapshot
 ----
 11	15	1	snapshot 14 of main - attempting to delete from file with index "N" - but another transaction has deleted from it
 12	16	1	snapshot 14 of main - attempting to delete from file with index "N" - but another transaction has deleted from it

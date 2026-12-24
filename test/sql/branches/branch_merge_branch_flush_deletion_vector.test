@@ -54,12 +54,12 @@ DELETE FROM dev.u WHERE i = 5
 statement ok
 CALL ducklake_flush_inlined_data('dev')
 
-# the file of t is one deletion vector without a footer, the file of u holds its two snapshots
+# the file of t is one deletion vector without a footer or a date on its row, the file of u holds its two snapshots
 query IIIITI
 SELECT d.table_id, delete_count, partial_max, (footer_size > 0)::INTEGER, format, snapshot_id
 FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) ORDER BY ALL
 ----
-1	1	6	0	puffin	6
+1	1	NULL	0	puffin	6
 2	2	8	1	puffin	7
 
 statement ok
@@ -95,12 +95,12 @@ SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl
 8	11	0
 9	12	0
 
-# the file of t is the file it was, its row names the snapshot of its event, the file of u is written again
+# the file of t is the file it was and begins at the snapshot of its event, the file of u is written again
 query IIIII
 SELECT d.table_id, (d.delete_file_id = getvariable('t_file'))::INTEGER, delete_count, partial_max, snapshot_id
 FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) ORDER BY ALL
 ----
-1	1	1	9	9
+1	1	1	NULL	9
 2	0	2	11	10
 
 foreach v 9 10 11 12
