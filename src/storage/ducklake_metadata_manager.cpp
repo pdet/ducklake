@@ -6146,7 +6146,7 @@ void DuckLakeMetadataManager::ReadEarlierDeleteFiles(DuckLakeTableEntry &table, 
 	auto query = StringUtil::Format(
 	    "SELECT earlier.data_file_id, earlier.begin_snapshot, earlier.begin_segment, %s\nFROM (%s) earlier",
 	    GetDeleteFileSelectList("earlier"), ChosenDeleteFiles(chain, DeleteFiles(table_id, chain), filter, true));
-	auto result = Query(end_snapshot, query);
+	auto result = QueryInOneStatement(end_snapshot, query);
 	result->ThrowIfError("Failed to get the earlier delete files from DuckLake: ");
 	for (auto &row : *result) {
 		idx_t col_idx = 0;

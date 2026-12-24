@@ -80,3 +80,22 @@ SELECT snapshot_id, i FROM ducklake_table_deletions('{attach}', 'main', 't', 5, 
 5	4
 
 endloop
+
+# the server reads the delete files of a listing in one statement, the earlier files of an undated one in another
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+query I
+SELECT count(*) FROM ducklake_table_deletions('dev_rc', 'main', 't', 4, 8)
+----
+5
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%postgres_query(%'),
+    count(*) FILTER (WHERE query NOT LIKE '%postgres_query(%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_delete_file%'
+----
+2	0
