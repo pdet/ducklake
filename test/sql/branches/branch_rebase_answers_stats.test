@@ -59,11 +59,11 @@ CREATE TEMP TABLE stats_before AS SELECT * FROM meta.ducklake_table_stats
 statement ok
 CREATE TEMP TABLE column_stats_before AS SELECT * FROM meta.ducklake_table_column_stats
 
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main'})
 ----
-4	7	{}	NULL	0	{main=[1]}
-5	8	{}	NULL	0	{main=[2]}
+4	7	{}	NULL	0	{main=[1]}	dev
+5	8	{}	NULL	0	{main=[2]}	dev
 
 statement ok
 CREATE TEMP TABLE stats_behind AS SELECT * FROM meta.ducklake_table_stats

@@ -332,17 +332,11 @@ SELECT source_snapshot FROM ducklake_merge_branch('dl', 'ended')
 ----
 Transaction conflict - attempting to merge branch "ended" - but its snapshot 14 meets snapshot 17 of branch "dev" - attempting to delete from file with index "6" - but another transaction has deleted from it
 
-# by hand the file on data file 2 holds no date above the fork of sib, its id alone finds it, the head of dev is named
-statement ok
-UPDATE meta.ducklake_delete_file SET partial_max = 10 WHERE delete_file_id = 13
-
+# sib continues from a snapshot below all of these and deletes from data file 2 too
 statement error
 SELECT source_snapshot FROM ducklake_merge_branch('dl', 'sib')
 ----
-Transaction conflict - attempting to merge branch "sib" - but its snapshot 11 meets snapshot 20 of branch "dev" - attempting to delete from file with index "2" - but another transaction has deleted from it
-
-statement ok
-UPDATE meta.ducklake_delete_file SET partial_max = 14 WHERE delete_file_id = 13
+Transaction conflict - attempting to merge branch "sib" - but its snapshot 11 meets snapshot 14 of branch "dev" - attempting to delete from file with index "2" - but another transaction has deleted from it
 
 # dev and the four branches read what they read
 query I

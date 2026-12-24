@@ -48,11 +48,11 @@ statement ok
 CREATE TEMP TABLE delete_files_before AS SELECT file.*, event.snapshot_id FROM meta.ducklake_delete_file file
     JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id) WHERE event.branch_id = 0
 
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
 ----
-4	6	{tables_deleted_from=[1]}	NULL	1	{both=[1]}
-5	7	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
+4	6	{tables_deleted_from=[1]}	NULL	1	{both=[1]}	dev
+5	7	{tables_deleted_from=[1]}	NULL	0	{both=[1]}	dev
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -74,12 +74,12 @@ DETACH dev
 statement ok
 INSERT INTO dl.t VALUES (10)
 
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
 ----
-6	8	{tables_deleted_from=[1]}	NULL	1	{both=[1]}
-7	9	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
-8	10	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
+6	8	{tables_deleted_from=[1]}	NULL	1	{both=[1]}	dev
+7	9	{tables_deleted_from=[1]}	NULL	0	{both=[1]}	dev
+8	10	{tables_deleted_from=[1]}	NULL	0	{both=[1]}	dev
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',

@@ -71,12 +71,12 @@ CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
 ----
 Cannot rebase branch "dev" yet, table 1 cannot take both
 
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
-5	7	{}	NULL	0	{main=[1]}
-6	8	{}	NULL	0	{main=[1]}
-7	9	{tables_inserted_into=[2]}	NULL	0	{}
+5	7	{}	NULL	0	{main=[1]}	dev
+6	8	{}	NULL	0	{main=[1]}	dev
+7	9	{tables_inserted_into=[2]}	NULL	0	{}	dev
 
 # the rebase writes and removes no file, it schedules the two files of the branch for t
 query II

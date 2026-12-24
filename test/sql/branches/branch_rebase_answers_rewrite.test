@@ -70,17 +70,17 @@ ORDER BY table_id
 2	8	10	1	[main, both]
 
 # one delete file is written again, the other one is left out
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 2: 'main'})
 ----
-7	11	{tables_deleted_from=[1]}	NULL	1	{both=[1]}
-8	12	{}	NULL	0	{main=[2]}
+7	11	{tables_deleted_from=[1]}	NULL	1	{both=[1]}	dev
+8	12	{}	NULL	0	{main=[2]}	dev
 
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
 ----
-7	11	{tables_deleted_from=[1]}	NULL	1	{both=[1]}
-8	12	{}	NULL	0	{main=[2]}
+7	11	{tables_deleted_from=[1]}	NULL	1	{both=[1]}	dev
+8	12	{}	NULL	0	{main=[2]}	dev
 
 query IIII
 SELECT f.table_id, v.branch_id, v.snapshot_id, f.delete_count

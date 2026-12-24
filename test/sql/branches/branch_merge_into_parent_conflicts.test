@@ -226,11 +226,11 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_calm (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'calm')
 
-# part deleted from a data file dev rewrote since the fork, one snapshot below the head of dev
+# part deleted from a data file dev rewrote since the fork, its deletion follows the rows into the file of the rewrite
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'part', dry_run => true)
 ----
-14	18	snapshot 16 of branch "dev" - attempting to delete from file with index "1" - but another transaction has compacted it
+14	18	NULL
 
 # whole meets no commit of dev and merges, dev reads the file the rewrite wrote and no row of data file 10
 query IITI

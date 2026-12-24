@@ -190,13 +190,13 @@ statement ok
 ROLLBACK
 
 # with the answers it lands: t takes both and its commit moves whole with u, v and the dropped x take main
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 3: 'main', 5: 'main'})
 ----
-11	15	{tables_inserted_into=[1, 2]}	NULL	0	{both=[1]}
-12	16	{}	NULL	0	{main=[3]}
-13	17	{tables_inserted_into=[4]}	NULL	0	{}
-14	18	{}	NULL	0	{main=[5]}
+11	15	{tables_inserted_into=[1, 2]}	NULL	0	{both=[1]}	dev
+12	16	{}	NULL	0	{main=[3]}	dev
+13	17	{tables_inserted_into=[4]}	NULL	0	{}	dev
+14	18	{}	NULL	0	{main=[5]}	dev
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',

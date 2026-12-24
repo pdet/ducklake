@@ -55,13 +55,13 @@ DETACH dev
 statement ok
 DELETE FROM dl.t WHERE i = 2
 
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
-3	5	{}	NULL	0	{main=[1]}
-4	6	{}	NULL	0	{main=[1]}
-5	7	{tags_created=[keep]}	NULL	0	{}
-6	8	{snapshots_expired=[3]}	NULL	0	{}
+3	5	{}	NULL	0	{main=[1]}	dev
+4	6	{}	NULL	0	{main=[1]}	dev
+5	7	{tags_created=[keep]}	NULL	0	{}	dev
+6	8	{snapshots_expired=[3]}	NULL	0	{}	dev
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -92,13 +92,13 @@ DETACH dev
 statement ok
 INSERT INTO dl.t VALUES (9)
 
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_rebase_branch('dl', 'dev')
 ----
-5	7	{}	NULL	0	{}
-6	8	{}	NULL	0	{}
-7	9	{tags_created=[keep]}	NULL	0	{}
-8	10	{snapshots_expired=[5]}	NULL	0	{}
+5	7	{}	NULL	0	{}	dev
+6	8	{}	NULL	0	{}	dev
+7	9	{tags_created=[keep]}	NULL	0	{}	dev
+8	10	{snapshots_expired=[5]}	NULL	0	{}	dev
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',

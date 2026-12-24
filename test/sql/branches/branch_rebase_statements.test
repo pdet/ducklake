@@ -93,7 +93,7 @@ FROM meta_{side}.ducklake_branch b WHERE b.branch_name = 'dev'
 endloop
 
 # a merge and a rebase return one plan
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_merge_branch('dl_merged', 'dev', dry_run => true)
 ----
 6	11	{tables_inserted_into=[1]}	NULL	0	{}	dev
@@ -101,7 +101,7 @@ SELECT * FROM ducklake_merge_branch('dl_merged', 'dev', dry_run => true)
 8	13	{tables_deleted_from=[1]}	NULL	0	{}	dev
 9	14	{tables_deleted_from=[1]}	NULL	0	{}	dev
 
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_rebase_branch('dl_rebased', 'dev', dry_run => true)
 ----
 6	11	{tables_inserted_into=[1]}	NULL	0	{}	dev

@@ -770,7 +770,7 @@ DETACH dry
 statement ok
 CREATE TABLE plan AS SELECT * FROM ducklake_rebase_branch('dl', 'dry', dry_run => true)
 
-query IITTIT
+query IITTITT
 SELECT * FROM plan
 ----
 13	14	{tables_inserted_into=[2]}	NULL	0	{}	dry
@@ -816,7 +816,7 @@ Invalid Input Error: Cannot merge branch "dry", this transaction rebases it alre
 statement ok
 BEGIN
 
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_merge_branch('dl', 'dry', dry_run => true) UNION ALL
     SELECT * FROM ducklake_rebase_branch('dl', 'dry')
 ----

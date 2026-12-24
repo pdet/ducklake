@@ -147,25 +147,26 @@ SELECT list(i ORDER BY i) FROM at_kid.t
 ----
 [12, 13, 14, 15, 16]
 
-# dev writes that data file again without its deleted row, a rebase of kid meets the rewrite
+# dev writes that data file again without its deleted row, the deletion of kid follows its row into the new file
 query II
 SELECT files_processed, files_created FROM ducklake_rewrite_data_files('at_dev', 't', delete_threshold => 0)
 ----
 1	1
 
-include test/template/branch_lake_state.test_template
+statement ok
+DETACH at_kid
 
-statement error
-CALL ducklake_rebase_branch('dl', 'kid')
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'kid')
 ----
-<REGEX>:.*Transaction conflict - attempting to rebase branch "kid" - but its snapshot 18 meets snapshot 16 of branch "dev" - attempting to delete from file with index "0" - but another transaction has compacted it.*
+15	17	NULL	1
+16	18	NULL	0
+17	19	NULL	0
+18	20	NULL	1
 
-include test/template/branch_lake_state.test_template
-
-query II
-SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
-----
-2	1
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
 
 query TT
 SELECT (SELECT list(i ORDER BY i) FROM at_kid.t), (SELECT list(i ORDER BY i) FROM at_dev.t)

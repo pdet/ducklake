@@ -46,12 +46,12 @@ DETACH dev
 statement ok
 INSERT INTO dl.t VALUES (9)
 
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
-4	6	{}	NULL	0	{main=[1]}
-5	7	{tables_inserted_into=[2]}	NULL	0	{}
-6	8	{}	NULL	0	{main=[1]}
+4	6	{}	NULL	0	{main=[1]}	dev
+5	7	{tables_inserted_into=[2]}	NULL	0	{}	dev
+6	8	{}	NULL	0	{main=[1]}	dev
 
 # the branch expires its first emptied commit at its snapshot 9
 statement ok
@@ -83,13 +83,13 @@ DETACH dev
 statement ok
 DELETE FROM dl.t WHERE i = 1
 
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_rebase_branch('dl', 'dev')
 ----
-6	8	{}	NULL	0	{}
-7	9	{tables_inserted_into=[2]}	NULL	0	{}
-8	10	{}	NULL	0	{}
-9	11	{snapshots_expired=[6]}	NULL	0	{}
+6	8	{}	NULL	0	{}	dev
+7	9	{tables_inserted_into=[2]}	NULL	0	{}	dev
+8	10	{}	NULL	0	{}	dev
+9	11	{snapshots_expired=[6]}	NULL	0	{}	dev
 
 # main expires the snapshot that names the answers of the first rebase
 query I
@@ -102,13 +102,13 @@ SELECT count(*) FROM ducklake_snapshots('dl') WHERE snapshot_id = 6
 ----
 0
 
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_merge_branch('dl', 'dev')
 ----
-8	10	{}	NULL	0	{}
-9	11	{tables_inserted_into=[2]}	NULL	0	{}
-10	12	{}	NULL	0	{}
-11	13	{snapshots_expired=[8]}	NULL	0	{}
+8	10	{}	NULL	0	{}	dev
+9	11	{tables_inserted_into=[2]}	NULL	0	{}	dev
+10	12	{}	NULL	0	{}	dev
+11	13	{snapshots_expired=[8]}	NULL	0	{}	dev
 
 query TT
 SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)

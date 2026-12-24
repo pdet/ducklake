@@ -82,21 +82,21 @@ FROM ducklake_merge_conflicts('dl', 'dev')
 1	4	5	3	[main, both]
 
 # the rebase lands with the answer and returns the rows of its dry run
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
 ----
-4	6	{}	NULL	0	{main=[1]}
-5	7	{tables_inserted_into=[2]}	NULL	0	{}
-6	8	{}	NULL	0	{main=[1]}
-7	9	{}	NULL	0	{main=[1]}
+4	6	{}	NULL	0	{main=[1]}	dev
+5	7	{tables_inserted_into=[2]}	NULL	0	{}	dev
+6	8	{}	NULL	0	{main=[1]}	dev
+7	9	{}	NULL	0	{main=[1]}	dev
 
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
-4	6	{}	NULL	0	{main=[1]}
-5	7	{tables_inserted_into=[2]}	NULL	0	{}
-6	8	{}	NULL	0	{main=[1]}
-7	9	{}	NULL	0	{main=[1]}
+4	6	{}	NULL	0	{main=[1]}	dev
+5	7	{tables_inserted_into=[2]}	NULL	0	{}	dev
+6	8	{}	NULL	0	{main=[1]}	dev
+7	9	{}	NULL	0	{main=[1]}	dev
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id

@@ -120,27 +120,27 @@ statement ok
 CREATE TEMP TABLE column_stats_before AS SELECT * FROM meta.ducklake_table_column_stats
 
 # with both for every table the rebase moves each commit whole and returns the rows of its dry run
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true,
     resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'both', 5: 'both', 6: 'both'})
 ----
-13	20	{tables_inserted_into=[1]}	NULL	0	{both=[1]}
-14	21	{tables_deleted_from=[2]}	NULL	0	{both=[2]}
-15	22	{tables_inserted_into=[3]}	NULL	0	{both=[3]}
-16	23	{tables_deleted_from=[4]}	NULL	0	{both=[4]}
-17	24	{tables_inserted_into=[5], tables_delete_attempted=[5]}	NULL	0	{both=[5]}
-18	25	{tables_inserted_into=[6], tables_delete_attempted=[6]}	NULL	0	{both=[6]}
+13	20	{tables_inserted_into=[1]}	NULL	0	{both=[1]}	dev
+14	21	{tables_deleted_from=[2]}	NULL	0	{both=[2]}	dev
+15	22	{tables_inserted_into=[3]}	NULL	0	{both=[3]}	dev
+16	23	{tables_deleted_from=[4]}	NULL	0	{both=[4]}	dev
+17	24	{tables_inserted_into=[5], tables_delete_attempted=[5]}	NULL	0	{both=[5]}	dev
+18	25	{tables_inserted_into=[6], tables_delete_attempted=[6]}	NULL	0	{both=[6]}	dev
 
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_rebase_branch('dl', 'dev',
     resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'both', 5: 'both', 6: 'both'})
 ----
-13	20	{tables_inserted_into=[1]}	NULL	0	{both=[1]}
-14	21	{tables_deleted_from=[2]}	NULL	0	{both=[2]}
-15	22	{tables_inserted_into=[3]}	NULL	0	{both=[3]}
-16	23	{tables_deleted_from=[4]}	NULL	0	{both=[4]}
-17	24	{tables_inserted_into=[5], tables_delete_attempted=[5]}	NULL	0	{both=[5]}
-18	25	{tables_inserted_into=[6], tables_delete_attempted=[6]}	NULL	0	{both=[6]}
+13	20	{tables_inserted_into=[1]}	NULL	0	{both=[1]}	dev
+14	21	{tables_deleted_from=[2]}	NULL	0	{both=[2]}	dev
+15	22	{tables_inserted_into=[3]}	NULL	0	{both=[3]}	dev
+16	23	{tables_deleted_from=[4]}	NULL	0	{both=[4]}	dev
+17	24	{tables_inserted_into=[5], tables_delete_attempted=[5]}	NULL	0	{both=[5]}	dev
+18	25	{tables_inserted_into=[6], tables_delete_attempted=[6]}	NULL	0	{both=[6]}	dev
 
 # the lists of the branch move as they are, the snapshot of main records the tables that took both
 query IIT
