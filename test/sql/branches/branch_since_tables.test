@@ -681,9 +681,12 @@ FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id IN (10, 11) OR ta
 statement ok
 ROLLBACK
 
-# by hand, the row of the dropped schema p is gone, its table is named without a schema
+# by hand, the row and the end of the dropped schema p are gone, its table is named without a schema
 statement ok
 DELETE FROM meta.ducklake_schema WHERE schema_name = 'p'
+
+statement ok
+DELETE FROM meta.ducklake_schema_visibility WHERE schema_id = 15
 
 query ITTTTTTIIIIIII
 SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
