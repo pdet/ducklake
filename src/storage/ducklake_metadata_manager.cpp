@@ -7168,7 +7168,9 @@ string DuckLakeMetadataManager::InlinedTableRegistrationTuple(idx_t table_id, co
 	return StringUtil::Format("(%d, {SNAPSHOT_ID}, %d, %s, %d)", branch_id, table_id, name, schema_version);
 }
 
-string DuckLakeMetadataManager::MoveInlinedTablesSql(const DuckLakeBranchMerge &merge) {
+string
+DuckLakeMetadataManager::MoveInlinedTablesSql(const DuckLakeBranchMerge &merge,
+                                              const std::function<string(const string &)> &bounded_lock_wait_sql) {
 	if (merge.inlined_tables.empty()) {
 		return string();
 	}
@@ -7205,9 +7207,9 @@ string DuckLakeMetadataManager::MoveInlinedTablesSql(const DuckLakeBranchMerge &
 		                              col_names.branch_id, merge.branch.branch_id);
 	}
 	MarkPendingCacheClear();
-	auto result = renames.empty() ? string() : BoundedLockWaitSql(renames);
+	auto result = renames.empty() ? string() : bounded_lock_wait_sql(renames);
 	result += updates;
-	return drops.empty() ? result : result + BoundedLockWaitSql(drops);
+	return drops.empty() ? result : result + bounded_lock_wait_sql(drops);
 }
 
 string DuckLakeMetadataManager::LatestInlinedTableQuery(idx_t table_id, idx_t branch_id) {
