@@ -58,9 +58,9 @@ DETACH dev
 statement ok
 INSERT INTO dl.o VALUES (1)
 
-# no function creates a branch on a kept commit yet, kid continues from snapshot 4 of the row without a name by hand
+# the reset kept snapshot 4 on the row without a name, kid continues from it there
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (9, 'kid', 1, 4)
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev', version => 4)
 
 statement error
 SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
@@ -78,23 +78,23 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 0	main	NULL	NULL
 1	(empty)	0	3
 2	dev	1	5
-9	kid	1	4
+3	kid	1	4
 
 # without the second reader the branch is rebased
 statement ok
-DELETE FROM meta.ducklake_branch WHERE branch_id = 9
+CALL ducklake_drop_branch('dl', 'kid')
 
 query IITT
 SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_rebase_branch('dl', 'dev') ORDER BY source_snapshot
 ----
-4	7	{tables_inserted_into=[1]}	NULL
-5	8	{tables_inserted_into=[1]}	NULL
-6	9	{tables_inserted_into=[1]}	NULL
+4	9	{tables_inserted_into=[1]}	NULL
+5	10	{tables_inserted_into=[1]}	NULL
+6	11	{tables_inserted_into=[1]}	NULL
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-3	dev	0	6
+4	dev	0	8
 
 include test/template/branch_write_invariants.test_template
