@@ -94,6 +94,7 @@
         "test/sql/branches/branch_cherry_pick_onto_branch_expiry_sqlite.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_beside_source_sqlite.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_beside_target_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_onto_branch_inlined_sqlite.test",
         "test/sql/concurrent/column_id_counter_concurrent_sqlite.test",
         "test/sql/concurrent/id_counter_concurrent_sqlite.test",
         "test/sql/retry/retry_conflict_read_branch_events_sqlite.test",
@@ -192,6 +193,7 @@
         "test/sql/branches/postgres_branch_cherry_pick_onto_branch_expiry_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_onto_branch_beside_source_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_onto_branch_beside_target_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_onto_branch_inlined_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_refusal_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_torn_listing.test",
         "test/sql/branches/postgres_branch_cherry_pick_onto_branch_torn_listing.test",
@@ -644,6 +646,12 @@
         "test/sql/branches/branch_cherry_pick_inlined_limits.test",
         "test/sql/branches/branch_cherry_pick_inlined_refusal.test",
         "test/sql/branches/branch_cherry_pick_failed_call_inlined_read.test"
+      ]
+    },
+    {
+      "reason": "Picks commits that hold inlined rows onto a branch, which a cherry pick refuses on a Quack catalog, test/sql/quack/branch_cherry_pick_onto_branch.test covers the refusal",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_onto_branch_inlined.test"
       ]
     },
     {
