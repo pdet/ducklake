@@ -106,6 +106,7 @@
         "test/sql/branches/branch_cherry_pick_range_beside_inlined_target_sqlite.test",
         "test/sql/branches/branch_cherry_pick_range_beside_maintenance_sqlite.test",
         "test/sql/branches/branch_cherry_pick_range_beside_rebase_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_range_inlined_sqlite.test",
         "test/sql/concurrent/column_id_counter_concurrent_sqlite.test",
         "test/sql/concurrent/id_counter_concurrent_sqlite.test",
         "test/sql/retry/retry_conflict_read_branch_events_sqlite.test",
@@ -216,6 +217,7 @@
         "test/sql/branches/postgres_branch_cherry_pick_onto_branch_inlined_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_refusal_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_range_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_range_inlined_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_torn_listing.test",
         "test/sql/branches/postgres_branch_cherry_pick_onto_branch_torn_listing.test",
         "test/sql/concurrent/column_id_counter_concurrent_postgres.test",
@@ -710,6 +712,7 @@
       "reason": "Picks commits of a branch that hold inlined rows beside commits of the branch, which a cherry pick refuses on a Quack catalog, test/sql/quack/branch_cherry_pick_inlined_refusal.test covers the refusal",
       "paths": [
         "test/sql/branches/branch_cherry_pick_beside_source_inlined.test",
+        "test/sql/branches/branch_cherry_pick_range_inlined.test",
         "test/sql/branches/branch_write_inlined_cherry_pick_source.test"
       ]
     },
