@@ -145,12 +145,16 @@ SELECT files_processed, files_created FROM ducklake_rewrite_data_files('at_late'
 statement ok
 DETACH at_late
 
-statement error
-CALL ducklake_rebase_branch('dl', 'late')
+# a rebase would move the rewrite, by hand it is a compaction, as an older version lists it
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict
+FROM ducklake_rebase_branch('dl', 'late', dry_run => true)
 ----
-Cannot rebase branch "late" yet, branch "dev" has committed since snapshot 7, which the branch continues from, and snapshot 11 of the branch rewrote data files
+8	9	0	NULL
+9	10	1	NULL
+10	11	0	NULL
+11	12	0	NULL
 
-# by hand the rewrite is a compaction, as an older version lists it
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'compacted_table:1' WHERE branch_id = 5 AND snapshot_id = 11
 

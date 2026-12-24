@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_rebase_reset_rewritten.test
-# description: a rebase of a reset branch is refused where a commit the reset kept rewrote data files
+# description: a rebase of a reset branch moves a rewrite of data files the reset kept
 # group: [branches]
 
 require ducklake
@@ -54,31 +54,61 @@ CALL ducklake_reset_branch('dl', 'dev', version => 6)
 statement ok
 INSERT INTO dl.o VALUES (1)
 
-statement error
-SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
-----
-Cannot rebase branch "dev" yet, main has committed since snapshot 3, which the branch continues from, and snapshot 6 of the branch rewrote data files
+foreach dry_run true false
 
-statement error
-CALL ducklake_rebase_branch('dl', 'dev')
+query IITTI
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => {dry_run})
 ----
-Cannot rebase branch "dev" yet, main has committed since snapshot 3, which the branch continues from, and snapshot 6 of the branch rewrote data files
+4	7	{tables_inserted_into=[1]}	NULL	0
+5	8	{tables_deleted_from=[1]}	NULL	0
+6	9	{rewrite_delete=[1]}	NULL	0
+
+endloop
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-1	(empty)	0	3
-2	dev	1	6
+3	dev	0	6
+
+# the data file of main ends at the delete, that of dev and its delete file where the file of the rewrite begins
+query III
+SELECT snapshot_id, is_delete::BOOLEAN, count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 3 GROUP BY ALL
+ORDER BY ALL
+----
+7	false	1
+8	true	1
+9	false	1
+9	true	1
+
+query II
+SELECT snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file_visibility WHERE branch_id = 3 ORDER BY ALL
+----
+8	false
+9	true
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-query IT
-SELECT (SELECT id FROM dev.current_snapshot()), list(i ORDER BY i) FROM dev.t
+query ITTT
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t),
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 8)), (SELECT count(*) FROM dev.t AT (VERSION => 7))
 ----
-6	[26, 27, 28, 29]
+9	[26, 27, 28, 29]	[26, 27, 28, 29]	13
+
+# behind one more commit an expiry of the moved snapshots takes the data file and its delete file
+statement ok
+INSERT INTO dev.t VALUES (30)
+
+statement ok
+CALL ducklake_expire_snapshots('dev', versions => [7, 8, 9])
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_delete_file WHERE table_id = 1), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+0	[26, 27, 28, 29, 30]
 
 statement ok
 DETACH dev

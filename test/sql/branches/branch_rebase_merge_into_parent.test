@@ -228,18 +228,26 @@ SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
 14	15
 15	16
 
-# a rebase moves no rewrite, dev holds the one of kid
+# a rebase moves the rewrite kid gave dev with the other commits of dev
 statement ok
 CALL ducklake_drop_branch('dl', 'mid')
 
-statement error
-CALL ducklake_rebase_branch('dl', 'dev')
+query III
+SELECT count(*), max(snapshot), sum(rewritten_files) FROM ducklake_rebase_branch('dl', 'dev')
 ----
-Cannot rebase branch "dev" yet, main has committed since snapshot 5, which the branch continues from, and snapshot 16 of the branch rewrote data files
+11	23	0
 
-query IT
-SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
+statement ok
+DETACH at_dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+query ITT
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 21))
 ----
-16	[1, 10, 20, 30, 41]
+23	[1, 10, 20, 30, 41]	[1, 10, 20, 30, 40, 41]
 
 include test/template/branch_write_invariants.test_template

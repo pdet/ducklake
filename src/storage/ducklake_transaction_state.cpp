@@ -3169,8 +3169,6 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			obstacle = "flushed inlined data";
 		} else if (!changes.tables_compacted.empty()) {
 			obstacle = "lists a compaction of an older version";
-		} else if (merge.rebase && !changes.tables_rewrite_delete.empty()) {
-			obstacle = "rewrote data files";
 		}
 		if (!obstacle.empty()) {
 			throw NotImplementedException(
