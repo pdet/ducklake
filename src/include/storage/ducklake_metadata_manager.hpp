@@ -788,8 +788,7 @@ public:
 	//! The data files and delete files with an event of one of the branches and no event of another branch
 	//! An event of a branch up to its kept snapshot counts as one of another branch
 	DuckLakeBranchFiles ListBranchFiles(const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept);
-	//! The tables, specs and macros with a row of one of the branches and no row of another branch, sorted by id
-	//! A row of a branch up to its kept snapshot counts as one of another branch
+	//! The tables, specs and macros that only rows of the branches name, sorted by id, kept as in ListBranchFiles
 	DuckLakeBranchRowIds ListBranchRowIds(const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept);
 	//! The listing of the inlined deletion tables the transaction's snapshot shares
 	shared_ptr<const unordered_set<string>> InlinedDeletionTables();
