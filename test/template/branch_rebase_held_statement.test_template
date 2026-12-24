@@ -92,7 +92,7 @@ onlyif held=size
 statement ok
 PRAGMA database_size
 
-# the reads of t first ask for version 4, as the transaction looks up each AT clause once
+# the reads of t first ask for version 4, as the transaction keeps the snapshot of an AT clause it looked up
 onlyif threadid=0
 onlyif held=version
 query I
