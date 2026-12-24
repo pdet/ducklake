@@ -67,7 +67,7 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 
 # the table stands once with each version once, the delete came with the second attempt
 query ITI
-SELECT * FROM meta.ducklake_inlined_data_tables
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0
 ----
 1	ducklake_inlined_data_1_1	1
 
@@ -102,7 +102,7 @@ SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
 1	2	2
 
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 0
 

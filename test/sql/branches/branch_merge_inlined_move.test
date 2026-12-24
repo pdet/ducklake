@@ -57,7 +57,8 @@ set variable table_count_begin <variable:table_count_begin>
 set variable table_count_end <variable:table_count_end>
 
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
 ----
 1	3	1	ducklake_inlined_data_1_2_1	2
 
@@ -100,7 +101,7 @@ SELECT * FROM meta.ducklake_inlined_data_1_1 ORDER BY ALL
 
 # the registration and the table of the branch went with the branch
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 0
 
