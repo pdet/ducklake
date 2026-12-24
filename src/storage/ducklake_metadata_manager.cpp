@@ -6174,7 +6174,9 @@ FROM main_results
 		}
 
 		auto read_deletions = inlined_deletions.find(file_id);
-		if (read_deletions != inlined_deletions.end()) {
+		// a data file has an entry for each delete file, only one scans its inlined deletions
+		if (read_deletions != inlined_deletions.end() &&
+		    (entry.file_deleted || files_with_inlined_deletions.insert(file_id).second)) {
 			for (auto &deletion : read_deletions->second) {
 				if (deletion.second >= start_snapshot.snapshot_id) {
 					entry.inlined_file_deletions.insert(deletion);
@@ -6182,7 +6184,6 @@ FROM main_results
 			}
 		}
 		// Parse inlined file deletions from the LIST column (last column)
-		// a data file has an entry for each delete file, only one scans its inlined deletions
 		if (!row.IsNull(col_idx) && (entry.file_deleted || files_with_inlined_deletions.insert(file_id).second)) {
 			auto deletions_list = row.GetValue<Value>(col_idx);
 			auto &list_children = ListValue::GetChildren(deletions_list);
