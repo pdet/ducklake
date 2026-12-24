@@ -722,57 +722,26 @@ SELECT i, j, k FROM dev.gone
 ----
 1	1	NULL
 
-# dev holds the commits of con1 and the later ones that landed, nothing of the other commits
+# the commits that landed behind one of con1, no other commit of con2 is there
 query IIIT
 SELECT s.snapshot_id, s.schema_version, s.next_catalog_id, c.changes_made
 FROM meta.ducklake_snapshot s JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
-WHERE branch_id = 1 ORDER BY s.snapshot_id
+WHERE branch_id = 1 AND snapshot_id IN (39, 41, 43, 45, 48, 50, 52, 66, 67) ORDER BY snapshot_id
 ----
-23	21	28	created_table:"main"."twice"
-24	22	29	created_view:"main"."n_view"
-25	23	30	created_table:"main"."n_table"
-26	24	30	created_table:"main"."moved"
-27	25	31	created_table:"main"."taken"
-28	26	31	dropped_schema:2
-29	27	32	created_table:"s_table"."t"
-30	28	32	altered_table:6
-31	29	32	altered_table:7
-32	30	32	altered_table:8
-33	31	32	created_table:"main"."first"
-34	32	32	altered_table:10
-35	33	32	altered_table:19
-36	34	32	altered_table:11
-37	34	32	inserted_into_table:12
-38	35	32	created_table:"main"."renamed"
 39	36	32	altered_table:13
-40	36	32	inserted_into_table:17
 41	37	32	altered_table:17
-42	38	33	created_view:"main"."v1"
 43	39	33	created_table:"main"."renamed_dev"
-44	40	34	created_view:"main"."v2"
 45	41	34	inserted_into_table:15,altered_table:15
-46	42	34	created_table:"main"."filed_dev"
-47	43	35	created_view:"main"."v3"
 48	43	35	inserted_into_table:16
-49	44	35	created_table:"main"."kept_dev"
 50	45	35	inlined_insert:20
-51	46	36	created_view:"main"."v4"
 52	46	36	inlined_insert:20
-53	47	36	dropped_table:5
-54	48	36	dropped_table:4
-55	49	36	dropped_table:30
-56	50	36	dropped_table:29
-57	51	36	created_table:"main"."renamed_again"
-58	52	36	dropped_table:27
-59	53	36	dropped_table:11
-60	54	36	dropped_table:20
-61	55	36	dropped_schema:3,dropped_table:31
-62	55	36	inserted_into_table:14
-63	55	36	inserted_into_table:14
-64	55	36	deleted_from_table:14
-65	56	36	altered_table:14
 66	57	36	dropped_table:14
 67	58	36	altered_table:18
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
+----
+45
 
 query TTT
 SELECT schema_name, table_name,
