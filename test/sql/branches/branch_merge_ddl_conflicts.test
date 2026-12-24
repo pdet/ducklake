@@ -54,9 +54,15 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BAS
 
 endloop
 
-# the branch one drops a view at 21 that main comments on for the first time
+# the branch one drops a view main comments on for the first time and comments on two views main renames at 21 to 23
 statement ok
 DROP VIEW one.first
+
+statement ok
+COMMENT ON VIEW one.away IS 'one'
+
+statement ok
+COMMENT ON COLUMN one.twice.x IS 'one'
 
 # the commits of dev at 21 to 34, the drop of free meets nothing
 foreach name second first on_col
@@ -166,6 +172,8 @@ query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'one', dry_run => true)
 ----
 21	36	snapshot 24 of main - attempting to drop view with index "5" - but another transaction has altered it
+22	37	snapshot 32 of main - attempting to alter view with index "13" - but another transaction has renamed it
+23	38	snapshot 31 of main - attempting to alter view with index "12" - but another transaction has renamed it
 
 # the calls end with the first conflict and write nothing
 statement error
