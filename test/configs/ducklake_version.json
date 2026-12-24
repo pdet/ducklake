@@ -1075,7 +1075,11 @@
         "test/sql/branches/branch_ddl_name_maps.test",
         "test/sql/branches/branch_merge_ddl_tables.test",
         "test/sql/branches/branch_rebase_ddl_tables.test",
-        "test/sql/branches/branch_reset_ddl_tables.test"
+        "test/sql/branches/branch_reset_ddl_tables.test",
+        "test/sql/branches/branch_ddl_table_conflict.test",
+        "test/sql/branches/sqlite_wal_branch_ddl_table_conflict.test",
+        "test/sql/branches/branch_drop_ddl_writer.test",
+        "test/sql/branches/sqlite_wal_branch_drop_ddl_writer.test"
       ]
     }
   ]
