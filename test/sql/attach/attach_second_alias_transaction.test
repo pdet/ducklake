@@ -138,7 +138,7 @@ ATTACH OR REPLACE ':memory:' AS __ducklake_metadata_held
 statement error con1
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS second
 ----
-Unique file handle conflict
+Failed to attach DuckLake MetaData "__ducklake_metadata_second"
 
 statement ok con2
 ROLLBACK
