@@ -1275,7 +1275,8 @@ public:
 	//! The statements that give it the other rows of the merged branch, the changes rows as copies
 	static string MoveBranchRowsSql(const DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables);
 	//! The statements that give the inlined data tables of a moved branch to the branch that takes its rows
-	string MoveInlinedTablesSql(const DuckLakeBranchMerge &merge, const DuckLakeBranchChain &chain);
+	string MoveInlinedTablesSql(const DuckLakeBranchMerge &merge, const DuckLakeBranchChain &chain,
+	                            const std::function<string(const string &)> &bounded_lock_wait_sql);
 	//! The statements that delete what a branch wrote beside its files for the tables a merge leaves out
 	static string LeaveOutBranchTablesSql(idx_t branch_id, const set<TableIndex> &tables,
 	                                      const set<TableIndex> &inlined, const DuckLakeInlinedTables &inlined_tables);
