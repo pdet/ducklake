@@ -22,8 +22,8 @@ CREATE TABLE lake.{name} AS SELECT range::INTEGER AS i FROM range(3)
 
 endloop
 
-# the branches get the ids 1 to 5 and continue from snapshot 2 of main
-foreach name kept landed open other dev
+# the branches get the ids 1 to 8 and continue from snapshot 2 of main
+foreach name kept landed open rebased last other said dev
 
 statement ok
 CALL ducklake_create_branch('lake', '{name}', version => 2)
@@ -34,31 +34,59 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_
 
 endloop
 
-# 3 of kept, of landed and of open have equal lists, 3 of other inserts into u and kept has a 4
-foreach table kept.t landed.t open.t other.u kept.t
+# 3 of said has an author and 3 of other inserts into u, the other branches have equal commits as their 3
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO said.t VALUES (10)
+
+statement ok
+CALL ducklake_set_commit_message('said', 'ann', NULL)
+
+statement ok
+COMMIT
+
+foreach table kept.t landed.t open.t rebased.t last.t other.u
 
 statement ok
 INSERT INTO {table} VALUES (10)
 
 endloop
 
-# dev picks 3 of kept, of open and of other as its 3 to 5
-foreach name kept open other
+# landed and last end with their 3, the other branches have a 4
+foreach table kept.t open.t rebased.t other.u said.t
+
+statement ok
+INSERT INTO {table} VALUES (11)
+
+endloop
+
+# dev picks the 3 of six branches as its 3 to 8
+foreach name kept open rebased last other said
 
 statement ok
 CALL ducklake_cherry_pick('dev', '{name}', 3)
 
 endloop
 
+# a rebase gives rebased the id 9
 statement ok
-CALL ducklake_drop_branch('lake', 'other')
+CALL ducklake_rebase_branch('lake', 'rebased')
+
+foreach name last other said
+
+statement ok
+CALL ducklake_drop_branch('lake', '{name}')
+
+endloop
 
 query II
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('lake', 'landed')
 ----
-3	9
+3	15
 
-# a reset of kept to its 3 gives it the id 6, late gets the id 7
+# a reset of kept to its 3 gives it the id 10, late gets the id 11
 statement ok
 CALL ducklake_reset_branch('lake', 'kept', version => 3)
 
@@ -69,8 +97,12 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
 
+loop i 10 12
+
 statement ok
-INSERT INTO late.t VALUES (10)
+INSERT INTO late.t VALUES ({i})
+
+endloop
 
 statement ok
 CALL ducklake_cherry_pick('dev', 'late', 3)
@@ -81,16 +113,19 @@ CALL ducklake_drop_branch('lake', 'late')
 query II
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('lake', 'kept')
 ----
-3	14
+3	20
 
-# 14 of main is met by the pick of 3 of kept and by no pick of another branch
+# 20 of main is met by the pick of 3 of kept and by no pick of another branch
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'dev', dry_run => true)
 ----
-3	16	snapshot 14 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked
-4	17	NULL
-5	18	NULL
-6	19	NULL
+3	22	snapshot 20 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked
+4	23	NULL
+5	24	NULL
+6	25	NULL
+7	26	NULL
+8	27	NULL
+9	28	NULL
 
 include test/template/branch_write_invariants.test_template
 
