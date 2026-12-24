@@ -49,7 +49,7 @@ statement ok
 INSERT INTO dl.held VALUES (9000), (9001)
 
 query II
-SELECT table_id, count(*) FROM meta.ducklake_inlined_data_tables GROUP BY ALL ORDER BY ALL
+SELECT table_id, count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 GROUP BY ALL ORDER BY ALL
 ----
 2	1
 
@@ -90,7 +90,7 @@ CALL ducklake_merge_branch('dl', 'dev')
 
 # the merge made the inlined data table of bare
 query IIT
-SELECT table_id, schema_version, table_name FROM meta.ducklake_inlined_data_tables ORDER BY ALL
+SELECT table_id, schema_version, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 ORDER BY ALL
 ----
 1	1	ducklake_inlined_data_1_1
 2	2	ducklake_inlined_data_2_2
