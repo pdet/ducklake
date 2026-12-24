@@ -1082,7 +1082,12 @@
         "test/sql/branches/branch_ddl_specs_defaults.test",
         "test/sql/branches/branch_ddl_column_ids.test",
         "test/sql/branches/branch_ddl_dropped_column_ids.test",
-        "test/sql/branches/branch_ddl_no_table_stats.test"
+        "test/sql/branches/branch_ddl_no_table_stats.test",
+        "test/sql/branches/branch_ddl_schema_versions.test",
+        "test/sql/branches/branch_ddl_inlined_child.test",
+        "test/sql/branches/branch_ddl_flush_altered.test",
+        "test/sql/branches/branch_ddl_retried_insert.test",
+        "test/sql/branches/sqlite_wal_branch_ddl_retried_insert.test"
       ]
     }
   ]
