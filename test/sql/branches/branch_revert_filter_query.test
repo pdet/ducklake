@@ -136,5 +136,25 @@ SELECT list(delete_count ORDER BY delete_count) FROM meta.ducklake_delete_file
 ----
 [3]
 
+# a view that a filter query lists beside a revert keeps its column, snapshot 8 inserts a row
+statement ok
+CREATE VIEW lake.v AS FROM lake.t
+
+statement ok
+INSERT INTO lake.t VALUES (6)
+
+query II
+SELECT r.rows_deleted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*) - count(column_name), NULL::BIT FROM duckdb_columns()
+        WHERE table_name = ''v'''}]))
+FROM ducklake_revert('lake', 8) r
+----
+1	1
+
+query I
+SELECT column_name FROM duckdb_columns() WHERE table_name = 'v'
+----
+id
+
 statement ok
 DETACH lake
