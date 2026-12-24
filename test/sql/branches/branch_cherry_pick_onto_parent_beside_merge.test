@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_onto_parent_beside_merge.test
-# description: a merge of a branch into its parent replays an insert the parent picked and meets a delete it picked
+# description: a merge of a branch into its parent meets the insert and the delete that the parent cherry picked
 # group: [branches]
 
 require ducklake
@@ -50,11 +50,21 @@ main	t	1	0	0
 statement ok
 DETACH ins
 
-# no record names the commit as picked, the merge replays it and dev holds its row twice
+# the merge would replay the row that dev holds since its snapshot 5
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'ins', into_branch => 'dev')
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('lake', 'ins', into_branch => 'dev', dry_run => true)
 ----
-4	6	NULL
+4	6	snapshot 5 of branch "dev" - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
+
+statement error
+CALL ducklake_merge_branch('lake', 'ins', into_branch => 'dev')
+----
+Transaction conflict - attempting to merge branch "ins" - but its snapshot 4 meets snapshot 5 of branch "dev" - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
+
+# dev inserts such a row itself as its snapshot 6
+statement ok
+INSERT INTO dev.t VALUES (20)
 
 query I
 SELECT list(i ORDER BY i) FROM dev.t
@@ -77,17 +87,17 @@ CALL ducklake_cherry_pick('dev', 'del', 7)
 ----
 main	t	0	0	1
 
-# dev and the branch deleted from one data file, the dry run lists that conflict and the merge is refused
+# the picked delete names the table and not the data file that dev and the branch deleted from
 query IIT
 SELECT source_snapshot, snapshot, conflict
 FROM ducklake_merge_branch('lake', 'del', into_branch => 'dev', dry_run => true)
 ----
-7	9	snapshot 8 of branch "dev" - attempting to delete from file with index "1" - but another transaction has deleted from it
+7	9	snapshot 8 of branch "dev" - attempting to delete from table with index "1" - but another transaction has cherry picked this change already
 
 statement error
 CALL ducklake_merge_branch('lake', 'del', into_branch => 'dev')
 ----
-Transaction conflict - attempting to merge branch "del" - but its snapshot 7 meets snapshot 8 of branch "dev" - attempting to delete from file with index "1" - but another transaction has deleted from it
+Transaction conflict - attempting to merge branch "del" - but its snapshot 7 meets snapshot 8 of branch "dev" - attempting to delete from table with index "1" - but another transaction has cherry picked this change already
 
 statement ok
 DETACH del

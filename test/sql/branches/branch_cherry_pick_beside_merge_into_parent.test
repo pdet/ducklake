@@ -144,41 +144,30 @@ CALL ducklake_cherry_pick('lake', 'of_del', 7)
 ----
 main	u	0	0	1
 
-# nothing records a pick, the merge of of_ins lands the picked insert a second time
+# the commit of ins is snapshot 6 of of_ins now and meets its pick on main
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'of_ins') ORDER BY ALL
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'of_ins', dry_run => true)
 ----
 4	13	NULL
 5	14	NULL
-6	15	NULL
-
-query I
-SELECT i FROM lake.t ORDER BY i
-----
-10
-20
-20
+6	15	snapshot 8 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
 
 # the first delete of del meets its own pick on main, the merge of of_del is refused
 statement error
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'of_del')
 ----
-<REGEX>:.*merge branch "of_del" - but its snapshot 6 meets snapshot 9 of main - attempting to delete from file with index "0" - but another transaction has deleted from it.*
+<REGEX>:.*merge branch "of_del" - but its snapshot 6 meets snapshot 9 of main - attempting to delete from table with index "2" - but another transaction has cherry picked this change already.*
 
-# main holds three picks, two merges into a parent and the merge of of_ins, what was refused left no snapshot
+# main holds three picks and two merges into a parent, the last pick names the commit of del by both of its ids
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
 WHERE branch_id = 0 AND snapshot_id > 7 ORDER BY snapshot_id
 ----
-8	inserted_into_table:1
-9	deleted_from_table:2
+8	inserted_into_table:1,inserted_into_table:1:2.5
+9	deleted_from_table:2,deleted_from_table:2:4.5
 10	merged_branch:"ins"
 11	merged_branch:"del"
-12	deleted_from_table:2
-13	inserted_into_table:1
-14	NULL
-15	inserted_into_table:1
-16	merged_branch:"of_ins"
+12	deleted_from_table:2,deleted_from_table:2:3.7,deleted_from_table:2:4.6
 
 # the new files are those of the three picks and the delete file the merge of del wrote again, no older file is gone
 query II
