@@ -231,7 +231,7 @@ static idx_t BranchIdFromName(DuckLakeTransaction &transaction, const vector<Duc
 
 //! Refuses a branch whose row is gone
 static void VerifyBranchRow(DuckLakeTransaction &transaction, idx_t branch_id, const string &name) {
-	// listed behind the reads of the chain, a row found now stood while they ran
+	// the branches are listed again behind the reads of the chain
 	auto branches = transaction.GetMetadataManager().LoadBranches();
 	if (!DuckLakeBranchChain::FindBranch(branches, branch_id)) {
 		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
@@ -255,11 +255,11 @@ static DuckLakeBranchSide BranchSideFromNames(ClientContext &context, DuckLakeCa
 	auto chain = catalog.AttachedChain();
 	bool attached = described_id == catalog.AttachedBranchId();
 	if (!attached) {
-		// the snapshot of the transaction answers for the attached chain, this chain is read past it
+		// the snapshot of the transaction belongs to the attached branch
 		chain = DuckLakeBranchChain::Resolve(branches, described_id);
 		auto described_head = transaction.GetMetadataManager().GetHeadSnapshot(chain);
 		if (!described_head) {
-			// a drop and an expiry behind the listing leave the chain no snapshot, the gone row is told first
+			// a concurrent drop is named ahead of a chain without a snapshot
 			VerifyBranchRow(transaction, described_id, described);
 			throw InvalidInputException("Branch \"%s\" holds no snapshot", described);
 		}
