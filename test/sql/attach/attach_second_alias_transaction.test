@@ -87,7 +87,7 @@ statement ok con2
 BEGIN
 
 statement error con2
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS second (DATA_PATH '{TEST_DIR}/other')
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS second (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_other')
 ----
 does not match existing data path
 
@@ -118,6 +118,24 @@ statement error con1
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other
 ----
 database "lake" has the same metadata database and its ATTACH is not committed
+
+statement ok con2
+ROLLBACK
+
+# a metadata database that a transaction holds is not shared once another database has its name
+statement ok con2
+BEGIN
+
+statement ok con2
+FROM lake.t
+
+statement ok con1
+ATTACH OR REPLACE ':memory:' AS __ducklake_metadata_lake
+
+statement error con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS second
+----
+Unique file handle conflict
 
 statement ok con2
 ROLLBACK
