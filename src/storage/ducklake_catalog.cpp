@@ -2087,7 +2087,9 @@ void DuckLakeCatalog::SetMetadataDatabase(DuckLakeTransaction &transaction) {
 	if (metadata_catalog.IsDuckCatalog() && !metadata_catalog.InMemory() &&
 	    metadata_database.lock().get() != &database) {
 		metadata_database = database.shared_from_this();
-		metadata_file = GetFileIdentity(database);
+		if (!database.IsReadOnly()) {
+			metadata_file = GetFileIdentity(database);
+		}
 		attached_parameters = options.metadata_parameters;
 		attaching_transaction = transaction.shared_from_this();
 	}

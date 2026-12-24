@@ -616,9 +616,9 @@ private:
 	void EvictCacheEntries();
 	//! Fails when the name or the metadata catalog is taken, or the calling transaction holds writes under the name
 	void RegisterCatalog(ClientContext &context);
-	//! Finds a DuckLake whose metadata database this one shares, an ATTACH that names no metadata catalog takes it
+	//! Finds the metadata database that this DuckLake shares with an attached one
 	void FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &lookups);
-	//! Fails when the metadata catalog of the other DuckLake is not committed or lacks an option besides the type
+	//! Takes the metadata catalog of another DuckLake, which is committed and has the options of this ATTACH
 	void TakeMetadataCatalog(DuckLakeCatalog &other);
 	//! Returns whether no other DuckLake uses the metadata catalog
 	bool UnregisterCatalog();
@@ -701,7 +701,7 @@ private:
 	QueryCallback query_callback;
 	//! Set once this DuckLake is registered
 	shared_ptr<DuckLakeAttachedCatalogs> attached_catalogs;
-	//! The metadata database of DuckDB, its file, the options and the transaction of its first DuckLake
+	//! The metadata database of DuckDB, its file if it is writable, the options and transaction of its first DuckLake
 	weak_ptr<AttachedDatabase> metadata_database;
 	pair<optional_idx, optional_idx> metadata_file;
 	case_insensitive_map_t<Value> attached_parameters;
