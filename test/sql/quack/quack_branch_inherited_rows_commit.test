@@ -59,8 +59,8 @@ CALL disable_logging()
 query IIIII
 SELECT count(*),
        count(*) FILTER (WHERE position = 2 AND query LIKE '%SELECT next_catalog_id, next_file_id FROM %_id_counter;%'),
-       count(*) FILTER (WHERE position = 3 AND query LIKE '%_inlined_data_tables WHERE table_name = %_data_1_1%'
-                        AND query LIKE '%_branch_inlined_data_tables WHERE table_name = %ducklake_inlined_data_1_1%'),
+       count(*) FILTER (WHERE position = 3
+                        AND query LIKE '%_inlined_data_tables WHERE table_name = %ducklake_inlined_data_1_1%'),
        count(*) FILTER (WHERE position = 4 AND query LIKE '%SELECT DISTINCT %_data_1_1% BETWEEN 0 AND 0 %'),
        count(*) FILTER (WHERE position = 5 AND query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%')
 FROM statements('dev')

@@ -8085,11 +8085,8 @@ WHERE %s=deleted_row_id AND %s IS NULL AND %s != {SNAPSHOT_ID};
 }
 
 string DuckLakeMetadataManager::RegisteredInlinedTableSql(const Identifier &inlined_table_name) {
-	auto name = SQLString::ToString(inlined_table_name.GetIdentifierName());
-	return StringUtil::Format("SELECT 1 FROM {METADATA_CATALOG}.ducklake_inlined_data_tables WHERE table_name = %s "
-	                          "UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_branch_inlined_data_tables "
-	                          "WHERE table_name = %s;",
-	                          name, name);
+	return StringUtil::Format("SELECT 1 FROM {METADATA_CATALOG}.ducklake_inlined_data_tables WHERE table_name = %s;",
+	                          SQLString::ToString(inlined_table_name.GetIdentifierName()));
 }
 
 string DuckLakeMetadataManager::InlinedRowIdsSql(const Identifier &inlined_table_name,
@@ -8110,9 +8107,9 @@ string DuckLakeMetadataManager::InlinedTablesWithEndsOfOtherBranchesSql(const ve
 	return StringUtil::Format(R"(
 SELECT DISTINCT t.table_name
 FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility e
-JOIN {METADATA_CATALOG}.%s t ON t.table_id = e.table_id
+JOIN {METADATA_CATALOG}.ducklake_inlined_data_tables t ON t.table_id = e.table_id
 WHERE e.row_branch_id = %llu AND e.branch_id <> %llu AND t.table_name IN (%s);)",
-	                          InlinedTableRegistrationTable(branch_id), branch_id, branch_id, names);
+	                          branch_id, branch_id, names);
 }
 
 string DuckLakeMetadataManager::EndsOfOtherBranchesSql(const Identifier &inlined_table_name,
