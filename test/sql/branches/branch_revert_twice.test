@@ -293,5 +293,23 @@ SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.tc)
 ----
 19	5
 
+# a PIVOT without an IN list runs the call twice, over an update the second run is refused and nothing is written
+statement error
+PIVOT (SELECT * FROM ducklake_revert('lake', 19)) ON table_name USING sum(rows_updated)
+----
+revert snapshot 19 of branch "main": it updated row 1 of table "th", which the attached branch holds with other values
+
+# over a delete both runs land in one snapshot, the row stands twice and the result counts it once
+query TIII
+PIVOT (SELECT * FROM ducklake_revert('lake', 8)) ON table_name USING sum(rows_inserted)
+----
+main	0	0	1
+
+query IITIIT
+SELECT snapshot_id, rowid, change_type, i, a, v FROM lake.table_changes('tc', 20, 20) ORDER BY ALL
+----
+20	6	insert	11	110	x
+20	7	insert	11	110	x
+
 statement ok
 DETACH lake
