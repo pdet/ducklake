@@ -73,17 +73,6 @@ DROP SCHEMA dl.e
 
 include test/template/branch_lake_state.test_template
 
-# kid continues from the snapshot 11 of dev, a branch row by hand takes no snapshot of main or dev
-statement ok
-INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 11)
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
-
-statement ok
-CREATE SCHEMA kid.k
-
 # dev drops its own schema, one main dropped as well and one main created a table in at 12 to 14
 statement ok
 DROP SCHEMA dev.own
@@ -105,27 +94,40 @@ DROP SCHEMA dev.a
 ----
 Cannot drop entry "a" because there are entries that depend on it
 
-include test/template/branch_lake_state.test_template
-
-# dev and kid drop the inherited schema with what each of them holds in it
+# it drops the inherited schema with what it holds in it and the schema s with its table at 15 and 16
 statement ok
 DROP SCHEMA dev.a CASCADE
 
-statement ok
-DROP SCHEMA kid.a CASCADE
-
-# the drop of dev reaches the table in s as well
 statement ok
 DROP SCHEMA dev.s CASCADE
 
 include test/template/branch_lake_state.test_template
 
-# no commit of a branch changed a row of main, which changed its own between the second and the third capture
+# kid continues from the snapshot 11 of dev, in front of these drops, the snapshot 13 of main and 17 of dev name it
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev', version => 11)
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+# it creates a schema and drops the inherited one with what it holds in it at 12 and 13
+statement ok
+CREATE SCHEMA kid.k
+
+statement ok
+DROP SCHEMA kid.a CASCADE
+
+include test/template/branch_lake_state.test_template
+
+# no commit of a branch changed a row of main, its own commits stand in front of the third and the fifth capture
 query II
 SELECT count(*), list(main_before = main ORDER BY capture) FROM (
     SELECT rowid AS capture, main, lag(main) OVER (ORDER BY rowid) AS main_before FROM lake_state)
 ----
-5	[NULL, true, false, true, true]
+6	[NULL, true, false, true, false, true]
 
 include test/template/branch_write_invariants.test_template
 
@@ -143,6 +145,7 @@ WHERE branch_id > 0 OR changes_made LIKE '%dropped%' ORDER BY branch_id, snapsho
 1	14	dropped_schema:8
 1	15	dropped_schema:1,dropped_schema:2,dropped_schema:9,dropped_view:3,dropped_view:10,dropped_scalar_macro:4
 1	16	dropped_schema:5,dropped_table:6
+1	17	created_branch:"kid"
 2	12	created_schema:"k"
 2	13	dropped_schema:1,dropped_schema:2,dropped_schema:9,dropped_view:3,dropped_view:10,dropped_scalar_macro:4
 
@@ -186,8 +189,8 @@ view	3	v	0	3	2	13
 view	10	w	1	10	1	15
 view	10	w	1	10	2	13
 
-# main commits up to the last snapshot of dev
-loop i 0 4
+# main commits up to the last drop of dev
+loop i 0 3
 
 statement ok
 INSERT INTO dl.s.t VALUES ({i})
@@ -198,7 +201,7 @@ query II
 SELECT branch_id, max(snapshot_id) FROM meta.ducklake_snapshot GROUP BY branch_id ORDER BY branch_id
 ----
 0	16
-1	16
+1	17
 2	13
 
 # main reads its own changes from the fork on
@@ -228,7 +231,7 @@ main	16	f main s	NULL	NULL
 query II
 SELECT (SELECT count(*) FROM dl.f.u), (SELECT list(i ORDER BY i) FROM dl.s.t)
 ----
-0	[0, 1, 2, 3]
+0	[0, 1, 2]
 
 # an expiry and a cleanup of main leave what the branches read, main keeps the fork, its head and the expiry
 statement ok
@@ -365,8 +368,8 @@ query III
 SELECT branch_id, snapshot_id, list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_file_visibility
 WHERE is_delete GROUP BY branch_id, snapshot_id ORDER BY branch_id
 ----
-0	25	[4, 5, 11]
-3	26	[4, 5, 6, 7]
+0	25	[3, 4, 10]
+3	26	[3, 4, 5, 6]
 
 # an expiry and a cleanup of main remove the one file that main alone read
 statement ok

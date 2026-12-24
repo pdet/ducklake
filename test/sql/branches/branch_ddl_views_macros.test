@@ -152,9 +152,13 @@ DROP MACRO dev.held
 ----
 Cannot drop macro "held" because the default of column "i" of table "k" calls it
 
-# kid continues from the snapshot 18 of dev, the function creates no child of a branch
+include test/template/branch_lake_state.test_template
+
+# kid continues from the snapshot 18 of dev, the snapshot 16 of main and 29 of dev name it
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 18)
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev', version => 18)
+
+include test/template/branch_lake_state.test_template
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
@@ -172,11 +176,12 @@ DROP MACRO kid.s
 
 include test/template/branch_lake_state.test_template
 
-# no commit of a branch changed a row of main
-query II
-SELECT count(*), count(DISTINCT main) FROM lake_state
+# no commit of a branch changed a row of main, which created kid between the second and the third capture
+query T
+SELECT list(main_before = main ORDER BY capture) FROM (
+    SELECT rowid AS capture, main, lag(main) OVER (ORDER BY rowid) AS main_before FROM lake_state)
 ----
-2	1
+[NULL, true, false, true]
 
 include test/template/branch_write_invariants.test_template
 
@@ -202,6 +207,7 @@ WHERE branch_id > 0 ORDER BY branch_id, snapshot_id
 1	26	dropped_table_macro:7
 1	27	created_scalar_macro:"main"."m"
 1	28	created_table_macro:"main"."u"
+1	29	created_branch:"kid"
 2	19	created_view:"main"."n2"
 2	20	dropped_view:13,created_view:"main"."d"
 2	21	dropped_scalar_macro:4
@@ -245,8 +251,8 @@ view	14	n	1	17	2	19
 view	14	n2	2	19	NULL	NULL
 view	21	d	2	20	NULL	NULL
 
-# main commits up to the last snapshot of dev and reads nothing of the branches
-loop i 0 13
+# main commits up to the last change of dev and reads nothing of the branches
+loop i 0 12
 
 statement ok
 INSERT INTO dl.k VALUES ({i})
@@ -367,9 +373,9 @@ statement ok
 COMMIT
 
 query IT
-SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 28
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 29
 ----
-29	created_view:"main"."z",expired_snapshot:13
+30	created_view:"main"."z",expired_snapshot:13
 
 query I
 SELECT x FROM dev.z
