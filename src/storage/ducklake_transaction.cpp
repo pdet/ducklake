@@ -1,5 +1,4 @@
 #include "storage/ducklake_transaction.hpp"
-#include "duckdb/parallel/task_executor.hpp"
 #include "storage/ducklake_inline_data.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/database.hpp"
@@ -7,6 +6,7 @@
 
 #include "storage/ducklake_commit_state.hpp"
 #include "storage/ducklake_delete.hpp"
+#include "storage/ducklake_delete_file_tasks.hpp"
 #include "storage/ducklake_transaction_state.hpp"
 #include "common/ducklake_types.hpp"
 #include "common/ducklake_util.hpp"
@@ -819,25 +819,6 @@ bool LocalTableChanges::HasRegularDeleteFiles() const {
 	return HasDeleteFile([](const DuckLakeDeleteFile &file) { return file.source == DeleteFileSource::REGULAR; });
 }
 
-class SetDeleteCommitSnapshotTask : public BaseExecutorTask {
-public:
-	SetDeleteCommitSnapshotTask(TaskExecutor &executor, ClientContext &context, DuckLakeTransaction &transaction,
-	                            DuckLakeDeleteFile &file, idx_t commit_snapshot)
-	    : BaseExecutorTask(executor), context(context), transaction(transaction), file(file),
-	      commit_snapshot(commit_snapshot) {
-	}
-
-	void ExecuteTask() override {
-		DuckLakeDeleteFileWriter::SetCommitSnapshot(context, transaction, file, commit_snapshot);
-	}
-
-private:
-	ClientContext &context;
-	DuckLakeTransaction &transaction;
-	DuckLakeDeleteFile &file;
-	idx_t commit_snapshot;
-};
-
 void LocalTableChanges::SetDeleteCommitSnapshot(ClientContext &context, DuckLakeTransaction &transaction,
                                                 idx_t commit_snapshot) {
 	lock_guard<mutex> guard(lock);
@@ -852,13 +833,14 @@ void LocalTableChanges::SetDeleteCommitSnapshot(ClientContext &context, DuckLake
 	if (files.empty()) {
 		return;
 	}
-	// a retry rewrites them before it can take its snapshot, on the async scheduler since they mostly wait on storage
-	TaskExecutor executor(context, TaskSchedulerType::ASYNC);
-	for (auto &file : files) {
-		executor.ScheduleTask(
-		    make_uniq<SetDeleteCommitSnapshotTask>(executor, context, transaction, file.get(), commit_snapshot));
+	// a retry rewrites them before it can take its snapshot
+	DeleteFileTasks tasks(context, transaction);
+	for (auto &entry : files) {
+		auto &file = entry.get();
+		tasks.Add(file.delete_count, file.file_size_bytes,
+		          [&]() { DuckLakeDeleteFileWriter::SetCommitSnapshot(context, transaction, file, commit_snapshot); });
 	}
-	executor.WorkOnTasks();
+	tasks.Finish();
 }
 
 LocalTableChangeIterationHelper LocalTableChanges::Changes() const {
@@ -878,6 +860,7 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
 	auto client = context.TryGetClientContext();
 	if (client) {
 		starting_context = client->shared_from_this();
+		base_context = client->base_context;
 	}
 }
 
@@ -894,7 +877,9 @@ static transaction_t RunningQuery(const weak_ptr<ClientContext> &context) {
 }
 
 transaction_t DuckLakeTransaction::GetActiveQuery() const {
-	return RunningQuery(starting_context);
+	auto query = RunningQuery(starting_context);
+	// a filter query runs on a connection of its own, which is gone while the query of its base client goes on
+	return query == MAXIMUM_QUERY_ID ? RunningQuery(base_context) : query;
 }
 
 shared_ptr<DuckLakeSchemaCacheEntry>
@@ -1789,6 +1774,7 @@ void DuckLakeTransaction::ApplyServerSideCommit(idx_t schema_version, optional_i
 
 void DuckLakeTransaction::DropEmptySupersededInlinedTablesClientSide() {
 	DuckLakeCommitContext context;
+	context.catalog_version = ducklake_catalog.GetDuckLakeVersion();
 	context.query_metadata = [&](string q) {
 		return metadata_manager->Query(q);
 	};
@@ -1869,6 +1855,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	vector<DuckLakeSnapshotInfo> committed_expiry;
 	bool expired_by_statements = false;
 	bool snapshot_lock_failed = false;
+	bool snapshots_locked = false;
 	if (ExpiresSnapshotsOnCommit()) {
 		context.get_expired_snapshots = [&](idx_t attempt, idx_t latest_snapshot_id) {
 			expired_by_statements = attempt == 0 && !metadata_manager->CommitsEachStatement();
@@ -1882,6 +1869,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 			}
 			snapshot_lock_failed = snapshot_lock_failed || result->HasError();
 			result->ThrowIfError("Failed to lock the snapshots: ");
+			snapshots_locked = true;
 			return true;
 		};
 		context.cleanup_expired_snapshots = [&](const vector<DuckLakeSnapshotInfo> &expired) {
@@ -1922,6 +1910,10 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	};
 	bool drops_inlined_tables = false;
 	context.bounded_lock_wait_sql = [&](const string &statements) {
+		if (snapshots_locked) {
+			// the lock already limits every other wait of the attempt, which a timeout starts over without the lock
+			return statements;
+		}
 		drops_inlined_tables = true;
 		return metadata_manager->BoundedLockWaitSql(statements);
 	};
@@ -2036,6 +2028,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.prepare_retry = [&]() {
 		option_lock_failed = false;
 		drops_inlined_tables = false;
+		snapshots_locked = false;
 		inlined_inserts.clear();
 		metadata_manager->ClearInlinedTableCaches();
 		connection->BeginTransaction();
