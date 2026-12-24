@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_revert_concurrent_inlined.test
-# description: a revert of inlined rows beside another commit lands or ends by the rules of a commit
+# description: a revert on a lake that inlines rows beside another commit lands or ends by the rules of a commit
 # group: [branches]
 
 require ducklake
@@ -10,7 +10,7 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 
 test-env DATA_PATH {TEST_DIR}
 
-# the commits of this test are of ten rows at most, the catalog holds them inlined
+# the catalog holds up to ten rows of a commit inlined, the one commit of eleven rows writes them into a file
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
@@ -177,6 +177,62 @@ COMMIT
 ----
 attempting to insert into table with index "1" - but another transaction has deleted inlined data from it
 
+# 18 inserts a row, its revert ends beside another insert into the table and beside a new column of the table
+statement ok
+INSERT INTO lake.t VALUES (61, 610)
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 18)
+----
+main	t	0	0	1
+
+statement ok con2
+INSERT INTO lake.t VALUES (71, 710)
+
+statement error con1
+COMMIT
+----
+attempting to delete from table with index "1" - but another transaction has inserted into it
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 18)
+----
+main	t	0	0	1
+
+statement ok con2
+ALTER TABLE lake.t ADD COLUMN b INTEGER
+
+statement error con1
+COMMIT
+----
+attempting to delete from table with index "1" - but another transaction has altered it
+
+# 21 writes eleven rows into a file, its revert ends beside a delete of ten of them, which the catalog holds inlined
+statement ok
+INSERT INTO lake.d FROM range(100, 111)
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 21)
+----
+main	d	0	0	11
+
+statement ok con2
+DELETE FROM lake.d WHERE id > 100
+
+statement error con1
+COMMIT
+----
+attempting to delete from file with index "14" - but another transaction has deleted from it
+
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 9 ORDER BY snapshot_id
 ----
@@ -188,14 +244,19 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snaps
 15	inlined_insert:3,inlined_delete:3
 16	inlined_insert:3,inlined_delete:3
 17	inlined_delete:1
+18	inlined_insert:1
+19	inlined_insert:1
+20	altered_table:1
+21	inserted_into_table:2
+22	inlined_delete:2
 
 query TT
 SELECT 't', list((rowid, id) ORDER BY rowid) FROM lake.t UNION ALL
 SELECT 'd', list((rowid, id) ORDER BY rowid) FROM lake.d UNION ALL
 SELECT 'u', list((rowid, a) ORDER BY rowid) FROM lake.u ORDER BY 1
 ----
-d	[(3, 4), (4, 5)]
-t	[(1, 2), (2, 3), (3, 4), (5, 12), (8, 31), (9, 32)]
+d	[(3, 4), (4, 5), (5, 100)]
+t	[(1, 2), (2, 3), (3, 4), (5, 12), (8, 31), (9, 32), (12, 61), (13, 71)]
 u	[(0, 10), (1, 222)]
 
 statement ok
