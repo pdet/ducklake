@@ -6097,6 +6097,7 @@ FROM main_results
 	bool dates_copied_rows = read_chain && chain.OwnerOf(start_snapshot.snapshot_id) == 0;
 	// Build entries from the unified query result
 	vector<DuckLakeDeleteScanEntry> files;
+	unordered_set<idx_t> files_with_inlined_deletions;
 	vector<idx_t> copied_entries;
 	for (auto &row : *result) {
 		DuckLakeDeleteScanEntry entry;
@@ -6143,7 +6144,8 @@ FROM main_results
 		}
 
 		// Parse inlined file deletions from the LIST column (last column)
-		if (!row.IsNull(col_idx)) {
+		// a data file has an entry for each delete file, only one scans its inlined deletions
+		if (!row.IsNull(col_idx) && (entry.file_deleted || files_with_inlined_deletions.insert(file_id).second)) {
 			auto deletions_list = row.GetValue<Value>(col_idx);
 			auto &list_children = ListValue::GetChildren(deletions_list);
 			for (auto &child : list_children) {
@@ -9532,7 +9534,7 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetHeadSnapshot(const Duck
 	return ParseSnapshot(*result);
 }
 
-//! The select list and the join a cherry pick reads a commit with, its changes row as c and its snapshot row as s
+//! The select list and the join a pick or a revert reads a commit with, its changes row as c, its snapshot row as s
 static constexpr const char *PICKED_COMMIT_COLUMNS =
     R"(c.changes_made, c.author, c.commit_message, c.commit_extra_info,
        s.snapshot_id, s.schema_version, s.next_catalog_id, s.next_file_id
@@ -9562,7 +9564,7 @@ bool DuckLakeMetadataManager::ReadPickedCommit(DuckLakePickedCommit &commit) {
 SELECT %s
 WHERE c.branch_id = %llu AND c.snapshot_id = %llu;)",
 	                             PICKED_COMMIT_COLUMNS, commit.snapshot.branch_id, commit.snapshot.snapshot_id));
-	result->ThrowIfError("Failed to read the commit of a cherry pick from DuckLake: ");
+	result->ThrowIfError(StringUtil::Format("Failed to read the commit of a %s from DuckLake: ", commit.Operation()));
 	bool found = false;
 	for (auto &row : *result) {
 		found = true;
