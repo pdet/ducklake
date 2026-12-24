@@ -513,8 +513,44 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 	return result;
 }
 
+//! The fields that the column rows hold below a parent, the columns of the table where it is unset
+static vector<unique_ptr<DuckLakeFieldId>> FieldIdsFromRows(const map<idx_t, DuckLakeColumnRow> &rows,
+                                                            optional_idx parent_column = optional_idx()) {
+	vector<unique_ptr<DuckLakeFieldId>> field_ids;
+	for (auto &entry : rows) {
+		auto &row = entry.second;
+		if (row.parent_column != parent_column) {
+			continue;
+		}
+		DuckLakeColumnData column_data;
+		column_data.id = FieldIndex(entry.first);
+		column_data.initial_default = row.initial_default;
+		auto type = row.type;
+		vector<unique_ptr<DuckLakeFieldId>> children;
+		if (DuckLakeTypes::IsNested(type)) {
+			children = FieldIdsFromRows(rows, entry.first);
+			type = GetNewNestedType(type, children);
+		}
+		field_ids.push_back(
+		    make_uniq<DuckLakeFieldId>(std::move(column_data), row.name, std::move(type), std::move(children)));
+	}
+	return field_ids;
+}
+
 bool DuckLakeMultiFileReader::GetInlinedTableColumns(DuckLakeFunctionInfo &read_info, optional_idx schema_version,
                                                      idx_t registrar, vector<MultiFileColumnDefinition> &columns) {
+	if (read_info.chain && schema_version.IsValid()) {
+		// the attached branch may not read the version, and the number of a table of main names a version of main
+		auto chain = registrar == 0 ? DuckLakeBranchChain::Main() : *read_info.chain;
+		auto transaction = read_info.GetTransaction();
+		auto rows = transaction->GetMetadataManager().GetTableColumnRowsAtVersion(read_info.table.GetTableId(),
+		                                                                          schema_version.GetIndex(), chain);
+		columns = {RowIdColumn(), SnapshotIdColumn()};
+		for (auto &field_id : FieldIdsFromRows(rows)) {
+			columns.push_back(CreateColumnFromFieldId(*field_id, true));
+		}
+		return true;
+	}
 	reference<DuckLakeTableEntry> schema_table = read_info.table;
 	if (schema_version.IsValid()) {
 		// read the table at the specified version

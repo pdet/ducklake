@@ -9755,6 +9755,33 @@ map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableI
 	return columns;
 }
 
+map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRowsAtVersion(TableIndex table_id,
+                                                                                   idx_t schema_version,
+                                                                                   const DuckLakeBranchChain &chain) {
+	// the table is as of its latest version row up to the version, or as created where it has none
+	auto result = Query(StringUtil::Format(R"(
+SELECT COALESCE(MAX(sv.begin_snapshot), (
+	SELECT MIN(t.begin_snapshot) FROM {METADATA_CATALOG}.ducklake_table t WHERE t.table_id = %d AND %s
+))
+FROM {METADATA_CATALOG}.ducklake_schema_versions sv
+WHERE sv.table_id = %d AND sv.schema_version <= %d AND %s)",
+	                                       table_id.index, ChainConjunct(chain, "t", "begin_snapshot"), table_id.index,
+	                                       schema_version, VersionRowsInLineage(chain, "sv")));
+	result->ThrowIfError("Failed to get the version row of a schema version from DuckLake: ");
+	map<idx_t, DuckLakeColumnRow> columns;
+	for (auto &row : *result) {
+		if (!row.IsNull(0)) {
+			DuckLakeSnapshot snapshot(row.GetValue<idx_t>(0), schema_version, 0, 0);
+			columns = GetTableColumnRows(table_id, snapshot, chain);
+		}
+	}
+	if (columns.empty()) {
+		throw InvalidInputException("Corrupt DuckLake - table %d has no columns at schema version %d", table_id.index,
+		                            schema_version);
+	}
+	return columns;
+}
+
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 	auto result = Query(GetLatestSnapshotQuery(transaction.GetCatalog().AttachedChain()));
 	result->ThrowIfError("Failed to query most recent snapshot for DuckLake: ");

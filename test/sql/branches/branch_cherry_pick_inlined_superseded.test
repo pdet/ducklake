@@ -80,6 +80,10 @@ CALL ducklake_cherry_pick('lake', 'dev', 13)
 ----
 snapshot 13 of branch "dev": it updates row 1 of table "t", which the attached branch holds with other values
 
+# the creation of t has no version row, as in a lake from before they existed
+statement ok
+DELETE FROM meta.ducklake_schema_versions WHERE table_id = 1 AND schema_version = 1
+
 # with its old value the commit lands, each removed row is read under the columns of the inlined table that holds it
 statement ok
 UPDATE lake.t SET c = 7 WHERE i = 1
@@ -191,7 +195,135 @@ FROM later.renamed UNION ALL FROM later.dropped
 1	10
 1	10
 
-foreach branch later low dev lake
+# older forks where both rows of swapped lie in a data file
+statement ok
+CREATE TABLE lake.swapped (a INTEGER, b INTEGER, s STRUCT(x INTEGER, y INTEGER))
+
+statement ok
+INSERT INTO lake.swapped VALUES (1, 2, {'x': NULL, 'y': 2}), (2, 1, {'x': 1, 'y': 2})
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'swapped')
+
+statement ok
+CALL ducklake_create_branch('lake', 'older')
+
+# main exchanges the names of a and b and renames x, inlines both rows under these names and takes the old names back
+statement ok
+BEGIN
+
+foreach old,new a,c b,a c,b s.x,z
+
+statement ok
+ALTER TABLE lake.swapped RENAME COLUMN {old} TO {new}
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE lake.swapped SET a = 1, b = 2, s = {'z': 1, 'y': 2}
+
+statement ok
+BEGIN
+
+foreach old,new a,c b,a c,b s.z,x
+
+statement ok
+ALTER TABLE lake.swapped RENAME COLUMN {old} TO {new}
+
+endloop
+
+statement ok
+COMMIT
+
+query IIT
+FROM lake.swapped
+----
+2	1	{'x': 1, 'y': 2}
+2	1	{'x': 1, 'y': 2}
+
+statement ok
+SET VARIABLE back = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+
+# it deletes the first row and updates the second, each in a commit of its own
+statement ok
+DELETE FROM lake.swapped WHERE rowid = 0
+
+statement ok
+UPDATE lake.swapped SET a = 5
+
+# and inlines a row under a third name of a, takes the old one back, forks younger there and commits a file
+statement ok
+ALTER TABLE lake.swapped RENAME COLUMN a TO c
+
+statement ok
+INSERT INTO lake.swapped VALUES (6, 6, NULL)
+
+statement ok
+ALTER TABLE lake.swapped RENAME COLUMN c TO a
+
+statement ok
+CALL ducklake_create_branch('lake', 'younger')
+
+statement ok
+INSERT INTO lake.swapped SELECT k, k, NULL FROM range(10, 40) r(k)
+
+foreach branch older younger
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (METADATA_CATALOG 'meta', BRANCH '{branch}',
+    DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+# older holds the first row with other values than main deleted and the second with those that main updated
+statement error
+CALL ducklake_cherry_pick('older', 'main', getvariable('back') + 1)
+----
+it deletes row 0 of table "swapped", which the attached branch holds with other values
+
+query TTIII
+CALL ducklake_cherry_pick('older', 'main', getvariable('back') + 2)
+----
+main	swapped	0	1	0
+
+query IIT
+FROM older.swapped ORDER BY a
+----
+1	2	{'x': NULL, 'y': 2}
+5	1	{'x': 1, 'y': 2}
+
+# the commit of files and one of younger land beside the table of the third name, which older does not read
+query TTIII
+CALL ducklake_cherry_pick('older', 'main', getvariable('back') + 7)
+----
+main	swapped	30	0	0
+
+statement ok
+INSERT INTO younger.swapped VALUES (7, 7, NULL)
+
+query TTIII
+CALL ducklake_cherry_pick('older', 'younger', getvariable('back') + 6)
+----
+main	swapped	1	0	0
+
+query III
+SELECT count(*), sum(a), sum(b) FROM older.swapped
+----
+33	748	745
+
+# version rows that begin ahead of the table leave its superseded tables without columns, the call reads none of them
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 0 WHERE table_id = 6
+
+statement error
+CALL ducklake_cherry_pick('older', 'main', getvariable('back') + 7)
+----
+Corrupt DuckLake - table 6 has no columns at schema version
+
+foreach branch younger older later low dev lake
 
 statement ok
 DETACH {branch}

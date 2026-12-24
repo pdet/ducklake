@@ -924,6 +924,9 @@ public:
 	//! The columns and nested fields a table has at a snapshot of a chain, by their column id
 	map<idx_t, DuckLakeColumnRow> GetTableColumnRows(TableIndex table_id, DuckLakeSnapshot snapshot,
 	                                                 const DuckLakeBranchChain &chain);
+	//! The same at a schema version of the chain, whichever table changed at it
+	map<idx_t, DuckLakeColumnRow> GetTableColumnRowsAtVersion(TableIndex table_id, idx_t schema_version,
+	                                                          const DuckLakeBranchChain &chain);
 
 	virtual idx_t GetNextColumnId(TableIndex table_id);
 	//! The next free column id of every table, from the column id counter on 2.0 and from its column ids below 2.0

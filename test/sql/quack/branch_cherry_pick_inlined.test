@@ -254,6 +254,22 @@ SELECT count(*), sum(i) FROM lake.t
 ----
 80	61690
 
+# main renames a column of t behind the fork of dev and back, dev takes the commit of files behind that
+foreach old,new v,x x,v
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN {old} TO {new}
+
+endloop
+
+statement ok
+INSERT INTO lake.t SELECT 5000 + j, 'back' FROM range(30) r(j)
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 32)
+----
+main	t	30	0	0
+
 statement ok
 DETACH dev
 
