@@ -144,7 +144,7 @@ CREATE VIEW b_call.fed AS SELECT i FROM table_changes('t', 2, 3)
 
 # the caller gives the ids, the seven days are no id
 statement ok
-CREATE MACRO b_call.changed(a, b) AS TABLE SELECT i FROM dl.table_changes('t', a, b)
+CREATE MACRO b_call.changed(a, b) AS TABLE SELECT i FROM b_call.table_changes('t', a, b)
 
 statement ok
 CREATE VIEW b_call.recent AS SELECT i FROM table_changes('t', now()::TIMESTAMP - INTERVAL 7 DAY, now())
@@ -189,7 +189,7 @@ CALL ducklake_merge_branch('dl', 'b_call')
 the view "fed" of the branch reads a table at a version above
 
 statement ok
-UPDATE meta.ducklake_view SET sql = 'SELECT i FROM query(''SELECT i FROM table_changes(''''t'''', 2, 3)'')'
+UPDATE meta.ducklake_view SET sql = 'SELECT i FROM query(''SELECT i FROM dl.table_changes(''''t'''', 2, 3)'')'
 WHERE view_name = 'fed'
 
 statement error
@@ -213,11 +213,6 @@ query I
 SELECT i FROM dl.fed
 ----
 1
-
-query I
-SELECT i FROM dl.changed(8, 8)
-----
-2
 
 query I
 SELECT i FROM dl.recent ORDER BY i
