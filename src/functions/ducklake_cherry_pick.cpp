@@ -725,10 +725,16 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	if (tables.empty()) {
 		ThrowChangedNoRows(*commit);
 	}
+	// a table that is gone or has other columns is named ahead of one whose entry lacks an inlined data table
+	vector<reference<DuckLakeTableEntry>> entries;
+	for (auto &table_id : tables) {
+		entries.push_back(GetPickedTable(transaction, *commit, table_id));
+	}
 	// the steps of a table run one after the other, as the members of an ordered union
 	vector<unique_ptr<LogicalOperator>> steps;
-	for (auto &table_id : tables) {
-		auto &table = GetPickedTable(transaction, *commit, table_id);
+	for (auto &entry : entries) {
+		auto &table = entry.get();
+		auto table_id = table.GetTableId();
 		if (changes.tables_inserted_inlined.count(table_id) > 0 || changes.tables_deleted_inlined.count(table_id) > 0) {
 			CheckInlinedDataTables(transaction, *commit, table);
 		}

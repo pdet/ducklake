@@ -83,11 +83,12 @@ statement ok
 INSERT INTO other.f VALUES (7, 70)
 
 query IT
-SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id IN (5, 9, 15, 18)
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id IN (5, 9, 12, 15, 18)
 ORDER BY snapshot_id
 ----
 5	inlined_delete:1
 9	inlined_insert:2,inlined_insert:3
+12	inlined_insert:3,inlined_insert:4
 15	inserted_into_table:4,inlined_delete:4
 18	deleted_from_table:5,inlined_delete:5
 
@@ -142,6 +143,14 @@ SELECT id FROM lake.current_snapshot()
 ----
 21
 
+statement ok con3
+BEGIN
+
+query I con3
+SELECT id FROM lake.current_snapshot()
+----
+21
+
 statement ok con2
 CALL ducklake_flush_inlined_data('lake', table_name => 'y')
 
@@ -155,7 +164,16 @@ CALL ducklake_revert('lake', 9)
 ----
 another transaction has flushed or altered table "y", call it again in a new transaction
 
+# the new column of u refuses 12 in a new transaction too, it is named ahead of the inlined data table of y
+statement error con3
+CALL ducklake_revert('lake', 12)
+----
+the columns of table "u" on the attached branch are not the columns it had at that snapshot
+
 statement ok con1
+COMMIT
+
+statement ok con3
 COMMIT
 
 # a checkpoint alone flushes u and f and loads them again
