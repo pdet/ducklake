@@ -1087,7 +1087,9 @@
         "test/sql/branches/branch_ddl_inlined_child.test",
         "test/sql/branches/branch_ddl_flush_altered.test",
         "test/sql/branches/branch_ddl_retried_insert.test",
-        "test/sql/branches/sqlite_wal_branch_ddl_retried_insert.test"
+        "test/sql/branches/sqlite_wal_branch_ddl_retried_insert.test",
+        "test/sql/branches/branch_ddl_dropped_column_merge.test",
+        "test/sql/branches/branch_ddl_replaced_key_merge.test"
       ]
     }
   ]
