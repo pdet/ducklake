@@ -109,7 +109,7 @@ static unique_ptr<FunctionData> DuckLakeTableChangesSinceBind(ClientContext &con
 	start_snapshot.snapshot_id = MinValue(side.after_snapshot, side.last_snapshot) + 1;
 	function_info.start_snapshot = make_uniq<DuckLakeSnapshot>(start_snapshot);
 	if (!steps.empty()) {
-		// an expiry behind the bind takes changes of the side, it keeps a snapshot the attached chain continues from
+		// an expiry keeps the snapshot that the attached chain continues from
 		bool kept = side.chain.OwnerOf(side.after_snapshot) != side.chain.OwnerOf(side.after_snapshot + 1);
 		function_info.first_needed = kept ? side.after_snapshot + 1 : side.after_snapshot;
 	}

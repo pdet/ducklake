@@ -12,10 +12,11 @@ SELECT nextval('{sequence}')
 
 endloop
 
-# evaluates first, then waits a minute at most until a sequence has the value n
+# evaluates first, then waits until a sequence has the value n, for a minute at most
 statement ok
 CREATE MACRO wait_for(sequence, n, first) AS list_reduce([first] || range(2400), lambda x, y:
-    CASE WHEN currval(sequence) >= n THEN x WHEN sleep_ms(25) IS NULL THEN x + 1 END)
+    CASE WHEN currval(sequence) >= n THEN x WHEN y = 2399 THEN error('the minute is over')
+    WHEN sleep_ms(25) IS NULL THEN x + 1 END)
 
 # counts one more call and waits for the release
 statement ok

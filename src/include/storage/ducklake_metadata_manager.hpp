@@ -897,11 +897,10 @@ public:
 	                                          idx_t newest_snapshot_id, const DuckLakeBranchChain &chain);
 	//! Fails for an AT clause that names no snapshot
 	[[noreturn]] static void ThrowSnapshotNotFound(const BoundAtClause &at_clause);
-	//! Fails when an expiry of this transaction, or one that its reads show, took the snapshot or a compaction
+	//! Fails when an expiry of this transaction, or one that its reads show, took a snapshot the read needs
 	void VerifyReadSnapshot(const DuckLakeSnapshot &snapshot, optional_ptr<const DuckLakeBranchChain> read_chain,
 	                        const set<idx_t> &compaction_snapshots, optional_idx first_needed);
-	//! Fails when the catalog does not hold the snapshot or one of the compactions of a change feed any more
-	//! With a first needed snapshot it asks for every snapshot of the chain from that one to the read snapshot
+	//! Fails when the catalog lost the snapshot, a compaction of a change feed or a snapshot from the first needed on
 	void VerifySnapshotStands(const DuckLakeSnapshot &snapshot,
 	                          optional_ptr<const DuckLakeBranchChain> read_chain = nullptr,
 	                          const set<idx_t> &compaction_snapshots = set<idx_t>(),
