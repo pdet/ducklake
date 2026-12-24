@@ -2653,7 +2653,7 @@ unique_ptr<DuckLakeSnapshot> DuckLakeTransaction::FindBranchSnapshot(const DuckL
                                                                      unique_ptr<DuckLakeSnapshot> &head) {
 	auto &metadata_manager = GetMetadataManager();
 	if (at_clause && at_clause->GetValue().type().id() == LogicalTypeId::VARCHAR) {
-		// the tags of main and those the branch lists, read ahead of the head that bounds their snapshots
+		// the tags of main and those the branch lists, read ahead of the head unless the caller gives it
 		auto tags = GetSnapshotTagsInternal(false);
 		auto branch_tags = metadata_manager.GetSnapshotTags(chain, false);
 		tags.insert(tags.end(), branch_tags.begin(), branch_tags.end());
@@ -2661,8 +2661,10 @@ unique_ptr<DuckLakeSnapshot> DuckLakeTransaction::FindBranchSnapshot(const DuckL
 		    AtClauseFromTags(StringValue::Get(at_clause->GetValue()), tags, chain, "branch \"" + branch_name + "\"");
 		return FindBranchSnapshot(chain, branch_name, &tag_clause, action, head);
 	}
-	// the snapshot cache answers for the attached chain, so the chain of the branch is read past it
-	head = metadata_manager.GetHeadSnapshot(chain);
+	if (!head) {
+		// the snapshot cache answers for the attached chain, so the chain of the branch is read past it
+		head = metadata_manager.GetHeadSnapshot(chain);
+	}
 	unique_ptr<DuckLakeSnapshot> target;
 	if (!at_clause) {
 		if (!head) {
@@ -2697,7 +2699,8 @@ void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> 
                                                const DuckLakeBranchInfo &committed, const BoundAtClause &at_clause,
                                                optional_idx expected_snapshot_id) {
 	auto chain = DuckLakeBranchChain::Resolve(branches, committed.branch_id);
-	unique_ptr<DuckLakeSnapshot> head;
+	// read ahead of the tags, a commit that lands on the branch behind this read fails the reset
+	auto head = GetMetadataManager().GetHeadSnapshot(chain);
 	auto target = FindBranchSnapshot(chain, committed.name, &at_clause, "reset to", head);
 	if (target->snapshot_id == head->snapshot_id) {
 		throw InvalidInputException("Branch \"%s\" is at snapshot %d already", committed.name, target->snapshot_id);

@@ -579,7 +579,7 @@ private:
 	//! Queues a branch that continues from the snapshot of its parent and notes whether that parent holds a name
 	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot,
 	                    const vector<DuckLakeBranchInfo> &branches);
-	//! Reads the head of the chain of a branch and returns the snapshot an AT clause names in it, else that head
+	//! Returns the snapshot an AT clause names in the chain of a branch, else its head, which it reads unless given
 	unique_ptr<DuckLakeSnapshot> FindBranchSnapshot(const DuckLakeBranchChain &chain, const string &branch_name,
 	                                                optional_ptr<const BoundAtClause> at_clause, const char *action,
 	                                                unique_ptr<DuckLakeSnapshot> &head);
