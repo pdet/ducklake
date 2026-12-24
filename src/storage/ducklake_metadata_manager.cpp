@@ -938,15 +938,15 @@ string DuckLakeMetadataManager::FileEndEvents(const DuckLakeBranchChain &chain, 
                                               const string &id_list, const string &snapshot) {
 	// a file that has a delete event keeps it, the view of a branch can hold two add events of one file
 	return StringUtil::Format(R"(INSERT INTO {METADATA_CATALOG}.%s
-SELECT %s{BRANCH_ID}, v.table_id, v.%s, %s, TRUE
+SELECT %s%llu, v.table_id, v.%s, %s, TRUE
 FROM {METADATA_CATALOG}.%s v
 WHERE %s AND v.is_delete = FALSE AND v.%s IN (%s) AND NOT EXISTS (
     SELECT 1 FROM {METADATA_CATALOG}.%s d
     WHERE %s AND d.is_delete = TRUE AND d.%s = v.%s);
 )",
-	                          visibility_table, chain.OnBranch() ? "DISTINCT " : "", file_id_column, snapshot,
-	                          visibility_table, ChainConjunct(chain, "v", "snapshot_id"), filter_column, id_list,
-	                          visibility_table, ChainConjunct(chain, "d", "snapshot_id"), file_id_column,
+	                          visibility_table, chain.OnBranch() ? "DISTINCT " : "", chain.BranchId(), file_id_column,
+	                          snapshot, visibility_table, ChainConjunct(chain, "v", "snapshot_id"), filter_column,
+	                          id_list, visibility_table, ChainConjunct(chain, "d", "snapshot_id"), file_id_column,
 	                          file_id_column);
 }
 
@@ -2205,6 +2205,25 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 	auto source = merge.branch.branch_id;
 	auto fork = merge.branch.parent_branch_snapshot.GetIndex();
 	string result;
+	string replayed_drops;
+	if (merge.snapshot_offset > 0) {
+		// a drop of a table ended the files the branch saw, where it lands it ends those the table holds there
+		auto chain = merge.rebase ? DuckLakeBranchChain::ForkOfMain(merge.moved_to, fork + merge.snapshot_offset)
+		                          : DuckLakeBranchChain::OfBranch(merge.moved_to);
+		for (auto &snapshot : merge.snapshots) {
+			auto dropped_tables = SnapshotChangeInformation::ParseChangesMade(snapshot.changes_made).dropped_tables;
+			if (dropped_tables.empty()) {
+				continue;
+			}
+			auto table_ids = GenerateIDList(dropped_tables);
+			result +=
+			    StringUtil::Format("DELETE FROM {METADATA_CATALOG}.ducklake_file_visibility WHERE branch_id = %llu "
+			                       "AND snapshot_id = %llu AND is_delete = TRUE AND table_id IN (%s);\n",
+			                       source, snapshot.source_snapshot, table_ids);
+			replayed_drops += FileEndEvents(chain, "ducklake_file_visibility", "data_file_id", "table_id", table_ids,
+			                                to_string(snapshot.snapshot));
+		}
+	}
 	for (auto &table : inlined_tables.deletion_tables) {
 		result += StringUtil::Format("UPDATE {METADATA_CATALOG}.%s SET branch_id = %llu%s WHERE branch_id = %llu;\n",
 		                             table, merge.moved_to, MovedSnapshotColumn("begin_snapshot", merge), source);
@@ -2242,6 +2261,7 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 	if (merge.snapshot_offset == 0) {
 		return result;
 	}
+	result += replayed_drops;
 	for (auto &snapshot : merge.snapshots) {
 		// a snapshot the branch expired is named by the id it would have behind the move
 		auto changes_made =
