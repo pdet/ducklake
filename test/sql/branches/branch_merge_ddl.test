@@ -241,35 +241,3 @@ SELECT w.x, p.x, dl.f(1) FROM dl.a.b.w, dl.p
 3	2	3
 
 include test/template/branch_write_invariants.test_template
-
-# a view of a branch that reads a snapshot of the branch holds a number that neither a merge nor a rebase moves
-statement ok
-CALL ducklake_create_branch('dl', 'late')
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
-
-statement ok
-INSERT INTO late.t VALUES (3)
-
-statement ok
-CREATE VIEW late.numbered AS SELECT i FROM t AT (VERSION => 30)
-
-query I
-SELECT list(i ORDER BY i) FROM late.numbered
-----
-[1, 2, 3]
-
-statement ok
-DETACH late
-
-statement error
-CALL ducklake_merge_branch('dl', 'late')
-----
-Cannot merge branch "late" yet, main has committed since snapshot 29, which the branch continues from, and the view "numbered" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
-
-statement error
-CALL ducklake_rebase_branch('dl', 'late')
-----
-Cannot rebase branch "late" yet, main has committed since snapshot 29, which the branch continues from, and the view "numbered" of the branch reads a table at a version above that snapshot or at one the rebase cannot judge

@@ -27,12 +27,12 @@ query IIIII
 WITH RECURSIVE file_ids AS (SELECT data_file_id AS id FROM meta.ducklake_data_file
                             UNION ALL SELECT delete_file_id FROM meta.ducklake_delete_file
                             UNION ALL SELECT mapping_id FROM meta.ducklake_column_mapping),
-     catalog_ids AS (SELECT schema_id AS id FROM meta.ducklake_schema
-                     UNION ALL SELECT table_id FROM meta.ducklake_table
-                     UNION ALL SELECT view_id FROM meta.ducklake_view
-                     UNION ALL SELECT macro_id FROM meta.ducklake_macro
-                     UNION ALL SELECT partition_id FROM meta.ducklake_partition_info
-                     UNION ALL SELECT sort_id FROM meta.ducklake_sort_info),
+     catalog_ids AS (SELECT DISTINCT schema_id AS id FROM meta.ducklake_schema
+                     UNION ALL SELECT DISTINCT table_id FROM meta.ducklake_table
+                     UNION ALL SELECT DISTINCT view_id FROM meta.ducklake_view
+                     UNION ALL SELECT DISTINCT macro_id FROM meta.ducklake_macro
+                     UNION ALL SELECT DISTINCT partition_id FROM meta.ducklake_partition_info
+                     UNION ALL SELECT DISTINCT sort_id FROM meta.ducklake_sort_info),
      numbered_files AS (SELECT row_id_start, max(row_id_start + record_count) OVER (
                                    PARTITION BY table_id ORDER BY row_id_start, data_file_id
                                    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS rows_before_end
@@ -46,7 +46,8 @@ WITH RECURSIVE file_ids AS (SELECT data_file_id AS id FROM meta.ducklake_data_fi
                    SELECT i.branch_id, b.parent_id, least(i.last_snapshot, b.parent_branch_snapshot)
                    FROM inherited i JOIN meta.ducklake_branch b ON b.branch_id = i.ancestor_id
                    WHERE b.parent_id IS NOT NULL)
-SELECT (SELECT count(*) FROM (SELECT id FROM file_ids GROUP BY id HAVING count(*) > 1)),
+SELECT (SELECT count(*) FROM (SELECT id FROM file_ids GROUP BY id HAVING count(*) > 1))
+       + (SELECT count(*) FROM (SELECT id FROM catalog_ids GROUP BY id HAVING count(*) > 1)),
        (SELECT count(*) FROM numbered_files WHERE row_id_start < rows_before_end),
        (SELECT count(*) FROM meta.ducklake_id_counter c
         WHERE c.next_file_id <= (SELECT max(id) FROM file_ids)
@@ -66,8 +67,7 @@ SELECT (SELECT count(*) FROM (SELECT id FROM file_ids GROUP BY id HAVING count(*
 ----
 0	0	0	0	0
 
-# Counts wrong registrations, raises without a registration or a schema change, wrong ends, doubled delete files and
-# raises that are not one for a schema change or one to the number of registrations, or less behind an expired snapshot
+# Counts wrong registrations, wrong raises of the schema version, wrong ends and doubled delete files
 query IIIIIIIII
 WITH RECURSIVE chain(branch_id, member, cap) AS (
     SELECT branch_id, branch_id, CAST(NULL AS BIGINT) FROM meta.ducklake_branch WHERE branch_id <> 0

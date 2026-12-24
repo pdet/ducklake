@@ -1,0 +1,169 @@
+# name: test/sql/branches/branch_merge_ddl_pairs.test
+# description: fifteen pairs of a change of a branch and one of main, each a named conflict of a merge and a rebase
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE SCHEMA dl.s_both
+
+statement ok
+CREATE SCHEMA dl.s_n
+
+statement ok
+CREATE SCHEMA dl.s_m
+
+statement ok
+CREATE SCHEMA dl.s_t
+
+statement ok
+CREATE SCHEMA dl.g_n
+
+statement ok
+CREATE SCHEMA dl.g_m
+
+statement ok
+CREATE SCHEMA dl.g_t
+
+statement ok
+CREATE VIEW dl.v_both AS SELECT 1 AS x
+
+statement ok
+CREATE VIEW dl.v_ren AS SELECT 1 AS x
+
+statement ok
+CREATE MACRO dl.m_both(x) AS x
+
+statement ok
+CREATE MACRO dl.tm_both(x) AS TABLE SELECT x AS x
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev forks from main at 11, its commits stand at 12 to 26
+statement ok
+DROP VIEW dev.v_both
+
+statement ok
+DROP MACRO dev.m_both
+
+statement ok
+DROP MACRO TABLE dev.tm_both
+
+statement ok
+ALTER VIEW dev.v_ren RENAME TO v_ren2
+
+statement ok
+DROP SCHEMA dev.s_both
+
+statement ok
+DROP SCHEMA dev.s_n
+
+statement ok
+DROP SCHEMA dev.s_m
+
+statement ok
+DROP SCHEMA dev.s_t
+
+statement ok
+CREATE SCHEMA dev.dup
+
+statement ok
+CREATE SCHEMA dev.g_n.n
+
+statement ok
+CREATE MACRO dev.g_m.f(x) AS x
+
+statement ok
+CREATE MACRO dev.g_t.f(x) AS TABLE SELECT x AS x
+
+statement ok
+CREATE VIEW dev.dup_v AS SELECT 2 AS x
+
+statement ok
+CREATE MACRO dev.dup_m(x) AS x + 2
+
+statement ok
+CREATE MACRO dev.dup_t(x) AS TABLE SELECT x + 2 AS x
+
+statement ok
+DROP VIEW dl.v_both
+
+statement ok
+DROP MACRO dl.m_both
+
+statement ok
+DROP MACRO TABLE dl.tm_both
+
+statement ok
+DROP VIEW dl.v_ren
+
+statement ok
+DROP SCHEMA dl.s_both
+
+statement ok
+CREATE SCHEMA dl.s_n.n
+
+statement ok
+CREATE MACRO dl.s_m.f(x) AS x
+
+statement ok
+CREATE MACRO dl.s_t.f(x) AS TABLE SELECT x AS x
+
+statement ok
+CREATE SCHEMA dl.dup
+
+statement ok
+DROP SCHEMA dl.g_n
+
+statement ok
+DROP SCHEMA dl.g_m
+
+statement ok
+DROP SCHEMA dl.g_t
+
+statement ok
+CREATE VIEW dl.dup_v AS SELECT 1 AS x
+
+statement ok
+CREATE MACRO dl.dup_m(x) AS x + 1
+
+statement ok
+CREATE MACRO dl.dup_t(x) AS TABLE SELECT x + 1 AS x
+
+statement ok
+DETACH dev
+
+query IT
+SELECT source_snapshot, coalesce(conflict, 'NONE') FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+WHERE conflict IS NULL ORDER BY source_snapshot
+----
+
+query I
+SELECT count(conflict) FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+15
+
+query IT
+SELECT source_snapshot, coalesce(conflict, 'NONE') FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+WHERE conflict IS NULL ORDER BY source_snapshot
+----
+
+query I
+SELECT count(conflict) FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+15

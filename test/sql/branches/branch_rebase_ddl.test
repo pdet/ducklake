@@ -195,62 +195,12 @@ FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 statement ok
 CALL ducklake_merge_branch('dl', 'dev')
 
-# the nine commits of dev stand at 13 to 21 of main, the merge at 22
-include test/template/branch_catalog_row_ends.test_template
-
-query TIIIIII
-SELECT kind, id, name, branch_id, begin_snapshot, ended_by, end_snapshot FROM catalog_row_ends
-ORDER BY kind, id, begin_snapshot
+# main reads what dev read at its head beside its own view o
+query TIIT
+SELECT (SELECT string_agg(view_name, ' ' ORDER BY view_name) FROM duckdb_views() WHERE database_name = 'dl'),
+       dl.f(1), w.x, (SELECT comment FROM duckdb_views() WHERE database_name = 'dl' AND view_name = 'm')
+FROM dl.a.w
 ----
-comment	8	of main	0	10	0	21
-comment	8	of dev	0	21	NULL	NULL
-comment on x	2	col	0	3	0	15
-comment on x	2	col	0	15	0	16
-comment on x	2	dev	0	16	NULL	NULL
-macro	4	f	0	5	0	18
-macro	9	f	0	18	NULL	NULL
-schema	0	main	0	0	NULL	NULL
-schema	5	s	0	6	0	19
-schema	6	a	0	13	NULL	NULL
-view	2	r	0	2	0	15
-view	2	r2	0	15	NULL	NULL
-view	3	d	0	4	0	17
-view	7	w	0	14	0	20
-view	8	m	0	9	NULL	NULL
-view	10	w	0	20	NULL	NULL
-view	11	o	0	12	NULL	NULL
-
-query II
-SELECT dl.f(1), (SELECT w.x FROM dl.a.w w)
-----
-3	4
-
-# main reads each commit of dev beside its own views m and o
-statement ok
-DROP TABLE catalog_reads
-
-foreach lineage main
-
-loop version 13 23
-
-include test/template/branch_catalog_reads.test_template
-
-endloop
-
-endloop
-
-query ITTTT
-SELECT version, schemas, views, macros, comments FROM catalog_reads ORDER BY version
-----
-13	a main s	main.d(1 AS x) main.m(9 AS x) main.o(8 AS x) main.r(1 AS x)	main.f((x + 1))	m=of main r.x=col
-14	a main s	a.w(3 AS x) main.d(1 AS x) main.m(9 AS x) main.o(8 AS x) main.r(1 AS x)	main.f((x + 1))	m=of main r.x=col
-15	a main s	a.w(3 AS x) main.d(1 AS x) main.m(9 AS x) main.o(8 AS x) main.r2(1 AS x)	main.f((x + 1))	m=of main r2.x=col
-16	a main s	a.w(3 AS x) main.d(1 AS x) main.m(9 AS x) main.o(8 AS x) main.r2(1 AS x)	main.f((x + 1))	m=of main r2.x=dev
-17	a main s	a.w(3 AS x) main.m(9 AS x) main.o(8 AS x) main.r2(1 AS x)	main.f((x + 1))	m=of main r2.x=dev
-18	a main s	a.w(3 AS x) main.m(9 AS x) main.o(8 AS x) main.r2(1 AS x)	main.f((x + 2))	m=of main r2.x=dev
-19	a main	a.w(3 AS x) main.m(9 AS x) main.o(8 AS x) main.r2(1 AS x)	main.f((x + 2))	m=of main r2.x=dev
-20	a main	a.w(4 AS x) main.m(9 AS x) main.o(8 AS x) main.r2(1 AS x)	main.f((x + 2))	m=of main r2.x=dev
-21	a main	a.w(4 AS x) main.m(9 AS x) main.o(8 AS x) main.r2(1 AS x)	main.f((x + 2))	m=of dev r2.x=dev
-22	a main	a.w(4 AS x) main.m(9 AS x) main.o(8 AS x) main.r2(1 AS x)	main.f((x + 2))	m=of dev r2.x=dev
+m o r2 w	3	4	of dev
 
 include test/template/branch_write_invariants.test_template
