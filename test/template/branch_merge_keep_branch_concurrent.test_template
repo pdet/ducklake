@@ -72,12 +72,18 @@ COMMIT
 ----
 The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
 
-# so does a drop, the branch goes on
+# so do a drop and a rename, the branch goes on
 statement ok drop
 BEGIN
 
 statement ok drop
 CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok rename
+BEGIN
+
+statement ok rename
+CALL ducklake_rename_branch('dl', 'dev', 'feature')
 
 statement ok
 CALL ducklake_merge_branch('dl', 'dev', keep_branch => true)
@@ -86,6 +92,11 @@ statement error drop
 COMMIT
 ----
 attempting to drop branch with name dev - but another transaction has dropped it already
+
+statement error rename
+COMMIT
+----
+attempting to rename branch with name dev - but another transaction has dropped it already
 
 # a compaction of main that planned before the merge does not take away a file in which the kept branch deleted since
 statement ok
