@@ -41,7 +41,8 @@
       "reason": "Test requires a Quack metadata catalog",
       "paths": [
         "test/sql/quack/inlined_superseded_drop_failure.test",
-        "test/sql/quack/server_side_commit_cache_clear.test"
+        "test/sql/quack/server_side_commit_cache_clear.test",
+        "test/sql/quack/table_deletions_inlined_read_first.test"
       ]
     },
     {
@@ -163,7 +164,6 @@
     {
       "reason": "Metadata reads run under REPEATABLE READ, so an open transaction never observes a later merge or flush; the partial-file count guard is unreachable and count(*) legitimately folds from metadata",
       "paths": [
-        "test/sql/quack/table_deletions_inlined_read_first.test",
         "test/sql/quack/partial_file_count.test"
       ]
     },
