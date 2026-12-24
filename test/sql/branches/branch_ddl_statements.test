@@ -236,7 +236,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tab (DATA_PATH '{DATA_PATH}/{BASE_TES
 statement ok
 CALL truncate_duckdb_logs()
 
-# the changes of tab at 13 to 29, the one at 28 replaces the partition key twice and drops the column it adds
+# the changes of tab at 13 to 31, the one at 28 replaces the partition key twice and drops the column it adds
 statement ok
 SET VARIABLE changes = [
     'CREATE TABLE tab.a (i INTEGER, j VARCHAR) PARTITIONED BY (i) SORTED BY (j) WITH (parquet_compression = ''zstd'')',
@@ -249,7 +249,7 @@ SET VARIABLE changes = [
     'COMMENT ON COLUMN tab.t.m IS ''tab m''', 'ALTER TABLE tab.t RENAME TO t2',
     'ALTER TABLE tab.t2 ADD COLUMN n INTEGER; ALTER TABLE tab.t2 DROP COLUMN n;
      ALTER TABLE tab.t2 SET PARTITIONED BY (i); ALTER TABLE tab.t2 SET PARTITIONED BY (bucket(2, m))',
-    'CREATE TABLE tab.q AS SELECT 1 AS i']
+    'CREATE TABLE tab.q AS SELECT 1 AS i', 'DROP TABLE tab.a', 'CREATE OR REPLACE TABLE tab.q AS SELECT 2 AS i']
 
 foreach change <variable:changes>
 
@@ -282,14 +282,14 @@ FROM (SELECT row_number() OVER (ORDER BY timestamp) AS position,
                  'CAPPED', 'g') AS query
       FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'tab')
 
-# the rows of the file of the last commit are left out, on a DuckDB file no statement writes them
+# the rows of a new file are left out, on a DuckDB file no statement writes them
 statement ok
 CREATE OR REPLACE TEMP TABLE statements AS
 SELECT snapshot, row_number() OVER (ORDER BY position, place) AS place, statement
 FROM (SELECT snapshot, position, trim(unnest(string_split(query, ';'))) AS statement,
              generate_subscripts(string_split(query, ';'), 1) AS place
       FROM logged)
-WHERE statement LIKE '%ducklake_%' AND NOT regexp_matches(statement, 'INTO \S*ducklake_(data_file|file_\w+)')
+WHERE statement LIKE '%ducklake_%' AND NOT regexp_matches(statement, 'INTO \S*ducklake_(data_file|file_\w+) VALUES')
 
 # a commit reads the counters it moves, and in front of a new key and a key that ends the catalog in six statements
 query IT
@@ -317,6 +317,8 @@ FROM statements GROUP BY snapshot ORDER BY snapshot
 27	SELECT branch, SELECT schema, INSERT snapshot, INSERT table_visibility, INSERT table, INSERT schema_versions, INSERT snapshot_changes
 28	SELECT branch, SELECT column_id_counter, SELECT id_counter, SELECT catalog, INSERT snapshot, UPDATE id_counter, UPDATE column_id_counter, INSERT partition_visibility, INSERT partition_info, INSERT partition_visibility, INSERT partition_column, INSERT column, INSERT column_visibility, INSERT schema_versions, INSERT snapshot_changes
 29	SELECT branch, SELECT id_counter, SELECT schema, SELECT table_stats, INSERT snapshot, UPDATE id_counter, INSERT table, INSERT column, INSERT column_id_counter, INSERT table_stats, INSERT schema_versions, INSERT snapshot_changes
+30	SELECT branch, INSERT snapshot, INSERT table_visibility, INSERT partition_visibility, INSERT column_visibility, INSERT column_tag_visibility, INSERT file_visibility, INSERT delete_file_visibility, INSERT tag_visibility, INSERT sort_visibility, INSERT snapshot_changes
+31	SELECT branch, SELECT id_counter, SELECT schema, SELECT table_stats, INSERT snapshot, UPDATE id_counter, INSERT table_visibility, INSERT partition_visibility, INSERT column_visibility, INSERT column_tag_visibility, INSERT file_visibility, INSERT delete_file_visibility, INSERT tag_visibility, INSERT sort_visibility, INSERT table, INSERT column, INSERT column_id_counter, INSERT table_stats, INSERT schema_versions, INSERT snapshot_changes
 
 # every row is a row of branch 2 and every end an end of branch 2, of a row of its chain or beside a row of the commit
 query IIIIIIII
@@ -326,7 +328,7 @@ SELECT count(*) FILTER (WHERE regexp_matches(statement, 'INTO \S*ducklake_snapsh
            'INTO \S*ducklake_(table|column|partition_info|sort_info|\w*tag) \(')),
        count(*) FILTER (WHERE regexp_matches(statement,
            'INTO \S*ducklake_(table|column|partition_info|sort_info|\w*tag) \(.*, 2\)$')),
-       count(*) FILTER (WHERE regexp_matches(statement, 'INTO \S*ducklake_\w+_visibility ')),
+       count(*) FILTER (WHERE regexp_matches(statement, 'INTO \S*ducklake_\w+_visibility \(')),
        count(*) FILTER (WHERE regexp_matches(statement, 'INTO \S*ducklake_\w+_visibility \(branch_id, [^)]*\) ' ||
            'SELECT 2, .* AND \(CAPPED OR t\.branch_id = 2\) AND .* AND \(CAPPED OR vis\.branch_id = 2\) AND ')),
        count(*) FILTER (WHERE regexp_matches(statement, 'INTO \S*ducklake_\w+_visibility \(branch_id, [^)]*\) ' ||
@@ -334,7 +336,18 @@ SELECT count(*) FILTER (WHERE regexp_matches(statement, 'INTO \S*ducklake_snapsh
        count(*) FILTER (WHERE statement LIKE '%branch_id = 0%')
 FROM statements
 ----
-34	34	22	22	21	19	2	0
+38	38	24	24	33	31	2	0
+
+# a drop ends the data files that the chain of tab holds and of the delete files those of tab alone
+query ITT
+SELECT snapshot, regexp_extract(statement, 'ducklake_(\w+)', 1),
+       array_to_string(regexp_extract_all(statement, 'WHERE (.*?) AND [vd]\.is_delete', 1), ', ')
+FROM statements WHERE regexp_matches(statement, 'INTO \S*ducklake_\w+_visibility SELECT DISTINCT 2, ') ORDER BY place
+----
+30	file_visibility	(CAPPED OR v.branch_id = 2), (CAPPED OR d.branch_id = 2)
+30	delete_file_visibility	v.branch_id = 2, d.branch_id = 2
+31	file_visibility	(CAPPED OR v.branch_id = 2), (CAPPED OR d.branch_id = 2)
+31	delete_file_visibility	v.branch_id = 2, d.branch_id = 2
 
 # a new key takes an id and a new column a number, the other commits store the ids of the snapshot they continue
 query ITTT
@@ -360,6 +373,8 @@ FROM statements GROUP BY snapshot ORDER BY snapshot
 27	25, 24, 0, 2	(empty)	(empty)
 28	26, 26, 0, 2	24 AND next_file_id = 0 THEN '26'	4 THEN '5'
 29	27, 27, 1, 2	26 AND next_file_id = 0 THEN '27'	(empty)
+30	28, 27, 1, 2	(empty)	(empty)
+31	29, 28, 2, 2	27 AND next_file_id = 1 THEN '28'	(empty)
 
 foreach catalog <variable:catalog_type>
 
@@ -370,7 +385,7 @@ SELECT count(*) FILTER (WHERE regexp_matches(query, '^CALL \S*quack_query_by_nam
        count(*) FILTER (WHERE query LIKE '%ducklake_commit(%')
 FROM logged
 ----
-17	0
+19	0
 
 onlyif catalog=postgres
 query I
@@ -378,7 +393,7 @@ SELECT count(*) FROM logged
 WHERE regexp_matches(query, '^CALL postgres_execute\(''meta'', ''SET LOCAL extra_float_digits = 3;INSERT INTO ' ||
           '\S*ducklake_snapshot \(')
 ----
-17
+19
 
 endloop
 
@@ -426,7 +441,7 @@ SELECT regexp_extract_all(query, 'DELETE FROM \S+ducklake_(\w+) WHERE [^;]*\b(?:
                                  '\(([0-9, ]+)\)\)?;', 1)
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-[partition_column, sort_expression, metadata, name_mapping, column_mapping]	['17, 21, 22, 23, 24, 25', '18, 19, 20', '16, 26', '16, 26', '16, 26']
+[partition_column, sort_expression, metadata, name_mapping, column_mapping]	['17, 21, 22, 23, 24, 25', '18, 19, 20', '16, 26, 27', '16, 26, 27', '16, 26, 27']
 
 query TTI
 SELECT (SELECT list(partition_id ORDER BY partition_id) FROM meta.ducklake_partition_column),

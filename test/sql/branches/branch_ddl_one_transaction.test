@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_ddl_one_transaction.test
-# description: one transaction of a branch creates and drops a table, creates, alters and writes one, or sets two keys
+# description: one transaction of a branch creates, alters, writes, replaces and drops a table or sets two keys on one
 # group: [branches]
 
 require ducklake
@@ -269,7 +269,60 @@ SELECT list(b ORDER BY b) FROM dl.t
 ----
 [1, 40]
 
-# dev holds the raises of its five schema changes and the ids its commits took, main moved nothing but its own file
+# a query over an inherited table replaces it, the snapshot 10 of dev ends the table 1 and bears the table 9
+statement ok
+CREATE OR REPLACE TABLE dev.t AS SELECT a + b AS c FROM dev.t
+
+include test/template/branch_write_invariants.test_template
+
+# a table of dev is replaced twice in one transaction, the first replacement leaves no id and no file
+statement ok
+BEGIN
+
+statement ok
+CREATE OR REPLACE TABLE dev.o AS SELECT 1 AS x
+
+statement ok
+CREATE OR REPLACE TABLE dev.o AS SELECT 2 AS y
+
+statement ok
+COMMIT
+
+include test/template/branch_write_invariants.test_template
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 9
+ORDER BY snapshot_id
+----
+10	dropped_table:1,created_table:"main"."t",inserted_into_table:9
+11	dropped_table:6,created_table:"main"."o",inserted_into_table:10
+
+# each ends the files of the view of dev, the later file of main is none of them
+query III
+SELECT table_id, snapshot_id, list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_file_visibility
+WHERE is_delete GROUP BY table_id, snapshot_id ORDER BY table_id
+----
+1	10	[0, 4, 5, 8]
+6	11	[6, 7, 9]
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/o/*')
+----
+1
+
+query TT
+SELECT (SELECT list(c ORDER BY c) FROM dev.t), (SELECT list(y) FROM dev.o)
+----
+[2, 11, 22, 33]	[2]
+
+# dev reads the replaced tables at the version in front of the replacement, main keeps its table
+query TTT
+SELECT (SELECT list(b ORDER BY b) FROM dev.t AT (VERSION => 9)),
+       (SELECT list(b ORDER BY b) FROM dev.o AT (VERSION => 10)), (SELECT list(b ORDER BY b) FROM dl.t)
+----
+[1, 10, 20, 30]	[10, 20, 30]	[1, 40]
+
+# dev holds the raises of its seven schema changes and the ids its commits took, main moved nothing but its own file
 query IIII
 SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
 WHERE branch_id = 1 ORDER BY snapshot_id
@@ -281,3 +334,5 @@ WHERE branch_id = 1 ORDER BY snapshot_id
 7	6	9	8
 8	6	9	9
 9	6	9	10
+10	7	10	12
+11	8	11	13

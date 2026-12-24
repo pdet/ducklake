@@ -407,3 +407,34 @@ LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
 83	83
 
 include test/template/branch_write_invariants.test_template
+
+# a drop takes no id, a replacement one for the table, one for each key and one for its file, tab commits 47 to 50
+statement ok
+SET VARIABLE changes = ['DROP TABLE tab.k1', 'DROP TABLE tab.u',
+    'CREATE OR REPLACE TABLE tab.k2 (j INTEGER) PARTITIONED BY (j) SORTED BY (j)',
+    'CREATE OR REPLACE TABLE tab.q AS SELECT 2 AS i', 'DROP TABLE IF EXISTS tab.k1']
+
+foreach change <variable:changes>
+
+statement ok
+{change}
+
+endloop
+
+# the drops store the file id of the snapshot 46 and not that of the counter, which main moved since
+query IIIIT
+SELECT s.snapshot_id, s.schema_version, s.next_catalog_id, s.next_file_id, c.changes_made
+FROM meta.ducklake_snapshot s JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE branch_id = 3 AND s.snapshot_id > 46 ORDER BY s.snapshot_id
+----
+47	44	70	2	dropped_table:46
+48	45	70	2	dropped_table:41
+49	46	73	3	dropped_table:55,created_table:"main"."k2"
+50	47	74	4	dropped_table:69,created_table:"main"."q",inserted_into_table:73
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+74	4
+
+include test/template/branch_write_invariants.test_template
