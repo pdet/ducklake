@@ -1661,15 +1661,14 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	                          "the data files the branch deleted from");
 	for (auto &row : *own_file_rows) {
 		auto &snapshot = side_snapshot(source.BranchId(), row.GetValue<idx_t>(1));
-		auto &changes = snapshot.changes;
+		auto &dropped_tables = snapshot.changes.dropped_tables;
 		DataFileIndex file_id(row.GetValue<idx_t>(0));
-		TableIndex table_id(row.GetValue<idx_t>(2));
-		if (row.GetValue<bool>(3)) {
+		bool ended = row.GetValue<bool>(3);
+		if (ended) {
 			snapshot.ended_files.insert(file_id);
 		}
 		// the drop of a table ends its files without a delete from them
-		if (changes.dropped_tables.find(table_id) == changes.dropped_tables.end() ||
-		    changes.tables_deleted_from.find(table_id) != changes.tables_deleted_from.end()) {
+		if (!ended || dropped_tables.find(TableIndex(row.GetValue<idx_t>(2))) == dropped_tables.end()) {
 			snapshot.files.insert(file_id);
 		}
 	}
