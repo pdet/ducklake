@@ -17,6 +17,9 @@ namespace duckdb {
 struct DuckLakeAddedFields;
 class MacroCatalogEntry;
 
+//! Says why a drop of the named macros is refused for a table, empty if the table calls none of them
+using describe_macro_call_t = std::function<string(TableIndex, const identifier_set_t &)>;
+
 struct DuckLakeColumnSchemaEntry {
 	FieldIndex field_index;
 	Identifier column_name;
@@ -348,10 +351,12 @@ public:
 	vector<DuckLakeBranchMerge> ReadBranchMerges(const DuckLakeCommitContext &context,
 	                                             const vector<DuckLakeBranchInfo> &branches,
 	                                             const DuckLakeSnapshot &target_head) const;
-	//! Reads the snapshots a merge or a rebase replays, how far they move and the conflict each meets on main
+	//! Reads the snapshots a merge or a rebase replays, how far they move and the conflict each meets on main, the
+	//! macros the branch dropped are judged with the last function alone
 	static void PlanBranchMerge(DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head,
 	                            const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
-	                            const std::function<unique_ptr<QueryResult>(string)> &executor);
+	                            const std::function<unique_ptr<QueryResult>(string)> &executor,
+	                            const describe_macro_call_t &describe_macro_call = nullptr);
 	//! Fails on the first snapshot of a merge or a rebase that meets a conflict on main
 	static void ThrowMergeConflict(const DuckLakeBranchMerge &merge);
 	//! Whether the rows without a name under a branch hold commits a reset kept for it alone, down to main

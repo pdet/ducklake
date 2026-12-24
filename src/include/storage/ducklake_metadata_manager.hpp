@@ -1171,6 +1171,8 @@ public:
 	static string MergedInlinedRowEndsQuery(const DuckLakeBranchChain &rows);
 	//! The statement that reads every schema with its name and the schema it lies in
 	static string SchemaPathsQuery();
+	//! The statement that reads the scalar macros a branch made and the given ones, newest first
+	static string MergedScalarMacrosQuery(const DuckLakeBranchChain &rows, const set<MacroIndex> &dropped_macros);
 	//! The statement that reads the data files a branch deleted from or ended, each with the snapshots that date it
 	static string MergedFileChangesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot, idx_t next_file_id);
 	//! The statement that reads the data files with inlined deletions of a branch above a snapshot, newest first

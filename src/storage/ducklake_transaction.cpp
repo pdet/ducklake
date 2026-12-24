@@ -2697,7 +2697,12 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 	}
 	DuckLakeTransactionState::PlanBranchMerge(
 	    merge, target_head, [&]() { return GetMetadataManager().ListInlinedTables({}); },
-	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
+	    [&](string query) { return GetMetadataManager().Query(std::move(query)); },
+	    [&](TableIndex table_id, const identifier_set_t &macro_names) {
+		    auto table = ducklake_catalog.GetEntryById(*this, target_head, table_id);
+		    return table ? DuckLakeSchemaEntry::DescribeMacroCall(table->Cast<DuckLakeTableEntry>(), macro_names)
+		                 : string();
+	    });
 	auto &snapshots = merge.snapshots;
 	if (dry_run) {
 		return snapshots;

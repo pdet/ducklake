@@ -1126,6 +1126,8 @@ struct MergeSideSnapshot {
 	//! The data files that were deleted from or rewritten, and those that ended
 	set<DataFileIndex> files;
 	set<DataFileIndex> ended_files;
+	//! The names of the macros of main that were dropped and not made again
+	identifier_set_t lost_macros;
 	//! Whether the other side deleted from or compacted a table this snapshot deleted from
 	bool deleted_by_others = false;
 	bool compacted_by_others = false;
@@ -1440,7 +1442,8 @@ static void GetOtherFileChanges(const set<TableIndex> &tables, const SnapshotCha
 
 void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head,
                                                const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
-                                               const std::function<unique_ptr<QueryResult>(string)> &executor) {
+                                               const std::function<unique_ptr<QueryResult>(string)> &executor,
+                                               const describe_macro_call_t &describe_macro_call) {
 	auto &source = merge.source;
 	auto target = merge.branch.parent_id.GetIndex();
 	auto target_rows = DuckLakeBranchChain::OfBranch(target);
@@ -1669,8 +1672,14 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	set<TableIndex> own_deleted_tables;
 	SnapshotChangeInformation all_others;
 	bool schemas_dropped = false;
+	set<TableIndex> own_altered_tables;
+	set<MacroIndex> dropped_macros;
 	for (auto &snapshot : own) {
 		auto &changes = snapshot.changes;
+		own_altered_tables.insert(changes.altered_tables.begin(), changes.altered_tables.end());
+		if (describe_macro_call) {
+			dropped_macros.insert(changes.dropped_scalar_macros.begin(), changes.dropped_scalar_macros.end());
+		}
 		own_deleted_tables.insert(changes.tables_deleted_from.begin(), changes.tables_deleted_from.end());
 		own_deleted_tables.insert(changes.tables_deleted_inlined.begin(), changes.tables_deleted_inlined.end());
 		schemas_dropped = schemas_dropped || !changes.dropped_schemas.empty();
@@ -1764,9 +1773,35 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		}
 	}
 	map<SchemaIndex, string> schema_keys;
-	if (schemas_dropped) {
+	if (schemas_dropped || !dropped_macros.empty()) {
 		auto schema_rows = read(DuckLakeMetadataManager::SchemaPathsQuery(), "the schemas");
 		schema_keys = ReadSchemaKeys(*schema_rows);
+	}
+	if (!dropped_macros.empty()) {
+		auto macro_rows =
+		    read(DuckLakeMetadataManager::MergedScalarMacrosQuery(source, dropped_macros), "the macros of the branch");
+		// the rows of the branch come first, a macro it made again under the same path and name stays callable
+		case_insensitive_set_t own_macros;
+		for (auto &row : *macro_rows) {
+			MacroIndex macro_id(row.GetValue<idx_t>(0));
+			auto name = row.GetValue<Identifier>(2);
+			auto path = schema_keys[SchemaIndex(row.GetValue<idx_t>(1))] + "." + SQLQuotedIdentifier::ToString(name);
+			if (row.GetValue<idx_t>(3) > fork) {
+				if (dropped_macros.find(macro_id) == dropped_macros.end()) {
+					own_macros.insert(path);
+				}
+				continue;
+			}
+			if (own_macros.find(path) != own_macros.end()) {
+				continue;
+			}
+			for (auto &snapshot : own) {
+				auto &dropped = snapshot.changes.dropped_scalar_macros;
+				if (dropped.find(macro_id) != dropped.end()) {
+					snapshot.lost_macros.insert(name);
+				}
+			}
+		}
 	}
 	auto describe = [&](idx_t other_snapshot, const ErrorData &error) {
 		auto message = error.RawMessage();
@@ -1813,6 +1848,22 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				ConflictCheck(changes.dropped_views, "drop view", {{other.changes.altered_views, "altered it"}});
 				// a comment of the branch names the view by the name it had at the fork
 				ConflictCheck(changes.altered_views, "alter view", {{other.renamed_views, "renamed it"}});
+				if (snapshot.lost_macros.empty()) {
+					return;
+				}
+				// a drop of a macro is refused while a table calls it, the branch asked its own tables alone
+				auto other_tables = other.changes.altered_tables;
+				other_tables.insert(other.renamed_tables.begin(), other.renamed_tables.end());
+				for (auto &table_id : other_tables) {
+					if (own_altered_tables.find(table_id) != own_altered_tables.end()) {
+						// the branch can have taken the call out of the table
+						continue;
+					}
+					auto macro_call = describe_macro_call(table_id, snapshot.lost_macros);
+					if (!macro_call.empty()) {
+						throw TransactionException(macro_call);
+					}
+				}
 			};
 			checks.tables_deleted_inlined_rows = snapshot.tables_deleted_inlined_rows;
 			// a branch merges files it added itself, which lie above every branch main created since the fork
