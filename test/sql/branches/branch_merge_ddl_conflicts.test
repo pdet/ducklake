@@ -441,20 +441,19 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS calls (DATA_PATH '{DATA_PATH}/{BASE_T
 
 # the commits of calls at 79 to 84, it drops the last table that calls a macro again
 statement ok
-CREATE TABLE calls.c (i INTEGER, j INTEGER DEFAULT calls.p(5), k VARCHAR DEFAULT lower('A'),
-    l INTEGER DEFAULT calls.again(1))
+CREATE TABLE calls.c (i INTEGER, j INTEGER DEFAULT p(5), k VARCHAR DEFAULT lower('A'), l INTEGER DEFAULT again(1))
 
 statement ok
-ALTER TABLE calls.t ALTER i SET DEFAULT calls.q(5)
+ALTER TABLE calls.t ALTER i SET DEFAULT q(5)
 
 statement ok
-ALTER TABLE calls.b SET SORTED BY (calls.r(i))
+ALTER TABLE calls.b SET SORTED BY (r(i))
 
 statement ok
-CREATE TABLE calls.d (i INTEGER, j INTEGER DEFAULT calls.sn.s(5))
+CREATE TABLE calls.d (i INTEGER, j INTEGER DEFAULT sn.s(5))
 
 statement ok
-CREATE TABLE calls.e (i INTEGER DEFAULT calls.p(5))
+CREATE TABLE calls.e (i INTEGER DEFAULT p(5))
 
 statement ok
 DROP TABLE calls.e
