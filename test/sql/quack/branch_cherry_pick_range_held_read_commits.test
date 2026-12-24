@@ -118,11 +118,6 @@ CREATE MACRO reads_beside_marks(caller, kind) AS (
 statement ok
 SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
 
-# every file under the data path is one that a row of the catalog names, also as scheduled for its removal
-statement ok
-CREATE MACRO unnamed_files() AS (SELECT count(*) - getvariable('data_file') - getvariable('delete_file')
-    - getvariable('files_scheduled_for_deletion') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
-
 # the server keeps a copy of the tables of the catalog that an expiry writes, and puts the rows of a copy back
 statement ok
 CREATE MACRO expiry_tables() AS ['snapshot', 'snapshot_changes', 'data_file', 'file_visibility', 'file_column_stats',
@@ -259,17 +254,7 @@ FROM on_server(put_tables('ahead'))
 
 endloop
 
-foreach rows data_file delete_file files_scheduled_for_deletion
-
-statement ok
-SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
-
-endloop
-
-query I
-SELECT unnamed_files()
-----
-0
+include test/template/branch_stored_files.test_template
 
 endloop
 
@@ -365,17 +350,7 @@ FROM on_server(put_tables('ahead'))
 
 endloop
 
-foreach rows data_file delete_file files_scheduled_for_deletion
-
-statement ok
-SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
-
-endloop
-
-query I
-SELECT unnamed_files()
-----
-0
+include test/template/branch_stored_files.test_template
 
 # the deletion listing of the delete waits while the branch inserts a row and deletes row 1 of main above the range
 foreach form call transaction
@@ -469,17 +444,7 @@ SELECT (SELECT list((id, a) ORDER BY id) FROM lake.above_{form}), (SELECT rowid 
 
 endloop
 
-foreach rows data_file delete_file files_scheduled_for_deletion
-
-statement ok
-SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
-
-endloop
-
-query I
-SELECT unnamed_files()
-----
-0
+include test/template/branch_stored_files.test_template
 
 # the read of the columns or the seventh listing waits while the branch merges and rewrites files and a cleanup runs
 foreach place ahead behind
@@ -626,17 +591,7 @@ SELECT (SELECT list((id, a) ORDER BY id) FROM lake.behind_{form}), (SELECT id FR
 
 endloop
 
-foreach rows data_file delete_file files_scheduled_for_deletion
-
-statement ok
-SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
-
-endloop
-
-query I
-SELECT unnamed_files()
-----
-0
+include test/template/branch_stored_files.test_template
 
 endloop
 
@@ -738,17 +693,7 @@ SELECT (SELECT list((id, a) ORDER BY id) FILTER (id < 30) FROM lake.busy_{form})
 
 endloop
 
-foreach rows data_file delete_file files_scheduled_for_deletion
-
-statement ok
-SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
-
-endloop
-
-query I
-SELECT unnamed_files()
-----
-0
+include test/template/branch_stored_files.test_template
 
 endloop
 

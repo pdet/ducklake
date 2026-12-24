@@ -87,11 +87,6 @@ include test/template/branch_cherry_pick_range_quack_log.test_template
 statement ok
 SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
 
-# every file under the data path is one that a row of the catalog names, also as scheduled for its removal
-statement ok
-CREATE MACRO unnamed_files() AS (SELECT count(*) - getvariable('data_file') - getvariable('delete_file')
-    - getvariable('files_scheduled_for_deletion') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
-
 # a range that nothing disturbs returns the net change of its two commits and reads the data files twenty two times
 statement ok
 FROM on_server(hold_reads('ducklake_data_file'))
@@ -224,17 +219,7 @@ SELECT list((id, a) ORDER BY id) FROM lake.{change}_{form}
 
 endloop
 
-foreach rows data_file delete_file files_scheduled_for_deletion
-
-statement ok
-SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
-
-endloop
-
-query I
-SELECT unnamed_files()
-----
-0
+include test/template/branch_stored_files.test_template
 
 endloop
 
@@ -336,17 +321,7 @@ SELECT (SELECT list((id, a) ORDER BY id) FROM lake.columns_{form}), (SELECT id F
 
 endloop
 
-foreach rows data_file delete_file files_scheduled_for_deletion
-
-statement ok
-SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
-
-endloop
-
-query I
-SELECT unnamed_files()
-----
-0
+include test/template/branch_stored_files.test_template
 
 # the first deletion listing of a call waits ahead of its read of the earlier delete files while its branch is dropped
 foreach form call transaction
@@ -420,17 +395,7 @@ SELECT list((id, a) ORDER BY id) FROM lake.guard_{form}
 
 endloop
 
-foreach rows data_file delete_file files_scheduled_for_deletion
-
-statement ok
-SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
-
-endloop
-
-query I
-SELECT unnamed_files()
-----
-0
+include test/template/branch_stored_files.test_template
 
 # a later listing waits while the branch is reset to its fork or dropped, the scans behind it read no row of the range
 foreach arm torn twice
@@ -541,17 +506,7 @@ SELECT (SELECT list((id, a) ORDER BY id) FROM lake.{arm}_{form}), (SELECT id FRO
 
 endloop
 
-foreach rows data_file delete_file files_scheduled_for_deletion
-
-statement ok
-SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
-
-endloop
-
-query I
-SELECT unnamed_files()
-----
-0
+include test/template/branch_stored_files.test_template
 
 endloop
 
@@ -664,17 +619,7 @@ SELECT (SELECT list((id, a) ORDER BY id) FROM tgt.tgt_{form}), (SELECT rowid FRO
 
 endloop
 
-foreach rows data_file delete_file files_scheduled_for_deletion
-
-statement ok
-SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
-
-endloop
-
-query I
-SELECT unnamed_files()
-----
-0
+include test/template/branch_stored_files.test_template
 
 endloop
 
