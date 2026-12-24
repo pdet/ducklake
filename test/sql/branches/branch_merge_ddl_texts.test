@@ -105,7 +105,7 @@ foreach prefix table ducklake_table
 foreach kind changes insertions deletions
 
 statement ok
-UPDATE meta.ducklake_view SET sql = 'SELECT i FROM {prefix}_{kind}(''t'', (1 + 1), 3)' WHERE view_name = 'fed'
+UPDATE meta.ducklake_view SET sql = 'SELECT max(i) AS i FROM {prefix}_{kind}(''t'', (1 + 1), 3)' WHERE view_name = 'fed'
 
 statement error
 CALL ducklake_merge_branch('dl', 'b_call')
@@ -126,7 +126,7 @@ CALL ducklake_merge_branch('dl', 'b_call')
 the view "fed" of the branch reads a table at a version above
 
 statement ok
-UPDATE meta.ducklake_view SET sql = 'SELECT i FROM query(''SELECT i FROM dl.table_changes(''''t'''', 2, 3)'')'
+UPDATE meta.ducklake_view SET sql = 'SELECT i FROM query(''SELECT i FROM dl.Table_Changes(''''t'''', 2, 3)'')'
 WHERE view_name = 'fed'
 
 statement error
