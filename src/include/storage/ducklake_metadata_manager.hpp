@@ -320,6 +320,14 @@ public:
 	//! Whether the client can skip the snapshot fetch and let the server read it.
 	virtual bool CanSkipSnapshotFetch(const TransactionChangeInformation &changes) const;
 	virtual bool IsRetryableCommitError(const string &message) const;
+	//! Locks out the commits of other processes until the transaction ends, null for a catalog without such a lock
+	virtual unique_ptr<QueryResult> LockSnapshots(bool short_wait) {
+		return nullptr;
+	}
+	//! Whether an attempt failed as a lock was not free in time
+	virtual bool IsLockTimeout(const ErrorData &error) const {
+		return false;
+	}
 	//! Whether the catalog rejected the commit with the error: it rolled back, so the commit is not in it
 	bool IsCatalogRejection(const string &message) const;
 	//! Advice added to the error of a commit that failed for good
@@ -971,6 +979,8 @@ public:
 	optional_idx ResolveSnapshotTagName(const string &name);
 	//! The snapshot a branch or the attach of the name reads, a live tag found when ask_tags_again is set answers first
 	optional_idx ResolveBranchName(const string &name, idx_t newest_snapshot_id, bool ask_tags_again);
+	//! Whether the name is that of the attach, case ignored, while the rows hold the row of the attached branch
+	bool NamesAttachedBranch(const string &name, const vector<DuckLakeBranchInfo> &branches) const;
 	//! Fails for the name of a branch that reads a snapshot outside the attached chain
 	[[noreturn]] static void ThrowBranchNotAttached(const string &name);
 	//! Fails for a name that neither a live snapshot tag nor a branch has
