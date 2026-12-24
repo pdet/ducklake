@@ -2974,6 +2974,7 @@ DuckLakeBranchMerge DuckLakeTransaction::ReplayCommittedBranch(const vector<Duck
 		call.answers = answers;
 		// a commit of the branch behind the call holds changes that no answer of the call saw
 		call.head = merge.head;
+		call.target_head = target_head.snapshot_id;
 	}
 	replayed_branches.push_back(merge.branch);
 	return merge;

@@ -1032,6 +1032,7 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(
 			// every attempt plans with the answers the call applied
 			merge.answers = call->second.answers;
 			merge.commit_attempt = true;
+			merge.call_target_head = call->second.target_head;
 		}
 		auto target_head = main_head;
 		auto parent_id = merge.branch.parent_id.GetIndex();
@@ -2514,19 +2515,24 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		auto &tied_others = snapshot.changes.picked_snapshots.empty() ? picked_others : named_others;
 		// a commit of the target that a cherry pick ties to the snapshot is named ahead of any other conflict
 		for (const MergeSideSnapshot &other : tied_others) {
+			// the answer both of a call was given for no cherry pick that main committed behind the call
+			bool behind_call = merge.commit_attempt && other.snapshot_id > merge.call_target_head;
+			auto &answered_picks = behind_call ? left_out : answered_tables;
 			for (const auto &found : CollectPickedConflicts(snapshot, other)) {
 				conflict_tables.insert(found.table_id);
 				if (merge.collect_conflicts && kept_table_rules.emplace(found.table_id, found.rule_order).second) {
 					keep_conflict(TableMergeConflict(found), snapshot.snapshot_id, other.snapshot_id);
 				}
-				if (!conflict.empty() || answered_tables.find(found.table_id) != answered_tables.end()) {
+				if (!conflict.empty() || answered_picks.find(found.table_id) != answered_picks.end()) {
 					continue;
 				}
 				auto &rule = found.rule.get();
 				conflict = describe(other.snapshot_id, ConflictText(found.table_id, rule.action, rule.conflict_action));
 				// no conflict with an older commit of main takes its place
 				conflict_snapshot = 0;
-				conflict_table = found.table_id;
+				if (passed.find(found.table_id) == passed.end()) {
+					conflict_table = found.table_id;
+				}
 			}
 			if (!conflict.empty() && !collect) {
 				break;

@@ -516,6 +516,8 @@ struct DuckLakeMergeCall {
 	map<TableIndex, DuckLakeMergeAnswer> answers;
 	//! The newest snapshot of the branch the plan of the call read
 	idx_t head = 0;
+	//! The newest snapshot of the target that plan read
+	idx_t target_head = 0;
 };
 
 //! What a conflict of a merge is about: a table, a data file, or neither of them
@@ -587,6 +589,8 @@ struct DuckLakeBranchMerge {
 	map<TableIndex, DuckLakeMergeAnswer> answers;
 	//! Whether a commit attempt plans the merge with the answers its call applied
 	bool commit_attempt = false;
+	//! The newest snapshot of the target that call read
+	idx_t call_target_head = 0;
 	//! Whether the plan keeps every conflict of the merge, not only the first of each snapshot
 	bool collect_conflicts = false;
 	//! The conflicts the plan kept, in the order they are listed
