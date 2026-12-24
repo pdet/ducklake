@@ -2176,8 +2176,6 @@ static void VerifyCanChangeOptions(const DuckLakeCatalog &catalog) {
 		catalog.ThrowUnsupportedOnBranch("changing options",
 		                                 "options are shared by every branch, change them on an attach of main");
 	}
-	// the metadata database can be writable below a DuckLake that is not
-	catalog.VerifyWritable();
 }
 
 void DuckLakeTransaction::SetConfigOption(const DuckLakeConfigOption &option) {

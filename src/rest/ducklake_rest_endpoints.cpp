@@ -1450,9 +1450,13 @@ void DuckLakeRESTCommit::ApplyRequests(const RESTCommitTransactionRequest &param
 		if (i + 1 < requests.size()) {
 			next_request = requests[i + 1].get();
 		}
+		auto type = requests[i]->type;
+		if (type != RESTCommitRequestType::CREATE_BRANCH && type != RESTCommitRequestType::DROP_BRANCH) {
+			// a change of a branch checks the version ahead of this
+			catalog.VerifyWritable();
+		}
 		Apply(*requests[i]);
 	}
-	catalog.VerifyWritable();
 	if (!dropped_macros.empty()) {
 		DuckLakeSchemaEntry::ThrowIfTablesCallMacros(context, catalog, dropped_macros);
 	}
