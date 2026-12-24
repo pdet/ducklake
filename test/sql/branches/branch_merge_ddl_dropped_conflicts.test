@@ -242,10 +242,29 @@ statement ok
 CALL ducklake_merge_branch('dl', 'dev')
 
 # main loads its catalog in front of the landed drops and behind them, where no key or comment of these tables is left
-query TT
-SELECT (SELECT list(keyed) FROM dl.keyed AT (VERSION => 43)), (SELECT list(free) FROM dl.free)
+loop version 41 46
+
+query T
+SELECT list(free) FROM dl.free AT (VERSION => {version})
 ----
-[{'i': 1}]	[{'i': 7}]
+[{'i': 7}]
+
+onlyif version<44
+statement ok
+SELECT count(*) FROM dl.rekeyed AT (VERSION => {version})
+
+onlyif version>=44
+statement error
+SELECT count(*) FROM dl.rekeyed AT (VERSION => {version})
+----
+does not exist
+
+endloop
+
+query T
+SELECT list(keyed) FROM dl.keyed AT (VERSION => 43)
+----
+[{'i': 1}]
 
 query TT
 SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = 'dl'

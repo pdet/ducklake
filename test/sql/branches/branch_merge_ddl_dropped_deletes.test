@@ -147,6 +147,8 @@ DELETE FROM split.split WHERE i >= 3
 statement ok
 DROP TABLE split.split
 
+include test/template/branch_write_invariants.test_template
+
 # main deletes from the same file at 15 to 17
 statement ok
 DELETE FROM dl.shared WHERE i = 1
