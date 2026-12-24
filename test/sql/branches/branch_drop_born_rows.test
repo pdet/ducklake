@@ -273,7 +273,7 @@ FROM child_ids
 
 include test/template/branch_write_invariants.test_template
 
-# a row without a name that no branch continues from, a build without the sweep left it behind a reset
+# a row without a name that no branch continues from
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 

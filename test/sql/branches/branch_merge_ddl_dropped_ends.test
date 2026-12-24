@@ -65,8 +65,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BAS
 
 endloop
 
-# a branch ends the first file of a table at 6, at 7 it drops that table, ends the first file of the one it keeps and
-# drops the third one behind an insert
+# each branch drops a table one file of which ended before and one that the same commit wrote
 foreach branch merged rebased
 
 statement ok

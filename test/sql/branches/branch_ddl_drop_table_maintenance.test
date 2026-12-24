@@ -143,7 +143,7 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE 
 ----
 [4, 12, 13, 14]
 
-# dev ended the files of its two views and its own delete files, main the file that it rewrote and the deletes on it
+# dev ended the files of its two tables and its own delete files, main the file that it rewrote and the deletes on it
 query TTT
 SELECT list(data_file_id ORDER BY data_file_id) FILTER (WHERE branch_id = 0),
        list(data_file_id ORDER BY data_file_id) FILTER (WHERE branch_id = 1),

@@ -148,7 +148,7 @@ CALL ducklake_drop_branch('dl', 'first')
 statement ok
 CREATE TABLE first.n (i INTEGER) PARTITIONED BY (i)
 
-# the attempt that read no snapshot of the branch listed nothing, the next one lists
+# the drop removes the table created while its transaction was open
 statement ok con_drop
 COMMIT
 
