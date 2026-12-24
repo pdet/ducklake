@@ -66,7 +66,8 @@ CREATE MACRO branch_state() AS TABLE
 SELECT (SELECT list(file ORDER BY file) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) AS files,
     (SELECT list(s ORDER BY s) FROM meta.branch_rebase_branch_flush_held.ducklake_snapshot s)::VARCHAR AS snapshots,
     (SELECT list(b ORDER BY b) FROM meta.branch_rebase_branch_flush_held.ducklake_branch b)::VARCHAR AS branches,
-    (SELECT list(t ORDER BY t) FROM meta.branch_rebase_branch_flush_held.ducklake_branch_inlined_data_tables t)::VARCHAR
+    (SELECT list(t ORDER BY t) FROM meta.branch_rebase_branch_flush_held.ducklake_inlined_data_tables t
+WHERE t.branch_id <> 0)::VARCHAR
         AS inlined_tables,
     (SELECT list(c) FROM meta.branch_rebase_branch_flush_held.ducklake_id_counter c)::VARCHAR AS counter
 
