@@ -62,6 +62,10 @@ struct DuckLakeCommitContext {
 	std::function<bool(const string &)> is_retryable_metadata_error = [](const string &) {
 		return false;
 	};
+	//! Whether the attempt failed as a lock was not free in time, which is safe to retry too.
+	std::function<bool(const ErrorData &)> is_lock_timeout = [](const ErrorData &) {
+		return false;
+	};
 	//! Whether the catalog rejected the commit with the error: it rolled back, so nothing was published.
 	std::function<bool(const string &)> is_catalog_rejection = [](const string &) {
 		return false;
@@ -86,6 +90,17 @@ struct DuckLakeCommitContext {
 	};
 	//! Throws when a failed attempt of the transaction cannot be retried.
 	std::function<void()> verify_retry = []() {
+	};
+	//! Joins the attempts of other connections before the batch, false while an expiry retries or waits to.
+	std::function<bool(idx_t attempt)> try_join_attempts = [](idx_t) {
+		return true;
+	};
+	//! Waits until a retry can begin, that of an expiry until it runs alone and any other until no expiry retries.
+	std::function<void()> wait_before_retry = []() {
+	};
+	//! Locks out the commits of other processes before a retry reads anything, false when it does without the lock.
+	std::function<bool()> lock_snapshots = []() {
+		return false;
 	};
 	//! Writes again what the transaction wrote to the metadata before its commit, in a retried attempt.
 	std::function<void()> rewrite_before_retry = []() {
@@ -340,6 +355,15 @@ public:
 	void RecheckBranchConflicts(const DuckLakeCommitContext &context) const;
 	//! Fails when a new branch continues from a snapshot that was expired, or dropped with its branch, meanwhile
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
+	//! The newest snapshot row of each parent other than main that can take a snapshot for a new branch
+	map<idx_t, unique_ptr<DuckLakeSnapshot>> ParentHeads(const DuckLakeCommitContext &context) const;
+	//! The next snapshot of each such parent that holds a name, with the counters of its newest snapshot row
+	map<idx_t, DuckLakeSnapshot> ParentRecords(const vector<DuckLakeBranchInfo> &branches,
+	                                           const map<idx_t, unique_ptr<DuckLakeSnapshot>> &heads) const;
+	//! The snapshot rows of the batch for those snapshots
+	string WriteParentRecordSnapshots() const;
+	//! Their changes rows, each names the new branches under its parent in the order of the calls
+	string WriteParentRecordChanges() const;
 	//! The id of the first branch this commit creates
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
 	//! The statements that remove the files only the deleted branches name, when one of them can hold a snapshot
@@ -584,6 +608,8 @@ public:
 	set<idx_t> deleted_branches;
 	//! Whether the commit attempt read a snapshot of its own for a dropped or reset branch whose rows it deletes
 	bool deleted_branch_holds_snapshot = false;
+	//! The snapshot the commit attempt writes on a named parent of a new branch, by the id of the parent
+	map<idx_t, DuckLakeSnapshot> parent_records;
 	//! The ids that the commit gave the tables and views the transaction created, by their transaction-local id
 	map<TableIndex, TableIndex> committed_tables;
 	//! The oids of the entries the commit created, by their committed id
