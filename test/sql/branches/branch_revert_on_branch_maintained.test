@@ -1,0 +1,185 @@
+# name: test/sql/branches/branch_revert_on_branch_maintained.test
+# description: a revert through an attach of a branch behind a maintenance, an expiry and a tag of the branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshots 2 and 3 of main insert a row each, dev is branch 1 and continues from snapshot 3
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+foreach row 2 3
+
+statement ok
+INSERT INTO lake.t VALUES ({row})
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshots 4 to 9 of dev insert a row each
+foreach row 4 5 6 7 8 9
+
+statement ok
+INSERT INTO dev.t VALUES ({row})
+
+endloop
+
+# dev merges its files at 10 and rewrites the file behind the delete of the first revert at 12
+query III
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+t	6	1
+
+query TTIII
+CALL ducklake_revert('dev', 9)
+----
+main	t	0	0	1
+
+query III
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
+----
+t	1	1
+
+query TTIII
+CALL ducklake_revert('dev', 8)
+----
+main	t	0	0	1
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+2
+3
+4
+5
+6
+7
+
+# a snapshot of the branch that the transaction expired is not undone, nor is the commit behind it
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [5])
+----
+5
+
+statement error
+CALL ducklake_revert('dev', 5)
+----
+revert snapshot 5 of branch "dev": the snapshot is expired by this transaction
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [5])
+----
+5
+
+statement error
+CALL ducklake_revert('dev', 6)
+----
+revert snapshot 6 of branch "dev": snapshot 5, the snapshot before it, is expired by this transaction
+
+statement ok
+ROLLBACK
+
+# behind a revert an expiry keeps the snapshot of its commit and the one before it, those of main are not its to expire
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('dev', 6)
+----
+main	t	0	0	1
+
+query TTIII
+CALL ducklake_revert('dev', 3)
+----
+main	t	0	0	1
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [2, 3, 4, 5, 6])
+----
+4
+
+statement ok
+COMMIT
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+2
+4
+5
+7
+
+# main expires snapshot 2 and keeps snapshot 3 for the branch, whose first own commit reads it as the one before it
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [2, 3])
+----
+2
+
+statement error
+CALL ducklake_revert('dev', 3)
+----
+revert snapshot 3 of branch "dev": snapshot 2, the snapshot before it, was expired
+
+# a tag of the branch keeps the snapshot it names and not the one before it
+statement ok
+CALL ducklake_create_tag('dev', 'seven', version => 7)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [6, 7])
+----
+6
+
+statement error
+CALL ducklake_revert('dev', 7)
+----
+revert snapshot 7 of branch "dev": snapshot 6, the snapshot before it, was expired
+
+# a commit that tags beside its rows is refused by the kind
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_tag('dev', 'before')
+
+statement ok
+COMMIT
+
+query I
+SELECT id FROM dev.current_snapshot()
+----
+17
+
+statement error
+CALL ducklake_revert('dev', 17)
+----
+Cannot revert snapshot 17 of branch "dev": it holds the change created_tag:"before", only inserts, updates and
+
+include test/template/branch_write_invariants.test_template

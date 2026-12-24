@@ -1,0 +1,214 @@
+# name: test/sql/branches/branch_revert_on_branch_lineage.test
+# description: a revert through an attach of a branch reads its number in the lineage of the branch as it stands
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 2 of main inserts row 0, dev is branch 1 and continues from there
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# main commits the snapshots 4 to 6 above the fork, dev its own snapshots 3 and 4
+foreach row 103 104 105
+
+statement ok
+INSERT INTO lake.t VALUES ({row})
+
+endloop
+
+foreach row 13 14
+
+statement ok
+INSERT INTO dev.t VALUES ({row})
+
+endloop
+
+# the numbers above the fork name the commits of dev alone, main has commits of its own under 4 and 5
+statement error
+CALL ducklake_revert('dev', 5)
+----
+<REGEX>:Invalid Input Error: No snapshot found at version 5 of branch "dev"\s*
+
+query TTIII
+CALL ducklake_revert('dev', 4)
+----
+main	t	0	0	1
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+2
+13
+
+# kid is branch 2 and continues from snapshot 5 of dev
+statement ok
+CALL ducklake_create_branch('lake', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO kid.t VALUES (26)
+
+# it undoes its own commit, one of dev and one of main, each by a commit of its own
+query TTIII
+CALL ducklake_revert('kid', 6)
+----
+main	t	0	0	1
+
+query TTIII
+CALL ducklake_revert('kid', 3)
+----
+main	t	0	0	1
+
+query TTIII
+CALL ducklake_revert('kid', 2)
+----
+main	t	0	0	1
+
+query I
+SELECT count(*) FROM kid.t
+----
+0
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+2
+13
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id > 0
+ORDER BY branch_id, snapshot_id
+----
+1	3	inserted_into_table:1
+1	4	inserted_into_table:1
+1	5	deleted_from_table:1
+1	6	created_branch:"kid"
+2	6	inserted_into_table:1
+2	7	deleted_from_table:1
+2	8	deleted_from_table:1
+2	9	deleted_from_table:1
+
+# a reset of dev to its snapshot 4 leaves snapshot 5 to the row without a name that kid continues from
+statement ok
+CALL ducklake_reset_branch('lake', 'dev', version => 4)
+
+statement error
+CALL ducklake_revert('dev', 3)
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+CALL ducklake_revert('dev', 5)
+----
+No snapshot found at version 5 of branch "dev"
+
+# the snapshots below the reset are those of the row without a name and stay in the lineage of dev
+query TTIII
+CALL ducklake_revert('dev', 3)
+----
+main	t	0	0	1
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+2
+14
+
+# side continues from snapshot 9 of main and undoes a commit of its own, main goes on in another table
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('lake', 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'side', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO side.t VALUES (47)
+
+query I
+SELECT id FROM side.current_snapshot()
+----
+10
+
+query TTIII
+CALL ducklake_revert('side', 10)
+----
+main	t	0	0	1
+
+statement ok
+INSERT INTO lake.u VALUES (1)
+
+# a rebase and a merge replay a revert as the commit it is, under the numbers behind the head of main
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_rebase_branch('lake', 'side')
+----
+10	12	{tables_inserted_into=[1]}	NULL
+11	13	{tables_deleted_from=[1]}	NULL
+
+statement ok
+DETACH side
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'side', DATA_INLINING_ROW_LIMIT 0)
+
+query TTIII
+CALL ducklake_revert('side', 13)
+----
+main	t	1	0	0
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('lake', 'side')
+----
+12	13	{tables_inserted_into=[1]}	NULL
+13	14	{tables_deleted_from=[1]}	NULL
+14	15	{tables_inserted_into=[1]}	NULL
+
+query I
+SELECT i FROM lake.t ORDER BY i
+----
+2
+47
+103
+104
+105
+
+statement error
+CALL ducklake_revert('side', 14)
+----
+The branch "side" that DuckLake "side" is attached at was dropped
+
+include test/template/branch_write_invariants.test_template

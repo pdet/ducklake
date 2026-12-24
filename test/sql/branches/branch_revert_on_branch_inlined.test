@@ -1,0 +1,146 @@
+# name: test/sql/branches/branch_revert_on_branch_inlined.test
+# description: a revert through an attach of a branch undoes commits of inlined rows as far as the branch deletes them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# snapshot 2 of main inlines three rows, 3 inserts a row, 4 updates one, 5 deletes one
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c')
+
+statement ok
+INSERT INTO lake.t VALUES (4, 'd')
+
+statement ok
+UPDATE lake.t SET v = 'C' WHERE i = 3
+
+statement ok
+DELETE FROM lake.t WHERE i = 1
+
+# dev is branch 1 and continues from snapshot 5
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# 6 of dev inserts two rows, 7 updates one of them, 8 deletes the other
+statement ok
+INSERT INTO dev.t VALUES (5, 'e'), (6, 'f')
+
+statement ok
+UPDATE dev.t SET v = 'E' WHERE i = 5
+
+statement ok
+DELETE FROM dev.t WHERE i = 6
+
+# each commit of inlined rows of the branch is undone, the latest first
+query TTIII
+CALL ducklake_revert('dev', 8)
+----
+main	t	1	0	0
+
+query TTIII
+CALL ducklake_revert('dev', 7)
+----
+main	t	0	1	0
+
+query IIT
+SELECT rowid, i, v FROM dev.t ORDER BY rowid
+----
+1	2	b
+2	3	C
+3	4	d
+4	5	e
+6	6	f
+
+# a deletion of a row of main is undone by a row that the branch inlines
+query TTIII
+CALL ducklake_revert('dev', 5)
+----
+main	t	1	0	0
+
+query IIT
+SELECT snapshot_id, branch_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 8
+ORDER BY snapshot_id
+----
+9	1	inlined_insert:1
+10	1	inlined_insert:1,inlined_delete:1
+11	1	inlined_insert:1
+
+# the insert and the update of a row that main inlined would delete a row of main and are refused as any delete of it
+foreach snapshot 3 4
+
+statement error
+CALL ducklake_revert('dev', {snapshot})
+----
+A DuckLake attached at a branch does not support deleting or updating inlined rows it inherits yet
+
+endloop
+
+# main moves its inlined rows to files, and the branch deletes a row of a file it inherits
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+query TTIII
+CALL ducklake_revert('dev', 4)
+----
+main	t	0	1	0
+
+query TTIII
+CALL ducklake_revert('dev', 3)
+----
+main	t	0	0	1
+
+query IIT
+SELECT rowid, i, v FROM dev.t ORDER BY rowid
+----
+1	2	b
+2	3	c
+4	5	e
+6	6	f
+7	1	a
+
+query IIT
+SELECT rowid, i, v FROM lake.t ORDER BY rowid
+----
+1	2	b
+2	3	C
+3	4	d
+
+# kid is branch 2 and continues from snapshot 6 of dev, rows that dev inlined are deleted behind a flush of dev
+statement ok
+CALL ducklake_create_branch('lake', 'kid', from_branch => 'dev', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+statement error
+CALL ducklake_revert('kid', 6)
+----
+flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+query TTIII
+CALL ducklake_revert('kid', 6)
+----
+main	t	0	0	2
+
+include test/template/branch_write_invariants.test_template
