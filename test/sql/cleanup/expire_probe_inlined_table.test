@@ -55,7 +55,7 @@ WHERE query LIKE '%EXISTS (SELECT 1 FROM%ducklake_schema_visibility)%'
 
 # the inlined tables are listed once and the payload of the table with the end is cleaned
 query II
-SELECT count(*) FILTER (WHERE query LIKE '%SELECT table_id, table_name FROM%ducklake_inlined_data_tables%'),
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT table_id, table_name%FROM%ducklake_inlined_data_tables%'),
     count(*) FILTER (WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_1_1%AS r WHERE%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----

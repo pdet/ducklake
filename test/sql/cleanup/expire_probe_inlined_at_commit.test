@@ -46,7 +46,7 @@ query IIIII
 SELECT count(*) FILTER (WHERE query LIKE '%EXISTS (SELECT 1 FROM%ducklake_schema_visibility)%'),
     count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT table_id FROM%ducklake_inlined_data_visibility%'),
     count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT e.table_id%ducklake_inlined_data_visibility AS e%'),
-    count(*) FILTER (WHERE query LIKE '%SELECT table_id, table_name FROM%ducklake_inlined_data_tables%'),
+    count(*) FILTER (WHERE query LIKE '%SELECT table_id, table_name%FROM%ducklake_inlined_data_tables%'),
     count(*) FILTER (WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
@@ -68,7 +68,7 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 
 # that list bounds the cleanup: the payload of the table with the end is cleaned, the other is not touched
 query IIII
-SELECT count(*) FILTER (WHERE query LIKE '%SELECT table_id, table_name FROM%ducklake_inlined_data_tables%'),
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT table_id, table_name%FROM%ducklake_inlined_data_tables%'),
     count(*) FILTER (WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_1_1%AS r WHERE%'),
     count(*) FILTER (WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_2_2%'),
     count(*) FILTER (WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_visibility AS e%WHERE e.table_id IN (1) AND%')

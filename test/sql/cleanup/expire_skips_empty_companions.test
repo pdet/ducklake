@@ -72,7 +72,7 @@ WHERE query LIKE '%DELETE FROM%' AND (query LIKE '%visibility%' OR query LIKE '%
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%SELECT DISTINCT t.table_id%' OR query LIKE '%ASOF LEFT JOIN%'
-    OR query LIKE '%SELECT table_id, table_name FROM%ducklake_inlined_data_tables%'
+    OR query LIKE '%SELECT table_id, table_name%FROM%ducklake_inlined_data_tables%'
 ----
 0
 
@@ -153,7 +153,7 @@ WHERE query LIKE '%ducklake_table_visibility AS e%' OR query LIKE '%ducklake_col
 # the kinds without ends and the inlined tables still delete nothing and no payload is listed
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%AS r WHERE%' OR query LIKE '%SELECT table_id, table_name FROM%ducklake_inlined_data_tables%'
+WHERE query LIKE '%AS r WHERE%' OR query LIKE '%SELECT table_id, table_name%FROM%ducklake_inlined_data_tables%'
     OR (query LIKE '%DELETE FROM%_visibility AS e%' AND query NOT LIKE '%ducklake_table_visibility AS e%'
         AND query NOT LIKE '%ducklake_column_visibility AS e%')
 ----

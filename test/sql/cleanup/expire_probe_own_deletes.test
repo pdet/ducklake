@@ -139,7 +139,7 @@ CALL disable_logging()
 
 query III
 SELECT count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT e.table_id%ducklake_inlined_data_visibility AS e%'),
-    count(*) FILTER (WHERE query LIKE '%SELECT table_id, table_name FROM%ducklake_inlined_data_tables%'),
+    count(*) FILTER (WHERE query LIKE '%SELECT table_id, table_name%FROM%ducklake_inlined_data_tables%'),
     count(*) FILTER (WHERE query LIKE '%AS r WHERE%'
         OR query LIKE '%DELETE FROM%ducklake_inlined_data_visibility AS e%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')

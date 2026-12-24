@@ -63,7 +63,7 @@ query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%AS r WHERE%' OR query LIKE '%DELETE FROM%_visibility AS e%'
     OR query LIKE '%SELECT DISTINCT t.table_id%' OR query LIKE '%ASOF LEFT JOIN%'
-    OR query LIKE '%SELECT table_id, table_name FROM%ducklake_inlined_data_tables%'
+    OR query LIKE '%SELECT table_id, table_name%FROM%ducklake_inlined_data_tables%'
 ----
 2
 
