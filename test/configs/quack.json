@@ -642,7 +642,6 @@
         "test/sql/branches/branch_cherry_pick_inlined.test",
         "test/sql/branches/branch_cherry_pick_inlined_kinds.test",
         "test/sql/branches/branch_cherry_pick_inlined_deletes.test",
-        "test/sql/branches/branch_cherry_pick_inlined_filter_query.test",
         "test/sql/branches/branch_cherry_pick_inlined_limits.test",
         "test/sql/branches/branch_cherry_pick_inlined_refusal.test",
         "test/sql/branches/branch_cherry_pick_failed_call_inlined_read.test"
@@ -672,6 +671,12 @@
       "reason": "Picks a commit of a branch that holds inlined rows beside the columns of a view over a flush, which a cherry pick refuses on a Quack catalog, test/sql/quack/branch_cherry_pick_inlined_refusal.test covers the refusal and test/sql/branches/branch_cherry_pick_flush_view.test the view beside a pick of files",
       "paths": [
         "test/sql/branches/branch_cherry_pick_inlined_flush_view.test"
+      ]
+    },
+    {
+      "reason": "Picks a commit of a branch that holds inlined rows beside a filter query, which a cherry pick refuses on a Quack catalog, test/sql/quack/branch_cherry_pick_inlined_refusal.test covers the refusal and test/sql/branches/branch_cherry_pick_filter_query.test the filter query beside a pick of files",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_inlined_filter_query.test"
       ]
     },
     {
