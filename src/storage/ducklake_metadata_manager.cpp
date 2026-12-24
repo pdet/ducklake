@@ -9775,6 +9775,7 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot(BoundAtClause 
 		snapshot->snapshot_id++;
 	}
 	if (!snapshot) {
+		transaction.VerifyAttachedBranchRow();
 		ThrowSnapshotNotFound(at_clause);
 	}
 	return snapshot;
@@ -9911,6 +9912,7 @@ LIMIT 1;)",
 		                            "unknown. %s%s.",
 		                            timestamp.ToString(), expired, reach, older);
 	}
+	transaction.VerifyAttachedBranchRow();
 	throw InvalidInputException("Corrupt DuckLake - no snapshot remains after expired snapshot %llu", *newest_expired);
 }
 
@@ -11142,6 +11144,7 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 			return head->snapshot_id;
 		}
 	}
+	transaction.VerifyAttachedBranchRow();
 	ThrowBranchNotAttached(name);
 }
 
@@ -11150,6 +11153,7 @@ void DuckLakeMetadataManager::ThrowBranchNotAttached(const string &name) {
 }
 
 void DuckLakeMetadataManager::ThrowUnknownSnapshotName(const string &name) {
+	transaction.VerifyAttachedBranchRow();
 	if (transaction.GetCatalog().SupportsSnapshotTags()) {
 		throw InvalidInputException("No snapshot tag with the name \"%s\" exists, nor does a branch", name);
 	}

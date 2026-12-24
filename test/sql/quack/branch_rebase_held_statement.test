@@ -298,8 +298,8 @@ held_merge_all	2
 held_remove	2
 held_rewrite	3
 
-# a creation, a replacement, a change of the expiry and a drop of a tag wait the same way
-foreach held create replace expiry drop
+# a creation, a replacement, a second one to a time, a change of the expiry and a drop of a tag wait the same way
+foreach held create replace again expiry drop
 
 statement ok
 CALL ducklake_create_branch('dl', 'held_{held}', version => 3)
@@ -347,6 +347,11 @@ statement ok
 CALL ducklake_replace_tag('held_replace_reader', 'own_replace')
 
 onlyif threadid=0
+onlyif held=again
+statement ok
+CALL ducklake_replace_tag('held_again_reader', 'own_again')
+
+onlyif threadid=0
 onlyif held=expiry
 statement ok
 CALL ducklake_set_tag_expiry('held_expiry_reader', 'own_expiry', TIMESTAMPTZ '2100-01-01 00:00:00+00')
@@ -372,6 +377,12 @@ BEGIN
 onlyif threadid=0
 statement ok
 SELECT count(*) FROM held_{held}_reader.t
+
+# the transaction holds the tag itself, its next replacement reads no tag of the catalog
+onlyif threadid=0
+onlyif held=again
+statement ok
+CALL ducklake_replace_tag('held_again_reader', 'own_again')
 
 onlyif threadid=0
 statement ok
@@ -399,6 +410,14 @@ statement error
 CALL ducklake_replace_tag('held_replace_reader', 'own_replace')
 ----
 The branch "held_replace" that DuckLake "held_replace_reader" is attached at was reset: detach and attach it again
+
+# without the row of the branch the time finds the snapshot of main at the fork
+onlyif threadid=0
+onlyif held=again
+statement error
+CALL ducklake_replace_tag('held_again_reader', 'own_again', timestamp => now())
+----
+The branch "held_again" that DuckLake "held_again_reader" is attached at was reset: detach and attach it again
 
 onlyif threadid=0
 onlyif held=expiry
@@ -475,8 +494,9 @@ query TITI
 SELECT b.branch_name, (SELECT count(*) FROM meta.ducklake_snapshot s WHERE s.branch_id = b.branch_id),
     (SELECT list(t.tag_name) FROM meta.ducklake_snapshot_tag t WHERE t.branch_id = b.branch_id),
     (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility v WHERE v.branch_id = b.branch_id)
-FROM meta.ducklake_branch b WHERE b.branch_name SIMILAR TO 'held_(create|replace|expiry|drop)' ORDER BY ALL
+FROM meta.ducklake_branch b WHERE b.branch_name SIMILAR TO 'held_(create|replace|again|expiry|drop)' ORDER BY ALL
 ----
+held_again	2	[own_again]	0
 held_create	2	[own_create]	0
 held_drop	2	[own_drop]	0
 held_expiry	2	[own_expiry]	0
