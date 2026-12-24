@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_range_two_delete_files.test
-# description: a pick and a range of picks find a removed row once where two delete files hold it or its data file ends
+# description: a pick and a range find a removed row once where two delete files hold it, or the range is refused
 # group: [branches]
 
 require ducklake
@@ -164,3 +164,96 @@ statement ok
 ROLLBACK
 
 endloop
+
+# only the earlier file names the first row of u and of t, so dev reads it, 14 deletes it in u and 15 updates it in t
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.u WHERE i = 1
+
+statement ok
+UPDATE dev.t SET v = 'c' WHERE i = 1
+
+# a range that starts behind both files finds two deletes of the row and is refused
+statement error
+CALL ducklake_cherry_pick('tgt', 'dev', 13, end_snapshot => 14)
+----
+<REGEX>:Invalid Input Error: Row 0 of data file .*main.u.ducklake-.*.parquet was deleted and became visible again before snapshot 13, ask for the snapshots one at a time\n
+
+statement error
+CALL ducklake_cherry_pick('tgt', 'dev', 13, end_snapshot => 15)
+----
+<REGEX>:Invalid Input Error: Row 0 of data file .*main.t.ducklake-.*.parquet was deleted and became visible again before snapshot 13, ask for the snapshots one at a time\n
+
+# ahead of 5 dev read the earlier file of t, so the row that 15 writes is new to the range
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'dev', 4)
+----
+main	t	0	0	1
+
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'dev', 5, end_snapshot => 15)
+----
+main	t	1	1	1
+main	u	0	0	3
+main	w	0	0	4
+
+query T
+SELECT list((i, v) ORDER BY i) FROM tgt.t
+----
+[(1, c), (2, b), (4, a)]
+
+statement ok
+ROLLBACK
+
+# one at a time the snapshots of dev land
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'dev', 14)
+----
+main	u	0	0	1
+
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'dev', 15)
+----
+main	t	0	1	0
+
+query TT
+SELECT (SELECT list((rowid, i, v) ORDER BY i) FROM tgt.t), (SELECT list((rowid, i) ORDER BY i) FROM tgt.u)
+----
+[(0, 1, c), (1, 2, a), (2, 3, a), (3, 4, a)]	[(1, 2), (2, 3), (3, 4)]
+
+# the deletion feed of dev takes the snapshots that the file of dev names
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dev', 'main', 'u', 9, 14) ORDER BY rowid
+----
+0	14	1
+2	9	3
+
+# where the file of dev names none the files before it do, the range is refused and 14 alone is not
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, pos::BIGINT AS pos FROM range(3) r(pos))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_1007.parquet' (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes) SELECT 1007, 2, 1, '{TEST_DIR}/{BASE_TEST_NAME}_1007.parquet', false, 'parquet',
+    num_rows, file_size_bytes FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_1007.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility (branch_id, table_id, delete_file_id, snapshot_id, is_delete)
+    VALUES (1, 2, 1007, 14, false)
+
+statement error
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dev', 'main', 'u', 9, 14)
+----
+<REGEX>:.*was deleted and became visible again before snapshot 9, ask for the snapshots one at a time\n
+
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dev', 'main', 'u', 14, 14)
+----
+0	14	1
