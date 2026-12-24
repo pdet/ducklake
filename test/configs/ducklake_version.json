@@ -1075,7 +1075,15 @@
         "test/sql/branches/branch_ddl_name_maps.test",
         "test/sql/branches/branch_merge_ddl_tables.test",
         "test/sql/branches/branch_rebase_ddl_tables.test",
-        "test/sql/branches/branch_reset_ddl_tables.test"
+        "test/sql/branches/branch_reset_ddl_tables.test",
+        "test/sql/branches/branch_merge_ddl_altered.test",
+        "test/sql/branches/branch_rebase_ddl_altered.test",
+        "test/sql/branches/branch_merge_ddl_altered_conflicts.test",
+        "test/sql/branches/branch_merge_ddl_renamed.test",
+        "test/sql/branches/branch_cherry_pick_ddl_altered.test",
+        "test/sql/branches/branch_merge_ddl_altered_inlined.test",
+        "test/sql/branches/branch_merge_ddl_altered_updates.test",
+        "test/sql/branches/branch_merge_ddl_altered_reset.test"
       ]
     }
   ]
