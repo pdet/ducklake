@@ -614,6 +614,10 @@ private:
 	void EvictCacheEntries();
 	//! Fails when the name or the metadata catalog is taken, or the calling transaction holds writes under the name
 	void RegisterCatalog(ClientContext &context);
+	//! Whether a DuckLake has this DuckDB file attached, an ATTACH that names no metadata catalog takes that one
+	bool FindMetadataCatalog(ClientContext &context, vector<shared_ptr<AttachedDatabase>> &lookups);
+	//! Fails when the metadata catalog of the other DuckLake is not committed or lacks an option of this ATTACH
+	void TakeMetadataCatalog(ClientContext &context, DuckLakeCatalog &other);
 	//! Returns whether no other DuckLake uses the metadata catalog
 	bool UnregisterCatalog();
 	//! Gives an entry loaded from the catalog the oid of its id, so it keeps its oid across snapshots
@@ -695,6 +699,8 @@ private:
 	QueryCallback query_callback;
 	//! Set once this DuckLake is registered
 	shared_ptr<DuckLakeAttachedCatalogs> attached_catalogs;
+	//! The transaction that attached this DuckLake, expired once it has ended
+	weak_ptr<DuckLakeTransaction> attaching_transaction;
 };
 
 } // namespace duckdb
