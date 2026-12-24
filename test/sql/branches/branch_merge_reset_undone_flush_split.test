@@ -109,10 +109,12 @@ DETACH br
 statement ok
 CALL ducklake_reset_branch('dl', 'side', version => 11)
 
-statement error
-CALL ducklake_merge_branch('dl', 'side')
+# a merge writes that file again without the date the reset undid
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'side', dry_run => true)
 ----
-Cannot merge branch "side" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
+10	12	1
+11	13	1
 
 # a second reset below both dates leaves that file out, the file of t lands
 statement ok
@@ -129,7 +131,7 @@ SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl
 [11, 30]	[1, 2, 3]
 
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables),
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
     (SELECT count(*) FROM meta.ducklake_delete_file f JOIN meta.ducklake_data_file d USING (data_file_id)
      WHERE d.table_id = 2),
     (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id <> 0)
