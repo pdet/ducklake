@@ -52,10 +52,13 @@ DETACH at_dev
 statement ok
 DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 3
 
-# a call lists the inlined data tables behind its listing of the branches and ahead of its plan, a rename writes none
-set variable gated ducklake_inlined_data_tables
+# the read that waits is the first one behind an arming
+set variable read 1
 
 include test/template/quack_read_gate.test_template
+
+# a call lists the inlined data tables behind its listing of the branches and ahead of its plan
+include test/template/quack_inlined_tables_gate.test_template
 
 foreach verb merge rebase
 
@@ -89,7 +92,7 @@ attempting to rebase branch with name dev - but another transaction has renamed 
 # the other thread starts once the read of the call waits behind its listing
 onlyif threadid=1
 statement ok
-SELECT read_paused()
+{began}
 
 onlyif threadid=1
 statement ok
