@@ -1,0 +1,191 @@
+# Lists of conflicts and a merge of dev whose listing kid leaves behind, inside a loop level, needs the listing gate
+
+# the other thread works through an attach of its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_SCHEMA '{schema}')
+
+# t, u and v have the ids 1, 2 and 3, main holds the snapshots 1 to 5
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.u VALUES (5)
+
+# dev has the id 1 and inserts into u as its snapshot 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.u VALUES (10)
+
+statement ok
+DETACH at_dev
+
+# kid has the id 2, continues from snapshot 6 of dev and deletes from t as its snapshot 7
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (METADATA_SCHEMA '{schema}', BRANCH 'kid',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 1
+
+statement ok
+DETACH at_kid
+
+# main deletes from the same data file as its snapshot 8
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+# a list of conflicts lists both branches, then a rebase of kid lands and gives it a row with the id 3
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# a transaction that keeps its snapshot answers with the branches as it listed them
+onlyif threadid=0&&level=rr
+query TII
+SELECT branch_name, first_source_snapshot, main_snapshot FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+kid	7	8
+
+# a call that reads the rows of the moment finds none of kid, it lists the branches again and names the conflict of now
+onlyif threadid=0&&level=rc
+query TII
+SELECT branch_name, first_source_snapshot, main_snapshot FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+kid	8	8
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_rebase_branch('other', 'kid')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# main deletes from u as its snapshot 10, which the insert of dev meets
+statement ok
+DELETE FROM dl.u
+
+# a list that names a conflict of dev misses none of kid, which another rebase moves behind the listing
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0&&level=rr
+query TII
+SELECT branch_name, first_source_snapshot, main_snapshot FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+dev	6	10
+kid	8	8
+
+onlyif threadid=0&&level=rc
+query TII
+SELECT branch_name, first_source_snapshot, main_snapshot FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+dev	6	10
+kid	9	8
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_rebase_branch('other', 'kid')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# another kid inserts into v, which main did not change
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (METADATA_SCHEMA '{schema}', BRANCH 'kid',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.v VALUES (20)
+
+statement ok
+DETACH at_kid
+
+# a merge of dev with an answer lists both branches, then a drop of kid lands
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0&&level=rr
+query TII
+SELECT branch_name, count(*), count(*) FILTER (WHERE cardinality(resolved) > 0) FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {2: 'both'}) GROUP BY ALL ORDER BY ALL
+----
+dev	5	1
+kid	1	0
+
+onlyif threadid=0&&level=rc
+query TII
+SELECT branch_name, count(*), count(*) FILTER (WHERE cardinality(resolved) > 0) FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {2: 'both'}) GROUP BY ALL ORDER BY ALL
+----
+dev	5	1
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'kid')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# the merge landed with its answer and moved no branch
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u), (SELECT count(*) FROM dl.v)
+----
+[1, 3]	[10]	0
+
+statement ok
+DETACH other

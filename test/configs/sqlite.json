@@ -188,6 +188,7 @@
         "test/sql/branches/postgres_branch_drop_read_committed.test",
         "test/sql/branches/postgres_branch_head_read_committed.test",
         "test/sql/branches/postgres_branch_merge_children_held_listing.test",
+        "test/sql/branches/postgres_branch_merge_conflicts_held_listing.test",
         "test/sql/branches/postgres_branch_merge_children_read_committed.test",
         "test/sql/branches/postgres_branch_reset_shared_held_listing.test",
         "test/sql/branches/postgres_branch_merge_reset_shared_read_committed.test",

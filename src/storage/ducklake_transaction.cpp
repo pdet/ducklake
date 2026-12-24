@@ -2717,8 +2717,8 @@ vector<DuckLakeBranchMerge> DuckLakeTransaction::ReplayBranch(const string &name
 		}
 		throw;
 	}
-	if (collect_conflicts && merges[0].conflicts.empty()) {
-		// a list without a conflict needs the branch rows of the moment, a failed listing of them fails it
+	if (collect_conflicts && (merges.size() > 1 || merges[0].conflicts.empty())) {
+		// a branch without a conflict needs the branch rows of the moment, a failed listing of them fails the list
 		auto rows = GetMetadataManager().LoadBranches();
 		DuckLakeTransactionState::CheckMergedBranchRow(rows, listed, rebase, parent_named);
 		if (DuckLakeTransactionState::MovedBranchLeft(branches, rows, committed.branch_id, rebase)) {
