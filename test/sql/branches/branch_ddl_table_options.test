@@ -150,9 +150,9 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS early (DATA_PATH '{DATA_PATH}/{BASE_T
 statement ok
 INSERT INTO early.o VALUES (3)
 
-# kid forks from dev at 9, the function creates no child of a branch
+# kid forks from dev at 9
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 9)
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',

@@ -108,9 +108,11 @@ SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id > 1
 ----
 0
 
-# kid forks from dev at 7 and commits once above it, the function creates no child of a branch
+# kid forks from dev at 7 and commits once above it
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 7)
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+include test/template/branch_lake_state.test_template
 
 foreach attach,branch kid,kid fresh,dev
 
@@ -173,10 +175,11 @@ WHERE database_name IN ('dl', 'dev') GROUP BY database_name ORDER BY database_na
 dev	[large, large_p, small, small_p, t, zero]
 dl	[t]
 
-# no commit of dev or kid changed a row of main
+# no commit of dev or kid changed a row of main, which created kid between the second and the third capture
 include test/template/branch_lake_state.test_template
 
-query II
-SELECT count(*), count(DISTINCT main) FROM lake_state
+query T
+SELECT list(main_before = main ORDER BY capture) FROM (
+    SELECT rowid AS capture, main, lag(main) OVER (ORDER BY rowid) AS main_before FROM lake_state)
 ----
-3	1
+[NULL, true, false, true]

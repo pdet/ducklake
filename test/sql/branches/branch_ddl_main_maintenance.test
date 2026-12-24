@@ -42,15 +42,15 @@ DELETE FROM dev.u WHERE i = 1
 statement ok
 DELETE FROM dev.t WHERE i = 1
 
-# kid forks from dev at 6, the function creates no child of a branch
+# kid forks from dev at 6, the snapshot 4 of main and 7 of dev name it
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 6)
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
 
-# the delete files of dev at 7 and 8 replace the two that kid reads up to its fork
+# the delete files of dev at 8 and 9 replace the two that kid reads up to its fork
 statement ok
 DELETE FROM dev.u WHERE i = 2
 
@@ -67,12 +67,13 @@ WHERE regexp_extract(file, '[^/\\]+$') IN (SELECT name FROM replaced)
 ----
 2
 
-# kid commits up to 8 as well, main up to 10 with two files to merge, one to rewrite, a dropped table and an inlined row
-statement ok
-INSERT INTO kid.u VALUES (6)
+# kid commits up to 9 as well, main up to 11 with two files to merge, one to rewrite, a dropped table and an inlined row
+foreach table,row t,6 u,6 t,7
 
 statement ok
-INSERT INTO kid.t VALUES (6)
+INSERT INTO kid.{table} VALUES ({row})
+
+endloop
 
 statement ok
 INSERT INTO dl.t VALUES (10)
@@ -152,7 +153,7 @@ CHECKPOINT dl
 query TTTTTT
 FROM dev_reads()
 ----
-[3, 4, 5]	[2, 3, 4, 5]	[1, 2, 3, 4, 5]	[5 1, 7 2]	[3, 4, 5]	[2, 3, 4, 5]
+[3, 4, 5]	[2, 3, 4, 5]	[1, 2, 3, 4, 5]	[5 1, 8 2]	[3, 4, 5]	[2, 3, 4, 5]
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS again (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -164,7 +165,7 @@ query TTTT
 SELECT (SELECT list(i ORDER BY i) FROM {attach}.u), (SELECT list(i ORDER BY i) FROM {attach}.u AT (VERSION => 6)),
        (SELECT list(i ORDER BY i) FROM {attach}.t), (SELECT list(i ORDER BY i) FROM {attach}.t AT (VERSION => 6))
 ----
-[2, 3, 4, 5, 6]	[2, 3, 4, 5]	[2, 3, 4, 5, 6]	[2, 3, 4, 5]
+[2, 3, 4, 5, 6]	[2, 3, 4, 5]	[2, 3, 4, 5, 6, 7]	[2, 3, 4, 5]
 
 endloop
 

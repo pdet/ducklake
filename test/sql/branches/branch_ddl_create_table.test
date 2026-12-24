@@ -228,14 +228,6 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 statement ok
 INSERT INTO dev.fresh.c VALUES (3, 6), (4, 7)
 
-# kid forks from dev at 12, the function creates no child of a branch
-statement ok
-INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 12)
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
-
 # dev deletes a row of the data file and one of the inlined rows at 13 and 14
 statement ok
 DELETE FROM dev.fresh.c WHERE i = 1
@@ -243,15 +235,31 @@ DELETE FROM dev.fresh.c WHERE i = 1
 statement ok
 DELETE FROM dev.fresh.c WHERE i = 4
 
-# kid adds a column to the table of dev and commits up to 15, the snapshot the flush of dev takes
+include test/template/branch_lake_state.test_template
+
+# kid forks from dev at 12, the snapshot 13 of main and 15 of dev name it
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev', version => 12)
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+# it adds a column to the table of dev and commits up to 16, the snapshot the flush of dev takes
 statement ok
 ALTER TABLE kid.fresh.c ADD COLUMN x INTEGER DEFAULT 7
 
 statement ok
 INSERT INTO kid.fresh.c VALUES (5, 8, 9)
 
+foreach row 1 2
+
 statement ok
-INSERT INTO kid.own.b VALUES (1)
+INSERT INTO kid.own.b VALUES ({row})
+
+endloop
 
 include test/template/branch_write_invariants.test_template
 
@@ -270,6 +278,7 @@ ORDER BY snapshot_id
 12	7
 13	7
 14	7
+15	7
 
 query III
 SELECT row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_9
@@ -369,9 +378,9 @@ SELECT column_id, branch_id, column_name, begin_snapshot FROM meta.ducklake_colu
 
 include test/template/branch_lake_state.test_template
 
-# no commit of dev or kid changed a row of main, which changed its own between the second and the third capture
+# no commit of dev or kid changed a row of main, its own commits stand in front of the third and the fifth capture
 query T
 SELECT list(main_before = main ORDER BY capture) FROM (
     SELECT rowid AS capture, main, lag(main) OVER (ORDER BY rowid) AS main_before FROM lake_state)
 ----
-[NULL, true, false, true]
+[NULL, true, false, true, false, true]
