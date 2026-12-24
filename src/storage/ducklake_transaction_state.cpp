@@ -1279,7 +1279,7 @@ void CheckPickedConflicts(const MergeSideSnapshot &snapshot, const MergeSideSnap
 	};
 	const char *made_change = "made this change, which the branch cherry picked";
 	auto &other_picked = other.changes.picked_snapshots;
-	// a commit of main that the snapshot picked made the change, also where that commit is a cherry pick itself
+	// a commit of the target that the snapshot picked made the change, also where it is a cherry pick itself
 	auto picked_other = changes.picked_snapshots.find(other.name);
 	if (picked_other != changes.picked_snapshots.end() && other_picked.count(other.name) == 0) {
 		check(picked_other->second, made_change);
@@ -1929,7 +1929,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	};
 	// a commit of the target with the key of an older one meets a snapshot as the older one does
 	vector<const_reference<MergeSideSnapshot>> distinct_others;
-	// a list can tie a commit of main to a snapshot where either of the two is a cherry pick
+	// a list can tie a commit of the target to a snapshot where either of the two is a cherry pick
 	vector<const_reference<MergeSideSnapshot>> named_others;
 	vector<const_reference<MergeSideSnapshot>> picked_others;
 	set<string> other_keys;
@@ -1953,7 +1953,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		auto changes = MergedSnapshotChanges(snapshot);
 		snapshot.name = PickedSnapshotName(source.OwnerOf(snapshot.snapshot_id), snapshot.snapshot_id);
 		auto &tied_others = snapshot.changes.picked_snapshots.empty() ? picked_others : named_others;
-		// a commit of main that a list ties to the snapshot by a cherry pick is named ahead of any other conflict
+		// a commit of the target that a cherry pick ties to the snapshot is named ahead of any other conflict
 		for (const MergeSideSnapshot &other : tied_others) {
 			try {
 				CheckPickedConflicts(snapshot, other);
