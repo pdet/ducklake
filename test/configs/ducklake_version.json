@@ -152,7 +152,8 @@
         "test/sql/comments/comment_on_view_column_update.test",
         "test/sql/comments/copy_database_view_column_comments.test",
         "test/sql/comments/drop_view_expires_view_column_tags.test",
-        "test/sql/rest/rest_view_column_comment.test"
+        "test/sql/rest/rest_view_column_comment.test",
+        "test/sql/transaction/drop_view_beside_comment.test"
       ]
     },
     {
@@ -1075,7 +1076,15 @@
         "test/sql/branches/branch_ddl_name_maps.test",
         "test/sql/branches/branch_merge_ddl_tables.test",
         "test/sql/branches/branch_rebase_ddl_tables.test",
-        "test/sql/branches/branch_reset_ddl_tables.test"
+        "test/sql/branches/branch_reset_ddl_tables.test",
+        "test/sql/branches/branch_ddl_expiry.test",
+        "test/sql/branches/branch_ddl_reset_again.test",
+        "test/sql/branches/branch_ddl_column_comments.test",
+        "test/sql/branches/branch_ddl_beside_inlined_rows.test",
+        "test/sql/branches/branch_ddl_beside_main.test",
+        "test/sql/branches/branch_merge_ddl_own_ends.test",
+        "test/sql/branches/branch_merge_ddl_pairs.test",
+        "test/sql/branches/branch_merge_ddl_one_side.test"
       ]
     }
   ]
