@@ -140,7 +140,7 @@ FROM ducklake_merge_conflicts('dl', 'dev')
 
 # an answer is given per table: the snapshots of the other tables keep their conflicts
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 2: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 2: 'both'})
 ----
 13	20	{tables_inserted_into=[1]}	NULL	0	{both=[1]}
 14	21	{tables_deleted_from=[2]}	NULL	0	{both=[2]}
@@ -156,7 +156,7 @@ attempting to merge branch "dev" - but its snapshot 15 meets snapshot 16 of main
 
 # with both for every table each snapshot is replayed whole, and the merge returns the rows of its dry run
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
     resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'both', 5: 'both', 6: 'both'})
 ----
 13	20	{tables_inserted_into=[1]}	NULL	0	{both=[1]}
@@ -167,7 +167,7 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
 18	25	{tables_inserted_into=[6], tables_delete_attempted=[6]}	NULL	0	{both=[6]}
 
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev',
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev',
     resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'both', 5: 'both', 6: 'both'})
 ----
 13	20	{tables_inserted_into=[1]}	NULL	0	{both=[1]}

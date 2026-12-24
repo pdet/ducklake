@@ -74,7 +74,7 @@ statement ok
 CREATE TEMP TABLE g_stats_before AS SELECT * FROM meta.ducklake_table_stats WHERE table_id = 2
 
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main'})
 ----
 3	7	{}	NULL	0	{main=[1]}
 4	8	{}	NULL	0	{main=[2]}

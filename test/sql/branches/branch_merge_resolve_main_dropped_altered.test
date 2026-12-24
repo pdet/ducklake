@@ -98,7 +98,7 @@ CREATE TEMP TABLE scheduled_before AS SELECT data_file_id FROM meta.ducklake_fil
 
 # every snapshot of the branch is replayed without a change
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev',
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev',
     resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'main', 5: 'main'})
 ----
 12	18	{}	NULL	0	{main=[1]}

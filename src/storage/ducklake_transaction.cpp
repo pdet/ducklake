@@ -2627,10 +2627,10 @@ void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> 
 	state->dropped_branches.push_back(committed);
 }
 
-vector<DuckLakeBranchMerge>
-DuckLakeTransaction::ReplayBranch(const string &name, bool collect_conflicts, bool queue, bool changes_made,
-                                  const DuckLakeSnapshot &target_head,
-                                  const map<TableIndex, DuckLakeMergeAnswer> &answers, bool rebase) {
+vector<DuckLakeBranchMerge> DuckLakeTransaction::ReplayBranch(const string &name, bool collect_conflicts, bool queue,
+                                                              bool changes_made, const DuckLakeSnapshot &target_head,
+                                                              const map<TableIndex, DuckLakeMergeAnswer> &answers,
+                                                              bool rebase) {
 	auto verb = DuckLakeBranchMerge::Verb(rebase);
 	if (DuckLakeBranchChain::FindBranch(state->new_branches, name)) {
 		if (state->ResetsBranch(name)) {
@@ -2666,15 +2666,17 @@ DuckLakeTransaction::ReplayBranch(const string &name, bool collect_conflicts, bo
 	}
 	if (collect_conflicts && merges[0].conflicts.empty()) {
 		// a list without a conflict needs the branch rows of the moment, a failed listing of them fails it
-		DuckLakeTransactionState::CheckMergedBranchRow(GetMetadataManager().LoadBranches(), listed, rebase, parent_named);
+		DuckLakeTransactionState::CheckMergedBranchRow(GetMetadataManager().LoadBranches(), listed, rebase,
+		                                               parent_named);
 	}
 	return merges;
 }
 
-vector<DuckLakeBranchMerge> DuckLakeTransaction::ReplayCommittedBranch(
-    const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed, bool collect_conflicts, bool queue,
-    bool changes_made, const DuckLakeSnapshot &target_head, const map<TableIndex, DuckLakeMergeAnswer> &answers,
-    bool rebase) {
+vector<DuckLakeBranchMerge>
+DuckLakeTransaction::ReplayCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
+                                           const DuckLakeBranchInfo &committed, bool collect_conflicts, bool queue,
+                                           bool changes_made, const DuckLakeSnapshot &target_head,
+                                           const map<TableIndex, DuckLakeMergeAnswer> &answers, bool rebase) {
 	auto verb = DuckLakeBranchMerge::Verb(rebase);
 	auto &replayed_branches = rebase ? state->rebased_branches : state->merged_branches;
 	if (DuckLakeBranchChain::FindBranch(replayed_branches, committed.branch_id)) {

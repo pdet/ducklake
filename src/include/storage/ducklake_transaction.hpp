@@ -594,10 +594,11 @@ private:
 	void ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed,
 	                          const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
 	//! Plans the replay of a listed branch at the head of main and queues it for a call, or refuses it
-	vector<DuckLakeBranchMerge>
-	ReplayCommittedBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed,
-	                      bool collect_conflicts, bool queue, bool changes_made, const DuckLakeSnapshot &target_head,
-	                      const map<TableIndex, DuckLakeMergeAnswer> &answers, bool rebase);
+	vector<DuckLakeBranchMerge> ReplayCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
+	                                                  const DuckLakeBranchInfo &committed, bool collect_conflicts,
+	                                                  bool queue, bool changes_made,
+	                                                  const DuckLakeSnapshot &target_head,
+	                                                  const map<TableIndex, DuckLakeMergeAnswer> &answers, bool rebase);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none

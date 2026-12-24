@@ -189,7 +189,7 @@ data file	5	4	NULL	NULL	compacted it	25	2	[main]	[]	2	0	1
 
 # both for a table main altered and then dropped is refused by the drop, which is final
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
 ----
 Cannot merge branch "dev", table 1 cannot take both: snapshot 31 of main dropped it
 

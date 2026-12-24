@@ -86,7 +86,7 @@ DELETE FROM dl.lines WHERE order_id = 1
 
 # lines conflicts and orders shares its snapshot of the branch, so both take main
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main'})
 ----
 5	9	{}	NULL	0	{main=[1, 2]}
 6	10	{tables_inserted_into=[3]}	NULL	0	{}
@@ -107,13 +107,13 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 11
 
 # a branch that continues from below that merge plans across its row, and a merge without answers records no table
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'late')
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'late')
 ----
 6	12	{tables_inserted_into=[3]}	NULL	0	{}
 
 # nor does a merge with an empty map
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'calm', resolve_tables => MAP {})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'calm', resolve_tables => MAP {})
 ----
 7	14	{tables_inserted_into=[3]}	NULL	0	{}
 

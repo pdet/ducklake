@@ -108,7 +108,7 @@ table 1 cannot take both: data file 4 holds rows main added since snapshot 6, an
 
 # the refusal names the snapshot of the end, not the first one of the branch on the file, and a dry run answers alike
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
     resolve_tables => MAP {1: 'main', 2: 'both', 3: 'both'})
 ----
 table 3 cannot take both: data file 8 holds rows main added since snapshot 6, and snapshot 10 of the branch ended the file

@@ -55,7 +55,7 @@ INSERT INTO dl.t VALUES (9)
 
 # the snapshot of dev lands as snapshot 7 of main with an emptied list, the merge is snapshot 8
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
 4	7	{}	NULL	0	{main=[1]}
 
@@ -73,7 +73,7 @@ INSERT INTO dl.u VALUES (1)
 
 # the plan of a second branch reads the lists of main since its fork, the emptied one among them
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'late')
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'late')
 ----
 5	10	{tables_inserted_into=[2]}	NULL	0	{}
 

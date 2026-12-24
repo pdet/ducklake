@@ -104,13 +104,13 @@ SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_br
 
 # the merge of another branch behind it records no table
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'calm')
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'calm')
 ----
 20	26	{tables_inserted_into=[3]}	NULL	0	{}
 
 # the same branch with other keys, given out of order
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev',
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev',
     resolve_tables => MAP {11: 'main', 2: 'both', 10: 'main', 12: 'both', 9: 'main'})
 ----
 18	28	{tables_inserted_into=[2]}	NULL	0	{both=[2]}
@@ -135,7 +135,7 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id IN (
 
 # late continues from below that merge, its plan reads the row with both kinds
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'late')
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'late')
 ----
 19	34	{tables_inserted_into=[1]}	NULL	0	{}
 

@@ -83,7 +83,7 @@ SELECT count(*), count(*) FILTER (WHERE file LIKE '%main/t/%') FROM files_before
 6	4
 
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
 5	7	{}	NULL	0	{main=[1]}
 6	8	{}	NULL	0	{main=[1]}

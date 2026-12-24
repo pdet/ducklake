@@ -64,7 +64,7 @@ statement ok
 BEGIN
 
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
 ----
 5	8	{}	NULL	0	{main=[1]}
 6	9	{tables_inserted_into=[2]}	NULL	0	{}
@@ -82,7 +82,7 @@ statement ok
 BEGIN
 
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
 ----
 5	8	{}	NULL	0	{main=[1]}
 6	9	{tables_inserted_into=[2]}	NULL	0	{}
@@ -119,7 +119,7 @@ SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_br
 
 # the merge of another branch that changed t lands its row and records no table
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'calm')
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'calm')
 ----
 7	9	{tables_inserted_into=[1]}	NULL	0	{}
 
@@ -133,14 +133,14 @@ ORDER BY snapshot_id
 
 # the dry run without answers still shows the conflict of t
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
 5	11	{tables_inserted_into=[1]}	snapshot 6 of main - attempting to insert into table with index "1" - but another transaction has deleted from it	0	{}
 6	12	{tables_inserted_into=[2]}	NULL	0	{}
 
 # with the answer the merge commits and leaves out what the branch did to t
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
 5	11	{}	NULL	0	{main=[1]}
 6	12	{tables_inserted_into=[2]}	NULL	0	{}

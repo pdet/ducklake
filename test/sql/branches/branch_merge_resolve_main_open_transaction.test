@@ -55,7 +55,7 @@ INSERT INTO dl.u VALUES (50)
 
 # the merge leaves t out: the list it copies for snapshot 6 is emptied
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
 4	6	{}	NULL	0	{main=[1]}
 
@@ -104,7 +104,7 @@ SELECT count(*) FROM dl.t
 5
 
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev2', resolve_tables => MAP {1: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev2', resolve_tables => MAP {1: 'main'})
 ----
 9	11	{}	NULL	0	{main=[1]}
 
@@ -160,7 +160,7 @@ SELECT count(*) FROM dl.t
 
 # a merge with both replays the delete of the branch
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev3', resolve_tables => MAP {1: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev3', resolve_tables => MAP {1: 'both'})
 ----
 14	16	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
 

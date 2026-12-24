@@ -43,7 +43,7 @@ statement ok con1
 BEGIN
 
 query IITTIT con1
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
 4	6	{}	NULL	0	{main=[1]}
 
@@ -83,7 +83,7 @@ statement ok con1
 BEGIN
 
 query IITTIT con1
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
 4	6	{}	NULL	0	{main=[1]}
 5	7	{}	NULL	0	{main=[1]}
@@ -98,7 +98,7 @@ attempting to merge branch "dev" with answers - but the branch has committed sin
 
 # a call in a new transaction sees the three snapshots and merges them
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
 4	6	{}	NULL	0	{main=[1]}
 5	7	{}	NULL	0	{main=[1]}

@@ -57,7 +57,7 @@ statement ok con1
 BEGIN
 
 query IITTIT con1
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'both'})
 ----
 9	14	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
 10	15	{tables_inserted_into=[2]}	NULL	0	{both=[2]}
@@ -120,7 +120,7 @@ statement ok con1
 BEGIN
 
 query IITTIT con1
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main', 3: 'both', 4: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main', 3: 'both', 4: 'both'})
 ----
 9	15	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
 10	16	{}	NULL	0	{main=[2]}
@@ -140,7 +140,7 @@ statement ok con1
 BEGIN
 
 query IITTIT con1
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both', 4: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both', 4: 'both'})
 ----
 9	16	{}	NULL	0	{main=[1]}
 10	17	{}	NULL	0	{main=[2]}
@@ -170,7 +170,7 @@ statement ok con1
 BEGIN
 
 query IITTIT con1
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'both'})
 ----
 9	17	{}	NULL	0	{main=[1]}
 10	18	{}	NULL	0	{main=[2]}
@@ -190,7 +190,7 @@ statement ok con1
 BEGIN
 
 query IITTIT con1
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'both'})
 ----
 9	17	{}	NULL	0	{main=[1]}
 10	18	{}	NULL	0	{main=[2]}
@@ -256,7 +256,7 @@ statement ok con1
 BEGIN
 
 query IITTIT con1
-SELECT * FROM ducklake_merge_branch('dl', 'dev2', resolve_tables => MAP {1: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev2', resolve_tables => MAP {1: 'both'})
 ----
 25	27	{tables_deleted_from=[1]}	NULL	1	{both=[1]}
 

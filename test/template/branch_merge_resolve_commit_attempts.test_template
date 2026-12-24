@@ -61,7 +61,7 @@ statement ok con1
 BEGIN
 
 query IITTIT con1
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
 8	10	{}	NULL	0	{main=[1]}
 9	11	{tables_inserted_into=[3]}	NULL	0	{}
@@ -129,7 +129,7 @@ statement ok con1
 BEGIN
 
 query IITTIT con1
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
 8	10	{}	NULL	0	{main=[1]}
 9	11	{tables_inserted_into=[3]}	NULL	0	{}
@@ -191,7 +191,7 @@ statement ok con1
 BEGIN
 
 query IITTIT con1
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 3: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 3: 'main'})
 ----
 8	11	{}	NULL	0	{main=[1]}
 9	12	{}	NULL	0	{main=[3]}

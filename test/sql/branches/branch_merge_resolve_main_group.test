@@ -67,7 +67,7 @@ SELECT table_id, answers, tables_in_same_snapshots FROM ducklake_merge_conflicts
 
 # main for the lines alone would land the order without its lines
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {2: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {2: 'main'})
 ----
 Cannot merge branch "dev", table 2 cannot take main alone: snapshot 6 of the branch also changed table 1, which has no answer 'main'
 
@@ -78,13 +78,13 @@ Cannot merge branch "dev", table 2 cannot take main alone: snapshot 6 of the bra
 
 # the orders alone conflict with nothing
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
 ----
 Cannot merge branch "dev", resolve_tables names table 1, which has no conflict in this merge
 
 # with both keys neither change lands: the snapshot is replayed without a change
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'main'})
 ----
 6	8	{}	NULL	0	{main=[1, 2]}
 
@@ -105,12 +105,12 @@ statement ok
 DETACH dev
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'main'})
 ----
 Cannot merge branch "dev", table 1 cannot take main alone: snapshot 7 of the branch also changed table 3, which has no answer 'main'
 
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
     resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main'})
 ----
 6	8	{}	NULL	0	{main=[1, 2]}
@@ -122,19 +122,19 @@ UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',alter
 WHERE branch_id = 1 AND snapshot_id = 7
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
     resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main'})
 ----
 Cannot merge branch "dev" yet, table 1 cannot take main: snapshot 7 of the branch altered table 3, which is in the same snapshots
 
 # that refusal goes before a key without a conflict and before a key without its group
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {3: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {3: 'main'})
 ----
 Cannot merge branch "dev" yet, table 3 cannot take main: snapshot 7 of the branch altered it
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {2: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {2: 'main'})
 ----
 Cannot merge branch "dev" yet, table 2 cannot take main: snapshot 7 of the branch altered table 3, which is in the same snapshots
 
@@ -149,7 +149,7 @@ SELECT count(*) FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 2
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'main'})
 ----
 Cannot merge branch "dev" yet, main has committed since snapshot 5, which the branch continues from, and snapshot 7 of the branch flushed inlined data
 
@@ -159,7 +159,7 @@ UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1,
 WHERE branch_id = 1 AND snapshot_id = 7
 
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main'})
 ----
 6	8	{}	NULL	0	{main=[1, 2]}
 7	9	{}	NULL	0	{main=[1, 3]}

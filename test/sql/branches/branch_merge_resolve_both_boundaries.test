@@ -118,13 +118,13 @@ data file	3	2	NULL	[main]
 
 # a delete file with the next file id of the fork
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
 ----
 Cannot merge branch "dev" yet, table 1 cannot take both: main holds a delete file added since snapshot 9 on data file 0, which snapshot 12 of the branch deleted from
 
 # a delete file with an add event above the fork
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {3: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {3: 'both'})
 ----
 Cannot merge branch "dev" yet, table 3 cannot take both: main holds a delete file added since snapshot 9 on data file 2, which snapshot 10 of the branch deleted from
 
@@ -150,7 +150,7 @@ Cannot merge branch "dev" yet, table 1 cannot take both: main holds a delete fil
 
 # of two tables that cannot take both the lower id is named, not the table of the earlier snapshot
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {3: 'both', 1: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {3: 'both', 1: 'both'})
 ----
 Cannot merge branch "dev" yet, table 1 cannot take both: main holds a delete file added since snapshot 9 on data file 0, which snapshot 12 of the branch deleted from
 
@@ -159,7 +159,7 @@ statement ok
 UPDATE meta.ducklake_delete_file_visibility SET snapshot_id = 10 WHERE delete_file_id = 4
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {2: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {2: 'both'})
 ----
 Cannot merge branch "dev" yet, table 2 cannot take both: main holds a delete file added since snapshot 9 on data file 1, which snapshot 11 of the branch deleted from
 
@@ -180,7 +180,7 @@ statement ok
 UPDATE meta.ducklake_delete_file SET partial_max = 10 WHERE delete_file_id = 4
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {2: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {2: 'both'})
 ----
 Cannot merge branch "dev" yet, table 2 cannot take both: main holds a delete file added since snapshot 9 on data file 1, which snapshot 11 of the branch deleted from
 
@@ -189,7 +189,7 @@ UPDATE meta.ducklake_delete_file SET partial_max = NULL WHERE delete_file_id = 4
 
 # the merge takes main for n and e and both for m
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both', 3: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both', 3: 'main'})
 ----
 10	17	{}	NULL	0	{main=[3]}
 11	18	{tables_deleted_from=[2]}	NULL	1	{both=[2]}

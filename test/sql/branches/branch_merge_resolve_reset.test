@@ -66,7 +66,7 @@ statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 4)
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
 ----
 Cannot merge branch "dev", this transaction reset it
 
@@ -124,24 +124,24 @@ FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
 statement ok
 ROLLBACK
 
-# a branch that reads the retired row too, written by hand, refuses all three
+# a branch that reads the retired row too, written by hand, moves with the merge, which takes no answers then
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (9, 'kid', 1, 4)
 
-statement error
-SELECT * FROM ducklake_merge_conflicts('dl', 'dev')
+query IIT
+SELECT first_source_snapshot, main_snapshot, answers FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
+4	5	[]
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
 ----
-Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
+Cannot merge branch "dev" with answers yet, branch "kid" moves with it
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
 ----
-Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
+Cannot merge branch "dev" with answers yet, branch "kid" moves with it
 
 statement ok
 DELETE FROM meta.ducklake_branch WHERE branch_id = 9

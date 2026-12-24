@@ -2223,7 +2223,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	}
 	// the data files among the given ones that have no row any more
 	auto files_without_row = [&](set<DataFileIndex> files) {
-		auto existing_files = read(DuckLakeMetadataManager::GetExistingDataFilesSql(files), "the data files of " + merge.Target());
+		auto existing_files =
+		    read(DuckLakeMetadataManager::GetExistingDataFilesSql(files), "the data files of " + merge.Target());
 		for (auto &row : *existing_files) {
 			files.erase(DataFileIndex(row.GetValue<idx_t>(0)));
 		}

@@ -45,12 +45,12 @@ attempting to merge branch "dev" - but its snapshot 3 meets snapshot 4 of main -
 
 # the merge commits with the answer and returns the row of its dry run
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
 ----
 3	5	{}	NULL	0	{main=[1]}
 
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
 3	5	{}	NULL	0	{main=[1]}
 
@@ -176,7 +176,7 @@ CREATE TEMP TABLE column_stats_before AS SELECT * FROM meta.ducklake_table_colum
 
 # every snapshot that changed s is replayed without it, the snapshot that counted s into o lands
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'own', resolve_tables => MAP {2: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'own', resolve_tables => MAP {2: 'main'})
 ----
 10	12	{}	NULL	0	{main=[2]}
 11	13	{}	NULL	0	{main=[2]}
@@ -313,7 +313,7 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'try
 20	22	snapshot 21 of main - attempting to delete from table with index "4" - but another transaction has inserted into it
 
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'try', resolve_tables => MAP {4: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'try', resolve_tables => MAP {4: 'main'})
 ----
 20	22	{}	NULL	0	{main=[4]}
 
