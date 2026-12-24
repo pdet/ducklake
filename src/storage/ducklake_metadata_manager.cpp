@@ -2127,35 +2127,17 @@ static string MovedSnapshotColumn(const string &column, const DuckLakeBranchMerg
 }
 
 string DuckLakeMetadataManager::MovedSnapshotsQuery(const set<idx_t> &old_branch_ids) {
-	auto branch_ids = GenerateIDList(old_branch_ids);
-	// a merge records a commit that a reset kept under the last id of its branch, its number and its texts find it
-	return StringUtil::Format(R"(SELECT old_branch_id, old_snapshot_id, branch_id, new_snapshot_id
-FROM {METADATA_CATALOG}.ducklake_snapshot_remap WHERE old_branch_id IN (%s)
-UNION ALL
-SELECT kept.branch_id, kept.snapshot_id, moved.branch_id, moved.new_snapshot_id
-FROM {METADATA_CATALOG}.ducklake_snapshot_changes kept
-JOIN {METADATA_CATALOG}.ducklake_snapshot_changes later
-  ON later.branch_id = kept.branch_id AND later.snapshot_id = kept.snapshot_id + 1
-JOIN {METADATA_CATALOG}.ducklake_snapshot_remap moved
-  ON moved.old_snapshot_id = kept.snapshot_id AND moved.old_branch_id > kept.branch_id
-JOIN {METADATA_CATALOG}.ducklake_snapshot_changes landed
-  ON landed.branch_id = moved.branch_id AND landed.snapshot_id = moved.new_snapshot_id
-WHERE kept.branch_id IN (%s) AND later.changes_made IS NOT NULL AND landed.changes_made = kept.changes_made
-  AND (landed.author, landed.commit_message, landed.commit_extra_info)
-      IS NOT DISTINCT FROM (kept.author, kept.commit_message, kept.commit_extra_info)
-  AND NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_branch b WHERE b.branch_id = kept.branch_id)
-  AND NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_remap r WHERE r.old_branch_id = kept.branch_id)
-  AND NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes own
-                  WHERE own.branch_id = moved.old_branch_id AND own.snapshot_id = moved.old_snapshot_id);)",
-	                          branch_ids, branch_ids);
+	return StringUtil::Format("SELECT old_branch_id, old_snapshot_id, branch_id, new_snapshot_id FROM "
+	                          "{METADATA_CATALOG}.ducklake_snapshot_remap WHERE old_branch_id IN (%s);",
+	                          GenerateIDList(old_branch_ids));
 }
 
 string DuckLakeMetadataManager::RecordMergedSnapshotsSql(const DuckLakeBranchMerge &merge) {
 	return StringUtil::Format(
 	    "INSERT INTO {METADATA_CATALOG}.ducklake_snapshot_remap (branch_id, merge_snapshot_id, old_branch_id, "
 	    "old_snapshot_id, new_snapshot_id) SELECT %llu, {SNAPSHOT_ID}, branch_id, snapshot_id, snapshot_id + %llu FROM "
-	    "{METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu;\n",
-	    merge.moved_to, merge.snapshot_offset, merge.branch.branch_id);
+	    "{METADATA_CATALOG}.ducklake_snapshot WHERE %s;\n",
+	    merge.moved_to, merge.snapshot_offset, ChainConjunct(merge.source, "", "snapshot_id"));
 }
 
 string DuckLakeMetadataManager::MoveBranchSnapshotsSql(const DuckLakeBranchMerge &merge) {
