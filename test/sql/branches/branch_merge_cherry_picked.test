@@ -135,7 +135,7 @@ SELECT i, v FROM lake.u ORDER BY i
 1	dev
 10	dev
 
-# part is branch 3 and continues from snapshot 11, its 12 inserts into both tables and its 13 into t
+# part is branch 3 and continues from snapshot 11, its 12 inserts into both tables, its 13 and its 14 into t
 statement ok
 CALL ducklake_create_branch('lake', 'part')
 
@@ -156,16 +156,16 @@ statement ok
 COMMIT
 
 statement ok
-INSERT INTO part.t VALUES (31, 'part'), (32, 'part')
-
-# its 14 deletes a row of 13 and its 15 rewrites the file, which a rebase does not move yet
-statement ok
-DELETE FROM part.t WHERE i = 32
+INSERT INTO part.t VALUES (31, 'part')
 
 statement ok
-CALL ducklake_rewrite_data_files('part', 't', delete_threshold => 0)
+INSERT INTO part.t VALUES (32, 'part')
 
-# main picks 12 twice, both transactions delete what they inserted into t and the second changes u itself
+# its 14 lists a flush by hand as no branch attach runs one, it stops a merge and a rebase once main has committed
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inline_flush:1' WHERE branch_id = 3 AND snapshot_id = 14
+
+# 13 of main picks 12 and 14 picks 12 and 13, both delete what they inserted into t and 14 deletes from u as well
 statement ok
 BEGIN
 
@@ -197,7 +197,7 @@ DELETE FROM lake.u WHERE i = 0
 statement ok
 COMMIT
 
-# only a table in which main keeps a picked change names the commit
+# 11 names 6 of dev ahead of the drop, 13 and 14 name 12 of part for their insert into u and list nothing for t
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
 ORDER BY snapshot_id
@@ -207,14 +207,13 @@ ORDER BY snapshot_id
 13	inserted_into_table:2,inserted_into_table:2:3.12
 14	inserted_into_table:2,deleted_from_table:2,inserted_into_table:2:3.12
 
-# the older of the two picks is named, ahead of the rewrite
+# the older of the two picks is named, ahead of the refusal of the flush
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('lake', 'part', dry_run => true)
 ----
 12	15	snapshot 13 of main - attempting to insert into table with index "2" - but another transaction has cherry picked this change already
 13	16	NULL
 14	17	NULL
-15	18	NULL
 
 # a reset to the fork gives part a new id, so its next 12 is not the one main took
 statement ok
