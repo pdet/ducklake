@@ -455,7 +455,7 @@ SELECT count(*), min(id) FROM lake.t5
 ----
 19	1
 
-# the drop lands in the first listing of the deletion scan, the read of the earlier inlined deletions follows it
+# the drop lands in the first listing of the deletion scan, the read of the inlined deletions stands ahead of it
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 1 + (SELECT COALESCE(last_value, 0)
     FROM duckdb_sequences() WHERE sequence_name = ''read_began''), r = 1 + (SELECT COALESCE(last_value, 0)
@@ -469,7 +469,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 concurrentloop threadid 0 2
 
-# that read still returns the row of main, the check holds the nineteen rows and the delete lists none
+# that read returned the row of main, the check holds the nineteen rows and the delete lists none
 onlyif threadid=0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev5', 13)
@@ -494,23 +494,23 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the first listing stands around the commit of the drop, the read of the earlier deletions and the next listing behind
+# the first listing stands around the commit of the drop and its read of the inlined deletions before, the next behind
 query TT
-SELECT read_beside_commit('%WITH inlined_dels AS%'),
+SELECT read_beside_commit('%WITH main_results AS%'),
     read_beside_commit('%SELECT file_id, row_id, begin_snapshot%FROM %ducklake_inlined_delete_5%')
 ----
-around behind	behind
+around behind	before behind
 
 # a statement is logged when it returns, the listing that waited named the ended file behind the batch of the drop
 query I
-WITH logs AS (SELECT *, CASE WHEN query LIKE '%WITH inlined_dels AS%' THEN 'listing'
+WITH logs AS (SELECT *, CASE WHEN query LIKE '%WITH main_results AS%' THEN 'listing'
     WHEN query LIKE '%DELETE FROM %ducklake_branch WHERE branch_id = 6%' THEN 'drop'
-    WHEN query LIKE '%SELECT file_id, row_id, begin_snapshot%FROM %ducklake_inlined_delete_5%' THEN 'earlier deletions'
+    WHEN query LIKE '%SELECT file_id, row_id, begin_snapshot%FROM %ducklake_inlined_delete_5%' THEN 'inlined deletions'
     END AS read FROM (SELECT * FROM logged('lake') UNION ALL SELECT * FROM logged('other')))
 SELECT list(l.read || if(l.idle_since < c.idle_since AND l.ended > c.ended, ' that waited', '') ORDER BY l.ended)
 FROM logs l, logs c WHERE l.read IS NOT NULL AND c.read = 'drop'
 ----
-[drop, listing that waited, earlier deletions, listing]
+[inlined deletions, drop, listing that waited, inlined deletions, listing]
 
 query II
 SELECT count(*), min(id) FROM lake.t5

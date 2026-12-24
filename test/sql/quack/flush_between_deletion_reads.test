@@ -1,0 +1,169 @@
+# name: test/sql/quack/flush_between_deletion_reads.test
+# description: on Quack a change feed and a cherry pick see the inlined deletions that commits move while they list them
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 1)
+
+statement ok
+CREATE TABLE lake.d AS FROM (VALUES (1), (2)) v(i)
+
+statement ok
+CREATE TABLE lake.c AS FROM (VALUES (1), (2), (3)) v(i)
+
+statement ok
+INSERT INTO lake.c VALUES (4), (5)
+
+statement ok
+CALL ducklake_create_branch('lake', 'tgt')
+
+# behind the fork of tgt main deletes the first row of each file, which is inlined
+statement ok
+DELETE FROM lake.d WHERE i = 1
+
+statement ok
+DELETE FROM lake.c WHERE i = 1
+
+statement ok
+DELETE FROM lake.c WHERE i = 4
+
+statement ok
+CALL ducklake_create_branch('lake', 'src')
+
+statement ok
+CALL ducklake_create_branch('lake', 'mid')
+
+foreach branch tgt src mid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (METADATA_CATALOG 'meta_{branch}', BRANCH '{branch}',
+    DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# the snapshots 8 and 9 of src delete the rows left, which ends the files
+statement ok
+DELETE FROM src.d
+
+statement ok
+DELETE FROM src.c
+
+# mid has a delete file for the first file of c, which holds the inlined deletion of main as well
+statement ok
+DELETE FROM mid.c WHERE i = 2
+
+include test/template/branch_cherry_pick_quack_read_gate.test_template
+
+statement ok
+FROM on_server(hold_reads('ducklake_data_file'))
+
+statement ok
+FROM on_server(arm_read(1))
+
+# main flushes the deletion of d while the feed lists the files
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query I
+SELECT i FROM ducklake_table_deletions('src', 'main', 'd', 8, 8)
+----
+2
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('other', table_name => 'd')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# the attach of tgt loads its catalog ahead of the call
+query I
+SELECT count(*) FROM tgt.c
+----
+5
+
+statement ok
+FROM on_server(hold_reads('ducklake_data_file'))
+
+statement ok
+FROM on_server(arm_read(1))
+
+# the call lists the deletions twice, a merge moves one beside the first listing and a flush one beside the second
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'src', 9)
+----
+main	c	0	0	3
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_merge_branch('other', 'mid')
+
+onlyif threadid=1
+statement ok
+FROM on_server(hold_reads('ducklake_data_file'))
+
+onlyif threadid=1
+statement ok
+FROM on_server('UPDATE main.read_arm SET k = k + 1, r = r + 1')
+
+onlyif threadid=1
+statement ok
+{release}
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('other', table_name => 'c')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# tgt keeps the rows that main deleted and the picked commit did not
+query I
+SELECT i FROM tgt.c ORDER BY i
+----
+1
+4
