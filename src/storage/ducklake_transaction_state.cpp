@@ -1983,16 +1983,20 @@ string DuckLakeTransactionState::WriteDroppedBranchChildRows(const DuckLakeCommi
 			return;
 		}
 		auto id_list = StringUtil::Join(listed, ", ", [](idx_t id) { return to_string(id); });
-		batch_query +=
-		    StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s IN (%s);\n", table, id_filter, id_list);
+		batch_query += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s;\n", table,
+		                                  StringUtil::Format(id_filter, id_list));
 	};
 	// these rows hold no branch, the deletes of the drop by branch leave them
-	delete_rows("ducklake_partition_column", "partition_id", ids.partition_specs);
-	delete_rows("ducklake_sort_expression", "sort_id", ids.sort_specs);
-	delete_rows("ducklake_macro_impl", "macro_id", ids.macros);
-	delete_rows("ducklake_macro_parameters", "macro_id", ids.macros);
-	delete_rows("ducklake_metadata", "scope = 'table' AND scope_id", ids.tables);
-	delete_rows("ducklake_column_mapping", "table_id", ids.tables);
+	delete_rows("ducklake_partition_column", "partition_id IN (%s)", ids.partition_specs);
+	delete_rows("ducklake_sort_expression", "sort_id IN (%s)", ids.sort_specs);
+	delete_rows("ducklake_macro_impl", "macro_id IN (%s)", ids.macros);
+	delete_rows("ducklake_macro_parameters", "macro_id IN (%s)", ids.macros);
+	delete_rows("ducklake_metadata", "scope = 'table' AND scope_id IN (%s)", ids.tables);
+	delete_rows(
+	    "ducklake_name_mapping",
+	    "mapping_id IN (SELECT mapping_id FROM {METADATA_CATALOG}.ducklake_column_mapping WHERE table_id IN (%s))",
+	    ids.tables);
+	delete_rows("ducklake_column_mapping", "table_id IN (%s)", ids.tables);
 	return batch_query;
 }
 
