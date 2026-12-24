@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_revert_types.test
-# description: a revert writes nested values, NULL and NaN, rows of a partitioned table and initial defaults
+# description: a revert writes nested values, NULL, NaN, partitions and defaults and compares text by the collation
 # group: [branches]
 
 require ducklake
@@ -218,6 +218,48 @@ query I
 SELECT not_inverse('d', 20, 21)
 ----
 0
+
+# snapshot 22 creates a table, snapshot 23 updates its row and inserts one, snapshot 24 sets both texts in capitals
+statement ok
+CREATE TABLE lake.c AS SELECT * FROM (VALUES (1, 'old')) r(i, v)
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.c SET v = 'new' WHERE i = 1
+
+statement ok
+INSERT INTO lake.c VALUES (2, 'x')
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE lake.c SET v = upper(v)
+
+# text is compared under the collation of the session that reverts, a letter in the other case is distinct by default
+statement error
+CALL ducklake_revert('lake', 23)
+----
+revert snapshot 23 of branch "main": it updated row 0 of table "c", which the attached branch holds with other values
+
+# under a collation that ignores case it is not, the revert lands over the values of snapshot 24
+statement ok
+SET default_collation = 'nocase'
+
+query TTIII
+CALL ducklake_revert('lake', 23)
+----
+main	c	0	1	1
+
+statement ok
+RESET default_collation
+
+query IIT
+SELECT rowid, i, v FROM lake.c ORDER BY rowid
+----
+0	1	old
 
 statement ok
 DETACH lake
