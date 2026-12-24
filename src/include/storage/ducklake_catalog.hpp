@@ -701,7 +701,7 @@ private:
 	QueryCallback query_callback;
 	//! Set once this DuckLake is registered
 	shared_ptr<DuckLakeAttachedCatalogs> attached_catalogs;
-	//! The metadata database of DuckDB, the file a DuckLake opened to write, the options and transaction of the first
+	//! The attached metadata database, its file if a DuckLake opened it to write, its META_ options and transaction
 	weak_ptr<AttachedDatabase> metadata_database;
 	pair<optional_idx, optional_idx> metadata_file;
 	case_insensitive_map_t<Value> attached_parameters;

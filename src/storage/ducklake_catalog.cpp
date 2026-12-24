@@ -2042,12 +2042,11 @@ void DuckLakeCatalog::FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &
 		    !DuckLakeInitializer::IsMetadataDatabase(*this, *database)) {
 			continue;
 		}
-		// a metadata catalog is shared unasked only while the path leads to the file that a DuckLake opened
-		if ((!same_name || other.options.takes_metadata_catalog) &&
-		    (!other.metadata_file.second.IsValid() || GetFileIdentity(*database) != other.metadata_file)) {
-			continue;
-		}
-		if (!same_name) {
+		if (!same_name || other.options.takes_metadata_catalog) {
+			// shared unasked only while the path leads to the file that a DuckLake opened
+			if (!other.metadata_file.second.IsValid() || GetFileIdentity(*database) != other.metadata_file) {
+				continue;
+			}
 			TakeMetadataCatalog(other);
 		}
 		if (options.access_mode == AccessMode::READ_ONLY && !database->IsReadOnly()) {
