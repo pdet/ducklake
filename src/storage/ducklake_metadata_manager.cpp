@@ -2232,7 +2232,7 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 	string result;
 	string replayed_drops;
 	if (merge.snapshot_offset > 0) {
-		// a drop of a table ended the files the branch saw, where it lands it ends those the table holds there
+		// a replayed drop of a table ends the files the table holds where it lands, not those the branch saw
 		auto chain = merge.rebase ? DuckLakeBranchChain::ForkOfMain(merge.moved_to, fork + merge.snapshot_offset)
 		                          : DuckLakeBranchChain::OfBranch(merge.moved_to);
 		for (auto &snapshot : merge.snapshots) {
@@ -7322,7 +7322,7 @@ string DuckLakeMetadataManager::WriteNewInlinedTables(ClientContext &context, Du
                                                       const set<TableIndex> &replaced_tables) {
 	auto &catalog = transaction.GetCatalog();
 	if (catalog.OnBranch()) {
-		// a table of a branch is created by the commit that inlines its first row
+		// on a branch the commit that inlines the first row of a table creates its inlined data table
 		return string();
 	}
 	vector<string> inlined_tables;

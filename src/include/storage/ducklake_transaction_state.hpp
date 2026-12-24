@@ -382,8 +382,8 @@ public:
 	vector<DuckLakeBranchMerge> ReadBranchMerges(const DuckLakeCommitContext &context,
 	                                             const vector<DuckLakeBranchInfo> &branches,
 	                                             const DuckLakeSnapshot &target_head) const;
-	//! Reads the snapshots a merge or a rebase replays, how far they move and the conflict each meets on main, the
-	//! macros the branch dropped are judged with the last function alone
+	//! Reads the snapshots a merge or a rebase replays, how far they move and the conflict each meets on main
+	//! With describe_macro_call a table of main that calls a macro the branch dropped is a conflict as well
 	static void PlanBranchMerge(DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head,
 	                            const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
 	                            const std::function<unique_ptr<QueryResult>(string)> &executor,
