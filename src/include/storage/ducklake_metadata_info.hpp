@@ -909,7 +909,7 @@ struct DuckLakePickedCommit {
 	DuckLakeSnapshot snapshot;
 	//! Whether a rebase can have moved a snapshot of the call to its branch, which ends a branch with a lower id
 	bool can_have_moved = false;
-	//! The branch and the id a snapshot that a rebase moved was first made under
+	//! The branch and the id a snapshot that a merge or a rebase moved to its branch was first made under
 	vector<pair<idx_t, idx_t>> moved_from;
 	//! Whether an expiry removed the snapshot row, the changes row outlives it
 	bool snapshot_expired = false;

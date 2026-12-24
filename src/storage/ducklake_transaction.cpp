@@ -3282,7 +3282,8 @@ void DuckLakeTransaction::AddPickedCommit(const DuckLakePickedCommit &commit) {
 		}
 	}
 	state->picked_commits.push_back(commit);
-	if (commit.can_have_moved) {
+	// the record of a move goes with the branch that took the snapshot, main keeps what it took
+	if (commit.snapshot.branch_id != 0) {
 		// a read that fails leaves the pick in flight, so its transaction does not commit
 		GetMetadataManager().ReadPickedMove(state->picked_commits.back());
 	}
