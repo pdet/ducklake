@@ -117,7 +117,7 @@ SELECT b.branch_id, b.parent_branch_snapshot, r.merge_snapshot_id, r.old_branch_
 FROM meta.ducklake_branch b JOIN meta.ducklake_snapshot_remap r USING (branch_id) WHERE b.branch_name = 'beside'
 GROUP BY ALL
 ----
-5	9	10	3	[8]	[10]
+5	9	10	1	[5]	[10]
 
 query II
 SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
@@ -285,7 +285,7 @@ SELECT b.branch_id, b.parent_branch_snapshot, r.merge_snapshot_id, r.old_branch_
 FROM meta.ducklake_branch b JOIN meta.ducklake_snapshot_remap r USING (branch_id) WHERE b.branch_name = 'beside'
 GROUP BY ALL
 ----
-12	19	20	11	[19]	[20]
+12	19	20	9	[17]	[20]
 
 # a drop of the branch lands behind the call, the commit finds its row gone
 statement ok rebase

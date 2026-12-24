@@ -139,7 +139,7 @@ SELECT (SELECT count(*) FROM merge_batch), (SELECT count(*) FROM rebase_batch)
 statement ok
 CREATE MACRO as_merged(statement) AS regexp_replace(regexp_replace(regexp_replace(regexp_replace(statement,
     'SET (\w*branch_id) = 2\b', 'SET \1 = 0'),
-    'SELECT 2, 11, branch_id', 'SELECT 0, 15, branch_id'),
+    'SELECT 2, 11, COALESCE', 'SELECT 0, 15, COALESCE'),
     'commit_extra_info, 2 FROM', 'commit_extra_info, 0 FROM'),
     'snapshot_id = 11\)', 'snapshot_id = 15)')
 
@@ -333,7 +333,7 @@ SELECT count(*), count(*) FILTER (WHERE statement LIKE '%ducklake_delete_file %'
 query IT
 SELECT position, statement FROM idle_batch WHERE position IN (2, 75, 76) ORDER BY position
 ----
-2	INSERT INTO ducklake_snapshot_remap (branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id) SELECT 4, 19, branch_id, snapshot_id, snapshot_id + 2 FROM ducklake_snapshot WHERE branch_id = 3
+2	INSERT INTO ducklake_snapshot_remap (branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id) SELECT 4, 19, COALESCE(moved.old_branch_id, made.branch_id), COALESCE(moved.old_snapshot_id, made.snapshot_id), made.snapshot_id + 2 FROM ducklake_snapshot_changes made LEFT JOIN ducklake_snapshot_remap moved ON moved.branch_id = made.branch_id AND moved.new_snapshot_id = made.snapshot_id WHERE made.branch_id = 3 AND made.snapshot_id <= 16
 75	INSERT INTO ducklake_branch (branch_id, branch_name, parent_id, parent_branch_snapshot) VALUES (4, 'idle', 0, 18)
 76	INSERT INTO ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (17, 3)
 
@@ -398,7 +398,7 @@ WHERE contains(query, 'ducklake_delete_file_visibility own')
 query IT
 SELECT position, statement FROM still_batch WHERE position IN (2, 3, 5, 44) ORDER BY position
 ----
-2	INSERT INTO ducklake_snapshot_remap (branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id) SELECT 10, 20, branch_id, snapshot_id, snapshot_id + 0 FROM ducklake_snapshot WHERE branch_id = 9
+2	INSERT INTO ducklake_snapshot_remap (branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id) SELECT 10, 20, COALESCE(moved.old_branch_id, made.branch_id), COALESCE(moved.old_snapshot_id, made.snapshot_id), made.snapshot_id + 0 FROM ducklake_snapshot_changes made LEFT JOIN ducklake_snapshot_remap moved ON moved.branch_id = made.branch_id AND moved.new_snapshot_id = made.snapshot_id WHERE made.branch_id = 9 AND made.snapshot_id <= 20
 3	UPDATE ducklake_snapshot SET branch_id = 10, next_catalog_id = 3, next_file_id = 17, snapshot_time = (SELECT snapshot_time FROM ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 20) WHERE branch_id = 9
 5	UPDATE ducklake_file_visibility SET branch_id = 10 WHERE branch_id = 9
 44	INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) SELECT snapshot_id, changes_made, author, commit_message, commit_extra_info, 10 FROM ducklake_snapshot_changes WHERE branch_id = 9 AND snapshot_id <= 20

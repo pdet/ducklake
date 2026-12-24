@@ -84,13 +84,13 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 5	far	0	6
 8	near	0	9
 
-# the remap rows name the last move of each commit under the row that holds the name
+# the remap rows name the last rebase of each commit and the branch and the id it was made under
 query IIIII
 SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
 ORDER BY ALL
 ----
-8	10	7	9	10
-8	10	7	10	11
+8	10	6	8	10
+8	10	6	9	11
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS near (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',

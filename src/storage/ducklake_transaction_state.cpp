@@ -5378,11 +5378,11 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				// the parent snapshots are inserted before the id counter moves, the order of a commit on a branch
 				batch_queries += WriteParentRecordSnapshots();
 				for (const auto &merge : branch_merges) {
-					// the record names the branch that holds each snapshot row, so it is written before any row moves
-					batch_queries += DuckLakeMetadataManager::RecordMergedSnapshotsSql(merge);
-					// the commits a reset kept take the id of the branch ahead of the statements that move its rows
+					// the commits a reset kept take the id of the branch ahead of every statement that names it
 					batch_queries += DuckLakeMetadataManager::FoldKeptCommitsSql(merge);
-					// the snapshots take their keys ahead of the id counter, the order of a commit of main
+					// the record of the snapshots reads the one of an earlier move, which goes with the branch
+					batch_queries += DuckLakeMetadataManager::RecordMergedSnapshotsSql(merge);
+					// they take their keys ahead of the id counter, the order a commit of main takes the two in
 					batch_queries += DuckLakeMetadataManager::MoveBranchSnapshotsSql(merge);
 				}
 				if (commit_state.read_id_counter) {

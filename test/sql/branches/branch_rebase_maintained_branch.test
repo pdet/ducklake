@@ -207,12 +207,12 @@ SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 5 AND 
 ----
 expired_snapshot:10,expired_snapshot:11
 
-# the remap holds a row for each commit that stands and none for the two that expired
+# the remap holds a row for every commit of the branch, also for the two that expired
 query IITT
 SELECT merge_snapshot_id, old_branch_id, list(old_snapshot_id ORDER BY old_snapshot_id),
     list(new_snapshot_id ORDER BY old_snapshot_id) FROM meta.ducklake_snapshot_remap WHERE branch_id = 5 GROUP BY ALL
 ----
-10	4	[10, 11, 12]	[12, 13, 14]
+10	4	[8, 9, 10, 11, 12]	[10, 11, 12, 13, 14]
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS expired (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',

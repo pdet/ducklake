@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_picked_third_branch.test
-# description: a merge meets what main and the branch both picked of a commit of a third branch
+# description: a merge meets the cherry picks of commits of other branches, also where the commits moved since
 # group: [branches]
 
 require ducklake
@@ -151,7 +151,7 @@ CALL ducklake_cherry_pick('lake', 'moved', 11)
 statement ok
 CALL disable_logging()
 
-# a pick that runs to its end asks where its snapshot stood, unless every branch with a lower id still stands
+# a pick that runs to its end asks where its snapshot was made, unless every branch with a lower id still stands
 query T
 SELECT regexp_extract(query, 'ducklake_snapshot_remap WHERE (branch_id.*);', 1)
 FROM duckdb_logs_parsed('DuckLakeMetadata')
@@ -164,7 +164,7 @@ SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND 
 ----
 inserted_into_table:1,inserted_into_table:1:6.11,inserted_into_table:1:4.4
 
-# a pick that cannot read where its snapshot stood does not land, also where its error leaves the transaction open
+# a pick that cannot read where its snapshot was made does not land, also where its error leaves the transaction open
 statement ok
 ALTER TABLE meta.ducklake_snapshot_remap RENAME TO renamed_remap
 
@@ -227,6 +227,65 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'k
 3	18	snapshot 6 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
 4	19	NULL
 5	20	snapshot 16 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
+
+# 3 to 5 of work insert a row into t each, and a branch of its own picks each of them
+foreach name work twice ahead behind
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+foreach name,version twice,3 ahead,4 behind,5
+
+statement ok
+INSERT INTO work.t VALUES (3{version})
+
+statement ok
+CALL ducklake_cherry_pick('{name}', 'work', {version})
+
+endloop
+
+# 4 expires ahead of the rebase and the merge that move the three to 23, 24 and 25 of main, where 25 expires
+statement ok
+CALL ducklake_expire_snapshots('work', versions => [4])
+
+statement ok
+CALL ducklake_rebase_branch('lake', 'work')
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('lake', 'work')
+----
+22	23
+23	24
+24	25
+25	26
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [25])
+
+# each pick meets its commit behind two moves, also where the snapshot of the commit expired
+query TT
+SELECT 'twice', conflict FROM ducklake_merge_branch('lake', 'twice', dry_run => true)
+UNION ALL SELECT 'ahead', conflict FROM ducklake_merge_branch('lake', 'ahead', dry_run => true)
+UNION ALL SELECT 'behind', conflict FROM ducklake_merge_branch('lake', 'behind', dry_run => true)
+----
+twice	snapshot 23 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked
+ahead	snapshot 24 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked
+behind	snapshot 25 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked
+
+foreach name twice ahead behind
+
+statement error
+CALL ducklake_merge_branch('lake', '{name}')
+----
+made this change, which the branch cherry picked
+
+endloop
 
 include test/template/branch_write_invariants.test_template
 
