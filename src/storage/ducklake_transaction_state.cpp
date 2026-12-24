@@ -2320,11 +2320,25 @@ void AddChangeInfo(DuckLakeCommitState &commit_state, vector<string> &changes_ma
 	}
 }
 
-//! Adds the changes a cherry pick made again, each with the branch and the id of their snapshot behind the table
+//! Adds the changes a cherry pick made again and the tables a revert brought rows back to, each with a name behind it
 void AddPickedChangeInfo(vector<string> &changes_made, const DuckLakePickedCommit &commit,
                          const TransactionChangeInformation &changes) {
 	auto picked = SnapshotChangeInformation::ParseChangesMade(commit.changes_made);
-	vector<string> names {PickedSnapshotName(commit.snapshot.branch_id, commit.snapshot.snapshot_id)};
+	auto name = PickedSnapshotName(commit.snapshot.branch_id, commit.snapshot.snapshot_id);
+	if (commit.revert) {
+		// a revert names its commit behind a minus, in the tables that it only brings rows back to
+		name = "-" + name;
+		auto restored_tables = picked.tables_deleted_from;
+		restored_tables.insert(picked.tables_deleted_inlined.begin(), picked.tables_deleted_inlined.end());
+		for (auto tables : {&picked.inserted_tables, &picked.tables_inserted_inlined}) {
+			for (auto &table_id : *tables) {
+				restored_tables.erase(table_id);
+			}
+		}
+		picked = SnapshotChangeInformation();
+		picked.inserted_tables = std::move(restored_tables);
+	}
+	vector<string> names {name};
 	for (auto &moved : commit.moved_from) {
 		names.push_back(PickedSnapshotName(moved.first, moved.second));
 	}

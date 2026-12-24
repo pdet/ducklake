@@ -122,7 +122,7 @@ struct SnapshotChangeInformation {
 	case_insensitive_set_t dropped_branches;
 	case_insensitive_set_t merged_branches;
 	set<idx_t> expired_snapshots;
-	//! The tables a commit names with a cherry picked snapshot, keyed by its branch and its id
+	//! The tables a commit names with a cherry picked snapshot, by branch and id, or with a reverted one behind a minus
 	map<string, set<TableIndex>> picked_snapshots;
 	//! The snapshots whose commits the reverts of the commit undid
 	set<idx_t> reverted_snapshots;
