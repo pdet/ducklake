@@ -1,0 +1,320 @@
+# name: test/sql/branches/branch_rebase_nested_delete_files.test
+# description: a rebase under a branch writes the dated delete files again and leaves what that branch and main hold
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# main inlines a delete of up to ten rows, a branch writes a delete file for each
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+CREATE TABLE dl.p (i INTEGER)
+
+# main adds data file 0 and deletes one of its rows at its snapshot 5
+statement ok
+INSERT INTO dl.t SELECT * FROM range(40)
+
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+# dev continues from snapshot 5 of main and adds the data files 1 and 2 at its 6 and 7
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t SELECT * FROM range(100, 140)
+
+statement ok
+INSERT INTO at_dev.t SELECT * FROM range(200, 240)
+
+# dev deletes from data file 1 at its 8 and 9
+statement ok
+DELETE FROM at_dev.t WHERE i BETWEEN 100 AND 110
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 111
+
+# kid continues from snapshot 9 of dev and deletes from data file 0 at its 10 and from data file 1 at its 11 and 12
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 20
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 120
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 121
+
+# kid adds a data file of its own at its 13 and deletes from it at its 14 and 15
+statement ok
+INSERT INTO at_kid.p SELECT * FROM range(300, 320)
+
+statement ok
+DELETE FROM at_kid.p WHERE i = 300
+
+statement ok
+DELETE FROM at_kid.p WHERE i = 301
+
+# dev inserts at its 11 and deletes from data file 2 at its 12 and 13
+statement ok
+INSERT INTO at_dev.o VALUES (1)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 200
+
+statement ok
+DELETE FROM at_dev.t WHERE i BETWEEN 201 AND 211
+
+# what kid reads at each of its commits, with the row ids
+statement ok
+CREATE TEMP TABLE want (tbl VARCHAR, k BIGINT, i BIGINT, r BIGINT)
+
+foreach tbl t p
+
+loop k 0 6
+
+statement ok
+INSERT INTO want SELECT '{tbl}', {k}, i, rowid FROM at_kid.{tbl} AT (VERSION => 10 + {k})
+
+endloop
+
+endloop
+
+query TT
+SELECT tbl, list(c ORDER BY k) FROM (SELECT tbl, k, count(*) AS c FROM want GROUP BY ALL) GROUP BY tbl ORDER BY tbl
+----
+p	[20, 19, 18]
+t	[106, 105, 104, 104, 104, 104]
+
+statement ok
+CREATE TEMP TABLE feed_t AS SELECT snapshot_id, rowid AS r, change_type, i FROM at_kid.table_changes('t', 10, 15)
+
+statement ok
+CREATE TEMP TABLE feed_p AS SELECT snapshot_id, rowid AS r, change_type, i FROM at_kid.table_changes('p', 10, 15)
+
+query II
+SELECT (SELECT count(*) FROM feed_t), (SELECT count(*) FROM feed_p)
+----
+3	22
+
+statement ok
+DETACH at_kid
+
+# a file of kid holds the deletions of main and of dev beside its own where the data file has them, each with its date
+query IIIIII
+SELECT v.branch_id, v.snapshot_id, f.delete_file_id, f.data_file_id, f.delete_count, f.partial_max
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) ORDER BY ALL
+----
+1	8	4	1	12	9
+1	12	13	2	12	13
+2	10	5	0	2	10
+2	11	7	1	14	12
+2	14	10	8	2	15
+
+query IIII
+SELECT branch_id, file_id, row_id, begin_snapshot FROM meta.ducklake_inlined_delete_1
+----
+0	0	0	5
+
+statement ok
+CREATE TEMP TABLE kept_event AS SELECT * FROM meta.ducklake_delete_file_visibility WHERE branch_id <> 2
+
+statement ok
+CREATE TEMP TABLE kept_file AS SELECT * FROM meta.ducklake_delete_file
+WHERE delete_file_id IN (SELECT delete_file_id FROM kept_event)
+
+statement ok
+CREATE TEMP TABLE kept_inlined AS SELECT * FROM meta.ducklake_inlined_delete_1
+
+statement ok
+CREATE TEMP TABLE scheduled_before AS SELECT data_file_id FROM meta.ducklake_files_scheduled_for_deletion
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# the commits of kid move behind snapshot 13 of dev, its three delete files that hold dates are written again
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'kid')
+----
+10	14	NULL	1
+11	15	NULL	1
+12	16	NULL	0
+13	17	NULL	0
+14	18	NULL	1
+15	19	NULL	0
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	5
+3	kid	1	13
+
+query IIIIII
+SELECT v.branch_id, v.snapshot_id, f.delete_file_id, f.data_file_id, f.delete_count, f.partial_max
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) ORDER BY ALL
+----
+1	8	4	1	12	9
+1	12	13	2	12	13
+3	14	14	0	2	14
+3	15	15	1	14	16
+3	18	16	8	2	19
+
+# the delete files of dev, their events and the inlined deletion of main are the rows they were
+statement ok
+CREATE TEMP TABLE left_event AS SELECT * FROM meta.ducklake_delete_file_visibility WHERE branch_id <> 3
+
+statement ok
+CREATE TEMP TABLE left_file AS SELECT * FROM meta.ducklake_delete_file
+WHERE delete_file_id IN (SELECT delete_file_id FROM left_event)
+
+statement ok
+CREATE TEMP TABLE left_inlined AS SELECT * FROM meta.ducklake_inlined_delete_1
+
+foreach kind event file inlined
+
+query I
+SELECT count(*) FROM ((SELECT * FROM left_{kind} EXCEPT SELECT * FROM kept_{kind})
+    UNION ALL (SELECT * FROM kept_{kind} EXCEPT SELECT * FROM left_{kind}))
+----
+0
+
+endloop
+
+# the rebase scheduled the three files it wrote again and no file of dev or main
+query I
+SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_files_scheduled_for_deletion s
+WHERE NOT EXISTS (SELECT 1 FROM scheduled_before b WHERE b.data_file_id = s.data_file_id)
+----
+[5, 7, 10]
+
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+3	0
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+# each commit of kid reads what it read without the twelve rows dev deleted since, under the same row ids
+statement ok
+CREATE TEMP TABLE got AS FROM want LIMIT 0
+
+foreach tbl t p
+
+loop k 0 6
+
+statement ok
+INSERT INTO got SELECT '{tbl}', {k}, i, rowid FROM at_kid.{tbl} AT (VERSION => 14 + {k})
+
+endloop
+
+endloop
+
+query III
+SELECT (SELECT count(*) FROM want) - (SELECT count(*) FROM got),
+    (SELECT count(*) FROM (FROM got EXCEPT FROM want)),
+    (SELECT count(*) FROM (FROM want EXCEPT FROM got) WHERE tbl <> 't' OR i NOT BETWEEN 200 AND 211)
+----
+72	0	0
+
+query I
+SELECT i FROM at_kid.o
+----
+1
+
+# every version up to the new fork reads what dev reads there
+statement ok
+CREATE TEMP TABLE dev_versions (v BIGINT, i BIGINT, r BIGINT)
+
+statement ok
+CREATE TEMP TABLE kid_versions (v BIGINT, i BIGINT, r BIGINT)
+
+loop v 4 14
+
+statement ok
+INSERT INTO dev_versions SELECT {v}, i, rowid FROM at_dev.t AT (VERSION => {v})
+
+statement ok
+INSERT INTO kid_versions SELECT {v}, i, rowid FROM at_kid.t AT (VERSION => {v})
+
+endloop
+
+query III
+SELECT (SELECT count(*) FROM dev_versions), (SELECT count(*) FROM (FROM dev_versions EXCEPT FROM kid_versions)),
+    (SELECT count(*) FROM (FROM kid_versions EXCEPT FROM dev_versions))
+----
+907	0	0
+
+# the feed of the commits of kid is the feed they had, four snapshots up
+foreach tbl,changes t,3 p,22
+
+query II
+SELECT count(*) = {changes},
+    count(*) FILTER (WHERE (snapshot_id - 4, rowid, change_type, i) IN (SELECT (f.*) FROM feed_{tbl} f)) = {changes}
+FROM at_kid.table_changes('{tbl}', 14, 19)
+----
+true	true
+
+endloop
+
+statement ok
+DETACH at_kid
+
+# a merge into dev writes the files again, dev reads the rows without the deletions of both
+query II
+SELECT min(snapshot - source_snapshot), max(snapshot) FROM ducklake_merge_branch('dl', 'kid')
+----
+1	20
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i IN (0, 20, 120, 121) OR i BETWEEN 100 AND 111 OR i BETWEEN 200 AND 211)
+FROM at_dev.t
+----
+92	0
+
+query I
+SELECT count(*) FROM at_dev.p
+----
+18
+
+query I
+SELECT count(*) FROM dl.t
+----
+39
+
+include test/template/branch_write_invariants.test_template

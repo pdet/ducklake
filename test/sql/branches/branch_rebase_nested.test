@@ -1,0 +1,327 @@
+# name: test/sql/branches/branch_rebase_nested.test
+# description: a rebase of a branch that continues from a branch other than main lands it on the head of that branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+CREATE TABLE dl.u AS FROM (VALUES (1), (2), (3)) v(i)
+
+statement ok
+CREATE TABLE dl.v AS FROM (VALUES (1), (2), (3)) v(i)
+
+# dev continues from snapshot 3 of main and commits its snapshot 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.u VALUES (10), (11)
+
+# kid continues from snapshot 4 of dev, its creation is snapshot 5 of main and snapshot 5 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+# kid inserts at its 5 and 6, deletes a row of main, of dev and of its own at its 7 to 9 and tags its 9 at its 10
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+INSERT INTO at_kid.u VALUES (21), (22)
+
+statement ok
+DELETE FROM at_kid.u WHERE i = 2
+
+statement ok
+DELETE FROM at_kid.u WHERE i = 10
+
+statement ok
+DELETE FROM at_kid.u WHERE i = 21
+
+statement ok
+CALL ducklake_create_tag('at_kid', 'k1')
+
+# dev inserts at its 6 and deletes at its 7, main creates a table, which neither of the two reads
+statement ok
+INSERT INTO at_dev.t VALUES (12)
+
+statement ok
+DELETE FROM at_dev.v WHERE i = 2
+
+statement ok
+CREATE TABLE dl.w AS SELECT 7 AS i
+
+foreach lake,t,u,v dl,[1],[1|2|3],[1|2|3] at_dev,[1|12],[1|2|3|10|11],[1|3] at_kid,[1|20],[1|3|11|22],[1|2|3]
+
+query III
+SELECT (SELECT replace(list(i ORDER BY i)::VARCHAR, ', ', '|') = '{t}' FROM {lake}.t),
+    (SELECT replace(list(i ORDER BY i)::VARCHAR, ', ', '|') = '{u}' FROM {lake}.u),
+    (SELECT replace(list(i ORDER BY i)::VARCHAR, ', ', '|') = '{v}' FROM {lake}.v)
+----
+true	true	true
+
+endloop
+
+include test/template/branch_lake_state.test_template
+
+# the snapshots of kid land behind snapshot 7 of dev, the plan writes nothing
+query IITTI
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_rebase_branch('dl', 'kid', dry_run => true)
+----
+5	8	{tables_inserted_into=[1]}	NULL	0
+6	9	{tables_inserted_into=[2]}	NULL	0
+7	10	{tables_deleted_from=[2]}	NULL	0
+8	11	{tables_deleted_from=[2]}	NULL	0
+9	12	{tables_deleted_from=[2]}	NULL	0
+10	13	{tags_created=[k1]}	NULL	0
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'kid')
+----
+5	8
+6	9
+7	10
+8	11
+9	12
+10	13
+
+include test/template/branch_lake_state.test_template
+
+# the stats and the row counters of main stand as they stood, the rebase wrote no file and scheduled none
+query IIIII
+SELECT count(*), count(DISTINCT table_stats), count(DISTINCT row_counters), count(DISTINCT files),
+    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+FROM lake_state
+----
+3	1	1	1	0
+
+# kid has the id 3 and continues from snapshot 7 of dev
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	3
+3	kid	1	7
+
+# main lists the creation and the drop of the name, dev the creation as its snapshot 8
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 4 ORDER BY snapshot_id
+----
+4	{branches_created=[dev]}
+5	{branches_created=[kid]}
+6	{tables_created=[main.w], tables_inserted_into=[4]}
+7	{branches_created=[kid], branches_dropped=[kid]}
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('at_dev') WHERE snapshot_id >= 4 ORDER BY snapshot_id
+----
+4	{tables_inserted_into=[2]}
+5	{branches_created=[kid]}
+6	{tables_inserted_into=[1]}
+7	{tables_deleted_from=[3]}
+8	{branches_created=[kid]}
+
+# that snapshot holds the schema version and the counters of the one before it and none of main
+query IIII
+SELECT count(*), count(DISTINCT schema_version), count(DISTINCT next_catalog_id), count(DISTINCT next_file_id)
+FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id >= 7
+----
+2	1	1	1
+
+# an attach of kid that stayed open is refused
+statement error
+SELECT list(i ORDER BY i) FROM at_kid.t
+----
+The branch "kid" that DuckLake "at_kid" is attached at was reset: detach and attach it again
+
+statement ok
+DETACH at_kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+# kid reads what dev committed since and its own changes on top, dev and main read what they read
+foreach lake,t,u,v dl,[1],[1|2|3],[1|2|3] at_dev,[1|12],[1|2|3|10|11],[1|3] at_kid,[1|12|20],[1|3|11|22],[1|3]
+
+query III
+SELECT (SELECT replace(list(i ORDER BY i)::VARCHAR, ', ', '|') = '{t}' FROM {lake}.t),
+    (SELECT replace(list(i ORDER BY i)::VARCHAR, ', ', '|') = '{u}' FROM {lake}.u),
+    (SELECT replace(list(i ORDER BY i)::VARCHAR, ', ', '|') = '{v}' FROM {lake}.v)
+----
+true	true	true
+
+endloop
+
+# kid lists dev up to its fork and its own commits behind it
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('at_kid') WHERE snapshot_id >= 4 ORDER BY snapshot_id
+----
+4	{tables_inserted_into=[2]}
+5	{branches_created=[kid]}
+6	{tables_inserted_into=[1]}
+7	{tables_deleted_from=[3]}
+8	{tables_inserted_into=[1]}
+9	{tables_inserted_into=[2]}
+10	{tables_deleted_from=[2]}
+11	{tables_deleted_from=[2]}
+12	{tables_deleted_from=[2]}
+13	{tags_created=[k1]}
+
+# kid shares the snapshots of dev up to its new fork and those of main up to the fork of dev
+query II
+FROM ducklake_shared_snapshot('at_kid', 'dev')
+----
+1	7
+
+query II
+FROM ducklake_shared_snapshot('at_kid', 'main')
+----
+0	3
+
+query II
+SELECT min(snapshot_id), max(snapshot_id) FROM ducklake_snapshots_since('at_kid', 'dev')
+----
+8	13
+
+# a number below the fork reads dev, one above it a commit of kid
+query TTTTT
+SELECT (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FROM at_kid.u AT (VERSION => 9)),
+    (SELECT list(i ORDER BY i) FROM at_kid.u AT (VERSION => 11)),
+    (SELECT list(i ORDER BY i) FROM at_kid.u AT (VERSION => 'k1'))
+----
+[1]	[1, 12]	[1, 2, 3, 10, 11, 21, 22]	[1, 3, 11, 21, 22]	[1, 3, 11, 22]
+
+# each change stands in the feed once, at the snapshot it has now
+query IITT
+SELECT snapshot_id, i, change_type, 'u' FROM at_kid.table_changes('u', 4, 13)
+UNION ALL SELECT snapshot_id, i, change_type, 't' FROM at_kid.table_changes('t', 4, 13)
+UNION ALL SELECT snapshot_id, i, change_type, 'v' FROM at_kid.table_changes('v', 4, 13)
+ORDER BY ALL
+----
+4	10	insert	u
+4	11	insert	u
+6	12	insert	t
+7	2	delete	v
+8	20	insert	t
+9	21	insert	u
+9	22	insert	u
+10	2	delete	u
+11	10	delete	u
+12	21	delete	u
+
+query TII
+SELECT tag_name, snapshot_id, branch_id FROM meta.ducklake_snapshot_tag
+----
+k1	12	3
+
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
+----
+3	7	2	5	8
+3	7	2	6	9
+3	7	2	7	10
+3	7	2	8	11
+3	7	2	9	12
+3	7	2	10	13
+
+include test/template/branch_write_invariants.test_template
+
+# kid goes on and is rebased once more behind another commit of dev
+statement ok
+INSERT INTO at_kid.t VALUES (30)
+
+statement ok
+DETACH at_kid
+
+statement ok
+INSERT INTO at_dev.t VALUES (13)
+
+query II
+SELECT min(snapshot - source_snapshot), max(snapshot) FROM ducklake_rebase_branch('dl', 'kid')
+----
+2	16
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	3
+4	kid	1	9
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+query ITTT
+SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid.t),
+    (SELECT list(i ORDER BY i) FROM at_kid.u), (SELECT list(i ORDER BY i) FROM at_kid.v)
+----
+16	[1, 12, 13, 20, 30]	[1, 3, 11, 22]	[1, 3]
+
+statement ok
+DETACH at_kid
+
+# a merge into dev and one of dev into main take the commits of kid along
+query II
+SELECT min(snapshot - source_snapshot), max(snapshot) FROM ducklake_merge_branch('dl', 'kid')
+----
+1	17
+
+query ITTT
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t),
+    (SELECT list(i ORDER BY i) FROM at_dev.u), (SELECT list(i ORDER BY i) FROM at_dev.v)
+----
+17	[1, 12, 13, 20, 30]	[1, 3, 11, 22]	[1, 3]
+
+statement ok
+DETACH at_dev
+
+query II
+SELECT count(*), count(conflict) FROM ducklake_merge_branch('dl', 'dev')
+----
+14	0
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u),
+    (SELECT list(i ORDER BY i) FROM dl.v)
+----
+[1, 12, 13, 20, 30]	[1, 3, 11, 22]	[1, 3]
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+
+include test/template/branch_write_invariants.test_template

@@ -1,0 +1,303 @@
+# A merge of a branch beside changes of the branches below it, needs dl, meta and the catalog {branch_catalog}
+
+# each top holds one commit and each kid below it two
+foreach scene rebase merge drop reset create late_rebase late_merge late_drop late_reset late_create shares
+
+statement ok
+CREATE TABLE dl.w_{scene} (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'top_{scene}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'top_{scene}')
+
+statement ok
+INSERT INTO at_branch.w_{scene} VALUES (10)
+
+statement ok
+DETACH at_branch
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid_{scene}', from_branch => 'top_{scene}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid_{scene}')
+
+statement ok
+INSERT INTO at_branch.w_{scene} VALUES (20)
+
+statement ok
+INSERT INTO at_branch.w_{scene} VALUES (21)
+
+statement ok
+DETACH at_branch
+
+endloop
+
+# the branch below is rebased, merged or dropped while a merge of the one above is open, the merge moves what it finds
+foreach action rebase merge drop
+
+statement ok con_merge
+BEGIN
+
+query I con_merge
+SELECT count(*) FROM ducklake_merge_branch('dl', 'top_{action}') WHERE branch_name = 'kid_{action}'
+----
+2
+
+statement ok
+CALL ducklake_{action}_branch('dl', 'kid_{action}')
+
+statement ok con_merge
+COMMIT
+
+query T
+SELECT list(i ORDER BY i)::VARCHAR = if('{action}' = 'merge', '[10, 20, 21]', '[10]') FROM dl.w_{action}
+----
+true
+
+endloop
+
+# a reset below lands while the merge is open, the row it left without a name moves with the branch
+statement ok
+SET VARIABLE kept = (SELECT min(snapshot_id) FROM meta.ducklake_snapshot
+    WHERE branch_id = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'kid_reset'))
+
+statement ok con_merge
+BEGIN
+
+statement ok con_merge
+CALL ducklake_merge_branch('dl', 'top_reset')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'kid_reset', version => getvariable('kept'))
+
+statement ok con_merge
+COMMIT
+
+# a branch is created below kid_create while a merge of top_create is open, both move
+statement ok con_merge
+BEGIN
+
+statement ok con_merge
+CALL ducklake_merge_branch('dl', 'top_create')
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'kid_create')
+
+statement ok con_merge
+COMMIT
+
+query TT
+SELECT list_sort(changes['branches_created']), changes['branches_merged']
+FROM ducklake_snapshots('dl') ORDER BY snapshot_id DESC LIMIT 1
+----
+[kid_create, low]	[top_create]
+
+# a change of the branch below is open across a merge of the one above and ends
+foreach action rebase merge drop
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+CALL ducklake_{action}_branch('dl', 'kid_late_{action}')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'top_late_{action}')
+
+onlyif action=rebase
+statement error con_writer
+COMMIT
+----
+attempting to rebase branch with name kid_late_rebase - but another transaction has dropped, merged, rebased or reset it already
+
+onlyif action=merge
+statement error con_writer
+COMMIT
+----
+attempting to merge branch with name kid_late_merge - but another transaction has dropped, merged, rebased or reset it already
+
+onlyif action=drop
+statement error con_writer
+COMMIT
+----
+attempting to drop branch with name kid_late_drop - but another transaction has dropped it already
+
+endloop
+
+statement ok con_writer
+SET VARIABLE kept = (SELECT min(snapshot_id) FROM meta.ducklake_snapshot
+    WHERE branch_id = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'kid_late_reset'))
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+CALL ducklake_reset_branch('dl', 'kid_late_reset', version => getvariable('kept'))
+
+statement ok
+CALL ducklake_merge_branch('dl', 'top_late_reset')
+
+statement error con_writer
+COMMIT
+----
+attempting to reset branch with name kid_late_reset - but another transaction has dropped it already
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+CALL ducklake_create_branch('dl', 'lower', from_branch => 'kid_late_create')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'top_late_create')
+
+statement error con_writer
+COMMIT
+----
+attempting to create branch with name lower - but another transaction has removed the branch it continues from
+
+# a reset and a branch that reads what it kept land while the merge is open, the merge moves both
+statement ok
+SET VARIABLE kept = (SELECT min(snapshot_id) FROM meta.ducklake_snapshot
+    WHERE branch_id = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'kid_shares'))
+
+statement ok con_merge
+BEGIN
+
+statement ok con_merge
+CALL ducklake_merge_branch('dl', 'top_shares')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'kid_shares', version => getvariable('kept'))
+
+statement ok
+CALL ducklake_create_branch('dl', 'shares', from_branch => 'kid_shares')
+
+statement ok con_merge
+COMMIT
+
+# every branch left continues from a snapshot its parent holds, main took the tops
+query TTII
+SELECT b.branch_name, p.branch_name, count(s.snapshot_id), count(DISTINCT s.branch_id)
+FROM ducklake_branches('dl') b JOIN ducklake_branches('dl') p ON p.branch_id = b.parent_id
+LEFT JOIN meta.ducklake_snapshot s ON s.branch_id = p.branch_id AND s.snapshot_id = b.parent_branch_snapshot
+WHERE b.branch_name LIKE 'kid\_%' ESCAPE '\' OR b.branch_name LIKE 'top%' OR b.branch_name IN ('low', 'shares')
+GROUP BY ALL ORDER BY ALL
+----
+kid_create	main	1	1
+kid_late_create	main	1	1
+kid_late_drop	main	1	1
+kid_late_merge	main	1	1
+kid_late_rebase	main	1	1
+kid_late_reset	main	1	1
+kid_rebase	main	1	1
+kid_reset	(empty)	1	1
+kid_shares	(empty)	1	1
+low	kid_create	1	1
+shares	(empty)	1	1
+
+foreach branch,scene,kept kid_create,create,21 low,create,21 kid_late_create,late_create,21 kid_late_drop,late_drop,21 kid_late_merge,late_merge,21 kid_late_rebase,late_rebase,21 kid_late_reset,late_reset,21 kid_rebase,rebase,21 kid_reset,reset,20 kid_shares,shares,20 shares,shares,20
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.w_{scene}), (SELECT list(i ORDER BY i)::VARCHAR =
+    if({kept} = 20, '[10, 20]', '[10, 20, 21]') FROM at_branch.w_{scene})
+----
+[10]	true
+
+statement ok
+DETACH at_branch
+
+endloop
+
+# above continues from the head of main, mid from the second commit of above and under from the second commit of mid
+statement ok
+CREATE TABLE dl.z AS SELECT 'main' AS s
+
+statement ok
+SET VARIABLE fork = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+
+foreach branch above mid under
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}',
+    from_branch => CASE '{branch}' WHEN 'above' THEN 'main' WHEN 'mid' THEN 'above' ELSE 'mid' END)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+statement ok
+INSERT INTO at_branch.z VALUES ('{branch} 1')
+
+statement ok
+INSERT INTO at_branch.z VALUES ('{branch} 2')
+
+statement ok
+DETACH at_branch
+
+endloop
+
+# above commits and beside is created below mid while a merge of mid is open, it lands behind the commit and moves both
+statement ok con_merge
+BEGIN
+
+query TI con_merge
+SELECT branch_name, count(*) FROM ducklake_merge_branch('dl', 'mid') GROUP BY ALL ORDER BY ALL
+----
+mid	3
+under	2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'above')
+
+statement ok
+INSERT INTO at_branch.z VALUES ('above 3')
+
+statement ok
+DETACH at_branch
+
+statement ok
+CALL ducklake_create_branch('dl', 'beside', from_branch => 'mid')
+
+statement ok con_merge
+COMMIT
+
+query TTIT
+SELECT b.branch_name, p.branch_name, b.parent_branch_snapshot - getvariable('fork'),
+    (SELECT list(s.snapshot_id - getvariable('fork') ORDER BY s.snapshot_id) FROM meta.ducklake_snapshot s
+     WHERE s.branch_id = b.branch_id)
+FROM meta.ducklake_branch b JOIN meta.ducklake_branch p ON p.branch_id = b.parent_id
+WHERE b.branch_name IN ('above', 'mid', 'under', 'beside')
+    OR (b.branch_name IS NULL AND b.parent_branch_snapshot >= getvariable('fork')) ORDER BY b.parent_branch_snapshot
+----
+above	main	0	[1, 2, 3, 4, 5, 6, 7, 8]
+under	above	6	[7, 8]
+beside	above	7	NULL
+
+foreach branch above under beside
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+query T
+SELECT list(s ORDER BY s)::VARCHAR = CASE '{branch}' WHEN 'under'
+    THEN '[above 1, above 2, above 3, main, mid 1, mid 2, under 1, under 2]'
+    ELSE '[above 1, above 2, above 3, main, mid 1, mid 2]' END FROM at_branch.z
+----
+true
+
+statement ok
+DETACH at_branch
+
+endloop

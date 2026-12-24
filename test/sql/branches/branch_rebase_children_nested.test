@@ -1,0 +1,163 @@
+# name: test/sql/branches/branch_rebase_children_nested.test
+# description: a branch two steps below the rebased one is checked against its own parent and named with what it meets
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# a row of main below the limit is stored inline, the branches write files
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 2)
+
+statement ok
+CREATE TABLE dl.t AS FROM (VALUES (1), (2), (3)) v(i)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+# up has the id 1 and continues from snapshot 3 of main, top has 2 and snapshot 4 of up, low has 3 and snapshot 5 of top
+statement ok
+CALL ducklake_create_branch('dl', 'up')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_up (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'up')
+
+statement ok
+INSERT INTO at_up.u VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'top', from_branch => 'up')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_top (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'top')
+
+statement ok
+INSERT INTO at_top.u VALUES (20)
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'top')
+
+# by hand low continues from the snapshot top continues from, then from one above the head of top
+statement ok
+UPDATE meta.ducklake_branch SET parent_branch_snapshot = 4 WHERE branch_id = 3
+
+statement error
+CALL ducklake_rebase_branch('dl', 'up')
+----
+Corrupt DuckLake - branch "low" continues from snapshot 4, which branch "top" does not hold
+
+statement ok
+UPDATE meta.ducklake_branch SET parent_branch_snapshot = 7 WHERE branch_id = 3
+
+statement error
+CALL ducklake_rebase_branch('dl', 'up')
+----
+Corrupt DuckLake - branch "low" continues from snapshot 7, which branch "top" does not hold
+
+# the head of top is a snapshot of top
+statement ok
+UPDATE meta.ducklake_branch SET parent_branch_snapshot = 6 WHERE branch_id = 3
+
+query II
+SELECT count(*), count(*) FILTER (WHERE branch_name = 'low') FROM ducklake_rebase_branch('dl', 'up', dry_run => true)
+----
+4	0
+
+statement ok
+UPDATE meta.ducklake_branch SET parent_branch_snapshot = 5 WHERE branch_id = 3
+
+# low deletes from the file of main at its 6 and inserts at its 7, up inserts at its 6 and deletes from that file at its 7
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'low')
+
+statement ok
+DELETE FROM at_low.t WHERE i = 1
+
+statement ok
+INSERT INTO at_low.u VALUES (30)
+
+statement ok
+INSERT INTO at_up.u VALUES (11)
+
+statement ok
+DELETE FROM at_up.t WHERE i = 2
+
+# a rebase of top lands on up, so low meets the deletion of up
+query TIIT
+SELECT branch_name, source_snapshot, snapshot, conflict
+FROM ducklake_rebase_branch('dl', 'top', dry_run => true)
+----
+top	5	8	NULL
+top	6	9	NULL
+low	6	9	snapshot 7 of branch "up" - attempting to delete from file with index "0" - but another transaction has deleted from it
+low	7	10	NULL
+
+# the call ends with it ahead of any commit
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_rebase_branch('dl', 'top')
+----
+attempting to rebase branch "low" - but its snapshot 6 meets snapshot 7 of branch "up"
+
+statement ok
+ROLLBACK
+
+# a snapshot of low that lists a compaction of an older version, by a changes row by hand
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'compacted_table:2' WHERE branch_id = 3 AND snapshot_id = 7
+
+statement error
+CALL ducklake_rebase_branch('dl', 'up')
+----
+Cannot rebase branch "low" yet, main has committed since snapshot 3, which branch "up" continues from, and snapshot 7 of the branch lists a compaction of an older version
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:2'
+WHERE branch_id = 3 AND snapshot_id = 7
+
+# an inlined row of low, by hand
+statement ok
+INSERT INTO meta.ducklake_inlined_data_2_2 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+VALUES (100, 7, 100, 3)
+
+foreach dry_run true false
+
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'up', dry_run => {dry_run})
+----
+Cannot rebase branch "low" yet, it holds inlined rows
+
+endloop
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_2_2 WHERE _ducklake_branch_id = 3
+
+# no call before moved a branch, this one moves the three
+query TI
+SELECT branch_name, count(*) FROM ducklake_rebase_branch('dl', 'up') GROUP BY ALL ORDER BY ALL
+----
+low	2
+top	2
+up	4
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	up	0	6
+5	top	4	7
+6	low	5	8

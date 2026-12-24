@@ -1,0 +1,103 @@
+# Two resets of dev in a row, each keeps commits for dev and for the branches created ahead of it
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS FROM (VALUES (1), (2), (3)) v(i)
+
+statement ok
+CREATE TEMP MACRO branch_rows() AS TABLE
+SELECT branch_id, coalesce(branch_name, '-'), parent_id, parent_branch_snapshot FROM meta.ducklake_branch
+
+# dev continues from snapshot 1 of main and inserts at its 2 to 5, top reads all of them and low the first
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+foreach i 10 11 12 13
+
+statement ok
+INSERT INTO dev.t VALUES ({i})
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'top', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'dev', version => 2)
+
+statement ok
+DETACH dev
+
+# dev goes back to its 4 and inserts at its new 5 to 7, mid reads all of them
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+foreach i 14 15 16
+
+statement ok
+INSERT INTO dev.t VALUES ({i})
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'mid', from_branch => 'dev')
+
+statement ok
+DETACH dev
+
+# dev goes back to its 6, each branch inserts once and leaf continues from the insert of top
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+foreach branch,i dev,17 low,20 top,21 mid,22
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+statement ok
+INSERT INTO {branch}.t VALUES ({i})
+
+statement ok
+DETACH {branch}
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'leaf', from_branch => 'top')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS leaf (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'leaf')
+
+statement ok
+INSERT INTO leaf.t VALUES (23)
+
+statement ok
+DETACH leaf
+
+statement ok
+CREATE TABLE dl.u AS SELECT 7 AS i
+
+query ITII
+FROM branch_rows() ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	-	0	1
+2	top	1	5
+3	low	1	2
+4	-	1	4
+5	mid	4	7
+6	dev	4	6
+7	leaf	2	6

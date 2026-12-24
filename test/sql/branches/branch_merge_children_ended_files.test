@@ -1,0 +1,289 @@
+# name: test/sql/branches/branch_merge_children_ended_files.test
+# description: a merge whose delete files replace those of the target while branches below read the target further down
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS FROM (VALUES (1), (2), (3), (4), (5), (6)) v(i)
+
+statement ok
+CREATE TABLE dl.w AS FROM (VALUES (1), (2), (3), (4), (5), (6)) v(i)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+# main deletes a row of t in a delete file at its 4 and one of w inline at its 5
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 2)
+
+statement ok
+DELETE FROM dl.w WHERE i = 1
+
+# dev continues from snapshot 5 of main, inserts a file at its 6 and deletes from the files of main at its 7
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10), (11), (12)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 2
+
+statement ok
+DELETE FROM at_dev.w WHERE i = 2
+
+statement ok
+COMMIT
+
+# kid continues from there, deletes from both files of main at its 8 and every row of the file of dev at its 9
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 3
+
+statement ok
+DELETE FROM at_kid.w WHERE i = 3
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM at_kid.t WHERE i >= 10
+
+# sib continues from snapshot 7 of dev as well and deletes nothing
+statement ok
+CALL ducklake_create_branch('dl', 'sib', from_branch => 'dev', version => 7)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_sib (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'sib')
+
+statement ok
+INSERT INTO at_sib.u VALUES (30)
+
+# dev deletes from the files of main at its 10 and from its own at its 11, which neither of the two reads
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 4
+
+statement ok
+DELETE FROM at_dev.w WHERE i = 4
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 10
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+foreach dry_run true false
+
+query TIITI
+SELECT branch_name, source_snapshot, snapshot, changes, rewritten_files
+FROM ducklake_merge_branch('dl', 'dev', dry_run => {dry_run})
+----
+dev	6	10	{tables_inserted_into=[1]}	0
+dev	7	11	{tables_deleted_from=[1, 2]}	2
+dev	8	12	{branches_created=[kid]}	0
+dev	9	13	{branches_created=[sib]}	0
+dev	10	14	{tables_deleted_from=[1, 2]}	0
+dev	11	15	{tables_deleted_from=[1]}	0
+kid	8	12	{tables_deleted_from=[1, 2]}	2
+kid	9	13	{tables_deleted_from=[1]}	0
+sib	8	12	{tables_inserted_into=[3]}	0
+
+endloop
+
+# the delete files of dev begin on main where the deletion of main they repeat began, those of kid where they stood
+query IIII
+SELECT branch_id, f.table_id, snapshot_id, delete_count
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility USING (delete_file_id)
+WHERE NOT is_delete::BOOLEAN ORDER BY ALL
+----
+0	1	4	3
+0	1	15	1
+0	2	5	3
+4	1	12	3
+4	2	12	3
+
+foreach branch dev kid sib
+
+statement ok
+DETACH at_{branch}
+
+endloop
+
+foreach branch kid sib
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+endloop
+
+# sib reads the delete files of main up to the snapshot it continues from
+foreach lake,version,t,w dl,3,[1|2|3|4|5|6],[1|2|3|4|5|6] dl,4,[2|3|4|5|6],[1|2|3|4|5|6] dl,9,[2|3|4|5|6],[2|3|4|5|6] dl,11,[3|4|5|6|10|11|12],[3|4|5|6] dl,14,[3|5|6|10|11|12],[3|5|6] dl,15,[3|5|6|11|12],[3|5|6] at_kid,11,[3|4|5|6|10|11|12],[3|4|5|6] at_kid,12,[4|5|6|10|11|12],[4|5|6] at_kid,13,[4|5|6],[4|5|6] at_sib,9,[2|3|4|5|6],[2|3|4|5|6] at_sib,12,[3|4|5|6|10|11|12],[3|4|5|6]
+
+query II
+SELECT (SELECT replace(list(i ORDER BY i)::VARCHAR, ', ', '|') = '{t}' FROM {lake}.t AT (VERSION => {version})),
+    (SELECT replace(list(i ORDER BY i)::VARCHAR, ', ', '|') = '{w}' FROM {lake}.w AT (VERSION => {version}))
+----
+true	true
+
+endloop
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM at_kid.table_changes('t', 4, 13) ORDER BY ALL
+----
+4	0	delete	1
+10	6	insert	10
+10	7	insert	11
+10	8	insert	12
+11	1	delete	2
+12	2	delete	3
+13	6	delete	10
+13	7	delete	11
+13	8	delete	12
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM at_sib.table_changes('w', 4, 12) ORDER BY ALL
+----
+5	0	delete	1
+11	1	delete	2
+
+# kid still meets the deletions dev committed behind the snapshot kid continues from, sib meets none
+statement error
+CALL ducklake_merge_branch('dl', 'kid')
+----
+attempting to merge branch "kid" - but its snapshot 12 meets snapshot 14 of main
+
+statement ok
+CALL ducklake_merge_branch('dl', 'sib')
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.w), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[3, 5, 6, 11, 12]	[3, 5, 6]	[1, 30]
+
+# one merges its files and ends every file of e behind the snapshot early continues from and ahead of that of late
+statement ok
+CREATE TABLE dl.e AS FROM (VALUES (1), (2), (3)) v(i)
+
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'one')
+
+statement ok
+INSERT INTO at_one.e VALUES (10)
+
+statement ok
+INSERT INTO at_one.e VALUES (11)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('at_one', 'e')
+----
+2	1
+
+statement ok
+CALL ducklake_create_branch('dl', 'early', from_branch => 'one')
+
+statement ok
+DELETE FROM at_one.e
+
+statement ok
+CALL ducklake_create_branch('dl', 'late', from_branch => 'one')
+
+statement ok
+DETACH at_one
+
+statement ok
+INSERT INTO dl.u VALUES (2)
+
+query TIITI
+SELECT branch_name, source_snapshot, snapshot, changes, rewritten_files FROM ducklake_merge_branch('dl', 'one')
+----
+one	20	24	{tables_inserted_into=[4]}	1
+one	21	25	{tables_inserted_into=[4]}	0
+one	22	26	{merge_adjacent=[4]}	0
+one	23	27	{branches_created=[early]}	0
+one	24	28	{tables_deleted_from=[4]}	0
+one	25	29	{branches_created=[late]}	0
+
+foreach branch early late
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+endloop
+
+query T
+SELECT list(i ORDER BY i) FROM at_early.e
+----
+[1, 2, 3, 10, 11]
+
+# a commit of early on the file one ended meets the end when early lands
+statement ok
+DELETE FROM at_early.e WHERE i = 10
+
+query T
+SELECT list(i ORDER BY i) FROM at_early.e
+----
+[1, 2, 3, 11]
+
+foreach lake dl at_late
+
+query I
+SELECT count(*) FROM {lake}.e
+----
+0
+
+endloop
+
+statement error
+CALL ducklake_merge_branch('dl', 'early')
+----
+attempting to merge branch "early" - but its snapshot 27 meets snapshot 28 of main
+
+statement ok
+CALL ducklake_merge_branch('dl', 'late')

@@ -312,15 +312,6 @@ INSERT INTO at_dev.t VALUES (30)
 statement ok
 DETACH at_dev
 
-# a merge of dev is called while no branch continues from dev
-statement ok con1
-BEGIN
-
-query II con1
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
-----
-18	19
-
 # kid has the id 10, continues from snapshot 18 of dev and commits its snapshot 19
 statement ok
 CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
@@ -335,24 +326,12 @@ INSERT INTO at_kid.t VALUES (31)
 statement ok
 DETACH at_kid
 
-# the merge of dev commits while a merge of kid into dev is open and ends, the merge of kid lands
-statement ok con2
-BEGIN
-
-query II con2
+query II
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
 ----
 19	20
 
-statement error con1
-COMMIT
-----
-attempting to merge branch with name dev - but another transaction has created a branch that continues from it
-
-statement ok con2
-COMMIT
-
-# a merge of dev is called again while no branch continues from dev
+# a merge of dev is called while no branch continues from dev
 statement ok con1
 BEGIN
 
@@ -562,24 +541,10 @@ INSERT INTO at_kid.t VALUES (45)
 statement ok
 DETACH at_kid
 
-# a creation under kid lands while a merge of kid into dev is open, the merge ends
-statement ok con1
-BEGIN
-
-query II con1
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
-----
-38	39
-
+# gk is created under kid and dropped, kid keeps the snapshot 39 its creation left
 statement ok
 CALL ducklake_create_branch('dl', 'gk', from_branch => 'kid')
 
-statement error con1
-COMMIT
-----
-attempting to merge branch with name kid - but another transaction has created a branch that continues from it
-
-# gk is dropped, kid keeps the snapshot 39 its creation left
 statement ok
 CALL ducklake_drop_branch('dl', 'gk')
 

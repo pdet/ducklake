@@ -1,0 +1,173 @@
+# name: test/sql/branches/branch_merge_children_nested.test
+# description: a merge into a branch moves the branches that continue from the merged one to that branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS FROM (VALUES (1), (2), (3)) v(i)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+# up continues from snapshot 2 of main and inserts at its 3, top continues from there and inserts at its 4
+statement ok
+CALL ducklake_create_branch('dl', 'up')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_up (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'up')
+
+statement ok
+INSERT INTO at_up.t VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'top', from_branch => 'up')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_top (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'top')
+
+statement ok
+INSERT INTO at_top.t VALUES (20)
+
+# low continues from there, deletes a row of up at its 5 and inserts at its 6
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'top')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'low')
+
+statement ok
+DELETE FROM at_low.t WHERE i = 10
+
+statement ok
+INSERT INTO at_low.t VALUES (30)
+
+# up commits its 5, main its 6
+statement ok
+INSERT INTO at_up.u VALUES (7)
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+statement ok
+DETACH at_top
+
+statement ok
+DETACH at_low
+
+foreach dry_run true false
+
+query TIITT
+SELECT branch_name, source_snapshot, snapshot, changes, conflict
+FROM ducklake_merge_branch('dl', 'top', dry_run => {dry_run})
+----
+top	4	6	{tables_inserted_into=[1]}	NULL
+top	5	7	{branches_created=[low]}	NULL
+low	5	7	{tables_deleted_from=[1]}	NULL
+low	6	8	{tables_inserted_into=[1]}	NULL
+
+endloop
+
+# low continues from up at the snapshot top gave it, main lists the merge and up the commits alone
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	up	0	2
+4	low	1	6
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 6
+----
+7	{branches_created=[low], branches_dropped=[low], branches_merged=[top]}
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('at_up') WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	{branches_created=[top]}
+5	{tables_inserted_into=[2]}
+6	{tables_inserted_into=[1]}
+7	{}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'low')
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_up.t), (SELECT list(i ORDER BY i) FROM at_up.u)
+----
+[1, 2, 3, 10, 20]	[7]
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_low.t), (SELECT list(i ORDER BY i) FROM at_low.u)
+----
+[1, 2, 3, 20, 30]	[7]
+
+# up commits its 8 and low its 9, a merge of up brings low to main
+statement ok
+INSERT INTO at_up.u VALUES (8)
+
+statement ok
+INSERT INTO at_low.t VALUES (31)
+
+statement ok
+DETACH at_up
+
+statement ok
+DETACH at_low
+
+query TTT
+SELECT branch_name, list(source_snapshot ORDER BY source_snapshot), list(snapshot ORDER BY source_snapshot)
+FROM ducklake_merge_branch('dl', 'up') GROUP BY branch_name ORDER BY branch_name
+----
+low	[7, 8, 9]	[12, 13, 14]
+up	[3, 4, 5, 6, 7, 8]	[8, 9, 10, 11, 12, 13]
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+5	low	0	11
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'low')
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_low.t), (SELECT list(i ORDER BY i) FROM at_low.u)
+----
+[1, 2, 3, 20, 30, 31]	[1, 7]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM at_low.table_changes('t', 2, 14) ORDER BY ALL
+----
+8	3	insert	10
+11	4	insert	20
+12	3	delete	10
+13	5	insert	30
+14	6	insert	31
+
+statement ok
+DETACH at_low
+
+statement ok
+CALL ducklake_merge_branch('dl', 'low')
+
+query TTI
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u),
+    (SELECT count(*) FROM ducklake_branches('dl'))
+----
+[1, 2, 3, 20, 30, 31]	[1, 7, 8]	1

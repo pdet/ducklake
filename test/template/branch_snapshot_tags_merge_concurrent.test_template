@@ -206,11 +206,11 @@ CALL ducklake_create_tag('dev', 'same')
 statement ok con1
 BEGIN
 
-query IITT con1
+query IITTT con1
 SELECT * EXCLUDE (rewritten_files) FROM ducklake_merge_branch('dl', 'dev')
 ----
-18	19	{tables_inserted_into=[1]}	NULL
-19	20	{tags_created=[same]}	NULL
+18	19	{tables_inserted_into=[1]}	NULL	dev
+19	20	{tags_created=[same]}	NULL	dev
 
 # main creates the name between the call and the commit of the merge, as its snapshot 19
 statement ok

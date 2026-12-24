@@ -2701,10 +2701,10 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &n
 				return refused ? manager.Query(std::move(query)) : manager.TryQueryAtHead(std::move(query));
 			};
 			if (DuckLakeTransactionState::TryListBranches(executor, rows)) {
-				// the branch a merge lands on is checked where the first listing held it with a name
+				// the branch the call lands on is checked where the first listing held it with a name
 				auto listed = committed;
 				auto target = DuckLakeBranchChain::FindNamedParent(branches, committed);
-				bool parent_named = !rebase && target;
+				bool parent_named = target;
 				if (parent_named) {
 					listed.parent_id = target->branch_id;
 				}
@@ -2732,41 +2732,36 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		throw InvalidInputException("Cannot %s branch \"%s\", this transaction %ss it already", verb, committed.name,
 		                            DuckLakeBranchMerge::Verb(!rebase));
 	}
-	auto child = state->FindContinuingBranch(branches, committed.branch_id);
-	if (child) {
-		if (rebase) {
-			throw NotImplementedException("Cannot rebase branch \"%s\" yet, branch \"%s\" continues from it",
-			                              committed.name, child->name);
+	vector<DuckLakeBranchInfo> remaining;
+	for (auto &row : branches) {
+		// a branch this transaction drops does not move with the others
+		if (state->ResetsBranch(row.branch_id) ||
+		    !DuckLakeBranchChain::FindBranch(state->dropped_branches, row.branch_id)) {
+			remaining.push_back(row);
 		}
-		throw InvalidInputException("Cannot merge branch \"%s\", branch \"%s\" continues from it", committed.name,
-		                            child->name);
 	}
-	auto parent = DuckLakeBranchChain::FindBranch(branches, committed.parent_id.GetIndex());
-	// a row this transaction resets or drops holds no name behind its commit
-	bool nameless =
-	    parent && (parent->name.empty() || DuckLakeBranchChain::FindBranch(state->dropped_branches, parent->branch_id));
-	if (nameless && parent->branch_id != 0 && !state->MergesKeptCommits(branches, committed)) {
-		// a row without a name that another branch reads is not replayed
-		throw NotImplementedException("Cannot %s branch \"%s\" yet, it continues from the commits a reset kept "
-		                              "and not from main",
-		                              verb, committed.name);
+	auto merge = DuckLakeMetadataManager::NewBranchMerge(remaining, committed);
+	auto merges = DuckLakeMetadataManager::NewBranchMerges(remaining, committed, rebase);
+	vector<idx_t> moved_rows;
+	for (auto &moved : merges) {
+		if (state->ResetsBranch(moved.branch.branch_id)) {
+			throw InvalidInputException("Cannot %s branch \"%s\", this transaction reset it", moved.Verb(),
+			                            moved.branch.name);
+		}
+		state->CheckMergeTarget(moved);
+		GetMetadataManager().LoadBranchHead(moved);
+		for (auto &rows : moved.source.Segments()) {
+			moved_rows.push_back(rows.branch_id);
+		}
 	}
-	auto merge = GetMetadataManager().LoadBranchMerge(branches, committed);
-	if (rebase && merge.branch.parent_id.GetIndex() != 0) {
-		throw NotImplementedException("Cannot %s branch \"%s\" yet, a branch is %s, on a DuckLake attached at main, "
-		                              "and it has to continue from main",
-		                              verb, committed.name, "rebased onto the head of main");
+	// the rows of the kept commits and of the branches that move with this one are listed with it
+	auto inlined_tables = GetMetadataManager().ListInlinedTables(moved_rows);
+	for (auto &moved : merges) {
+		DuckLakeTransactionState::ReadMergedInlinedTables(
+		    moved, inlined_tables,
+		    [&](const Identifier &table_name) { return GetMetadataManager().RegisteredInlinedTableExists(table_name); },
+		    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
 	}
-	merge.rebase = rebase;
-	// the rows of the kept commits are listed with the branch
-	vector<idx_t> branch_rows;
-	for (auto &rows : merge.source.Segments()) {
-		branch_rows.push_back(rows.branch_id);
-	}
-	DuckLakeTransactionState::ReadMergedInlinedTables(
-	    merge, GetMetadataManager().ListInlinedTables(branch_rows),
-	    [&](const Identifier &table_name) { return GetMetadataManager().RegisteredInlinedTableExists(table_name); },
-	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
 	if (target_head.snapshot_id != newest_snapshot_id) {
 		// the file reads of the plan have no bound at an older snapshot
 		throw InvalidInputException("Cannot %s branch \"%s\" on a DuckLake attached at snapshot %d, a %s is "
@@ -2789,29 +2784,31 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		result->ThrowIfError("Failed to get the newest snapshot of a branch from DuckLake: ");
 		auto parent_head = DuckLakeMetadataManager::ParseSnapshot(*result);
 		if (!parent_head) {
-			DuckLakeTransactionState::ThrowMergeForkMissing(merge);
+			DuckLakeTransactionState::ThrowMergeForkMissing(merge, merge.Target());
 		}
 		plan_head = *parent_head;
 	}
-	DuckLakeTransactionState::PlanBranchMerge(
-	    merge, plan_head, [&]() { return GetMetadataManager().ListInlinedTables({}); },
-	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
-	auto &snapshots = merge.snapshots;
+	for (auto &moved : merges) {
+		DuckLakeTransactionState::PlanBranchMerge(
+		    moved, plan_head, merges, [&]() { return GetMetadataManager().ListInlinedTables({}); },
+		    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
+	}
+	auto snapshots = DuckLakeTransactionState::ListMergedSnapshots(merges);
 	bool conflicts = false;
 	for (const auto &snapshot : snapshots) {
 		conflicts = conflicts || !snapshot.conflict.empty();
 	}
-	if (!conflicts && merge.LandsOnCommit()) {
+	if (!conflicts && merges[0].LandsOnCommit()) {
 		// behind the conflicts of the plan, which show a change of the columns by main as a conflict
 		DuckLakeTransactionState::CheckMergedInlinedColumns(
-		    merge, DuckLakeBranchChain::Resolve(branches, committed.branch_id), target_head,
+		    merges[0], DuckLakeBranchChain::Resolve(branches, committed.branch_id), target_head,
 		    ducklake_catalog.SupportsRowVisibility(),
 		    [&](DuckLakeSnapshot snapshot, string query) { return GetMetadataManager().Query(snapshot, query); });
 	}
 	if (dry_run) {
 		return snapshots;
 	}
-	DuckLakeTransactionState::ThrowMergeConflict(merge);
+	DuckLakeTransactionState::ThrowMergeConflict(merges, snapshots);
 	// what the functions beside the call in its statement change is left to the commit
 	if (!state->merged_branches.empty() || !state->rebased_branches.empty() || changes_made) {
 		throw InvalidInputException("Cannot %s branch \"%s\", a branch is %sd in a transaction of its own", verb,

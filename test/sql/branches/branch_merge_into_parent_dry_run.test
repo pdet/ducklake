@@ -338,13 +338,30 @@ SELECT count(*) FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
 ----
 3
 
-# a reset of dev leaves its row without a name, kid is not planned while other branches continue from that row
+# a reset of dev leaves its row without a name, the merge of kid moves the branches that continue from that row
+statement ok
+CALL ducklake_drop_branch('dl', 'rewritten')
+
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 2)
 
-statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+query TII
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
 ----
-Cannot merge branch "kid" yet, it continues from the commits a reset kept and not from main
+kid	3	11
+kid	4	12
+kid	5	13
+kid	6	14
+kid	7	15
+tagged	5	13
+tagged	6	14
+tagged	7	15
+tagged	8	16
+tagged	9	17
+tagged	10	18
+tagged	11	19
+tagged	12	20
+tagged	13	21
+late	8	16
 
 include test/template/branch_write_invariants.test_template

@@ -276,7 +276,7 @@ query IIII
 3	NULL	0	9
 4	near	3	10
 
-# a reset branch alone merges, one whose old row a second branch reads stays refused: kid reads the row of the id 3
+# kid reads the commit that the reset of near kept, on the row of the id 3
 statement ok
 CALL postgres_execute('pg', 'INSERT INTO {schema}.ducklake_branch_rows VALUES (8, ''kid'', 3, 10)')
 
@@ -292,18 +292,12 @@ statement ok
 
 concurrentloop threadid 0 2
 
-# a refusal that rests on the listing alone keeps its text where the second listing shows the same rows
-onlyif threadid=0&&level=rr
-statement error
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'near', dry_run => true)
+# the drop leaves the commit to kid, so the dry run plans the branch it listed at either level
+onlyif threadid=0
+query III
+SELECT source_snapshot, snapshot, conflict IS NULL FROM ducklake_merge_branch('dl', 'near', dry_run => true)
 ----
-Cannot merge branch "near" yet, it continues from the commits a reset kept and not from main
-
-onlyif threadid=0&&level=rc
-statement error
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'near', dry_run => true)
-----
-attempting to merge branch with name near - but another transaction has dropped, merged, rebased or reset it already
+10	13	false
 
 onlyif threadid=1
 statement ok
@@ -322,11 +316,11 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the head of the branch is not read ahead of this refusal
+# the dry run listed the branches once and read the head of near through both of its rows
 query III
 SELECT * FROM merge_reads(4)
 ----
-2	0	0
+1	0	0
 
 # the drop of near left the row of the id 3 to kid, the two rows go by hand
 statement ok

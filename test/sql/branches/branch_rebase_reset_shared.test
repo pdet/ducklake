@@ -1,0 +1,172 @@
+# name: test/sql/branches/branch_rebase_reset_shared.test
+# description: a rebase moves the commits a reset kept with every branch that reads them, each still merges into main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS FROM (VALUES (1), (2), (3)) v(i)
+
+# dev continues from snapshot 1 of main and inserts three times, kid continues from its 4, a reset undoes the 4 for dev
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+foreach i 10 11 12
+
+statement ok
+INSERT INTO dev.t VALUES ({i})
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+foreach branch,i dev,13 kid,20
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+statement ok
+INSERT INTO {branch}.t VALUES ({i})
+
+statement ok
+DETACH {branch}
+
+endloop
+
+# what main commits behind the fork, its snapshot 5
+statement ok
+CREATE TABLE dl.u AS SELECT 7 AS i
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	1
+2	kid	1	4
+3	dev	1	3
+
+# a snapshot both read is listed once, under the branch of the call, and the one dev undid under kid
+foreach dry_run true false
+
+query TIITT
+SELECT branch_name, source_snapshot, snapshot, changes, conflict
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => {dry_run})
+----
+dev	2	6	{tables_inserted_into=[1]}	NULL
+dev	3	7	{tables_inserted_into=[1]}	NULL
+dev	4	8	{tables_inserted_into=[1]}	NULL
+kid	4	8	{tables_inserted_into=[1]}	NULL
+kid	5	9	{tables_inserted_into=[1]}	NULL
+
+endloop
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	(empty)	0	5
+5	dev	4	7
+6	kid	4	8
+
+foreach branch dev kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+endloop
+
+query TT
+SELECT (SELECT list([i, snapshot_id] ORDER BY i) FROM dev.t WHERE i > 9), (SELECT list(i) FROM dev.u)
+----
+[[10, 6], [11, 7], [13, 8]]	[7]
+
+query TT
+SELECT (SELECT list([i, snapshot_id] ORDER BY i) FROM kid.t WHERE i > 9), (SELECT list(i) FROM kid.u)
+----
+[[10, 6], [11, 7], [12, 8], [20, 9]]	[7]
+
+statement ok
+INSERT INTO dl.u VALUES (8)
+
+# a rebase of kid lists all it reads as its own
+query TII
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'kid')
+----
+kid	6	8
+kid	7	9
+kid	8	10
+kid	9	11
+dev	8	10
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+7	(empty)	0	7
+8	kid	7	10
+9	dev	7	9
+
+# kid lands on main and dev behind it, every row arrives once
+statement ok
+CALL ducklake_merge_branch('dl', 'kid')
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 10, 11, 12, 20]
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 10, 11, 12, 13, 20]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.u
+----
+[7, 8]
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	8	8
+2	2	2
+
+query I
+SELECT count(*) FROM ducklake_branches('dl')
+----
+1
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

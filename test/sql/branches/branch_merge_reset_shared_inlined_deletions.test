@@ -1,0 +1,59 @@
+# name: test/sql/branches/branch_merge_reset_shared_inlined_deletions.test
+# description: a merge lands the inlined deletions a reset kept, those another branch reads further stay for it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_reset_shared_inlined_deletions.test_template
+
+query TIIT
+SELECT branch_name, source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'dev')
+----
+dev	3	6	{inlined_delete=[1]}
+dev	4	7	{tables_inserted_into=[1]}
+kid	4	7	{inlined_delete=[1]}
+kid	5	8	{tables_deleted_from=[1]}
+
+# the deletion of 3 is one of main, that of 4 stands on the row kid continues from and the one of 7 is gone
+query IIII
+SELECT branch_id, row_id, begin_snapshot, file_id FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
+----
+0	0	6	0
+4	1	7	0
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	(empty)	0	6
+5	kid	4	8
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t WHERE i < 5 OR i > 39
+----
+[1, 2, 3, 4, 60]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid')
+
+query T
+SELECT list(i ORDER BY i) FROM kid.t WHERE i < 5 OR i > 39
+----
+[3, 4]
+
+query T
+SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 7) WHERE i < 5 OR i > 39
+----
+[2, 3, 4]
+
+statement ok
+DETACH kid
+
+include test/template/branch_write_invariants.test_template

@@ -1,0 +1,207 @@
+# name: test/sql/branches/branch_rebase_nested_refusals.test
+# description: what a rebase under a branch refuses, a commit of main is none of the branch it lands on
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main adds data file 0
+statement ok
+CREATE TABLE dl.t AS FROM (VALUES (1), (2), (3)) v(i)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+# dev continues from snapshot 2 of main and adds data file 1 at its 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10), (11), (12)
+
+# kid and sib continue from snapshot 3 of dev
+foreach branch kid sib
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', from_branch => 'dev', version => 3)
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_sib (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'sib')
+
+# kid deletes from the data file of dev at its 4 and inserts at its 5, dev deletes from that file at its 6
+statement ok
+DELETE FROM at_kid.t WHERE i = 10
+
+statement ok
+INSERT INTO at_kid.u VALUES (20)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 11
+
+# sib deletes from the data file of main and main deletes from it as well
+statement ok
+DELETE FROM at_sib.t WHERE i = 2
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+include test/template/branch_lake_state.test_template
+
+# the dry run names the commit of dev that kid meets, the call ends with it
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'kid', dry_run => true)
+----
+4	7	snapshot 6 of branch "dev" - attempting to delete from file with index "1" - but another transaction has deleted from it
+5	8	NULL
+
+statement error
+CALL ducklake_rebase_branch('dl', 'kid')
+----
+Transaction conflict - attempting to rebase branch "kid" - but its snapshot 4 meets snapshot 6 of branch "dev" - attempting to delete from file with index "1" - but another transaction has deleted from it
+
+# a rebase stands in a transaction of its own
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+statement error
+CALL ducklake_rebase_branch('dl', 'sib')
+----
+Cannot rebase branch "sib", a branch is rebased in a transaction of its own
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+# the commit of main since is none of dev, the rebase of sib does not meet it
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'sib')
+----
+4	7	NULL
+
+statement ok
+DETACH at_sib
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_sib (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'sib')
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM at_dev.t),
+    (SELECT list(i ORDER BY i) FROM at_sib.t)
+----
+[2, 3]	[1, 2, 3, 10, 12]	[1, 3, 10, 12]
+
+# late has the id 5 and continues from snapshot 7 of dev, it rewrites the file it inserted and deleted from twice
+statement ok
+CALL ducklake_create_branch('dl', 'late', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'late')
+
+statement ok
+INSERT INTO at_late.t VALUES (30), (31), (32)
+
+statement ok
+DELETE FROM at_late.t WHERE i = 30
+
+statement ok
+DELETE FROM at_late.t WHERE i = 31
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('at_late', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+DETACH at_late
+
+statement error
+CALL ducklake_rebase_branch('dl', 'late')
+----
+Cannot rebase branch "late" yet, branch "dev" has committed since snapshot 7, which the branch continues from, and snapshot 11 of the branch rewrote data files
+
+# by hand the rewrite is a compaction, as an older version lists it
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'compacted_table:1' WHERE branch_id = 5 AND snapshot_id = 11
+
+statement error
+CALL ducklake_rebase_branch('dl', 'late')
+----
+Cannot rebase branch "late" yet, branch "dev" has committed since snapshot 7, which the branch continues from, and snapshot 11 of the branch lists a compaction of an older version
+
+# by hand a snapshot of late holds no changes row, the call is told so first
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 5 AND snapshot_id = 10
+
+statement error
+CALL ducklake_rebase_branch('dl', 'late')
+----
+Cannot rebase branch "late", it holds no changes row for 1 of its 4 snapshots since snapshot 7, which it continues from, so what they changed cannot be compared with branch "dev"
+
+statement ok
+CALL ducklake_drop_branch('dl', 'late')
+
+# a branch created through dev at a snapshot dev reads of main continues from main, its rebase lands on the head of main
+statement ok
+CALL ducklake_create_branch('dl', 'old', from_branch => 'dev', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'old')
+
+statement ok
+INSERT INTO at_old.u VALUES (40)
+
+statement ok
+DETACH at_old
+
+query I
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'old')
+----
+1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'old')
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_old.t), (SELECT list(i ORDER BY i) FROM at_old.u)
+----
+[2, 3]	[40]
+
+query I
+SELECT parent_id FROM ducklake_branches('dl') WHERE branch_name = 'old'
+----
+0
+
+include test/template/branch_write_invariants.test_template

@@ -185,6 +185,8 @@ static unique_ptr<FunctionData> ReplayBranchBind(ClientContext &context, TableFu
 	return_types.emplace_back(LogicalType::VARCHAR);
 	names.emplace_back("rewritten_files");
 	return_types.emplace_back(LogicalType::BIGINT);
+	names.emplace_back("branch_name");
+	return_types.emplace_back(LogicalType::VARCHAR);
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	// the commit conflicts with branch changes after the snapshot the call was validated against
 	transaction.GetSnapshot();
@@ -218,6 +220,7 @@ static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_
 			row.push_back(DuckLakeSnapshotsFunction::ChangesMadeToValue(snapshot.changes_made));
 			row.push_back(snapshot.conflict.empty() ? Value(LogicalType::VARCHAR) : Value(snapshot.conflict));
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.rewritten_files)));
+			row.push_back(Value(snapshot.branch_name));
 			state.rows.push_back(std::move(row));
 		}
 	}

@@ -1,4 +1,4 @@
-# A merge and a creation from its branch, the second commit ends unless the new branch continues from main
+# A merge and a creation from its branch, the merge moves the new branch, the creation ends behind the merge
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -33,7 +33,7 @@ INSERT INTO at_dev.t VALUES (10)
 statement ok
 DETACH at_dev
 
-# a creation under dev lands while a merge of dev is open, the merge ends
+# a creation under dev lands while a merge of dev is open, the merge moves the new branch to main
 statement ok con1
 BEGIN
 
@@ -51,10 +51,8 @@ CALL truncate_duckdb_logs()
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-statement error con1
+statement ok con1
 COMMIT
-----
-attempting to merge branch with name dev - but another transaction has created a branch that continues from it
 
 statement ok
 CALL disable_logging()
@@ -68,7 +66,7 @@ SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FR
     count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \('))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-2	1
+2	2
 
 endloop
 
@@ -76,24 +74,20 @@ query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-1	dev	0	2
-2	kid	1	3
+3	kid	0	5
 
-query IIT
-SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
-ORDER BY snapshot_id
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 3 ORDER BY snapshot_id
 ----
-1	3	inserted_into_table:1
-1	4	created_branch:"kid"
+4	{branches_created=[kid]}
+5	{tables_inserted_into=[1]}
+6	{}
+7	{branches_created=[kid], branches_dropped=[kid], branches_merged=[dev]}
 
-# dev merges once kid is dropped
 statement ok
 CALL ducklake_drop_branch('dl', 'kid')
 
-statement ok
-CALL ducklake_merge_branch('dl', 'dev')
-
-# dev has the id 3, continues from snapshot 8 of main and commits its snapshot 9
+# dev has the id 4, continues from snapshot 8 of main and commits its snapshot 9
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
@@ -122,7 +116,7 @@ SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
 statement ok con1
 COMMIT
 
-# dev has the id 5, continues from snapshot 12 of main and commits its snapshot 13
+# dev has the id 6, continues from snapshot 12 of main and commits its snapshot 13
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
@@ -164,7 +158,7 @@ CALL ducklake_drop_branch('dl', 'low')
 statement ok
 CALL ducklake_drop_branch('dl', 'low2')
 
-# dev has the id 7, continues from snapshot 18 of main and commits its snapshot 19
+# dev has the id 8, continues from snapshot 18 of main and commits its snapshot 19
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
@@ -218,7 +212,7 @@ ROLLBACK
 
 endloop
 
-# dev has the id 8, continues from snapshot 21 of main and commits its snapshot 22
+# dev has the id 9, continues from snapshot 21 of main and commits its snapshot 22
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
@@ -232,7 +226,7 @@ INSERT INTO at_dev.t VALUES (70)
 statement ok
 DETACH at_dev
 
-# a transaction that read main ahead of a creation under dev merges dev behind it, the commit ends
+# a transaction that read main ahead of a creation under dev merges dev behind it
 statement ok con1
 BEGIN
 
@@ -246,87 +240,107 @@ CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
 
 foreach catalog <variable:catalog_type>
 
-# where a transaction keeps one snapshot the call plans the merge without kid
+# where a transaction keeps one snapshot the call plans the merge without the snapshot the creation left on dev
 skipif catalog=quack
-query II con1
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+query I con1
+SELECT count(*) FROM ducklake_merge_branch('dl', 'dev')
 ----
-22	23
-
-skipif catalog=quack
-statement error con1
-COMMIT
-----
-attempting to merge branch with name dev - but another transaction has created a branch that continues from it
+1
 
 # a Quack catalog shows the creation to the call
 onlyif catalog=quack
-statement error con1
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+query I con1
+SELECT count(*) FROM ducklake_merge_branch('dl', 'dev')
 ----
-Cannot merge branch "dev", branch "kid" continues from it
-
-onlyif catalog=quack
-statement ok con1
-ROLLBACK
+2
 
 endloop
 
+statement ok con1
+COMMIT
+
+# kid moved to main on every catalog, the merge is snapshot 26 of main
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-8	dev	0	21
-9	kid	8	22
+11	kid	0	24
 
-# dev is reset to its snapshot 22, which its old row keeps without a name
 statement ok
 CALL ducklake_drop_branch('dl', 'kid')
 
+# dev has the id 12, continues from snapshot 27 of main and commits its snapshots 28 and 29
 statement ok
-CALL ducklake_reset_branch('dl', 'dev', version => 22)
+CALL ducklake_create_branch('dl', 'dev')
 
-# a creation from the kept snapshot lands while a merge of dev is open, the merge ends
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (80)
+
+statement ok
+INSERT INTO at_dev.t VALUES (81)
+
+statement ok
+DETACH at_dev
+
+# dev is reset to its snapshot 28, which its old row keeps without a name
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 28)
+
+# a creation from the kept snapshot lands while a merge of dev is open, the merge moves it
 statement ok con1
 BEGIN
 
 query II con1
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
 ----
-22	26
+28	30
 
 statement ok
 CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
 
-statement error con1
+statement ok con1
 COMMIT
-----
-Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
 
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-8	(empty)	0	21
-10	dev	8	22
-11	kid	8	22
+15	kid	0	31
+
+# kid commits its snapshots 32 and 33 and is reset to the first of them
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
 
 statement ok
-CALL ducklake_drop_branch('dl', 'kid')
+INSERT INTO at_kid.t VALUES (82)
 
-# a merge of dev lands while a creation from the kept snapshot is open, the creation ends
+statement ok
+INSERT INTO at_kid.t VALUES (83)
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_reset_branch('dl', 'kid', version => 32)
+
+# a merge of kid lands while a creation from the kept snapshot is open, the creation ends
 statement ok con1
 BEGIN
 
 statement ok con1
-CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+CALL ducklake_create_branch('dl', 'low', from_branch => 'kid')
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
 ----
-22	28
+32	34
 
 statement error con1
 COMMIT
 ----
-attempting to create branch with name kid - but another transaction has removed the branch it continues from
+attempting to create branch with name low - but another transaction has removed the branch it continues from

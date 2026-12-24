@@ -1,0 +1,32 @@
+# Compares what mid and kid read and list five snapshots later, and what have holds of dev, with want and want_changes
+
+foreach lake,v mid,7 mid,8 mid,9 mid,10 kid,7 kid,8 kid,9 kid,10 kid,11 kid,12 kid,13 kid,14 kid,15
+
+foreach t t m
+
+statement ok
+INSERT INTO have SELECT '{lake}', {v}, '{t}', list([i, rowid] ORDER BY i)::VARCHAR
+FROM {lake}.{t} AT (VERSION => {v} + 5)
+
+endloop
+
+endloop
+
+foreach lake,last mid,10 kid,15
+
+statement ok
+INSERT INTO have_changes SELECT '{lake}', snapshot_id - 5, rowid, change_type, i
+FROM ducklake_table_changes('{lake}', 'main', 't', 10, {last} + 5)
+
+query I
+SELECT list(i ORDER BY i) FROM {lake}.u
+----
+[1]
+
+endloop
+
+query IIII
+SELECT (SELECT count(*) FROM have), (SELECT count(*) FROM (FROM want EXCEPT ALL FROM have)),
+    (SELECT count(*) FROM have_changes), (SELECT count(*) FROM (FROM want_changes EXCEPT ALL FROM have_changes))
+----
+36	0	24	0

@@ -1,0 +1,231 @@
+# name: test/sql/branches/branch_merge_reset_shared_crossing_files.test
+# description: a rebase moves a file with rows or deletions of both sides of a reset, a merge of its branch is refused
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+CREATE TABLE dl.u AS FROM (VALUES (7), (8), (9)) v(i)
+
+# dev continues from snapshot 2 of main, inserts at its 3 and 5, deletes at its 4 and 6 and merges the two inserted files
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+foreach i,j 10,7 11,8
+
+statement ok
+INSERT INTO dev.t VALUES ({i})
+
+statement ok
+DELETE FROM dev.u WHERE i = {j}
+
+endloop
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dev', 't')
+----
+2	1
+
+# kid reads all of it, dev goes back to its 4 and reads one of the inserts and one of the deletions
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+foreach branch,i dev,13 kid,20
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+statement ok
+INSERT INTO {branch}.t VALUES ({i})
+
+statement ok
+DETACH {branch}
+
+endloop
+
+statement ok
+CREATE TABLE dl.w AS FROM (VALUES (1), (2), (3)) v(i)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
+
+# the rebase moves the row both read as it is
+foreach dry_run true false
+
+query TII
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev', dry_run => {dry_run})
+----
+dev	3	7
+dev	4	8
+dev	5	9
+kid	5	9
+kid	6	10
+kid	7	11
+kid	8	12
+
+endloop
+
+foreach branch dev kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+endloop
+
+query II
+SELECT snapshot_id, i FROM dev.t ORDER BY i
+----
+1	1
+7	10
+9	13
+
+query T
+SELECT list(i ORDER BY i) FROM dev.u
+----
+[8, 9]
+
+query II
+SELECT snapshot_id, i FROM kid.t ORDER BY i
+----
+1	1
+7	10
+9	11
+12	20
+
+query T
+SELECT list(i ORDER BY i) FROM kid.u
+----
+[9]
+
+foreach branch dev kid
+
+statement ok
+DETACH {branch}
+
+endloop
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
+
+# kid lands with both files, dev behind it
+query TII
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+----
+kid	7	8
+kid	8	9
+kid	9	10
+kid	10	11
+kid	11	12
+kid	12	13
+dev	9	10
+
+query TII
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+dev	10	15
+
+query II
+SELECT snapshot_id, i FROM dl.t ORDER BY i
+----
+1	1
+8	10
+10	11
+15	13
+13	20
+
+query T
+SELECT list(i ORDER BY i) FROM dl.u
+----
+[9]
+
+# low reads the first of the two deletions of a delete file and top none of them, the second has no reader
+statement ok
+CALL ducklake_create_branch('dl', 'top')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS top (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'top')
+
+statement ok
+INSERT INTO top.t VALUES (30)
+
+foreach i 1 2
+
+statement ok
+DELETE FROM top.w WHERE i = {i}
+
+endloop
+
+statement ok
+DETACH top
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'top', version => 18)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'top', version => 17)
+
+foreach verb merge rebase
+
+statement error
+CALL ducklake_{verb}_branch('dl', 'top')
+----
+Cannot rebase branch "low" yet, a file of the commits a reset kept holds rows or deletions of the commits the reset undid
+
+endloop
+
+statement ok
+CALL ducklake_drop_branch('dl', 'low')
+
+query TII
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'top')
+----
+top	17	21
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 10, 11, 13, 20, 30]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.w
+----
+[1, 2, 3]
+
+query I
+SELECT count(*) FROM ducklake_branches('dl')
+----
+1
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

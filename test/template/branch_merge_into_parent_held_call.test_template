@@ -47,12 +47,13 @@ statement ok
 
 concurrentloop threadid 0 2
 
-# the second listing is asked for the row of dev alone, the refusal names kid as the first listing held it
+# the plan goes on with kid as the listing held it, a branch without a commit of its own adds no row
 onlyif threadid=0
-statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'dev')
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-Cannot merge branch "dev", branch "kid" continues from it
+3	5
+4	6
 
 onlyif threadid=1
 statement ok
@@ -71,11 +72,11 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the refused call lists a second time and reads no head
+# the call lists the branches once
 query III
 SELECT * FROM merge_reads(1)
 ----
-2	0	0
+1	1	0
 
 query IIII
 {branch_rows}
@@ -198,12 +199,12 @@ statement ok
 
 concurrentloop threadid 0 2
 
-# a rebase is refused for the branch kid continues from, behind it the second listing is asked for the row of kid alone
+# the row of the branch the rebase lands on lost its name, the commit of the call is told so
 onlyif threadid=0
 statement error
 SELECT source_snapshot FROM ducklake_rebase_branch('dl', 'kid')
 ----
-Cannot rebase branch "kid" yet, a branch is rebased onto the head of main, on a DuckLake attached at main, and it has
+attempting to rebase branch with name kid - but another transaction has removed the branch it continues from
 
 onlyif threadid=1
 statement ok
@@ -222,10 +223,19 @@ endloop
 statement ok
 CALL disable_logging()
 
+# the call and the first attempt of its commit list and read the head, the second attempt lists and refuses
+onlyif level=rr
 query III
 SELECT * FROM merge_reads(4)
 ----
-2	0	0
+3	2	1
+
+# the call lists and reads the head, the first attempt of its commit lists and refuses
+onlyif level=rc
+query III
+SELECT * FROM merge_reads(4)
+----
+2	1	0
 
 # the row of the id 1 lost its name and stays for kid, dev continues from it under the id 5
 query IIII

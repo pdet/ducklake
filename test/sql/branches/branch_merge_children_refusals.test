@@ -1,0 +1,259 @@
+# name: test/sql/branches/branch_merge_children_refusals.test
+# description: what of a branch below ends a merge, which then moves nothing
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS FROM (VALUES (1), (2), (3), (4)) v(i)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+# dev continues from snapshot 2 of main and inserts at its 3, kid continues from there, deletes a row of main, inserts
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.u VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 1
+
+statement ok
+INSERT INTO at_kid.u VALUES (20)
+
+# main deletes the row kid deleted, the dry run names the snapshot of kid and the call moves nothing
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+query TIIT
+SELECT branch_name, source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+dev	3	6	NULL
+dev	4	7	NULL
+kid	4	7	snapshot 5 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+kid	5	8	NULL
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Transaction conflict - attempting to rebase branch "kid" - but its snapshot 4 meets snapshot 5 of main
+
+# a conflict of the merged branch is told first
+statement ok
+DELETE FROM at_dev.t WHERE i = 1
+
+query TIIT
+SELECT branch_name, source_snapshot, snapshot, conflict IS NOT NULL
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+dev	3	6	false
+dev	4	7	false
+dev	5	8	true
+kid	4	7	true
+kid	5	8	false
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Transaction conflict - attempting to merge branch "dev" - but its snapshot 5 meets snapshot 5 of main
+
+query TIII
+SELECT branch_name, branch_id, parent_branch_snapshot, max(snapshot_id)
+FROM meta.ducklake_branch LEFT JOIN meta.ducklake_snapshot USING (branch_id) WHERE branch_id > 0
+GROUP BY ALL ORDER BY branch_id
+----
+dev	1	2	5
+kid	2	3	5
+
+foreach branch kid dev
+
+statement ok
+DETACH at_{branch}
+
+statement ok
+CALL ducklake_drop_branch('dl', '{branch}')
+
+endloop
+
+# up continues from snapshot 7 of main and inserts at its 8, top continues from there and inserts at its 9 and 10
+statement ok
+CALL ducklake_create_branch('dl', 'up')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_up (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'up')
+
+statement ok
+INSERT INTO at_up.u VALUES (11)
+
+statement ok
+CALL ducklake_create_branch('dl', 'top', from_branch => 'up')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_top (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'top')
+
+statement ok
+INSERT INTO at_top.u VALUES (21)
+
+statement ok
+INSERT INTO at_top.u VALUES (22)
+
+statement ok
+DETACH at_up
+
+statement ok
+DETACH at_top
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+# this transaction dropped top or reset it, the dry run names what is left of the first and refuses the second
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'top')
+
+query TII
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'up', dry_run => true)
+----
+up	8	11
+up	9	12
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'top', version => 9)
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'up', dry_run => true)
+----
+Cannot rebase branch "top", this transaction reset it
+
+statement ok
+ROLLBACK
+
+# a snapshot of top that lists a compaction of an older version, by a changes row by hand
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'compacted_table:2' WHERE branch_id = 4 AND snapshot_id = 10
+
+statement error
+CALL ducklake_merge_branch('dl', 'up')
+----
+Cannot rebase branch "top" yet, main has committed since snapshot 7, which branch "up" continues from, and snapshot 10 of the branch lists a compaction of an older version
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:2'
+WHERE branch_id = 4 AND snapshot_id = 10
+
+# leaf continues from snapshot 9 of top, a reset of top to that snapshot leaves its commit to both and stops nothing
+statement ok
+CALL ducklake_create_branch('dl', 'leaf', from_branch => 'top', version => 9)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'top', version => 9)
+
+query TIIT
+SELECT branch_name, source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'up', dry_run => true)
+----
+up	8	13	NULL
+up	9	14	NULL
+leaf	9	14	NULL
+
+query TIII
+SELECT branch_name, branch_id, parent_branch_snapshot, max(snapshot_id)
+FROM meta.ducklake_branch LEFT JOIN meta.ducklake_snapshot USING (branch_id) WHERE branch_id > 0
+GROUP BY ALL ORDER BY branch_id
+----
+up	3	7	9
+NULL	4	8	11
+leaf	5	9	NULL
+top	6	9	NULL
+
+# without leaf the merge lands, the commit the reset kept is listed as one of top
+statement ok
+CALL ducklake_drop_branch('dl', 'leaf')
+
+query TIIT
+SELECT branch_name, source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'up')
+----
+up	8	14	{tables_inserted_into=[2]}
+up	9	15	{branches_created=[top]}
+top	9	15	{tables_inserted_into=[2]}
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+7	(empty)	0	14
+8	top	7	15
+
+# below has the id 9 and continues from top, main holds a row of v inline
+statement ok
+CALL ducklake_create_branch('dl', 'below', from_branch => 'top')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 2)
+
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+INSERT INTO dl.v VALUES (1)
+
+# an inlined row of below, by hand
+statement ok
+INSERT INTO meta.ducklake_inlined_data_3_3 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+VALUES (100, 17, 100, 9)
+
+foreach dry_run true false
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'top', dry_run => {dry_run})
+----
+Cannot rebase branch "below" yet, it holds inlined rows
+
+endloop
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_3_3 WHERE _ducklake_branch_id = 9
+
+statement ok
+CALL ducklake_merge_branch('dl', 'top')
+
+query TIT
+SELECT branch_name, parent_id, (SELECT list(i ORDER BY i) FROM dl.u) FROM ducklake_branches('dl') WHERE branch_id > 0
+----
+below	0	[1, 11, 21]

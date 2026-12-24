@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_create_from_branch.test
-# description: what a merge refuses beside branches created from a branch, an expiry and a creation behind a merge
+# description: a merge beside branches created from a branch, an expiry and a creation behind a merge
 # group: [branches]
 
 require ducklake
@@ -52,11 +52,13 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 2	kid	1	4
 3	low	0	2
 
-# a branch another branch continues from is not merged, kid holds no commit and merges into dev
-statement error
-CALL ducklake_merge_branch('dl', 'dev')
+# a merge of dev would move kid, which holds no commit of its own and merges into dev here
+query TII
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-Cannot merge branch "dev", branch "kid" continues from it
+dev	3	6
+dev	4	7
+dev	5	8
 
 query I
 SELECT count(*) FROM ducklake_merge_branch('dl', 'kid')
@@ -69,7 +71,7 @@ SELECT count(*) FROM ducklake_merge_branch('dl', 'low')
 ----
 0
 
-# a branch this transaction creates continues from dev as well
+# a branch this transaction creates cannot move with dev, a merge stands in a transaction of its own
 statement ok
 BEGIN
 
@@ -79,7 +81,7 @@ CALL ducklake_create_branch('dl', 'pending', from_branch => 'dev')
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-Cannot merge branch "dev", branch "pending" continues from it
+Cannot merge branch "dev", a branch is merged in a transaction of its own
 
 statement ok
 ROLLBACK
@@ -107,7 +109,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 0	main	NULL	NULL
 1	dev	0	2
 
-# dev merges once no branch continues from it, the snapshot it took for the creation of kid is snapshot 10 of main
+# dev merges, the snapshot it took for the creation of kid is snapshot 10 of main
 statement ok
 CALL ducklake_merge_branch('dl', 'dev')
 
@@ -147,11 +149,11 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 6	side	5	13
 7	sub	5	13
 
-# sub continues from the row the reset left without a name, as side does, and is not merged
-statement error
-CALL ducklake_merge_branch('dl', 'sub')
+# sub continues from the row the reset left without a name, as side does, its merge lands the commit both read
+query TIIT
+SELECT branch_name, source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'sub', dry_run => true)
 ----
-Cannot merge branch "sub" yet, it continues from the commits a reset kept and not from main
+sub	13	16	NULL
 
 # the snapshots a merge gave main share its time, a creation from a branch by that time continues from the newest
 statement ok

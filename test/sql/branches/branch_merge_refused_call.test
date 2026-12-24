@@ -166,7 +166,7 @@ SELECT * FROM merge_reads()
 statement ok
 CALL ducklake_reset_branch('dl', 'far', version => 6)
 
-# a reset branch alone merges, one whose old row another branch reads is refused: kid reads the row of the id 2
+# kid reads the row of the id 2 as well
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (8, 'kid', 2, 6)
 
@@ -179,16 +179,16 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement error
 CALL ducklake_merge_branch('dl', 'far')
 ----
-Cannot merge branch "far" yet, it continues from the commits a reset kept and not from main
+attempting to merge branch "far" - but its snapshot 6 meets snapshot 7 of main - attempting to insert into table
 
 statement ok
 CALL disable_logging()
 
-# a refusal ahead of the plan keeps its text behind a second listing as well, the head of far is not read
+# the conflict of a commit two branches read is told behind a second listing as well, kid holds no head
 query II
 SELECT * FROM merge_reads()
 ----
-2	0
+2	1
 
 statement ok
 DELETE FROM meta.ducklake_branch WHERE branch_id = 8

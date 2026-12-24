@@ -313,7 +313,8 @@ public:
 	bool ResetsBranch(idx_t branch_id) const;
 	//! Whether this transaction resets the branch of the name
 	bool ResetsBranch(const string &name) const;
-	//! The first named branch that continues from each branch behind this commit, also through rows without a name
+	//! The first named branch that continues from each branch behind this commit, also through rows without a name,
+	//! fails when a merged or rebased branch, or the branch it lands on, is gone or lost its name
 	map<idx_t, optional_ptr<const DuckLakeBranchInfo>>
 	ContinuingBranches(const vector<DuckLakeBranchInfo> &branches) const;
 	//! The first named branch that continues from the branch behind this commit, if any
@@ -321,7 +322,7 @@ public:
 	                                                            idx_t branch_id) const;
 	//! Fails when the row of a branch that a reset names is gone or holds another name
 	static void CheckResetBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
-	//! Fails when the row of a merged or rebased branch, or of the branch a merge lands on, is gone or lost its name
+	//! Fails when the row of a merged or rebased branch, or of the branch it lands on, is gone or lost its name
 	static void CheckMergedBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch,
 	                                 bool rebase, bool parent_named = true);
 	//! Whether an error has a class a merge refuses with, the branches are listed once more behind such an error
@@ -331,21 +332,23 @@ public:
 	//! Lists the branches as they stand now, false where the listing fails, a severe error of it is thrown
 	static bool TryListBranches(const std::function<unique_ptr<QueryResult>(string)> &executor,
 	                            vector<DuckLakeBranchInfo> &branches);
-	//! Fails when a drop, reset, merge, rebase or creation of this commit conflicts with a committed or a new branch
+	//! Fails when a drop, reset or creation of this commit conflicts with a committed or a new branch
 	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches,
 	                          const map<idx_t, optional_ptr<const DuckLakeBranchInfo>> &continuing) const;
 	//! Checks the branch changes again by the branch rows as they stand now, for a refusal that rests on later reads
 	void RecheckBranchConflicts(const DuckLakeCommitContext &context) const;
 	//! Fails when a new branch continues from a snapshot that was expired, or dropped with its branch, meanwhile
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
-	//! The newest snapshot row of each parent other than main, read for a new branch and for a merged branch
+	//! The newest snapshot row of each parent other than main, read for a new, a merged and a rebased branch
 	map<idx_t, unique_ptr<DuckLakeSnapshot>> ParentHeads(const DuckLakeCommitContext &context) const;
-	//! The next snapshot of each named parent a new branch continues from, with the counters of its newest snapshot row
+	//! The branches this commit creates or rebases under a parent, in the order of the calls
+	vector<reference<const DuckLakeBranchInfo>> BranchesUnder(idx_t parent_id) const;
+	//! The next snapshot of each named parent of such a branch, with the counters of its newest snapshot row
 	map<idx_t, DuckLakeSnapshot> ParentRecords(const vector<DuckLakeBranchInfo> &branches,
 	                                           const map<idx_t, unique_ptr<DuckLakeSnapshot>> &heads) const;
 	//! The snapshot rows of the batch for those snapshots
 	string WriteParentRecordSnapshots() const;
-	//! Their changes rows, each names the new branches under its parent in the order of the calls
+	//! Their changes rows, each names the branches under its parent
 	string WriteParentRecordChanges() const;
 	//! The id of the first branch this commit creates
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
@@ -362,6 +365,7 @@ public:
 	                                             const map<idx_t, unique_ptr<DuckLakeSnapshot>> &parent_heads) const;
 	//! Reads the snapshots a merge or a rebase replays, how far they move and the conflict each meets on its target
 	static void PlanBranchMerge(DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head,
+	                            const vector<DuckLakeBranchMerge> &merges,
 	                            const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
 	                            const std::function<unique_ptr<QueryResult>(string)> &executor);
 	//! Reads the inlined data tables a replayed branch registered and refuses the rows its merge or rebase leaves
@@ -373,12 +377,15 @@ public:
 	CheckMergedInlinedColumns(const DuckLakeBranchMerge &merge, const DuckLakeBranchChain &chain,
 	                          const DuckLakeSnapshot &target_snapshot, bool row_visibility,
 	                          const std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string)> &executor);
-	//! Fails on the first snapshot of a merge or a rebase that meets a conflict on its target
-	static void ThrowMergeConflict(const DuckLakeBranchMerge &merge);
-	//! Fails for a merged or rebased branch that continues from a snapshot its target does not hold
-	[[noreturn]] static void ThrowMergeForkMissing(const DuckLakeBranchMerge &merge);
-	//! Whether the rows without a name under a branch hold commits a reset kept for it alone, down to a named branch
-	bool MergesKeptCommits(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch) const;
+	//! The snapshots a merge or a rebase moves as its result lists them, those of one branch stand together
+	static vector<DuckLakeMergedSnapshot> ListMergedSnapshots(const vector<DuckLakeBranchMerge> &merges);
+	//! Fails on the first of these snapshots that meets a conflict on its target
+	static void ThrowMergeConflict(const vector<DuckLakeBranchMerge> &merges,
+	                               const vector<DuckLakeMergedSnapshot> &snapshots);
+	//! Fails for a branch whose parent this transaction resets or drops, no branch with a name is under it then
+	void CheckMergeTarget(const DuckLakeBranchMerge &merge) const;
+	//! Fails for a merged or rebased branch that continues from a snapshot its parent does not hold
+	[[noreturn]] static void ThrowMergeForkMissing(const DuckLakeBranchMerge &merge, const string &parent);
 	//! The snapshots this commit takes over from the branches it merges
 	idx_t MergedSnapshotCount() const;
 	//! The delete files a merged or rebased branch added, each with what the target holds on its data file
@@ -576,7 +583,7 @@ public:
 	map<idx_t, idx_t> reset_branch_heads;
 	//! The committed branches this transaction merges, the parent fields of each name the branch it lands on
 	vector<DuckLakeBranchInfo> merged_branches;
-	//! The committed branches this transaction rebases onto the head of main
+	//! The committed branches this transaction rebases onto the head of the branch they continue from
 	vector<DuckLakeBranchInfo> rebased_branches;
 	//! What the commit attempt read of the branches it merges or rebases
 	vector<DuckLakeBranchMerge> branch_merges;
@@ -614,7 +621,7 @@ public:
 	set<idx_t> deleted_branches;
 	//! Whether the commit attempt read a snapshot of its own for a dropped or reset branch whose rows it deletes
 	bool deleted_branch_holds_snapshot = false;
-	//! The snapshot the commit attempt writes on a named parent of a new branch, by the id of the parent
+	//! The snapshot the commit attempt writes on a named parent of a new or rebased branch, by the id of the parent
 	map<idx_t, DuckLakeSnapshot> parent_records;
 	//! The ids that the commit gave the tables and views the transaction created, by their transaction-local id
 	map<TableIndex, TableIndex> committed_tables;
