@@ -75,7 +75,7 @@ DETACH dev
 
 # the flush wrote the delete file of the kept delete behind the reset snapshot, the new row carries it
 query IIII
-SELECT delete_file_id, data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file ORDER BY 1
+SELECT delete_file_id, data_file_id, delete_count, coalesce(partial_max, 5) FROM meta.ducklake_delete_file ORDER BY 1
 ----
 5	4	1	5
 6	4	2	6

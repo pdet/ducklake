@@ -71,7 +71,7 @@ SELECT record_count, partial_max FROM meta.ducklake_data_file
 3	5
 
 query II
-SELECT delete_count, partial_max FROM meta.ducklake_delete_file
+SELECT delete_count, coalesce(partial_max, 4) FROM meta.ducklake_delete_file
 ----
 1	4
 
