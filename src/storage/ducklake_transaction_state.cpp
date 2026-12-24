@@ -597,9 +597,11 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	try {
 		branch_merges = ReadBranchMerges(context, branches, latest_snapshot, parent_heads);
 	} catch (const std::exception &ex) {
-		if (IsMergeRefusal(ErrorData(ex))) {
-			// a refusal of the plan rests on rows read behind the listing, a drop or a reset since then is told first
-			RecheckBranchConflicts(context);
+		// a refusal of the plan rests on rows read behind the listing, a drop or a reset since then is told first
+		if (IsMergeRefusal(ErrorData(ex)) && RecheckBranchConflicts(context, branches)) {
+			// a branch that moves along left its row, the branches are listed and planned again
+			PrepareBranchChanges(context, latest_snapshot);
+			return;
 		}
 		throw;
 	}
@@ -767,6 +769,19 @@ void DuckLakeTransactionState::CheckMergedBranchRow(const vector<DuckLakeBranchI
 	}
 }
 
+bool DuckLakeTransactionState::MovedBranchLeft(const vector<DuckLakeBranchInfo> &listed,
+                                               const vector<DuckLakeBranchInfo> &branches, idx_t branch_id) {
+	auto &rebased = *DuckLakeBranchChain::FindBranch(listed, branch_id);
+	for (auto &moved : DuckLakeMetadataManager::NewBranchMerges(listed, rebased, true)) {
+		auto moved_id = moved.branch.branch_id;
+		auto row = DuckLakeBranchChain::FindBranch(branches, moved_id);
+		if (!row || row->name != DuckLakeBranchChain::FindBranch(listed, moved_id)->name) {
+			return true;
+		}
+	}
+	return false;
+}
+
 bool DuckLakeTransactionState::IsMergeRefusal(const ErrorData &error) {
 	auto type = error.Type();
 	return type == ExceptionType::INVALID_INPUT || type == ExceptionType::NOT_IMPLEMENTED ||
@@ -848,11 +863,19 @@ bool DuckLakeTransactionState::TryListBranches(const std::function<unique_ptr<Qu
 	}
 }
 
-void DuckLakeTransactionState::RecheckBranchConflicts(const DuckLakeCommitContext &context) const {
+bool DuckLakeTransactionState::RecheckBranchConflicts(const DuckLakeCommitContext &context,
+                                                      const vector<DuckLakeBranchInfo> &listed) const {
 	vector<DuckLakeBranchInfo> branches;
-	if (TryListBranches(context.conflict_query_executor, branches)) {
-		CheckBranchConflicts(branches, ContinuingBranches(branches));
+	if (!TryListBranches(context.conflict_query_executor, branches)) {
+		return false;
 	}
+	CheckBranchConflicts(branches, ContinuingBranches(branches));
+	for (auto &branch : rebased_branches) {
+		if (MovedBranchLeft(listed, branches, branch.branch_id)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(

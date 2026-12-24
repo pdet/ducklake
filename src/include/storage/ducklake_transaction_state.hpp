@@ -337,6 +337,9 @@ public:
 	//! Fails when the row of a merged or rebased branch, or of the branch it lands on, is gone or lost its name
 	static void CheckMergedBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch,
 	                                 bool rebase, bool parent_named = true);
+	//! Whether a branch that moves with the rebased one left its row, or lost its name, since the listing
+	static bool MovedBranchLeft(const vector<DuckLakeBranchInfo> &listed, const vector<DuckLakeBranchInfo> &branches,
+	                            idx_t branch_id);
 	//! Whether an error has a class a merge refuses with, the branches are listed once more behind such an error
 	static bool IsMergeRefusal(const ErrorData &error);
 	//! Whether an error is internal, an interrupt, an allocation failure or one that invalidates the database
@@ -347,8 +350,10 @@ public:
 	//! Fails when a drop, reset, merge, rebase or creation of this commit conflicts with a committed or a new branch
 	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches,
 	                          const map<idx_t, optional_ptr<const DuckLakeBranchInfo>> &continuing) const;
-	//! Checks the branch changes again by the branch rows as they stand now, for a refusal that rests on later reads
-	void RecheckBranchConflicts(const DuckLakeCommitContext &context) const;
+	//! Checks the branch changes again by the branch rows as they stand now, for a refusal that rests on later reads,
+	//! true when a branch that moves along left its row since the listing
+	bool RecheckBranchConflicts(const DuckLakeCommitContext &context,
+	                            const vector<DuckLakeBranchInfo> &listed = {}) const;
 	//! Fails when a new branch continues from a snapshot that was expired, or dropped with its branch, meanwhile
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
 	//! The newest snapshot row of each parent other than main, read for a new, a merged and a rebased branch
