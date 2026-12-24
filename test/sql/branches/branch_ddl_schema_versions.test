@@ -129,9 +129,7 @@ SELECT branch_id, table_id, begin_snapshot, schema_version FROM meta.ducklake_sc
 
 # the first row of main in t went into the table of its change, that in u made one, as each first row of a branch did
 query IITI
-SELECT 0 AS branch_id, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
-UNION ALL SELECT branch_id, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
-ORDER BY ALL
+SELECT branch_id, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables ORDER BY ALL
 ----
 0	1	ducklake_inlined_data_1_3	3
 0	2	ducklake_inlined_data_2_4	4

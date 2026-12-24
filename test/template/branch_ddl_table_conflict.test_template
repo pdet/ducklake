@@ -467,7 +467,7 @@ statement ok con2
 COMMIT
 
 query TIII
-SELECT table_name, branch_id, begin_snapshot, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT table_name, branch_id, begin_snapshot, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 ducklake_inlined_data_20_44_1	1	50	44
 

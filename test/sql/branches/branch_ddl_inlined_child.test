@@ -111,7 +111,8 @@ SELECT branch_id, table_id, begin_snapshot, schema_version FROM meta.ducklake_sc
 2	1	4	3
 
 query IIIT
-SELECT branch_id, begin_snapshot, schema_version, table_name FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, schema_version, table_name FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 1	3	2	ducklake_inlined_data_1_2_1
 1	5	3	ducklake_inlined_data_1_3_1

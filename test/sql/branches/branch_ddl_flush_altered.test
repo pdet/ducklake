@@ -87,7 +87,7 @@ endloop
 include test/template/branch_write_invariants.test_template
 
 query IT
-SELECT begin_snapshot, table_name FROM meta.ducklake_branch_inlined_data_tables ORDER BY begin_snapshot
+SELECT begin_snapshot, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY begin_snapshot
 ----
 5	ducklake_inlined_data_1_3_1
 7	ducklake_inlined_data_1_4_1

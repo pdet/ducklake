@@ -119,7 +119,7 @@ SELECT (SELECT list(i ORDER BY i) FROM meta.ducklake_inlined_data_1_2_1),
        (SELECT list((row_id, row_snapshot, end_snapshot)) FROM meta.ducklake_inlined_data_visibility
         WHERE branch_id = 1 AND table_id = 1),
        (SELECT list((file_id, row_id, begin_snapshot)) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1),
-       (SELECT list(table_name) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 1 AND table_id = 1)
+       (SELECT list(table_name) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1 AND table_id = 1)
 ----
 [201, 202]	[(22, 4, 6)]	[(0, 0, 5)]	[ducklake_inlined_data_1_2_1]
 
@@ -200,7 +200,7 @@ query I
 endloop
 
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables),
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
        (SELECT count(*) FROM meta.ducklake_inlined_data_visibility),
        (SELECT count(*) FROM meta.ducklake_inlined_delete_1)
 ----

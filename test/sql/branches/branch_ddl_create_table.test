@@ -121,8 +121,7 @@ SELECT table_id, record_count, next_row_id, file_size_bytes FROM meta.ducklake_t
 
 query II
 SELECT (SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id > 1),
-       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE table_id > 1)
-       + (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables)
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE table_id > 1 OR branch_id <> 0)
 ----
 0	0
 
@@ -258,7 +257,8 @@ include test/template/branch_write_invariants.test_template
 
 # the commit of dev at 12 registered its table for the creation of c under the version it raised, a deletion takes none
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
 ----
 1	12	9	ducklake_inlined_data_9_7_1	7
 

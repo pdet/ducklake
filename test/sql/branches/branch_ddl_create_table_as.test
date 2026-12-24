@@ -69,8 +69,8 @@ WHERE branch_id = 1 ORDER BY snapshot_id
 
 query IIIITI
 SELECT branch_id, begin_snapshot, table_id, schema_version, table_name,
-       (SELECT count(*) FROM meta.ducklake_inlined_data_tables)
-FROM meta.ducklake_branch_inlined_data_tables ORDER BY table_id
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0)
+FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY table_id
 ----
 1	5	5	4	ducklake_inlined_data_5_4_1	1
 1	6	6	5	ducklake_inlined_data_6_5_1	1
@@ -155,7 +155,7 @@ Table with name small_p does not exist
 
 # the table kid creates from the rows it inherits is its own, under the version behind the last one of dev
 query IIIIT
-SELECT branch_id, begin_snapshot, table_id, schema_version, table_name FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, schema_version, table_name FROM meta.ducklake_inlined_data_tables
 WHERE branch_id = 2
 ----
 2	8	9	7	ducklake_inlined_data_9_7_2

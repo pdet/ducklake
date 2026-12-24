@@ -46,11 +46,10 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 
 include test/template/branch_lake_state.test_template
 
-# what the statements of dev in the log do with inlined data tables and with the two tables that list them
+# what the statements of dev in the log do with inlined data tables and with the table that lists them
 statement ok
 CREATE MACRO inlined_statements() AS TABLE
-SELECT len(regexp_extract_all(texts, '(INTO|UPDATE|DELETE FROM) \S*ducklake_inlined_data_tables')) AS main_lists,
-       len(regexp_extract_all(texts, '(INTO|UPDATE|DELETE FROM) \S*ducklake_branch_inlined_data_tables')) AS lists,
+SELECT len(regexp_extract_all(texts, '(INTO|UPDATE|DELETE FROM) \S*ducklake_inlined_data_tables')) AS lists,
        len(regexp_extract_all(texts, 'CREATE TABLE [^;(]*ducklake_inlined_data_\d')) AS creations,
        len(regexp_extract_all(texts, 'DROP TABLE [^;]*ducklake_inlined_data_\d')) AS drops,
        len(regexp_extract_all(texts, '(FROM|JOIN) \S*ducklake_inlined_data_\d')) AS reads
@@ -94,13 +93,13 @@ statement ok
 CALL disable_logging()
 
 # none of these commits registers, creates, reads or drops an inlined data table
-query IIIII
+query IIII
 FROM inlined_statements()
 ----
-0	0	0	0	0
+0	0	0	0
 
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 0
 
@@ -167,16 +166,16 @@ INSERT INTO dev.unkeyed VALUES (10, 10, {'a': 10})
 statement ok
 CALL disable_logging()
 
-query IIIII
-SELECT main_lists, lists, creations, drops, reads FROM inlined_statements()
+query IIII
+SELECT lists, creations, drops, reads FROM inlined_statements()
 ----
-0	10	10	0	0
+10	10	0	0
 
 include test/template/branch_write_invariants.test_template
 
 # the created table takes the version its insert raises, an altered one that of its change, dev wrote no data file
 query IIIT
-SELECT table_id, begin_snapshot, schema_version, table_name FROM meta.ducklake_branch_inlined_data_tables
+SELECT table_id, begin_snapshot, schema_version, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ORDER BY begin_snapshot
 ----
 11	31	21	ducklake_inlined_data_11_21_1
@@ -286,8 +285,8 @@ INSERT INTO dev.created VALUES (15, 15)
 include test/template/branch_write_invariants.test_template
 
 query IIT
-SELECT begin_snapshot, schema_version, table_name FROM meta.ducklake_branch_inlined_data_tables
-WHERE table_id = 11 ORDER BY begin_snapshot
+SELECT begin_snapshot, schema_version, table_name FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 AND table_id = 11 ORDER BY begin_snapshot
 ----
 31	21	ducklake_inlined_data_11_21_1
 42	31	ducklake_inlined_data_11_31_1
@@ -360,9 +359,9 @@ include test/template/branch_write_invariants.test_template
 
 query IIIT
 SELECT s.snapshot_id, s.schema_version, count(*), list(r.schema_version ORDER BY r.schema_version)
-FROM meta.ducklake_snapshot s JOIN meta.ducklake_branch_inlined_data_tables r
+FROM meta.ducklake_snapshot s JOIN meta.ducklake_inlined_data_tables r
     ON r.branch_id = s.branch_id AND r.begin_snapshot = s.snapshot_id
-WHERE s.snapshot_id > 49 GROUP BY s.snapshot_id, s.schema_version
+WHERE s.branch_id <> 0 AND s.snapshot_id > 49 GROUP BY s.snapshot_id, s.schema_version
 ----
 52	41	2	[40, 41]
 

@@ -90,7 +90,7 @@ query T
 SELECT string_agg(regexp_extract(statement, '\b(SELECT|INSERT|UPDATE|DELETE|CREATE|DROP|ALTER)\b', 1) || ' ' ||
                   regexp_extract(statement, 'ducklake_(\w+)', 1), ', ' ORDER BY place) FROM statements
 ----
-SELECT branch, SELECT id_counter, SELECT schema, SELECT table_stats, INSERT snapshot, UPDATE id_counter, INSERT table, INSERT column, INSERT column_id_counter, INSERT metadata, INSERT table_stats, INSERT branch_inlined_data_tables, CREATE inlined_data_21_21_1, INSERT schema_versions, INSERT snapshot_changes
+SELECT branch, SELECT id_counter, SELECT schema, SELECT table_stats, INSERT snapshot, UPDATE id_counter, INSERT table, INSERT column, INSERT column_id_counter, INSERT metadata, INSERT table_stats, INSERT inlined_data_tables, CREATE inlined_data_21_21_1, INSERT schema_versions, INSERT snapshot_changes
 
 # what each statement of the batch writes, every row of a branch ends with branch 1
 query T
@@ -106,7 +106,7 @@ VALUES (1, 21, 21, 1, 'i', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb
 VALUES (21, 3)
 VALUES ('parquet_compression', 'zstd', 'table', 21)
 VALUES (21, 0, CAST(CASE WHEN NOT EXISTS (SELECT 1 FROM ducklake_table_stats WHERE table_id = 21) THEN '2' ELSE 'Transaction conflict - another commit moved the row id counter of table 21' END AS BIGINT), 0)
-VALUES (1, 21, 21, 'ducklake_inlined_data_21_21_1', 21)
+VALUES (21, 'ducklake_inlined_data_21_21_1', 21, 21, 1)
 _ducklake_row_id BIGINT, _ducklake_begin_snapshot BIGINT, i INTEGER, j INTEGER, _ducklake_branch_id BIGINT DEFAULT 0)
 VALUES (21,21,21, 1)
 VALUES (21, 'created_table:main.born,inlined_insert:21', NULL, NULL, NULL, 1)
@@ -221,8 +221,8 @@ include test/template/branch_write_invariants.test_template
 
 # a held table takes the rows, the others get one of the version they were created at, the last one that of the change
 query IIIT
-SELECT begin_snapshot, table_id, schema_version, table_name FROM meta.ducklake_branch_inlined_data_tables
-WHERE begin_snapshot > 21 ORDER BY begin_snapshot
+SELECT begin_snapshot, table_id, schema_version, table_name FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 AND begin_snapshot > 21 ORDER BY begin_snapshot
 ----
 22	7	22	ducklake_inlined_data_7_22_1
 23	9	23	ducklake_inlined_data_9_23_1
@@ -357,8 +357,8 @@ COMMIT
 include test/template/branch_write_invariants.test_template
 
 query IIIT
-SELECT begin_snapshot, table_id, schema_version, table_name FROM meta.ducklake_branch_inlined_data_tables
-WHERE begin_snapshot > 40 ORDER BY begin_snapshot
+SELECT begin_snapshot, table_id, schema_version, table_name FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 AND begin_snapshot > 40 ORDER BY begin_snapshot
 ----
 41	1	41	ducklake_inlined_data_1_41_1
 42	2	42	ducklake_inlined_data_2_42_1
