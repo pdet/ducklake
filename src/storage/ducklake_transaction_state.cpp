@@ -589,7 +589,8 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	auto parent_heads = ParentHeads(context);
 	// every branch change commits a snapshot, so a change these rows miss fails the snapshot insert of the attempt
 	auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchesQuery());
-	auto branches = DuckLakeMetadataManager::ReadBranches(*result);
+	listed_branches = DuckLakeMetadataManager::ReadBranches(*result);
+	auto &branches = listed_branches;
 	auto continuing = ContinuingBranches(branches);
 	CheckBranchConflicts(branches, continuing);
 	CheckBranchForksExist(context);
@@ -598,7 +599,7 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 		branch_merges = ReadBranchMerges(context, branches, latest_snapshot, parent_heads);
 	} catch (const std::exception &ex) {
 		// a refusal of the plan rests on rows read behind the listing, a drop or a reset since then is told first
-		if (IsMergeRefusal(ErrorData(ex)) && RecheckBranchConflicts(context, branches)) {
+		if (IsMergeRefusal(ErrorData(ex)) && RecheckBranchConflicts(context)) {
 			// a branch that moves along left its row, the branches are listed and planned again
 			PrepareBranchChanges(context, latest_snapshot);
 			return;
@@ -863,15 +864,14 @@ bool DuckLakeTransactionState::TryListBranches(const std::function<unique_ptr<Qu
 	}
 }
 
-bool DuckLakeTransactionState::RecheckBranchConflicts(const DuckLakeCommitContext &context,
-                                                      const vector<DuckLakeBranchInfo> &listed) const {
+bool DuckLakeTransactionState::RecheckBranchConflicts(const DuckLakeCommitContext &context) const {
 	vector<DuckLakeBranchInfo> branches;
 	if (!TryListBranches(context.conflict_query_executor, branches)) {
 		return false;
 	}
 	CheckBranchConflicts(branches, ContinuingBranches(branches));
 	for (auto &branch : rebased_branches) {
-		if (MovedBranchLeft(listed, branches, branch.branch_id)) {
+		if (MovedBranchLeft(listed_branches, branches, branch.branch_id)) {
 			return true;
 		}
 	}
