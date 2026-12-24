@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_range_two_delete_files_update.test
-# description: a range that updates a row which two delete files left in two versions under its row id is refused
+# description: a range is refused where two versions of a row under one row id make it update more rows than it removes
 # group: [branches]
 
 require ducklake
