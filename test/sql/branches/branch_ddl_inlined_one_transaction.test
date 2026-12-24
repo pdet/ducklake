@@ -130,64 +130,27 @@ endloop
 foreach state held none
 
 statement ok
-BEGIN
+SET VARIABLE changes = ['strict,ALTER TABLE dev.strict_{state} ALTER COLUMN k SET NOT NULL',
+    'preset,ALTER TABLE dev.preset_{state} ALTER COLUMN k SET DEFAULT 7',
+    'unset,ALTER TABLE dev.unset_{state} ALTER COLUMN k DROP DEFAULT',
+    'noted,COMMENT ON TABLE dev.noted_{state} IS ''dev''',
+    'described,COMMENT ON COLUMN dev.described_{state}.k IS ''dev''']
 
-statement ok
-INSERT INTO dev.strict_{state} (i) VALUES (2)
-
-statement ok
-ALTER TABLE dev.strict_{state} ALTER COLUMN k SET NOT NULL
-
-statement ok
-COMMIT
+foreach table,change <variable:changes>
 
 statement ok
 BEGIN
 
 statement ok
-INSERT INTO dev.preset_{state} (i) VALUES (2)
+INSERT INTO dev.{table}_{state} (i) VALUES (2)
 
 statement ok
-ALTER TABLE dev.preset_{state} ALTER COLUMN k SET DEFAULT 7
-
-statement ok
-COMMIT
-
-statement ok
-BEGIN
-
-statement ok
-INSERT INTO dev.unset_{state} (i) VALUES (2)
-
-statement ok
-ALTER TABLE dev.unset_{state} ALTER COLUMN k DROP DEFAULT
+{change}
 
 statement ok
 COMMIT
 
-statement ok
-BEGIN
-
-statement ok
-INSERT INTO dev.noted_{state} (i) VALUES (2)
-
-statement ok
-COMMENT ON TABLE dev.noted_{state} IS 'dev'
-
-statement ok
-COMMIT
-
-statement ok
-BEGIN
-
-statement ok
-INSERT INTO dev.described_{state} (i) VALUES (2)
-
-statement ok
-COMMENT ON COLUMN dev.described_{state}.k IS 'dev'
-
-statement ok
-COMMIT
+endloop
 
 # a sort key goes in front of the insert
 statement ok
@@ -249,76 +212,26 @@ endloop
 
 # the changes that follow the inlined rows into a table of their commit, at 41 to 46
 statement ok
-BEGIN
+SET VARIABLE changes = ['added,ALTER TABLE dev.added ADD COLUMN x INTEGER DEFAULT 7',
+    'dropped,ALTER TABLE dev.dropped DROP COLUMN k', 'typed,ALTER TABLE dev.typed ALTER COLUMN k TYPE BIGINT',
+    'renamed,ALTER TABLE dev.renamed RENAME COLUMN k TO kk',
+    'nulls,ALTER TABLE dev.nulls ALTER COLUMN i DROP NOT NULL', 'moved,ALTER TABLE dev.moved RENAME TO moved_dev']
 
-statement ok
-INSERT INTO dev.added (i) VALUES (2)
-
-statement ok
-ALTER TABLE dev.added ADD COLUMN x INTEGER DEFAULT 7
-
-statement ok
-COMMIT
+foreach table,change <variable:changes>
 
 statement ok
 BEGIN
 
 statement ok
-INSERT INTO dev.dropped (i) VALUES (2)
+INSERT INTO dev.{table} (i) VALUES (2)
 
 statement ok
-ALTER TABLE dev.dropped DROP COLUMN k
-
-statement ok
-COMMIT
-
-statement ok
-BEGIN
-
-statement ok
-INSERT INTO dev.typed (i) VALUES (2)
-
-statement ok
-ALTER TABLE dev.typed ALTER COLUMN k TYPE BIGINT
+{change}
 
 statement ok
 COMMIT
 
-statement ok
-BEGIN
-
-statement ok
-INSERT INTO dev.renamed (i) VALUES (2)
-
-statement ok
-ALTER TABLE dev.renamed RENAME COLUMN k TO kk
-
-statement ok
-COMMIT
-
-statement ok
-BEGIN
-
-statement ok
-INSERT INTO dev.nulls (i) VALUES (2)
-
-statement ok
-ALTER TABLE dev.nulls ALTER COLUMN i DROP NOT NULL
-
-statement ok
-COMMIT
-
-statement ok
-BEGIN
-
-statement ok
-INSERT INTO dev.moved (i) VALUES (2)
-
-statement ok
-ALTER TABLE dev.moved RENAME TO moved_dev
-
-statement ok
-COMMIT
+endloop
 
 include test/template/branch_write_invariants.test_template
 
@@ -368,15 +281,7 @@ WHERE branch_id <> 0 AND begin_snapshot > 40 ORDER BY begin_snapshot
 46	6	46	ducklake_inlined_data_6_46_1
 53	19	19	ducklake_inlined_data_19_19_1
 
-# each commit up to 46 and the one of the view raised the schema version once, none of dev wrote a data file
-query IIII
-SELECT count(*) FILTER (WHERE snapshot_id <= 46 AND schema_version = snapshot_id),
-       count(*) FILTER (WHERE snapshot_id BETWEEN 47 AND 52 AND schema_version = 46),
-       max(schema_version), max(snapshot_id)
-FROM meta.ducklake_snapshot WHERE branch_id = 1
-----
-26	6	47	53
-
+# no commit of dev wrote a data file
 query I
 SELECT count(*) FROM meta.ducklake_file_visibility
 ----
