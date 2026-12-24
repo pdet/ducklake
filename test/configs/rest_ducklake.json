@@ -1746,7 +1746,15 @@
         "test/sql/branches/branch_ddl_flush_altered.test",
         "test/sql/branches/branch_ddl_retried_insert.test",
         "test/sql/branches/branch_ddl_dropped_column_merge.test",
-        "test/sql/branches/branch_ddl_replaced_key_merge.test"
+        "test/sql/branches/branch_ddl_replaced_key_merge.test",
+        "test/sql/branches/branch_ddl_drop_table.test",
+        "test/sql/branches/branch_ddl_drop_table_maintenance.test",
+        "test/sql/branches/branch_ddl_drop_table_main_first.test",
+        "test/sql/branches/branch_ddl_drop_table_inlined.test",
+        "test/sql/branches/branch_ddl_drop_table_flush.test",
+        "test/sql/branches/branch_ddl_drop_table_expiry.test",
+        "test/sql/branches/branch_ddl_defining.test",
+        "test/sql/branches/branch_ddl_main_maintenance_frame.test"
       ]
     }
   ]

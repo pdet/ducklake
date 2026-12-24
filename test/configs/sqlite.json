@@ -441,7 +441,8 @@
         "test/sql/branches/branch_ddl_retried_insert.test",
         "test/sql/branches/branch_ddl_two_lineages.test",
         "test/sql/branches/branch_ddl_column_counter.test",
-        "test/sql/branches/branch_ddl_child_beside_parent.test"
+        "test/sql/branches/branch_ddl_child_beside_parent.test",
+        "test/sql/branches/branch_ddl_main_maintenance_frame.test"
       ]
     }
   ]
