@@ -100,6 +100,72 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'd
 ----
 3	8	snapshot 7 of main - attempting to insert into table with index "2" - but another transaction has cherry picked this change already
 
+# moved is branch 4 and gets the id 6 by its rebase, plain is branch 5
+foreach name moved plain
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+foreach name moved moved plain
+
+statement ok
+INSERT INTO {name}.t VALUES (11)
+
+endloop
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# dev picks 4 of moved ahead of the rebase and main the same commit behind it, plain lands as 11 of main too
+statement ok
+CALL ducklake_cherry_pick('dev', 'moved', 4)
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('lake', 'moved')
+----
+3	10
+4	11
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('lake', 'plain')
+----
+3	11
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'moved', 11)
+
+statement ok
+CALL disable_logging()
+
+# a pick asks where its snapshot stood ahead of a rebase, unless every branch with a lower id still stands
+query T
+SELECT regexp_extract(query, 'ducklake_snapshot_remap WHERE (branch_id.*);', 1)
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'old_snapshot_id FROM \S+ducklake_snapshot_remap WHERE branch_id')
+----
+branch_id = 6 AND new_snapshot_id = 11
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 13
+----
+inserted_into_table:1,inserted_into_table:1:6.11,inserted_into_table:1:4.4
+
+# a drop of moved removes the rows of its rebase, the list of main still names the commit that dev picked
+statement ok
+CALL ducklake_drop_branch('lake', 'moved')
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'dev', dry_run => true)
+WHERE source_snapshot > 3
+----
+4	16	snapshot 13 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
+
 include test/template/branch_write_invariants.test_template
 
 statement ok

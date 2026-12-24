@@ -9431,6 +9431,17 @@ WHERE c.branch_id = %llu AND c.snapshot_id = %llu;)",
 	return found;
 }
 
+void DuckLakeMetadataManager::ReadPickedMove(DuckLakePickedCommit &commit) {
+	auto result = Query(StringUtil::Format("SELECT old_branch_id, old_snapshot_id FROM "
+	                                       "{METADATA_CATALOG}.ducklake_snapshot_remap WHERE branch_id = %llu AND "
+	                                       "new_snapshot_id = %llu;",
+	                                       commit.snapshot.branch_id, commit.snapshot.snapshot_id));
+	result->ThrowIfError("Failed to read the move of a cherry picked snapshot from DuckLake: ");
+	for (auto &row : *result) {
+		commit.moved_from.emplace_back(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1));
+	}
+}
+
 map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableIndex table_id,
                                                                           DuckLakeSnapshot snapshot,
                                                                           const DuckLakeBranchChain &chain) {

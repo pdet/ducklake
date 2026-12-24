@@ -132,7 +132,7 @@ query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
 ORDER BY snapshot_id
 ----
-11	inserted_into_table:1,inserted_into_table:1:4.10
+11	inserted_into_table:1,inserted_into_table:1:4.10,inserted_into_table:1:2.3
 12	inserted_into_table:1,inserted_into_table:2,inserted_into_table:1:1.8,inserted_into_table:1:2.4,inserted_into_table:2:1.8
 13	inserted_into_table:1
 14	merged_branch:"gone"

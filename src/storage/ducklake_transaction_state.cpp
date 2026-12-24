@@ -2054,7 +2054,10 @@ void AddChangeInfo(DuckLakeCommitState &commit_state, vector<string> &changes_ma
 void AddPickedChangeInfo(vector<string> &changes_made, const DuckLakePickedCommit &commit,
                          const TransactionChangeInformation &changes) {
 	auto picked = SnapshotChangeInformation::ParseChangesMade(commit.changes_made);
-	auto name = PickedSnapshotName(commit.snapshot.branch_id, commit.snapshot.snapshot_id);
+	vector<string> names {PickedSnapshotName(commit.snapshot.branch_id, commit.snapshot.snapshot_id)};
+	for (auto &moved : commit.moved_from) {
+		names.push_back(PickedSnapshotName(moved.first, moved.second));
+	}
 	auto add_tables = [&](const set<TableIndex> &picked_tables, const set<TableIndex> &tables,
 	                      const char *change_type) {
 		for (auto &table_id : picked_tables) {
@@ -2062,7 +2065,9 @@ void AddPickedChangeInfo(vector<string> &changes_made, const DuckLakePickedCommi
 			if (tables.find(table_id) == tables.end()) {
 				continue;
 			}
-			changes_made.push_back(StringUtil::Format("%s:%d:%s", change_type, table_id.index, name));
+			for (auto &name : names) {
+				changes_made.push_back(StringUtil::Format("%s:%d:%s", change_type, table_id.index, name));
+			}
 			// the picked snapshot can hold changes of a cherry pick itself, which stay named
 			for (auto &earlier : picked.picked_snapshots) {
 				if (earlier.second.find(table_id) != earlier.second.end()) {

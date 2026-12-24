@@ -841,6 +841,8 @@ struct DuckLakePickedCommit {
 	DuckLakeBranchChain chain = DuckLakeBranchChain::Main();
 	//! The snapshot of the commit under the branch that owns it
 	DuckLakeSnapshot snapshot;
+	//! The branch and the id the snapshot had before a rebase moved it, none for a snapshot that did not move
+	vector<pair<idx_t, idx_t>> moved_from;
 	//! Whether an expiry removed the snapshot row, the changes row outlives it
 	bool snapshot_expired = false;
 	//! The branch that owns the snapshot before it in the chain, unset for the first snapshot of a lineage
