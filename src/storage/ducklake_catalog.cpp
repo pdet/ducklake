@@ -2019,7 +2019,7 @@ void DuckLakeCatalog::FindMetadataCatalog() {
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
 		bool same_name = other.MetadataDatabaseName() == MetadataDatabaseName();
-		// released under the registry lock, which a DETACH takes before it closes the file
+		// a DETACH takes the registry lock and a rollback drops the name, each before it closes the database
 		auto database = other.metadata_database.lock();
 		if (!database || !(same_name || options.hide_metadata_catalog) ||
 		    DatabaseManager::Get(GetDatabase()).GetDatabase(other.MetadataDatabaseName()) != database ||
