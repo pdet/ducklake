@@ -158,9 +158,10 @@ SELECT catalog, list(DISTINCT name ORDER BY name) FILTER (WHERE name <> '') AS n
        string_agg(DISTINCT forks, ' and ') FILTER (WHERE forks <> '') AS forks
 FROM (SELECT catalog, regexp_extract(query, 'FROM \S*"ducklake_inlined_data_([0-9_]+)" inlined_data WHERE', 1) AS name,
              regexp_extract(query, 'schema_versions WHERE table_id = 1 AND schema_version <= (\d+) ', 1) AS number,
-             regexp_extract(query, 'data_tables r WHERE .*? \) (idt|inlined_data_tables) WHERE', 1) AS listing,
-             regexp_extract(query, 'data_tables r WHERE (?:r.table_id = 1 AND )?\((.*?)\) \) \w+ WHERE', 1) AS forks
-      FROM (SELECT catalog, regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS query
+             regexp_extract(query, 'data_tables WHERE table_id = (\S+) AND \(\(branch_id', 1) AS listing,
+             regexp_extract(query, 'data_tables WHERE table_id = \S+ AND \((.*? OR branch_id = \d+)\)', 1) AS forks
+      FROM (SELECT catalog, regexp_replace(replace(replace(query, '''''', ''''), 'inlined_data_tables.', ''),
+                                           '\s+', ' ', 'g') AS query
             FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog IN ('dev', 'front', 'behind', 'created')))
 GROUP BY catalog
 
@@ -173,14 +174,14 @@ created	[1_1, 1_2_1, 1_3_1, 1_5_1, 1_5_4]	[1, 2, 3, 5]
 dev	[1_1, 1_2_1, 1_3_1, 1_5_1]	[1, 2, 3, 5]
 front	[1_1, 1_2_1, 1_3_2]	[1, 2, 3]
 
-# the load of the catalog and the listing of one table hold the same caps
+# the listing of the table 1 and the one of every table in the load of the catalog hold the same caps
 query TTT
 SELECT catalog, listings, forks FROM inlined_reads() ORDER BY catalog
 ----
-behind	[idt, inlined_data_tables]	(r.branch_id = 0 AND r.begin_snapshot <= 2) OR (r.branch_id = 1 AND r.begin_snapshot <= 5) OR r.branch_id = 3
-created	[idt, inlined_data_tables]	(r.branch_id = 0 AND r.begin_snapshot <= 2) OR (r.branch_id = 1 AND r.begin_snapshot <= 9) OR r.branch_id = 4
-dev	[idt, inlined_data_tables]	(r.branch_id = 0 AND r.begin_snapshot <= 2) OR r.branch_id = 1
-front	[idt, inlined_data_tables]	(r.branch_id = 0 AND r.begin_snapshot <= 2) OR (r.branch_id = 1 AND r.begin_snapshot <= 3) OR r.branch_id = 2
+behind	[1, tbl.table_id]	(branch_id = 0 AND begin_snapshot <= 2) OR (branch_id = 1 AND begin_snapshot <= 5) OR branch_id = 3
+created	[1, tbl.table_id]	(branch_id = 0 AND begin_snapshot <= 2) OR (branch_id = 1 AND begin_snapshot <= 9) OR branch_id = 4
+dev	[1, tbl.table_id]	(branch_id = 0 AND begin_snapshot <= 2) OR branch_id = 1
+front	[1, tbl.table_id]	(branch_id = 0 AND begin_snapshot <= 2) OR (branch_id = 1 AND begin_snapshot <= 3) OR branch_id = 2
 
 # each reads the rows of its chain in its own columns
 statement ok
