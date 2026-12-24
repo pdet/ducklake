@@ -1120,7 +1120,13 @@
         "test/sql/branches/branch_ddl_name_maps.test",
         "test/sql/branches/branch_merge_ddl_tables.test",
         "test/sql/branches/branch_rebase_ddl_tables.test",
-        "test/sql/branches/branch_reset_ddl_tables.test"
+        "test/sql/branches/branch_reset_ddl_tables.test",
+        "test/sql/branches/branch_ddl_drop_table.test",
+        "test/sql/branches/branch_ddl_drop_table_maintenance.test",
+        "test/sql/branches/branch_ddl_drop_table_main_first.test",
+        "test/sql/branches/branch_ddl_drop_table_inlined.test",
+        "test/sql/branches/branch_ddl_drop_table_flush.test",
+        "test/sql/branches/branch_ddl_drop_table_expiry.test"
       ]
     }
   ]
