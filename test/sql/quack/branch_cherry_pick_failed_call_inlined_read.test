@@ -40,7 +40,7 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 8	inserted_into_table:1,inserted_into_table:3,deleted_from_table:1,deleted_from_table:3
 
 query II
-SELECT table_id, table_name FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT table_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY ALL
 ----
 1	ducklake_inlined_data_1_4_1
 3	ducklake_inlined_data_3_5_1

@@ -99,7 +99,7 @@ true
 query IIIIIII
 SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 4),
     (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 5),
-    (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id > 3),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id > 3),
     (SELECT count(*) FROM meta.ducklake_inlined_data_1_3_4), (SELECT count(*) FROM meta.ducklake_inlined_data_1_4_5),
     (SELECT count(*) FROM meta.ducklake_inlined_data_2_4_4),
     (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id > 3)

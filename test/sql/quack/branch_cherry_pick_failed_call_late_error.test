@@ -33,7 +33,7 @@ statement ok
 INSERT INTO lake.far.s VALUES (100, 'small')
 
 query IT
-SELECT table_id, table_name FROM meta.ducklake_inlined_data_tables ORDER BY ALL
+SELECT table_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 ORDER BY ALL
 ----
 1	ducklake_inlined_data_1_1
 3	ducklake_inlined_data_3_3

@@ -17,11 +17,11 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/branch_ver
 statement ok
 CREATE TABLE dl.t AS SELECT 42 AS i
 
-# a new catalog of that version holds no table of the branches
+# the registrations of inlined data tables of that version name no branch
 statement error
-FROM __ducklake_metadata_dl.ducklake_branch_inlined_data_tables
+SELECT branch_id FROM __ducklake_metadata_dl.ducklake_inlined_data_tables
 ----
-Table with name ducklake_branch_inlined_data_tables does not exist
+Referenced column "branch_id" not found
 
 statement ok
 DETACH dl
@@ -38,6 +38,12 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/branch_ver
 
 statement error
 CALL ducklake_create_branch('dl', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+# the version answers ahead of the branch to create from
+statement error
+CALL ducklake_create_branch('dl', 'dev', from_branch => '')
 ----
 DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
 
@@ -224,7 +230,22 @@ FROM ducklake_table_changes_since('dl', 'main', 't', 'dev')
 DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
 
 statement error
+FROM ducklake_table_net_changes_since('dl', 'main', 't', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
 FROM ducklake_table_changes_since('dl', NULL, NULL, NULL)
+----
+DuckLake 1.1 does not support branches
+
+statement error
+SELECT table_id FROM ducklake_tables_changed_since('dl', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+SELECT table_id FROM ducklake_tables_changed_since('dl', NULL)
 ----
 DuckLake 1.1 does not support branches
 

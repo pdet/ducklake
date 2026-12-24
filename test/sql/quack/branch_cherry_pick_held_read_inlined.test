@@ -94,7 +94,7 @@ SELECT count(*), count(*) FILTER (branch_name IS NULL) FROM meta.ducklake_branch
 10	0
 
 query IIT
-SELECT branch_id, table_id, table_name FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, table_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY ALL
 ----
 1	1	ducklake_inlined_data_1_4_1
 2	1	ducklake_inlined_data_1_4_2

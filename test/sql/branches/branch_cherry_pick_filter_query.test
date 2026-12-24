@@ -286,5 +286,128 @@ SELECT list(delete_count ORDER BY delete_count) FROM meta.ducklake_delete_file
 ----
 [1, 2]
 
+# an attach of the branch holds its pick alone in the same way, main writes its snapshot 6 for it
+statement ok
+INSERT INTO lake.t VALUES (4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+SELECT p.rows_inserted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM dev.t'}]))
+FROM ducklake_cherry_pick('dev', 'main', 6) p
+----
+<REGEX>:Invalid Input Error: Failed to read the filter query of file .*_probe\.parquet: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own\n
+
+query II
+SELECT (SELECT id FROM dev.current_snapshot()), list(id ORDER BY id) FROM dev.t
+----
+3	[1, 2]
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 6)
+----
+main	t	1	0	0
+
+query II
+SELECT (SELECT id FROM dev.current_snapshot()), list(id ORDER BY id) FROM dev.t
+----
+4	[1, 2, 4]
+
+# a view of main over its own table and one over the table of the branch
+statement ok
+CREATE VIEW lake.v_lake AS FROM lake.t
+
+statement ok
+CREATE VIEW lake.v_dev AS FROM dev.t
+
+# snapshot 9 of main and snapshot 5 of dev
+statement ok
+INSERT INTO lake.t VALUES (6)
+
+statement ok
+INSERT INTO dev.t VALUES (5)
+
+foreach target,source,commit lake,dev,5 dev,main,9
+
+# a listing binds the view, whose scan is refused beside the pick, and gives one row without a name
+query II
+SELECT p.rows_inserted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*) - count(column_name), NULL::BIT FROM duckdb_columns()
+        WHERE table_name = ''v_{target}'''}]))
+FROM ducklake_cherry_pick('{target}', '{source}', {commit}) p
+----
+1	1
+
+# behind the statement the view has its column
+query I
+SELECT column_name FROM duckdb_columns() WHERE table_name = 'v_{target}'
+----
+id
+
+# a listing that binds the view again ends with the refusal, the view keeps its column
+statement error
+SELECT p.rows_inserted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT FROM pragma_table_info(''lake.v_{target}'')'}]))
+FROM ducklake_cherry_pick('{target}', '{source}', {commit}) p
+----
+<REGEX>:Invalid Input Error: Failed to read the filter query of file .*_probe\.parquet: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own\n
+
+query I
+SELECT column_name FROM duckdb_columns() WHERE table_name = 'v_{target}'
+----
+id
+
+statement ok
+COMMENT ON COLUMN lake.v_{target}.id IS 'read beside a pick'
+
+endloop
+
+# a view whose table is gone has no columns beside a pick either, and the pick lands
+statement ok
+CREATE TABLE lake.gone (id INTEGER)
+
+statement ok
+CREATE VIEW lake.v_gone AS FROM lake.gone
+
+statement ok
+DROP TABLE lake.gone
+
+# snapshot 7 of dev
+statement ok
+INSERT INTO dev.t VALUES (7)
+
+query II
+SELECT p.rows_inserted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*), NULL::BIT FROM pragma_table_info(''lake.v_gone'')'}]))
+FROM ducklake_cherry_pick('lake', 'dev', 7) p
+----
+1	0
+
+# a view over a call that is refused beside a pick keeps its column as well
+statement ok
+CREATE VIEW lake.v_flush AS SELECT rows_flushed FROM ducklake_flush_inlined_data('lake')
+
+# snapshot 8 of dev
+statement ok
+INSERT INTO dev.t VALUES (8)
+
+query II
+SELECT p.rows_inserted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*) - count(column_name), NULL::BIT FROM duckdb_columns()
+        WHERE table_name = ''v_flush'''}]))
+FROM ducklake_cherry_pick('lake', 'dev', 8) p
+----
+1	1
+
+query I
+SELECT column_name FROM duckdb_columns() WHERE table_name = 'v_flush'
+----
+rows_flushed
+
+statement ok
+DETACH dev
+
 statement ok
 DETACH lake

@@ -430,8 +430,9 @@ SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE table_name 
 ----
 1	0
 
+# the next flush deletes a registration, which a view refuses, so the listing waits in its read of the schema versions
 statement ok
-FROM on_server(hold_reads('ducklake_branch_inlined_data_tables'))
+FROM on_server(hold_reads('ducklake_schema_versions'))
 
 # the next flush drops it inside the listing that names it, the read of it or a scan beside that read ends the call
 statement ok
@@ -468,7 +469,7 @@ statement ok
 endloop
 
 statement ok
-FROM on_server(free_reads('ducklake_branch_inlined_data_tables'))
+FROM on_server(free_reads('ducklake_schema_versions'))
 
 # dev10 is the branch 18 and stays attached as src, a flush through src moves its inlined and its deletion rows to files
 statement ok
@@ -587,7 +588,7 @@ statement ok
 INSERT INTO feed_src SELECT 'dev10', snapshot_id, change_type, rowid, i, v FROM src.table_changes('t', 14, 14)
 
 statement ok
-FROM on_server(hold_reads('ducklake_branch_inlined_data_tables'))
+FROM on_server(hold_reads('ducklake_inlined_data_tables'))
 
 # dev10 flushes inside the last listing of its inlined data tables, ahead of every read of the rows the listing named
 statement ok
@@ -626,7 +627,7 @@ statement ok
 endloop
 
 statement ok
-FROM on_server(free_reads('ducklake_branch_inlined_data_tables'))
+FROM on_server(free_reads('ducklake_inlined_data_tables'))
 
 # 15 is that flush, 16 updates a row of a file
 statement ok
@@ -724,7 +725,7 @@ ORDER BY branch_id
 # the row 19 holds three snapshots, a registration, two rows in its table, an end and a deletion row
 query IIIII
 SELECT * FROM postgres_query('pg', 'SELECT (SELECT count(*) FROM ducklake_snapshot WHERE branch_id = 19) AS snapshots,
-    (SELECT count(*) FROM ducklake_branch_inlined_data_tables WHERE branch_id = 19) AS registrations,
+    (SELECT count(*) FROM ducklake_inlined_data_tables WHERE branch_id = 19) AS registrations,
     (SELECT count(*) FROM ducklake_inlined_data_1_4_19) AS inlined_rows,
     (SELECT count(*) FROM ducklake_inlined_data_visibility WHERE branch_id = 19) AS ends,
     (SELECT count(*) FROM ducklake_inlined_delete_1 WHERE branch_id = 19) AS deletion_rows')
@@ -914,7 +915,7 @@ ducklake_inlined_data_2_3
 ducklake_inlined_data_2_3_9
 
 query IIT
-SELECT branch_id, table_id, table_name FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, table_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY ALL
 ----
 3	1	ducklake_inlined_data_1_4_3
 9	1	ducklake_inlined_data_1_4_9

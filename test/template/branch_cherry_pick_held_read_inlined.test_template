@@ -254,7 +254,7 @@ FROM on_server(free_reads('ducklake_data_file'))
 
 # from here on a listing of the inlined data tables of a chain waits, the rows of the tables are read behind it
 statement ok
-FROM on_server(hold_reads('ducklake_branch_inlined_data_tables'))
+FROM on_server(hold_reads('ducklake_inlined_data_tables'))
 
 statement ok
 SET VARIABLE reads_before = reads_begun()
@@ -459,7 +459,7 @@ statement ok
 endloop
 
 statement ok
-FROM on_server(free_reads('ducklake_branch_inlined_data_tables'))
+FROM on_server(free_reads('ducklake_inlined_data_tables'))
 
 # every reset and every commit of main beside a pick is a snapshot of main, each pick that landed is one more
 query IT
