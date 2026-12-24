@@ -129,6 +129,9 @@ RESET default_transaction_invalidation_policy
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1' WHERE snapshot_id = 3
 
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 statement error
 SELECT r.table_name, e.snapshot_id FROM ducklake_revert('lake', 3) r,
     ducklake_expire_snapshots('lake', versions => [2]) e
@@ -140,6 +143,16 @@ SELECT r.table_name, e.snapshot_id FROM ducklake_revert('lake', 3) r,
     ducklake_expire_snapshots('lake', versions => [3]) e
 ----
 Invalid Input Error: Cannot revert snapshot 3 of branch "main": the snapshot is expired by this transaction
+
+statement ok
+CALL disable_logging()
+
+# each of the two calls read its two snapshot rows when it was bound and once more ahead of its look at the expiry
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE contains(query, 'ducklake_snapshot WHERE (branch_id = 0 AND snapshot_id = 3) OR (')
+----
+4
 
 # none of the nine wrote a row, a snapshot or a file that stays
 query TTI
