@@ -51,7 +51,7 @@ DELETE FROM dev.t WHERE i = 2
 statement ok
 DELETE FROM dev.t WHERE i = 10
 
-# kid forks from dev at 9, the snapshot 8 of main and 10 of dev name it
+# kid forks from dev at 9, its creation is the snapshot 8 of main and 10 of dev
 statement ok
 CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
 
@@ -331,44 +331,6 @@ SELECT (SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 9)),
        (SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 14))
 ----
 [3, 4, 5, 6, 7, 11]	[3, 5, 11, 21, 22, 23]
-
-# dev creates a table with a file and a delete file and drops it at 15 to 18
-statement ok
-CREATE TABLE dev.own (i INTEGER)
-
-statement ok
-INSERT INTO dev.own VALUES (1), (2)
-
-statement ok
-DELETE FROM dev.own WHERE i = 1
-
-statement ok
-DROP TABLE dev.own
-
-include test/template/branch_write_invariants.test_template
-
-include test/template/branch_table_row_ends.test_template
-
-query ITTIIII
-SELECT id, kind, name, branch_id, begin_snapshot, ended_by, end_snapshot FROM table_row_ends WHERE id > 1 ORDER BY kind
-----
-4	column	i	1	15	1	18
-4	table	own	1	15	1	18
-
-query IIIT
-SELECT data_file_id, branch_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility WHERE table_id = 4
-UNION ALL SELECT delete_file_id, branch_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file_visibility
-WHERE table_id = 4 ORDER BY ALL
-----
-13	1	16	false
-13	1	18	true
-14	1	17	false
-14	1	18	true
-
-query TT
-SELECT (SELECT list(i ORDER BY i) FROM dev.own AT (VERSION => 16)), (SELECT list(i) FROM dev.own AT (VERSION => 17))
-----
-[1, 2]	[2]
 
 include test/template/branch_named_files.test_template
 

@@ -126,12 +126,12 @@ statement ok
 CHECKPOINT dl
 
 query TTTTT
-FROM dev_reads()
+FROM dev_reads() -- {step}
 ----
 (18, 207)	(20, 410)	(19, 407)	[1, 2]	[2]
 
 query II
-SELECT count(*), sum(i) FROM dl.t
+SELECT count(*), sum(i) FROM dl.t -- {step}
 ----
 44	1206
 
@@ -143,12 +143,15 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE 
 ----
 [4, 12, 13, 14]
 
-query IT
-SELECT branch_id, list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_file_visibility WHERE is_delete
-GROUP BY branch_id ORDER BY branch_id
+# dev ended the files of its two views and its own delete files, main the file that it rewrote and the deletes on it
+query TTT
+SELECT list(data_file_id ORDER BY data_file_id) FILTER (WHERE branch_id = 0),
+       list(data_file_id ORDER BY data_file_id) FILTER (WHERE branch_id = 1),
+       (SELECT list((branch_id, delete_file_id) ORDER BY branch_id, delete_file_id)
+        FROM meta.ducklake_delete_file_visibility WHERE is_delete)
+FROM meta.ducklake_file_visibility WHERE is_delete
 ----
-0	[5]
-1	[0, 1, 3, 10]
+[5]	[0, 1, 3, 10]	[(0, 9), (1, 4), (1, 11)]
 
 # main drops the table at 15 and expires, the files that dev reads stay with their rows
 foreach step drop expire cleanup orphans checkpoint
@@ -179,12 +182,12 @@ statement ok
 CHECKPOINT dl
 
 query TTTTT
-FROM dev_reads()
+FROM dev_reads() -- {step}
 ----
 (18, 207)	(20, 410)	(19, 407)	[1, 2]	[2]
 
 query II
-SELECT count(*), sum(i) FROM dl.t AT (VERSION => 4)
+SELECT count(*), sum(i) FROM dl.t AT (VERSION => 4) -- {step}
 ----
 18	207
 
