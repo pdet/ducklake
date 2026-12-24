@@ -110,12 +110,13 @@ DETACH br
 statement ok
 CALL ducklake_reset_branch('dl', 'held', version => 13)
 
-statement error
-CALL ducklake_merge_branch('dl', 'held')
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'held')
 ----
-Cannot merge branch "held" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
+12	14
+13	15
 
-query I
-SELECT list(i ORDER BY i) FROM dl.t
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 14)), (SELECT list(i ORDER BY i) FROM dl.t)
 ----
-[2, 3, 11]
+[2, 3, 11, 30, 31, 32]	[2, 3, 11, 31, 32]

@@ -113,7 +113,7 @@ SELECT list({'r': rowid, 'i': i, 's': s} ORDER BY rowid)::VARCHAR FROM dl.t
 [{'r': 0, 'i': 1, 's': m}, {'r': 2, 'i': 42, 's': u}, {'r': 3, 'i': 43, 's': a}]
 
 query II
-SELECT (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables),
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
     (SELECT list(branch_name) FROM meta.ducklake_branch)
 ----
 0	[main]

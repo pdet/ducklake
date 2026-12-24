@@ -152,7 +152,8 @@ SELECT * FROM postgres_query('pg', 'SELECT file.record_count, file.partial_max, 
 
 # no inlined data table and no branch is left of dev
 query II
-SELECT * FROM postgres_query('pg', 'SELECT (SELECT count(*) FROM {schema}.ducklake_branch_inlined_data_tables_rows),
+SELECT * FROM postgres_query('pg', 'SELECT
+        (SELECT count(*) FROM {schema}.ducklake_inlined_data_tables_rows WHERE branch_id <> 0),
         (SELECT count(*) FROM {schema}.ducklake_branch)')
 ----
 0	1
