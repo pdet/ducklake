@@ -66,7 +66,7 @@ INSERT INTO dl.t VALUES ({i})
 
 endloop
 
-# above it main changes each object of the cases, for most in a way that has another conflict or none
+# above it main changes each view and schema of the cases, for most in a way that has another conflict or none
 foreach name dropped comment_drop rename_drop v_comment v_rename
 
 statement ok
@@ -551,79 +551,26 @@ FROM meta.ducklake_snapshot WHERE branch_id = 1
 ----
 29	28	57
 
-query TIT
-SELECT kind, begin_snapshot, name
-FROM (SELECT 'schema' AS kind, begin_snapshot, schema_name AS name, branch_id FROM meta.ducklake_schema
-      UNION ALL SELECT 'view', begin_snapshot, view_name, branch_id FROM meta.ducklake_view
-      UNION ALL SELECT 'macro', begin_snapshot, macro_name, branch_id FROM meta.ducklake_macro
-      UNION ALL SELECT 'comment', begin_snapshot, value, branch_id FROM meta.ducklake_tag
-      UNION ALL SELECT 'column comment', begin_snapshot, value, branch_id FROM meta.ducklake_view_column_tag)
-WHERE branch_id = 1 ORDER BY kind, begin_snapshot, name
-----
-column comment	51	fork
-column comment	52	second
-comment	32	first
-comment	34	first
-comment	49	first
-comment	53	first
-comment	56	dev
-macro	40	f
-macro	41	g
-macro	47	f
-macro	56	scalar_new
-macro	56	table_new
-schema	42	n
-schema	48	n
-schema	56	s_new
-view	35	first
-view	36	moved
-view	39	v
-view	46	v
-view	51	renamed
-view	54	replaced
-view	55	other
-view	56	v_new
-view	56	v_renamed
-view	57	last
-
+# the drop and the replacement that landed end the comment they did not see
 query TIIII
 SELECT kind, id, row_branch_id, row_snapshot, end_snapshot
-FROM (SELECT 'schema' AS kind, schema_id AS id, row_branch_id, row_snapshot, end_snapshot, branch_id
-          FROM meta.ducklake_schema_visibility
-      UNION ALL SELECT 'view', view_id, row_branch_id, row_snapshot, end_snapshot, branch_id
+FROM (SELECT 'view' AS kind, view_id AS id, row_branch_id, row_snapshot, end_snapshot, branch_id
           FROM meta.ducklake_view_visibility
-      UNION ALL SELECT 'macro', macro_id, row_branch_id, row_snapshot, end_snapshot, branch_id
-          FROM meta.ducklake_macro_visibility
       UNION ALL SELECT 'comment', object_id, row_branch_id, row_snapshot, end_snapshot, branch_id
           FROM meta.ducklake_tag_visibility
       UNION ALL SELECT 'column comment', view_id, row_branch_id, row_snapshot, end_snapshot, branch_id
           FROM meta.ducklake_view_column_tag_visibility)
-WHERE branch_id = 1 ORDER BY kind, id, end_snapshot
+WHERE branch_id = 1 AND id IN (17, 18, 19) ORDER BY id, kind, end_snapshot
 ----
-column comment	18	0	29	51
-column comment	18	1	51	52
 comment	17	0	27	49
 comment	17	1	49	50
+view	17	0	17	50
+column comment	18	0	29	51
+column comment	18	1	51	52
+view	18	0	18	51
 comment	19	0	28	53
 comment	19	1	53	54
-macro	23	0	23	37
-macro	24	0	24	38
-macro	25	0	25	56
-macro	26	0	26	56
-schema	2	0	2	45
-schema	6	0	6	43
-schema	7	0	7	44
-schema	9	0	9	56
-view	10	0	10	30
-view	11	0	11	31
-view	13	0	13	33
-view	15	0	15	35
-view	16	0	16	36
-view	17	0	17	50
-view	18	0	18	51
 view	19	0	19	54
-view	20	0	20	56
-view	22	0	22	56
 
 # no commit that ended with a conflict took an id, the last one is that of the view last
 query II

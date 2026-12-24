@@ -46,12 +46,24 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# the log holds the commit of each statement and not the statement itself, dev commits 8 to 19
+# the commits of dev at 8 to 19, the last holds a schema, a view and its comment beside a dropped schema with a view
+statement ok
+SET VARIABLE changes = ['CREATE SCHEMA dev.a', 'CREATE VIEW dev.a.w AS SELECT 3 AS x',
+    'CREATE OR REPLACE VIEW dev.r AS SELECT 2 AS x', 'COMMENT ON VIEW dev.r IS ''dev''',
+    'COMMENT ON COLUMN dev.r.x IS ''dev x''', 'ALTER VIEW dev.r RENAME TO r2', 'DROP VIEW dev.r2',
+    'CREATE OR REPLACE MACRO dev.f(x) AS x + 2', 'DROP MACRO TABLE dev.g',
+    'CREATE MACRO dev.h(x) AS TABLE SELECT x AS x', 'DROP SCHEMA dev.s CASCADE',
+    'CREATE SCHEMA dev.b; CREATE VIEW dev.b.u AS SELECT 4 AS x; COMMENT ON VIEW dev.b.u IS ''dev''; ' ||
+    'DROP SCHEMA dev.a CASCADE']
+
+# the log holds the commit of each and not the statement itself
+foreach change <variable:changes>
+
 statement ok
 BEGIN
 
 statement ok
-CREATE SCHEMA dev.a
+{change}
 
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
@@ -62,180 +74,7 @@ COMMIT
 statement ok
 CALL disable_logging()
 
-statement ok
-BEGIN
-
-statement ok
-CREATE VIEW dev.a.w AS SELECT 3 AS x
-
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
-statement ok
-COMMIT
-
-statement ok
-CALL disable_logging()
-
-statement ok
-BEGIN
-
-statement ok
-CREATE OR REPLACE VIEW dev.r AS SELECT 2 AS x
-
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
-statement ok
-COMMIT
-
-statement ok
-CALL disable_logging()
-
-statement ok
-BEGIN
-
-statement ok
-COMMENT ON VIEW dev.r IS 'dev'
-
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
-statement ok
-COMMIT
-
-statement ok
-CALL disable_logging()
-
-statement ok
-BEGIN
-
-statement ok
-COMMENT ON COLUMN dev.r.x IS 'dev x'
-
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
-statement ok
-COMMIT
-
-statement ok
-CALL disable_logging()
-
-statement ok
-BEGIN
-
-statement ok
-ALTER VIEW dev.r RENAME TO r2
-
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
-statement ok
-COMMIT
-
-statement ok
-CALL disable_logging()
-
-statement ok
-BEGIN
-
-statement ok
-DROP VIEW dev.r2
-
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
-statement ok
-COMMIT
-
-statement ok
-CALL disable_logging()
-
-statement ok
-BEGIN
-
-statement ok
-CREATE OR REPLACE MACRO dev.f(x) AS x + 2
-
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
-statement ok
-COMMIT
-
-statement ok
-CALL disable_logging()
-
-statement ok
-BEGIN
-
-statement ok
-DROP MACRO TABLE dev.g
-
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
-statement ok
-COMMIT
-
-statement ok
-CALL disable_logging()
-
-statement ok
-BEGIN
-
-statement ok
-CREATE MACRO dev.h(x) AS TABLE SELECT x AS x
-
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
-statement ok
-COMMIT
-
-statement ok
-CALL disable_logging()
-
-statement ok
-BEGIN
-
-statement ok
-DROP SCHEMA dev.s CASCADE
-
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
-statement ok
-COMMIT
-
-statement ok
-CALL disable_logging()
-
-# the last one holds a schema, a view and its comment beside a dropped schema with a view
-statement ok
-BEGIN
-
-statement ok
-CREATE SCHEMA dev.b
-
-statement ok
-CREATE VIEW dev.b.u AS SELECT 4 AS x
-
-statement ok
-COMMENT ON VIEW dev.b.u IS 'dev'
-
-statement ok
-DROP SCHEMA dev.a CASCADE
-
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
-statement ok
-COMMIT
-
-statement ok
-CALL disable_logging()
+endloop
 
 # the logged statements with quotes undoubled, a segment of the chain of dev that is capped at its fork is a token
 statement ok
