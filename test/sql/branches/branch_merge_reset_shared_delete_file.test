@@ -1,0 +1,210 @@
+# name: test/sql/branches/branch_merge_reset_shared_delete_file.test
+# description: a merge gives the commits another branch reads further a delete file of their own
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 with one data file, dev is branch 1 and deletes from it at its snapshots 3 and 4
+statement ok
+CREATE TABLE dl.t AS SELECT i::INTEGER AS i FROM range(1, 7) r(i)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 1
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 2
+
+statement ok
+DETACH at_dev
+
+# kid reads both deletions, dev the first one, both commit once more
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.u VALUES (7)
+
+statement ok
+DETACH at_dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 4
+
+statement ok
+DETACH at_kid
+
+query IIII
+SELECT branch_id, snapshot_id, delete_count, partial_max
+FROM meta.ducklake_delete_file_visibility JOIN meta.ducklake_delete_file USING (delete_file_id)
+WHERE NOT is_delete ORDER BY ALL
+----
+1	3	2	4
+2	5	3	5
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+1
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, branch_name
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true) ORDER BY ALL
+----
+3	6	1	dev
+4	7	0	dev
+4	7	1	kid
+5	8	1	kid
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, branch_name FROM ducklake_merge_branch('dl', 'dev') ORDER BY ALL
+----
+3	6	1	dev
+4	7	0	dev
+4	7	1	kid
+5	8	1	kid
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	NULL	0	6
+5	kid	4	7
+
+# main has the first deletion, the later commits a file with both, the files they replace go once
+query IIII
+SELECT branch_id, snapshot_id, delete_count, partial_max
+FROM meta.ducklake_delete_file_visibility JOIN meta.ducklake_delete_file USING (delete_file_id)
+WHERE NOT is_delete ORDER BY ALL
+----
+0	6	1	6
+4	7	2	7
+5	8	3	8
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)
+----
+[1, 2, 3, 4, 5, 6]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 3, 4, 5, 6]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 6)
+----
+[2, 3, 4, 5, 6]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 7)
+----
+[3, 4, 5, 6]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t
+----
+[3, 5, 6]
+
+query ITI
+SELECT snapshot_id, change_type, i FROM dl.table_changes('t', 4, 8) ORDER BY ALL
+----
+6	delete	1
+
+query ITI
+SELECT snapshot_id, change_type, i FROM at_kid.table_changes('t', 4, 8) ORDER BY ALL
+----
+6	delete	1
+7	delete	2
+8	delete	4
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_kid
+
+# kid lands behind it with the deletions it read further
+query IIT
+SELECT source_snapshot, snapshot, branch_name FROM ducklake_merge_branch('dl', 'kid') ORDER BY ALL
+----
+7	9	kid
+8	10	kid
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 8)
+----
+[2, 3, 4, 5, 6]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 9)
+----
+[3, 4, 5, 6]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[3, 5, 6]
+
+query ITI
+SELECT snapshot_id, change_type, i FROM dl.table_changes('t', 4, 11) ORDER BY ALL
+----
+6	delete	1
+9	delete	2
+10	delete	4
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+6
+
+include test/template/branch_stored_files.test_template
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 9)
+----
+[3, 4, 5, 6]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[3, 5, 6]

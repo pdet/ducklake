@@ -1,0 +1,245 @@
+# Merges of a reset branch that meet a conflict of the reader of its later commits, inside a loop level, needs the listing gate
+
+# the gate moves from the listing of the branches to the changes of kid and low, which have the ids 2 and 5
+statement ok
+CALL postgres_execute('pg', 'DROP VIEW {schema}.ducklake_branch')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE {schema}.ducklake_branch_rows RENAME TO ducklake_branch')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE {schema}.ducklake_snapshot_changes RENAME TO ducklake_snapshot_changes_rows')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE VIEW {schema}.ducklake_snapshot_changes AS SELECT *
+    FROM {schema}.ducklake_snapshot_changes_rows WHERE branch_id NOT IN (2, 5) OR {schema}.hold_first_listing()')
+
+# the other thread works through an attach of its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_SCHEMA '{schema}')
+
+statement ok
+CREATE TABLE dl.t AS SELECT i::INTEGER AS i FROM range(1, 7) r(i)
+
+statement ok
+CREATE TABLE dl.u AS SELECT i::INTEGER AS i FROM range(1, 7) r(i)
+
+statement ok
+CREATE TABLE dl.v AS SELECT 1::INTEGER AS i
+
+statement ok
+CREATE TABLE dl.w AS SELECT 1::INTEGER AS i
+
+# dev has the id 1 and deletes from the data file of t as its snapshots 5 and 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 1
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 2
+
+statement ok
+DETACH at_dev
+
+# kid inserts into v as its snapshot 7, the reset leaves the deletion of 2 to kid
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (METADATA_SCHEMA '{schema}', BRANCH 'kid',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.v VALUES (2)
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+# main deletes from v as its snapshot 8, which the insert of kid meets
+statement ok
+DELETE FROM dl.v
+
+# the call of a merge of dev plans both parts of the file and reads the changes of kid, then a drop of kid lands
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# a transaction that keeps its snapshot is told the conflict
+onlyif threadid=0&&level=rr
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+attempting to rebase branch "kid" - but its snapshot 7 meets snapshot 8 of main - attempting to insert into table
+
+# a call that reads the rows of the moment lists the branches again, no later commit has a reader now
+onlyif threadid=0&&level=rc
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, branch_name FROM ducklake_merge_branch('dl', 'dev') ORDER BY ALL
+----
+5	9	1	dev
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'kid')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+onlyif level=rr
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# far has the id 4 and low the id 5, they do the same to the data file of u from snapshot 11 of main on
+statement ok
+CALL ducklake_create_branch('dl', 'far')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_far (METADATA_SCHEMA '{schema}', BRANCH 'far',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_far.u WHERE i = 1
+
+statement ok
+DELETE FROM at_far.u WHERE i = 2
+
+statement ok
+DETACH at_far
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'far')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (METADATA_SCHEMA '{schema}', BRANCH 'low',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_low.w VALUES (2)
+
+statement ok
+DETACH at_low
+
+statement ok
+CALL ducklake_reset_branch('dl', 'far', version => 12)
+
+query II
+SELECT count(*), count(DISTINCT path) FROM meta.ducklake_files_scheduled_for_deletion
+----
+4	4
+
+# main deletes from w behind the call, the commit reads the changes of low, then a drop of low lands
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, branch_name FROM ducklake_merge_branch('dl', 'far') ORDER BY ALL
+----
+12	15	1	far
+13	16	1	low
+14	17	0	low
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+DELETE FROM other.w
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'low')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# each merge wrote the one file of main and let the file of both parts go once
+query IIII
+SELECT branch_id, snapshot_id, delete_count, partial_max
+FROM meta.ducklake_delete_file_visibility JOIN meta.ducklake_delete_file USING (delete_file_id)
+WHERE NOT is_delete ORDER BY ALL
+----
+0	10	1	10
+0	17	1	17
+
+query II
+SELECT count(*), count(DISTINCT path) FROM meta.ducklake_files_scheduled_for_deletion
+----
+6	6
+
+query I
+SELECT list(branch_name) FROM ducklake_branches('dl')
+----
+[main]
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[2, 3, 4, 5, 6]	[2, 3, 4, 5, 6]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.u AT (VERSION => 16)
+----
+[1, 2, 3, 4, 5, 6]
+
+statement ok
+DETACH other
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)

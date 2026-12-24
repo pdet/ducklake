@@ -1,0 +1,156 @@
+# name: test/sql/branches/branch_merge_reset_shared_delete_file_rewritten.test
+# description: the end of a delete file stays with the later commits whose rewrite wrote it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# dev is branch 1, adds a data file at its snapshot 3, deletes from it at 4 and 5 and writes it again at 6
+statement ok
+CREATE TABLE dl.t AS SELECT i::INTEGER AS i FROM range(1, 3) r(i)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t SELECT * FROM range(11, 17)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 11
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 12
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('at_dev', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+DETACH at_dev
+
+# low reads up to the second deletion, kid the rewrite as well
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'dev', version => 5)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev', version => 6)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.u VALUES (7)
+
+statement ok
+DETACH at_dev
+
+query IIT
+SELECT source_snapshot, snapshot, branch_name FROM ducklake_merge_branch('dl', 'dev') ORDER BY ALL
+----
+3	7	dev
+4	8	dev
+5	9	dev
+5	9	kid
+6	10	kid
+
+query IIIIT
+SELECT branch_id, snapshot_id, delete_count, partial_max, CASE WHEN is_delete THEN 'end' ELSE 'begin' END
+FROM meta.ducklake_delete_file_visibility JOIN meta.ducklake_delete_file USING (delete_file_id) ORDER BY ALL
+----
+0	8	1	8	begin
+5	9	2	9	begin
+5	10	2	9	end
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 12, 13, 14, 15, 16]
+
+query T
+SELECT list(i ORDER BY i) FROM at_low.t
+----
+[1, 2, 13, 14, 15, 16]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t
+----
+[1, 2, 13, 14, 15, 16]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 8)
+----
+[1, 2, 12, 13, 14, 15, 16]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 7)
+----
+[1, 2, 11, 12, 13, 14, 15, 16]
+
+query ITI
+SELECT snapshot_id, change_type, i FROM at_kid.table_changes('t', 8, 10) ORDER BY ALL
+----
+8	delete	11
+9	delete	12
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_low
+
+statement ok
+DETACH at_kid
+
+query IIT
+SELECT source_snapshot, snapshot, branch_name FROM ducklake_merge_branch('dl', 'kid') ORDER BY ALL
+----
+9	11	kid
+10	12	kid
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 10)
+----
+[1, 2, 12, 13, 14, 15, 16]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 11)
+----
+[1, 2, 13, 14, 15, 16]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 13, 14, 15, 16]
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+include test/template/branch_stored_files.test_template

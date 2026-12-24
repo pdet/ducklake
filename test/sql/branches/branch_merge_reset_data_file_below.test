@@ -1,0 +1,196 @@
+# name: test/sql/branches/branch_merge_reset_data_file_below.test
+# description: the delete files and the inlined deletion of two branches below follow a flushed file that loses a row
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# dev is branch 1, inserts at its snapshots 4, 5 and 6 and flushes at 7, the file holds 40, 32, 31, 30, 28
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (i DESC)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (28), (30), (31)
+
+statement ok
+INSERT INTO at_dev.t VALUES (32)
+
+statement ok
+INSERT INTO at_dev.t VALUES (40)
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('at_dev')
+----
+5
+
+statement ok
+DETACH at_dev
+
+# kid deletes 30 by a delete file and 31 by an inlined deletion, grand 32 by a delete file that holds all three
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 30
+
+statement ok
+DETACH at_kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 31
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_create_branch('dl', 'grand', from_branch => 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_grand (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'grand', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_grand.t WHERE i = 32
+
+statement ok
+DETACH at_grand
+
+query IIII
+SELECT branch_id, snapshot_id, delete_count, partial_max
+FROM meta.ducklake_delete_file_visibility JOIN meta.ducklake_delete_file USING (delete_file_id)
+WHERE NOT is_delete ORDER BY ALL
+----
+3	6	1	NULL
+4	8	3	8
+
+query III
+SELECT row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
+----
+2	7	3
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, branch_name FROM ducklake_merge_branch('dl', 'dev') ORDER BY ALL
+----
+4	8	1	dev
+5	9	0	dev
+6	10	1	kid
+7	11	0	kid
+8	12	0	kid
+8	12	1	grand
+
+query IIII
+SELECT branch_id, snapshot_id, record_count, partial_max
+FROM meta.ducklake_file_visibility JOIN meta.ducklake_data_file USING (data_file_id)
+WHERE NOT is_delete ORDER BY ALL
+----
+0	8	4	9
+
+query IIII
+SELECT branch_id, snapshot_id, delete_count, partial_max
+FROM meta.ducklake_delete_file_visibility JOIN meta.ducklake_delete_file USING (delete_file_id)
+WHERE NOT is_delete ORDER BY ALL
+----
+5	10	1	NULL
+6	12	3	12
+
+query III
+SELECT row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
+----
+1	11	5
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_grand (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'grand', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[28, 30, 31, 32]	[2, 1, 0, 3]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.t
+----
+[28, 32]	[2, 3]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_grand.t
+----
+[28]	[2]
+
+query ITI
+SELECT snapshot_id, change_type, i FROM at_grand.table_changes('t', 10, 12) ORDER BY ALL
+----
+10	delete	30
+11	delete	31
+12	delete	32
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_kid
+
+statement ok
+DETACH at_grand
+
+statement ok
+CALL ducklake_merge_branch('dl', 'kid')
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[28, 32]	[2, 3]
+
+statement ok
+CALL ducklake_merge_branch('dl', 'grand')
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[28]	[2]
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+include test/template/branch_stored_files.test_template
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[28]	[2]

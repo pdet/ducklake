@@ -2030,7 +2030,7 @@ string DuckLakeMetadataManager::FoldKeptInlinedDeletionsSql(const DuckLakeBranch
 	return result;
 }
 
-string DuckLakeMetadataManager::LowerInlinedDeletionsSql(const DuckLakeBranchMerge &merge,
+string DuckLakeMetadataManager::LowerInlinedDeletionsSql(const DuckLakeBranchMerge &merge, idx_t branch_id,
                                                          const DuckLakeInlinedTables &inlined_tables) {
 	set<string> deletion_tables;
 	for (auto &table : inlined_tables.deletion_tables) {
@@ -2044,8 +2044,7 @@ string DuckLakeMetadataManager::LowerInlinedDeletionsSql(const DuckLakeBranchMer
 			continue;
 		}
 		// a deletion names its row by its position in the file, one behind a row that left moves down
-		auto rows =
-		    StringUtil::Format("branch_id = %llu AND file_id = %llu", merge.branch.branch_id, file.data_file_id.index);
+		auto rows = StringUtil::Format("branch_id = %llu AND file_id = %llu", branch_id, file.data_file_id.index);
 		vector<string> left;
 		string lowered;
 		idx_t run_end = left_out.size();
@@ -2094,6 +2093,15 @@ vector<DuckLakeMergedSnapshot> DuckLakeMetadataManager::ReadMergedSnapshots(Quer
 }
 
 string DuckLakeMetadataManager::MergedDeleteFilesQuery(const DuckLakeBranchChain &rows, idx_t target) {
+	auto own = ChainConjunct(rows, "own", "snapshot_id");
+	auto &oldest = rows.Segments()[0];
+	if (oldest.after_snapshot.IsValid()) {
+		// a file of the commits that move with another row can hold deletions of this one as well
+		auto after = oldest.after_snapshot.GetIndex();
+		own = StringUtil::Format("(%s OR (own.branch_id = %llu AND own.snapshot_id <= %llu AND own_file.partial_max > "
+		                         "%llu))",
+		                         own, oldest.branch_id, after, after);
+	}
 	return StringUtil::Format(R"(
 SELECT own.delete_file_id, own_file.table_id, own_file.data_file_id, own.snapshot_id,
        theirs.delete_file_id, theirs.path, theirs.path_is_relative, theirs.snapshot_id,
@@ -2117,7 +2125,7 @@ LEFT JOIN (
 ) theirs ON theirs.data_file_id = own_file.data_file_id
 WHERE %s AND own.is_delete = FALSE
 ORDER BY own.delete_file_id;)",
-	                          target, target, ChainConjunct(rows, "own", "snapshot_id"));
+	                          target, target, own);
 }
 
 //! The delete files of main with their add events, in the columns of a delete file a branch added
@@ -2344,7 +2352,9 @@ vector<DuckLakeMergedDataFile> DuckLakeMetadataManager::ReadMergedDatedDataFiles
 			file.schema_id = SchemaIndex(row.GetValue<idx_t>(8));
 		}
 		if (segments.size() > 1) {
-			auto &cap = segments[row.GetValue<idx_t>(9)].last_snapshot;
+			auto &holder = segments[row.GetValue<idx_t>(9)];
+			file.branch_id = holder.branch_id;
+			auto &cap = holder.last_snapshot;
 			if (cap.IsValid() && row.GetValue<idx_t>(10) > cap.GetIndex()) {
 				file.kept_cap = cap;
 			}

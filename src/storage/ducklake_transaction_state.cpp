@@ -1312,7 +1312,7 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 		// where main has not moved a file keeps its dates, one that holds a date above its cap is written again
 		bool moved = merge.snapshot_offset > 0;
 		auto written_again = [&](const DuckLakeMergedDeleteFile &file) {
-			return moved ? file.IsWrittenAgain() : file.kept_cap.IsValid();
+			return moved ? file.IsWrittenAgain() : file.kept_cap.IsValid() || file.split;
 		};
 		if (!moved && std::none_of(merge.delete_files.begin(), merge.delete_files.end(), written_again)) {
 			continue;
@@ -1521,11 +1521,23 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 	vector<DuckLakeOverwrittenDeleteFile> rewritten_files;
 	vector<DuckLakePath> rewritten_paths;
 	string moved_ends;
+	// the files that another row splits, that row lets them go and takes their ends
+	set<DataFileIndex> shared_files;
+	for (const auto &other : branch_merges) {
+		for (const auto &file : other.delete_files) {
+			if (file.split && other.branch.branch_id != merge.branch.branch_id) {
+				shared_files.insert(file.delete_file_id);
+			}
+		}
+	}
 	// a file of a branch also holds dates of the branches below the target, whose files stay
 	auto target_fork = merged_chains.at(target).ForkSnapshot();
 	auto first_date = target_fork.IsValid() ? target_fork.GetIndex() + 1 : 0;
 	// a file the merge lets go is scheduled for deletion under the data path
 	auto let_go = [&](const DuckLakeMergedDeleteFile &file) {
+		if (shared_files.find(file.delete_file_id) != shared_files.end()) {
+			return;
+		}
 		DuckLakeOverwrittenDeleteFile overwritten;
 		overwritten.delete_file_id = file.delete_file_id;
 		overwritten.path = DuckLakeMetadataManager::FromRelativePath(DuckLakePath {file.path, file.path_is_relative},
@@ -1583,7 +1595,7 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 		auto successor = DuckLakeTransaction::GetNewDeleteFile(file.table_id, commit_state, written_file);
 		successor.begin_snapshot = begin_snapshot;
 		successor_paths.push_back(DuckLakeMetadataManager::GetRelativePath(successor.path, table_path, separator));
-		if (file.end_snapshot.IsValid()) {
+		if (file.end_snapshot.IsValid() && shared_files.find(file.delete_file_id) == shared_files.end()) {
 			// the end a branch gave the file is the end of its successor and moves with the events of that branch
 			moved_ends += DuckLakeMetadataManager::MoveDeleteFileEndsSql(file.delete_file_id, successor.id);
 		}
@@ -2283,6 +2295,32 @@ static void GetOtherFileChanges(const set<TableIndex> &tables, const SnapshotCha
 	}
 }
 
+//! Dates each delete file a later row shares with the row ahead of it at its own first deletion
+static void SplitDeleteFiles(vector<DuckLakeMergedDeleteFile> &files, idx_t source_fork,
+                             const std::function<map<idx_t, optional_idx>(const DuckLakeMergedDeleteFile &)> &read) {
+	vector<DuckLakeMergedDeleteFile> own_files;
+	for (auto &file : files) {
+		if (file.begin_snapshot <= source_fork) {
+			// a row without a deletion that a branch reads gets no file
+			optional_idx first;
+			for (const auto &position : read(file)) {
+				auto &date = position.second;
+				if (date.IsValid() && date.GetIndex() > source_fork &&
+				    (!first.IsValid() || date.GetIndex() < first.GetIndex())) {
+					first = date;
+				}
+			}
+			if (!first.IsValid()) {
+				continue;
+			}
+			file.begin_snapshot = first.GetIndex();
+			file.split = true;
+		}
+		own_files.push_back(std::move(file));
+	}
+	files = std::move(own_files);
+}
+
 void DuckLakeTransactionState::PlanBranchMerge(
     DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head, const vector<DuckLakeBranchMerge> &merges,
     const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
@@ -2387,22 +2425,14 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				throw undone_file();
 			}
 		}
-		// a row moves in two parts where another branch reads it further, what lies above its cap then has a reader
-		bool read_further = false;
-		for (auto &kept : source.Segments()) {
-			for (auto &moved : merges) {
-				read_further =
-				    read_further || (kept.last_snapshot.IsValid() && moved.branch.branch_id == kept.branch_id &&
-				                     moved.source_fork == kept.last_snapshot.GetIndex());
-			}
-		}
-		if (merge.snapshot_offset == 0 || merges.size() > 1) {
-			// where the target has not moved no data file is written again, and beside other branches no row takes
-			// another place in its file
+		if (merge.snapshot_offset == 0 || !merge.rows_read_further.empty()) {
+			// where the target has not moved no data file is written again, and the rows above the cap of a row that
+			// another branch reads further have a reader
 			auto kept_files =
 			    read(DuckLakeMetadataManager::MergedDatedDataFilesQuery(source), "the data files of the branch");
 			for (auto &file : DuckLakeMetadataManager::ReadMergedDatedDataFiles(*kept_files, source)) {
-				if (file.kept_cap.IsValid()) {
+				if (file.kept_cap.IsValid() &&
+				    (merge.snapshot_offset == 0 || merge.rows_read_further.count(file.branch_id) > 0)) {
 					throw undone_file();
 				}
 			}
@@ -2412,12 +2442,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		}
 		merge.delete_files =
 		    ReadMergedDeleteFiles(merge, deletion_table_exists, executor, merge.superseded_delete_files, next_file_ids);
-		for (auto files : {&merge.delete_files, &merge.superseded_delete_files}) {
-			for (auto &file : *files) {
-				if (read_further && file.kept_cap.IsValid()) {
-					throw undone_file();
-				}
-			}
+		if (source.Segments()[0].after_snapshot.IsValid()) {
+			SplitDeleteFiles(merge.delete_files, source_fork, read_delete_file);
 		}
 		for (auto &file : merge.delete_files) {
 			if (file.later_cap.IsValid()) {
@@ -2429,7 +2455,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				}
 			}
 			// where main has not moved a file with a date above its cap is written again all the same
-			if (merge.snapshot_offset == 0 && file.kept_cap.IsValid()) {
+			if (merge.snapshot_offset == 0 && (file.kept_cap.IsValid() || file.split)) {
 				count_rewritten_file(file.begin_snapshot, true);
 			}
 		}
@@ -2631,7 +2657,12 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		}
 	}
 	for (const auto &file : merge.delete_files) {
-		if (!file.kept_cap.IsValid()) {
+		if (file.split) {
+			// no row names the first of its deletions, the event of the file stands on the row that moves ahead
+			own_event_files.insert(file.data_file_id);
+			side_snapshot(source.BranchId(), file.begin_snapshot).files.emplace(file.data_file_id, file.table_id);
+		}
+		if (!file.kept_cap.IsValid() && !file.split) {
 			continue;
 		}
 		// the row of such a file names a deletion a reset undid, the newest one it kept stands in the file alone
@@ -5756,7 +5787,9 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
                                                   const DuckLakeInlinedTables &inlined_tables,
                                                   DuckLakeCommitState &commit_state) {
 	auto result = DuckLakeMetadataManager::FoldKeptInlinedDeletionsSql(merge, inlined_tables);
-	result += DuckLakeMetadataManager::LowerInlinedDeletionsSql(merge, inlined_tables);
+	// the data files that lose rows are those of the branch of the call, the branches below delete from them as well
+	result +=
+	    DuckLakeMetadataManager::LowerInlinedDeletionsSql(branch_merges[0], merge.branch.branch_id, inlined_tables);
 	// what the branch wrote for the tables that take main goes before anything of the branch moves
 	result += LeftOutTablesSql(merge, inlined_tables, context);
 	result += MergedDataFilesSql(merge, context, commit_state);

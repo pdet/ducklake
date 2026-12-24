@@ -1,0 +1,127 @@
+# name: test/sql/branches/branch_merge_reset_shared_delete_file_unread.test
+# description: later commits without a deletion that a branch reads get no delete file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# dev is branch 1 and deletes from the data file of t at its snapshots 3 and 5, kid reads up to its 4
+statement ok
+CREATE TABLE dl.t AS SELECT i::INTEGER AS i FROM range(1, 5) r(i)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 1
+
+statement ok
+INSERT INTO at_dev.u VALUES (7)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 2
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev', version => 4)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+query IIII
+SELECT branch_id, snapshot_id, delete_count, partial_max
+FROM meta.ducklake_delete_file_visibility JOIN meta.ducklake_delete_file USING (delete_file_id)
+WHERE NOT is_delete ORDER BY ALL
+----
+1	3	2	5
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+1
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, branch_name FROM ducklake_merge_branch('dl', 'dev') ORDER BY ALL
+----
+3	6	1	dev
+4	7	0	kid
+
+query IIII
+SELECT branch_id, snapshot_id, delete_count, partial_max
+FROM meta.ducklake_delete_file_visibility JOIN meta.ducklake_delete_file USING (delete_file_id)
+WHERE NOT is_delete ORDER BY ALL
+----
+0	6	1	6
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 3, 4]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t
+----
+[2, 3, 4]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 5)
+----
+[1, 2, 3, 4]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 4
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t
+----
+[2, 3]
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_merge_branch('dl', 'kid')
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 3]
+
+query T
+SELECT list(i) FROM dl.u
+----
+[7]
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+include test/template/branch_stored_files.test_template

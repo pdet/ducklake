@@ -511,6 +511,8 @@ struct DuckLakeMergedDeleteFile {
 	optional_idx kept_cap;
 	//! The cap of the row a reset left that holds the file, set for a file without a newest date written behind it
 	optional_idx later_cap;
+	//! Whether the row ahead keeps the older deletions of the file, the merge then writes one file for each row
+	bool split = false;
 	//! Whether the merge writes the data file again, its delete file then names the new file
 	bool data_file_moved = false;
 	//! The positions the merge left out of that data file in ascending order
@@ -555,8 +557,9 @@ struct DuckLakeMergedDataFile {
 	SchemaIndex schema_id;
 	string path;
 	bool path_is_relative = false;
-	//! The snapshot of the add event of the file
+	//! The snapshot of the add event of the file, and the row that holds it
 	idx_t begin_snapshot = 0;
+	idx_t branch_id = 0;
 	idx_t file_size_bytes = 0;
 	idx_t footer_size = 0;
 	string encryption_key;

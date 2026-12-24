@@ -1190,8 +1190,8 @@ public:
 	//! The same for the inlined deletions of those commits
 	static string FoldKeptInlinedDeletionsSql(const DuckLakeBranchMerge &merge,
 	                                          const DuckLakeInlinedTables &inlined_tables);
-	//! The statements that lower the inlined deletions of a merged branch on the data files that lost rows
-	static string LowerInlinedDeletionsSql(const DuckLakeBranchMerge &merge,
+	//! The statements that lower the inlined deletions of a branch on the data files that lost rows with the merge
+	static string LowerInlinedDeletionsSql(const DuckLakeBranchMerge &merge, idx_t branch_id,
 	                                       const DuckLakeInlinedTables &inlined_tables);
 	//! The statement that reads the changes rows of a branch above a snapshot and up to its head, oldest first
 	static string BranchChangesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot, idx_t head);

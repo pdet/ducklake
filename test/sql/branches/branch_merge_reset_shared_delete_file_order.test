@@ -1,0 +1,100 @@
+# name: test/sql/branches/branch_merge_reset_shared_delete_file_order.test
+# description: later deletions that run against the order of the rows date their delete file at the first of them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT i::INTEGER AS i FROM range(1, 5) r(i)
+
+# dev is branch 1 and deletes the last row of three first, as its snapshots 2 to 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 3
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 2
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 1
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+
+query IIII
+SELECT branch_id, snapshot_id, delete_count, partial_max
+FROM meta.ducklake_delete_file_visibility JOIN meta.ducklake_delete_file USING (delete_file_id)
+WHERE NOT is_delete ORDER BY ALL
+----
+1	2	3	4
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, branch_name FROM ducklake_merge_branch('dl', 'dev') ORDER BY ALL
+----
+2	5	1	dev
+3	6	1	kid
+4	7	0	kid
+
+# the file of the later commits begins with the deletion of 2, which stands behind the one of 1
+query IIII
+SELECT branch_id, snapshot_id, delete_count, partial_max
+FROM meta.ducklake_delete_file_visibility JOIN meta.ducklake_delete_file USING (delete_file_id)
+WHERE NOT is_delete ORDER BY ALL
+----
+0	5	1	5
+4	6	3	7
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 4]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 5)
+----
+[1, 2, 4]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 6)
+----
+[1, 4]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t
+----
+[4]
+
+query ITI
+SELECT snapshot_id, change_type, i FROM at_kid.table_changes('t', 5, 7) ORDER BY ALL
+----
+5	delete	3
+6	delete	2
+7	delete	1
+
+include test/template/branch_write_invariants.test_template
