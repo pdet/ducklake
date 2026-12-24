@@ -337,9 +337,9 @@ public:
 	//! Fails when the row of a merged or rebased branch, or of the branch it lands on, is gone or lost its name
 	static void CheckMergedBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch,
 	                                 bool rebase, bool parent_named = true);
-	//! Whether a branch that moves with the rebased one left its row, or lost its name, since the listing
+	//! Whether a branch that moves with the merged or rebased one left its row, or lost its name, since the listing
 	static bool MovedBranchLeft(const vector<DuckLakeBranchInfo> &listed, const vector<DuckLakeBranchInfo> &branches,
-	                            idx_t branch_id);
+	                            idx_t branch_id, bool rebase);
 	//! Whether an error has a class a merge refuses with, the branches are listed once more behind such an error
 	static bool IsMergeRefusal(const ErrorData &error);
 	//! Whether an error is internal, an interrupt, an allocation failure or one that invalidates the database

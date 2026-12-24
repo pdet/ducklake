@@ -2724,7 +2724,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &n
 					listed.parent_id = target->branch_id;
 				}
 				DuckLakeTransactionState::CheckMergedBranchRow(rows, listed, rebase, parent_named);
-				if (rebase && DuckLakeTransactionState::MovedBranchLeft(branches, rows, committed.branch_id)) {
+				if (DuckLakeTransactionState::MovedBranchLeft(branches, rows, committed.branch_id, rebase)) {
 					// a branch that moves along left its row, the branches are listed and planned again
 					guard.unlock();
 					return ReplayBranch(name, dry_run, changes_made, rebase);

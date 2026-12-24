@@ -776,9 +776,10 @@ void DuckLakeTransactionState::CheckMergedBranchRow(const vector<DuckLakeBranchI
 }
 
 bool DuckLakeTransactionState::MovedBranchLeft(const vector<DuckLakeBranchInfo> &listed,
-                                               const vector<DuckLakeBranchInfo> &branches, idx_t branch_id) {
-	auto &rebased = *DuckLakeBranchChain::FindBranch(listed, branch_id);
-	for (auto &moved : DuckLakeMetadataManager::NewBranchMerges(listed, rebased, true)) {
+                                               const vector<DuckLakeBranchInfo> &branches, idx_t branch_id,
+                                               bool rebase) {
+	auto &replayed = *DuckLakeBranchChain::FindBranch(listed, branch_id);
+	for (auto &moved : DuckLakeMetadataManager::NewBranchMerges(listed, replayed, rebase)) {
 		auto moved_id = moved.branch.branch_id;
 		auto row = DuckLakeBranchChain::FindBranch(branches, moved_id);
 		if (!row || row->name != DuckLakeBranchChain::FindBranch(listed, moved_id)->name) {
@@ -876,9 +877,11 @@ bool DuckLakeTransactionState::RecheckBranchConflicts(const DuckLakeCommitContex
 		return false;
 	}
 	CheckBranchConflicts(branches, ContinuingBranches(branches));
-	for (auto &branch : rebased_branches) {
-		if (MovedBranchLeft(listed, branches, branch.branch_id)) {
-			return true;
+	for (bool rebase : {false, true}) {
+		for (auto &branch : rebase ? rebased_branches : merged_branches) {
+			if (MovedBranchLeft(listed, branches, branch.branch_id, rebase)) {
+				return true;
+			}
 		}
 	}
 	return false;
