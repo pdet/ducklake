@@ -135,21 +135,21 @@ metadata catalog "__ducklake_metadata_home_lake" is already used by database "ho
 
 # a database that a plain ATTACH opened is not shared unasked
 statement ok
-ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_native.db' AS native_meta
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_replaced' (FORMAT csv, PER_THREAD_OUTPUT)
 
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_native.db' AS native (METADATA_CATALOG 'native_meta')
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_replaced/native.db' AS native_meta
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_replaced/native.db' AS native (METADATA_CATALOG 'native_meta')
 
 statement error
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_native.db' AS beside_native
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_replaced/native.db' AS beside_native
 ----
 Unique file handle conflict
 
 # the path of a metadata file that another file has replaced takes no metadata catalog, also under the first alias
 require notwindows
-
-statement ok
-COPY (SELECT 1 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_replaced' (FORMAT csv, PER_THREAD_OUTPUT)
 
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_replaced/data_0.db' AS replaced
@@ -173,3 +173,9 @@ statement error
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_replaced/data_0.db' AS replaced
 ----
 metadata catalog "__ducklake_metadata_replaced" is already used by database "beside_replaced"
+
+# neither does a path whose file is gone
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_replaced/native.db' AS beside_native
+----
+Unique file handle conflict
