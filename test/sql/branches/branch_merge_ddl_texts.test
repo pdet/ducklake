@@ -123,10 +123,11 @@ CALL ducklake_merge_branch('dl', 'b_vw')
 ----
 the view "numbered" of the branch reads a table at a version above that snapshot or at one the merge cannot judge, drop or replace it and expire the snapshots of the branch that show it, or reset the branch in front of them
 
+# a rebase refuses a branch that was reset to a snapshot of its own, its message does not name that way
 statement error
 CALL ducklake_rebase_branch('dl', 'b_vw')
 ----
-the view "numbered" of the branch reads a table at a version above that snapshot or at one the rebase cannot judge, drop or replace it and expire the snapshots of the branch that show it
+<REGEX>:.*the view "numbered" of the branch reads a table at a version above that snapshot or at one the rebase cannot judge, drop or replace it and expire the snapshots of the branch that show it\n
 
 # each branch forks from main at 2 and reads its own snapshot 3
 statement ok

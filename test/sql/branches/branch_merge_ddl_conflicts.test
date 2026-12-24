@@ -312,9 +312,9 @@ endloop
 statement ok
 CREATE MACRO gives.f(x) AS TABLE SELECT x AS y
 
-# the branch keeps makes its macros again, one with another parameter and one with its schema
+# the branch keeps makes its macros again, one in another case with a parameter more and one with its schema
 statement ok
-CREATE MACRO keeps.f(x, y := 10) AS x + y
+CREATE MACRO keeps.F(x, y := 10) AS x + y
 
 statement ok
 CREATE MACRO keeps.g(x) AS x
@@ -376,6 +376,28 @@ CALL ducklake_{verb}_branch('dl', 'gives')
 branch "gives" - but its snapshot 49 meets snapshot 51 of main - Cannot drop macro "f" because the default of column "j" of table "u" calls it
 
 endloop
+
+# a macro of that name in another schema does not answer for the one the branch dropped
+statement ok
+CALL ducklake_create_branch('dl', 'moves', version => 48)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS moves (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'moves', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DROP MACRO moves.f
+
+statement ok
+CREATE MACRO moves.sm.f(x) AS x
+
+statement ok
+DETACH moves
+
+statement error
+CALL ducklake_merge_branch('dl', 'moves')
+----
+branch "moves" - but its snapshot 49 meets snapshot 51 of main - Cannot drop macro "f" because the default of column "j" of table "u" calls it
 
 # the macros of keeps answer for the tables of main behind the merge
 statement ok
