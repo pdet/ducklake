@@ -47,6 +47,14 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BAS
 
 endloop
 
+# two commits of dev catch up with the snapshot 3 of main, so both commits of a pair below take the same number
+foreach old,new i,j j,i
+
+statement ok
+ALTER TABLE dev.sink RENAME COLUMN {old} TO {new}
+
+endloop
+
 statement ok con1
 SET SESSION ducklake_retry_wait_ms = 0
 
@@ -115,6 +123,13 @@ statement ok con2
 COMMIT
 
 endloop
+
+query II
+SELECT snapshot_id, list(branch_id ORDER BY branch_id) FROM meta.ducklake_snapshot WHERE snapshot_id > 3
+GROUP BY ALL ORDER BY ALL
+----
+4	[0, 1]
+5	[0, 1]
 
 # main took the ids of eight data files and eight delete files, dev took none
 query II
@@ -186,7 +201,7 @@ query ITII
 SELECT v.branch_id, string_split(t.table_name, '_')[CASE WHEN v.branch_id = 0 THEN 3 ELSE 2 END] AS change,
        count(*), count(DISTINCT v.table_id)
 FROM meta.ducklake_column_visibility v JOIN meta.ducklake_table t USING (table_id)
-WHERE v.column_id = 2 AND v.row_branch_id = 0 GROUP BY ALL ORDER BY ALL
+WHERE v.column_id = 2 GROUP BY ALL ORDER BY ALL
 ----
 0	drop	8	8
 0	rename	8	8
@@ -434,7 +449,7 @@ true
 
 query I
 SELECT list((branch_id, snapshots, last) ORDER BY branch_id) =
-       if({later_fails}, [(0, 26, 25), (1, 24, 25), (2, 3, 5)], [(0, 32, 31), (1, 32, 33), (2, 4, 6)])
+       if({later_fails}, [(0, 26, 25), (1, 26, 27), (2, 3, 5)], [(0, 32, 31), (1, 34, 35), (2, 4, 6)])
 FROM (SELECT branch_id, count(*) AS snapshots, max(snapshot_id) AS last FROM meta.ducklake_snapshot GROUP BY branch_id)
 ----
 true
