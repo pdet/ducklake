@@ -47,13 +47,13 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_{held}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'held_{held}')
 
-# the log is on while the statement first runs
+# the log is on while the first statement runs
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 concurrentloop threadid 0 2
 
-# the transaction reads its head by the statement it runs again
+# the transaction reads its head by its first statement
 onlyif threadid=0
 skipif held=auto
 statement ok
@@ -92,6 +92,7 @@ onlyif held=size
 statement ok
 PRAGMA database_size
 
+# the reads of t first ask for version 4, as the transaction looks up each AT clause once
 onlyif threadid=0
 onlyif held=version
 query I
@@ -252,7 +253,7 @@ statement ok
 
 endloop
 
-# ahead of the rebase the statement made its read and then listed the branches, the last statement it sent
+# ahead of the rebase the first statement made its read and then listed the branches, the last statement it sent
 skipif held=auto
 query T
 SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches' ELSE 'read' END
