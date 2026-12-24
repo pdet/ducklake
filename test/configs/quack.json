@@ -656,7 +656,8 @@
     {
       "reason": "Picks a commit of a branch that removes inlined rows, which a cherry pick refuses on a Quack catalog, test/sql/quack/branch_cherry_pick_inlined.test picks out of a superseded inlined table there",
       "paths": [
-        "test/sql/branches/branch_cherry_pick_inlined_superseded.test"
+        "test/sql/branches/branch_cherry_pick_inlined_superseded.test",
+        "test/sql/branches/branch_cherry_pick_inlined_superseded_number.test"
       ]
     },
     {

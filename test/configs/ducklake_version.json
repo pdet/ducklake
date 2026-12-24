@@ -499,6 +499,7 @@
         "test/sql/branches/branch_cherry_pick_inlined_limits.test",
         "test/sql/branches/branch_cherry_pick_inlined_refusal.test",
         "test/sql/branches/branch_cherry_pick_inlined_superseded.test",
+        "test/sql/branches/branch_cherry_pick_inlined_superseded_number.test",
         "test/sql/branches/branch_cherry_pick_maintained_branch.test",
         "test/sql/branches/branch_cherry_pick_onto_branch.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_added_file.test",
