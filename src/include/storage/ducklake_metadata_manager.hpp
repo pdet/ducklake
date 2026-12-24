@@ -502,7 +502,7 @@ public:
 	string DeleteFiles(TableIndex table_id, const DuckLakeBranchChain &chain) const;
 	//! The chain a read names, the attached chain when it names none
 	const DuckLakeBranchChain &ReadChain(optional_ptr<const DuckLakeBranchChain> chain) const;
-	//! Adds the delete events the selected files lack in the view of the chain, on the branch of the commit
+	//! Adds the delete events the selected files lack in the view of the chain, on the attached branch of the chain
 	static string FileEndEvents(const DuckLakeBranchChain &chain, const string &visibility_table,
 	                            const string &file_id_column, const string &filter_column, const string &id_list,
 	                            const string &snapshot);
