@@ -1,0 +1,137 @@
+# name: test/sql/branches/postgres_branch_version_tag_names_read_committed.test
+# description: a reset and a creation find a snapshot tag that a commit changes while its list is read
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_version_tag_names_rc CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_version_tag_names_rc', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+# dev has the id 1 and continues from snapshot 1 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# an attach at a branch writes at the default isolation level alone
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_version_tag_names_rc', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (2)
+
+# snapshot 3 of dev tags its snapshot 2
+statement ok
+CALL ducklake_create_tag('at_dev', 'cp')
+
+set variable schema branch_version_tag_names_rc
+
+set variable gated ducklake_snapshot_tag
+
+include test/template/branch_read_gate.test_template
+
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# the reset read the head of dev ahead of the tag, so it does not discard the snapshot that moves the tag
+onlyif threadid=0
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 'cp')
+----
+another transaction has committed snapshot 4 on it
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_replace_tag('at_dev', 'cp', version => 3)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# main has a tag of the name at its snapshot 2, which dev does not read
+statement ok
+CALL ducklake_create_tag('dl', 'cp')
+
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# the reset does not take the tag of dev alone while main renews its own
+onlyif threadid=0
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 'cp')
+----
+Snapshot tag "cp" names snapshot 2 of main, which branch "dev" does not read
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_set_tag_expiry('dl', 'cp', TIMESTAMPTZ '2999-01-01 00:00:00+00')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# a creation on main finds the tag that main renews
+onlyif threadid=0
+statement ok
+CALL ducklake_create_branch('dl', 'x', version => 'cp')
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_set_tag_expiry('dl', 'cp', NULL)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 0
+ORDER BY branch_id
+----
+1	dev	0	1
+2	x	0	2
