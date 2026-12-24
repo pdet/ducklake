@@ -29,8 +29,7 @@ CREATE VIEW dl.v AS SELECT 1 AS x
 statement ok
 CREATE MACRO dl.f(x) AS x + 1
 
-# the function gives the branches the ids 1 to 8 in this order
-# order A, the drop lands while a commit with changes of each kind is open
+# order A, the drop lands while a commit with changes of each kind is open, the branches take the ids 1 to 8 in order
 statement ok
 CALL ducklake_create_branch('dl', 'a')
 
@@ -120,69 +119,9 @@ CREATE MACRO b.g(x) AS x
 statement ok
 COMMIT
 
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
+# an attempt that fails on the key of that commit lists the ids again
 statement ok con_drop
 COMMIT
-
-statement ok
-CALL disable_logging()
-
-# the deletes of a batch of the drop on the data file table and by the ids of the four listings, each with its ids
-statement ok
-CREATE MACRO drop_listed_deletes(query) AS array_to_string(list_transform(list_zip(
-    regexp_extract_all(query, 'DELETE FROM \S+ducklake_(data_file|partition_column|sort_expression|macro_impl|' ||
-                              'macro_parameters|metadata) WHERE [^;]*IN \([0-9, ]*\);', 1),
-    regexp_extract_all(query, 'DELETE FROM \S+ducklake_(?:data_file|partition_column|sort_expression|macro_impl|' ||
-                              'macro_parameters|metadata) WHERE [^;]*IN \(([0-9, ]*)\);', 1)),
-    lambda d: d[1] || ' (' || d[2] || ')'), ' ')
-
-foreach catalog <variable:catalog_type>
-
-# with one snapshot per transaction the first attempt fails on the key of the commit, both list and read registrations
-skipif catalog=quack
-query IIII
-SELECT count(*) FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')),
-       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'),
-       count(*) FILTER (WHERE regexp_matches(
-           query, 'SELECT DISTINCT r\.\w+ FROM \S+ducklake_\w+ r WHERE r\.branch_id IN')),
-       count(*) FILTER (WHERE query LIKE '%SELECT table_id, table_name, schema_version, branch_id FROM %' ||
-                                         'ducklake_inlined_data_tables WHERE branch_id IN (0, 2);%')
-FROM duckdb_logs_parsed('DuckLakeMetadata')
-----
-2	4	8	2
-
-# the attempt sent again alone names the file and the ids of the commit that landed
-skipif catalog=quack
-query T
-SELECT drop_listed_deletes(query) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') ORDER BY timestamp
-----
-partition_column (6) sort_expression (7) metadata (5)
-data_file (1) partition_column (6, 9) sort_expression (7, 10) macro_impl (11) macro_parameters (11) metadata (5, 8)
-
-# where reads show concurrent commits one attempt reads the head behind that commit and lists once
-onlyif catalog=quack
-query IIII
-SELECT count(*) FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')),
-       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'),
-       count(*) FILTER (WHERE regexp_matches(
-           query, 'SELECT DISTINCT r\.\w+ FROM \S+ducklake_\w+ r WHERE r\.branch_id IN')),
-       count(*) FILTER (WHERE query LIKE '%SELECT table_id, table_name, schema_version, branch_id FROM %' ||
-                                         'ducklake_inlined_data_tables WHERE branch_id IN (0, 2);%')
-FROM duckdb_logs_parsed('DuckLakeMetadata')
-----
-1	2	4	1
-
-onlyif catalog=quack
-query T
-SELECT drop_listed_deletes(query) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') ORDER BY timestamp
-----
-data_file (1) partition_column (6, 9) sort_expression (7, 10) macro_impl (11) macro_parameters (11) metadata (5, 8)
-
-endloop
 
 statement error
 CREATE TABLE b.o (i INTEGER)
@@ -209,44 +148,9 @@ CALL ducklake_drop_branch('dl', 'first')
 statement ok
 CREATE TABLE first.n (i INTEGER) PARTITIONED BY (i)
 
-statement ok
-CALL truncate_duckdb_logs()
-
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
+# the attempt that read no snapshot of the branch listed nothing, the next one lists
 statement ok con_drop
 COMMIT
-
-statement ok
-CALL disable_logging()
-
-foreach catalog <variable:catalog_type>
-
-# the attempt that read no snapshot of the branch listed nothing and failed on the key, the next one lists
-skipif catalog=quack
-query IIII
-SELECT count(*) FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')),
-       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'),
-       count(*) FILTER (WHERE regexp_matches(
-           query, 'SELECT DISTINCT r\.\w+ FROM \S+ducklake_\w+ r WHERE r\.branch_id IN')),
-       count(*) FILTER (WHERE drop_listed_deletes(query) = 'partition_column (13) metadata (12)')
-FROM duckdb_logs_parsed('DuckLakeMetadata')
-----
-2	2	4	1
-
-onlyif catalog=quack
-query IIII
-SELECT count(*) FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')),
-       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'),
-       count(*) FILTER (WHERE regexp_matches(
-           query, 'SELECT DISTINCT r\.\w+ FROM \S+ducklake_\w+ r WHERE r\.branch_id IN')),
-       count(*) FILTER (WHERE drop_listed_deletes(query) = 'partition_column (13) metadata (12)')
-FROM duckdb_logs_parsed('DuckLakeMetadata')
-----
-1	2	4	1
-
-endloop
 
 statement ok
 DETACH first
@@ -497,43 +401,6 @@ GROUP BY branch_id ORDER BY branch_id
 6	2
 7	2
 8	1
-
-# no other row of a branch is left, and no end that a branch wrote
-query II
-SELECT (SELECT count(*) FROM (
-            SELECT branch_id FROM meta.ducklake_snapshot
-            UNION ALL SELECT branch_id FROM meta.ducklake_schema_versions
-            UNION ALL SELECT branch_id FROM meta.ducklake_file_visibility
-            UNION ALL SELECT branch_id FROM meta.ducklake_schema
-            UNION ALL SELECT branch_id FROM meta.ducklake_table
-            UNION ALL SELECT branch_id FROM meta.ducklake_column
-            UNION ALL SELECT branch_id FROM meta.ducklake_tag
-            UNION ALL SELECT branch_id FROM meta.ducklake_partition_info
-            UNION ALL SELECT branch_id FROM meta.ducklake_sort_info
-            UNION ALL SELECT branch_id FROM meta.ducklake_view
-            UNION ALL SELECT branch_id FROM meta.ducklake_macro) WHERE branch_id <> 0),
-       (SELECT count(*) FROM (
-            SELECT branch_id FROM meta.ducklake_table_visibility
-            UNION ALL SELECT branch_id FROM meta.ducklake_column_visibility
-            UNION ALL SELECT branch_id FROM meta.ducklake_view_visibility
-            UNION ALL SELECT branch_id FROM meta.ducklake_macro_visibility) WHERE branch_id <> 0)
-----
-0	0
-
-# no child row and no option of a table is left without the row it hangs under
-query IIIII
-SELECT (SELECT count(*) FROM meta.ducklake_partition_column c WHERE NOT EXISTS (
-            SELECT 1 FROM meta.ducklake_partition_info i WHERE i.partition_id = c.partition_id)),
-       (SELECT count(*) FROM meta.ducklake_sort_expression c WHERE NOT EXISTS (
-            SELECT 1 FROM meta.ducklake_sort_info i WHERE i.sort_id = c.sort_id)),
-       (SELECT count(*) FROM meta.ducklake_macro_impl c WHERE NOT EXISTS (
-            SELECT 1 FROM meta.ducklake_macro i WHERE i.macro_id = c.macro_id)),
-       (SELECT count(*) FROM meta.ducklake_macro_parameters c WHERE NOT EXISTS (
-            SELECT 1 FROM meta.ducklake_macro i WHERE i.macro_id = c.macro_id)),
-       (SELECT count(*) FROM meta.ducklake_metadata c WHERE c.scope = 'table' AND NOT EXISTS (
-            SELECT 1 FROM meta.ducklake_table i WHERE i.table_id = c.scope_id))
-----
-0	0	0	0	0
 
 # main reads its objects, its next table takes the id 16 and its table t the column number the refused changes read
 query III

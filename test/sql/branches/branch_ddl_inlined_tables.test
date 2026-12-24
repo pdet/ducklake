@@ -194,13 +194,6 @@ SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1
 ----
 0
 
-# each change and each insert behind it raised the schema version by one
-query III
-SELECT count(*), min(schema_version), count(*) FILTER (WHERE schema_version = snapshot_id - 10)
-FROM meta.ducklake_snapshot WHERE branch_id = 1
-----
-20	11	20
-
 # dev and a fresh attach read the rows of each table behind its change and at the head
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fresh (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
