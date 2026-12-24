@@ -925,6 +925,7 @@
         "test/sql/branches/branch_revert.test",
         "test/sql/branches/branch_revert_beside_merge.test",
         "test/sql/branches/branch_revert_call_reads.test",
+        "test/sql/branches/branch_revert_changed_twice.test",
         "test/sql/branches/branch_revert_commits.test",
         "test/sql/branches/branch_revert_encrypted.test",
         "test/sql/branches/branch_revert_concurrent.test",

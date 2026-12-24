@@ -603,6 +603,7 @@
       "reason": "On Quack a revert refuses a commit that inlined rows",
       "paths": [
         "test/sql/branches/branch_revert.test",
+        "test/sql/branches/branch_revert_changed_twice.test",
         "test/sql/branches/branch_revert_concurrent_flush.test",
         "test/sql/branches/branch_revert_concurrent_inlined.test",
         "test/sql/branches/branch_revert_inlined.test",
