@@ -96,7 +96,7 @@ FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
 
 # every snapshot of dev lands four above its id, the tag commits and the tag of a commit with an answer stay
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 2: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 2: 'main'})
 ----
 6	10	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
 7	11	{tags_created=[v1]}	NULL	0	{}
@@ -105,7 +105,7 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables
 10	14	{tags_created=[base], tags_dropped=[base]}	NULL	0	{}
 
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
 ----
 6	10	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
 7	11	{tags_created=[v1]}	NULL	0	{}

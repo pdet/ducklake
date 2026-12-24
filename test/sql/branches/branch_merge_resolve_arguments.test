@@ -53,39 +53,39 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev
 
 # an answer is one of two words
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'theirs'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'theirs'})
 ----
 The resolve_tables option must map table ids to 'main' or 'both', each table once
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: NULL})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: NULL})
 ----
 The resolve_tables option must map table ids to 'main' or 'both', each table once
 
 # a key is the id of a table
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {-1: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {-1: 'main'})
 ----
 The resolve_tables option must map table ids to 'main' or 'both', each table once
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {'t': 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {'t': 'main'})
 ----
 Could not convert string 't' to INT64
 
 # a map holds no key twice and no NULL key
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 1: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 1: 'both'})
 ----
 Map keys must be unique
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {NULL: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {NULL: 'main'})
 ----
 Map keys can not be NULL
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => NULL)
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => NULL)
 ----
 The resolve_tables option must be a non-null map.
 
@@ -109,42 +109,42 @@ attempting to merge branch "dev" - but its snapshot 4 meets snapshot 5 of main -
 
 # main for t takes the conflict of the first snapshot, the words are read without their case
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'MAIN'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'MAIN'})
 ----
 4	6	{}	NULL	0	{main=[1]}
 5	7	{tables_inserted_into=[2]}	NULL	0	{}
 
 # a key names a table with a conflict: u meets nothing and no table has the id 7
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {2: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {2: 'main'})
 ----
 Cannot merge branch "dev", resolve_tables names table 2, which has no conflict in this merge
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'main'})
 ----
 Cannot merge branch "dev", resolve_tables names table 2, which has no conflict in this merge
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {7: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {7: 'main'})
 ----
 Cannot merge branch "dev", resolve_tables names table 7, which has no conflict in this merge
 
 # both for t passes the conflict and leaves the insert of the branch in its snapshot
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'Both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'Both'})
 ----
 4	6	{tables_inserted_into=[1]}	NULL	0	{both=[1]}
 5	7	{tables_inserted_into=[2]}	NULL	0	{}
 
 # a key both names a table with a conflict of its own
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 7: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 7: 'both'})
 ----
 Cannot merge branch "dev", resolve_tables names table 7, which has no conflict in this merge
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 2: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 2: 'both'})
 ----
 Cannot merge branch "dev", resolve_tables names table 2, which has no conflict in this merge
 
@@ -159,7 +159,7 @@ statement ok
 BEGIN
 
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
 4	6	{}	NULL	0	{main=[1]}
 5	7	{tables_inserted_into=[2]}	NULL	0	{}
@@ -188,13 +188,13 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement error
-SELECT * FROM ducklake_merge_branch('dev', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dev', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
 ----
 A DuckLake attached at a branch does not support merging branches yet: merge branches on an attach of main
 
 # a word that is no answer is refused before the attach is looked at
 statement error
-SELECT * FROM ducklake_merge_branch('dev', 'dev', dry_run => true, resolve_tables => MAP {1: 'theirs'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dev', 'dev', dry_run => true, resolve_tables => MAP {1: 'theirs'})
 ----
 The resolve_tables option must map table ids to 'main' or 'both', each table once
 
@@ -221,12 +221,12 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'cal
 6	7	NULL
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'calm', dry_run => true, resolve_tables => MAP {1: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'calm', dry_run => true, resolve_tables => MAP {1: 'main'})
 ----
 Cannot merge branch "calm", resolve_tables names table 1, which has no conflict in this merge
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'calm', dry_run => true, resolve_tables => MAP {1: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'calm', dry_run => true, resolve_tables => MAP {1: 'both'})
 ----
 Cannot merge branch "calm", resolve_tables names table 1, which has no conflict in this merge
 
@@ -240,7 +240,7 @@ SELECT count(*) FROM ducklake_merge_branch('dl', 'quiet', dry_run => true)
 0
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'quiet', dry_run => true, resolve_tables => MAP {1: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'quiet', dry_run => true, resolve_tables => MAP {1: 'main'})
 ----
 Cannot merge branch "quiet", resolve_tables names table 1, which has no conflict in this merge
 

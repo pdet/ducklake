@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_rebase_reset_inlined_deleted_twice.test
-# description: a rebase of a reset branch is refused where a delete file behind the reset covers a kept inlined deletion
+# description: a rebase of a reset branch lets a delete file behind the reset stand for a kept inlined deletion
 # group: [branches]
 
 require ducklake
@@ -38,26 +38,41 @@ SELECT count(*) FROM dev.t
 statement ok
 DETACH dev
 
-statement error
-SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
-----
-Cannot rebase branch "dev" yet, it deleted from a data file before and behind the snapshot it was reset to
+foreach dry_run true false
 
-statement error
-CALL ducklake_rebase_branch('dl', 'dev')
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_rebase_branch('dl', 'dev', dry_run => {dry_run})
 ----
-Cannot rebase branch "dev" yet, it deleted from a data file before and behind the snapshot it was reset to
+4	5	0
+5	6	1
+
+endloop
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-1	(empty)	0	3
-2	dev	1	4
+3	dev	0	4
 
+# the inlined deletion of main alone is left
 query IIII
 SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
 ----
-0	0	4	1
-0	1	5	1
 1	0	4	0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query III
+SELECT (SELECT count(*) FROM dev.t AT (VERSION => 4)), (SELECT count(*) FROM dev.t AT (VERSION => 5)),
+    (SELECT count(*) FROM dev.t)
+----
+79	78	77
+
+statement ok
+DETACH dev
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

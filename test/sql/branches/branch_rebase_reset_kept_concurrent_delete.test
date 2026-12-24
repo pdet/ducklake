@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_rebase_reset_kept_concurrent_delete.test
-# description: the commit of a rebase of a reset branch is refused for a delete of the branch behind its call
+# description: the commit of a rebase of a reset branch takes a delete of the branch behind its call
 # group: [branches]
 
 require ducklake

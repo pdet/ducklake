@@ -175,10 +175,10 @@ SELECT len(regexp_extract_all(commit_batch(), 'INSERT INTO \S*ducklake_snapshot 
 ----
 1	true
 
-# the successor of the delete file is added under kid at the snapshot kid added the file at, the moves follow it
+# the successor of the delete file is added under dev at the snapshot the file lands at, the moves follow it
 query II
 SELECT regexp_matches(commit_batch(),
-        'INSERT INTO \S*ducklake_delete_file_visibility VALUES \(2, 1, \d+, 6, FALSE\); ?' ||
+        'INSERT INTO \S*ducklake_delete_file_visibility VALUES \(1, 1, \d+, 7, FALSE\); ?' ||
         move_of('ducklake_file_visibility', 'branch_id', 'snapshot_id') ||
         move_of('ducklake_delete_file_visibility', 'branch_id', 'snapshot_id')),
     regexp_matches(commit_batch(), 'ducklake_delete_file_visibility VALUES \(0, ')

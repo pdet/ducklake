@@ -81,7 +81,7 @@ SELECT table_id, branch_change, main_change, snapshots, answers FROM ducklake_me
 
 # the merge writes the delete file of k again, with the snapshots its deletions land at
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
 ----
 6	9	{tables_deleted_from=[1]}	NULL	1	{both=[1]}
 7	10	{tables_deleted_from=[1]}	NULL	0	{both=[1]}

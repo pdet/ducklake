@@ -139,15 +139,15 @@ FROM ducklake_merge_conflicts('dl', 'dev')
 6	delete_attempted_on_table	inlined_insert	18	19	[main, both]
 
 # an answer is given per table: the snapshots of the other tables keep their conflicts
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 2: 'both'})
 ----
-13	20	{tables_inserted_into=[1]}	NULL	0	{both=[1]}
-14	21	{tables_deleted_from=[2]}	NULL	0	{both=[2]}
-15	22	{tables_inserted_into=[3]}	snapshot 16 of main - attempting to insert into table with index "3" - but another transaction has deleted from it	0	{}
-16	23	{tables_deleted_from=[4]}	snapshot 17 of main - attempting to delete from table with index "4" - but another transaction has inserted into it	0	{}
-17	24	{tables_inserted_into=[5], tables_delete_attempted=[5]}	snapshot 18 of main - attempting to delete from table with index "5" - but another transaction has inserted into it	0	{}
-18	25	{tables_inserted_into=[6], tables_delete_attempted=[6]}	snapshot 19 of main - attempting to delete from table with index "6" - but another transaction has inserted into it	0	{}
+13	20	{tables_inserted_into=[1]}	NULL	0	{both=[1]}	dev
+14	21	{tables_deleted_from=[2]}	NULL	0	{both=[2]}	dev
+15	22	{tables_inserted_into=[3]}	snapshot 16 of main - attempting to insert into table with index "3" - but another transaction has deleted from it	0	{}	dev
+16	23	{tables_deleted_from=[4]}	snapshot 17 of main - attempting to delete from table with index "4" - but another transaction has inserted into it	0	{}	dev
+17	24	{tables_inserted_into=[5], tables_delete_attempted=[5]}	snapshot 18 of main - attempting to delete from table with index "5" - but another transaction has inserted into it	0	{}	dev
+18	25	{tables_inserted_into=[6], tables_delete_attempted=[6]}	snapshot 19 of main - attempting to delete from table with index "6" - but another transaction has inserted into it	0	{}	dev
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
@@ -155,27 +155,27 @@ CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'bo
 attempting to merge branch "dev" - but its snapshot 15 meets snapshot 16 of main - attempting to insert into table with index "3" - but another transaction has deleted from it
 
 # with both for every table each snapshot is replayed whole, and the merge returns the rows of its dry run
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
     resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'both', 5: 'both', 6: 'both'})
 ----
-13	20	{tables_inserted_into=[1]}	NULL	0	{both=[1]}
-14	21	{tables_deleted_from=[2]}	NULL	0	{both=[2]}
-15	22	{tables_inserted_into=[3]}	NULL	0	{both=[3]}
-16	23	{tables_deleted_from=[4]}	NULL	0	{both=[4]}
-17	24	{tables_inserted_into=[5], tables_delete_attempted=[5]}	NULL	0	{both=[5]}
-18	25	{tables_inserted_into=[6], tables_delete_attempted=[6]}	NULL	0	{both=[6]}
+13	20	{tables_inserted_into=[1]}	NULL	0	{both=[1]}	dev
+14	21	{tables_deleted_from=[2]}	NULL	0	{both=[2]}	dev
+15	22	{tables_inserted_into=[3]}	NULL	0	{both=[3]}	dev
+16	23	{tables_deleted_from=[4]}	NULL	0	{both=[4]}	dev
+17	24	{tables_inserted_into=[5], tables_delete_attempted=[5]}	NULL	0	{both=[5]}	dev
+18	25	{tables_inserted_into=[6], tables_delete_attempted=[6]}	NULL	0	{both=[6]}	dev
 
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_merge_branch('dl', 'dev',
     resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'both', 5: 'both', 6: 'both'})
 ----
-13	20	{tables_inserted_into=[1]}	NULL	0	{both=[1]}
-14	21	{tables_deleted_from=[2]}	NULL	0	{both=[2]}
-15	22	{tables_inserted_into=[3]}	NULL	0	{both=[3]}
-16	23	{tables_deleted_from=[4]}	NULL	0	{both=[4]}
-17	24	{tables_inserted_into=[5], tables_delete_attempted=[5]}	NULL	0	{both=[5]}
-18	25	{tables_inserted_into=[6], tables_delete_attempted=[6]}	NULL	0	{both=[6]}
+13	20	{tables_inserted_into=[1]}	NULL	0	{both=[1]}	dev
+14	21	{tables_deleted_from=[2]}	NULL	0	{both=[2]}	dev
+15	22	{tables_inserted_into=[3]}	NULL	0	{both=[3]}	dev
+16	23	{tables_deleted_from=[4]}	NULL	0	{both=[4]}	dev
+17	24	{tables_inserted_into=[5], tables_delete_attempted=[5]}	NULL	0	{both=[5]}	dev
+18	25	{tables_inserted_into=[6], tables_delete_attempted=[6]}	NULL	0	{both=[6]}	dev
 
 # the copied lists are those of the branch, the snapshot of the merge records the tables that took both
 query IIT

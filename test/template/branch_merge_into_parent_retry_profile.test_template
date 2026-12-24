@@ -137,7 +137,7 @@ DETACH at_k2
 statement ok con1
 SET ducklake_max_retry_count = 3
 
-# a delete of dev lands while a merge of k2 is open, the rule finds dev in the conflict of every later attempt
+# a delete of dev lands while a merge of k2 is open, the rule finds dev in the conflict
 statement ok con1
 BEGIN
 
@@ -166,23 +166,14 @@ CALL disable_logging()
 
 foreach catalog <variable:catalog_type>
 
-# the first attempt, three retries and the look for a conflict behind them each listed the branches, one sent a batch
-# the four the conflict ended listed the branches once more
-skipif catalog=postgres
+# the conflict of a merge is final, the second attempt ends it as it did without the rule and none follows
 skipif catalog=quack
-query III
-SELECT listings, head_reads, snapshot_inserts FROM commit_log()
-----
-9	5	1
-
-# no profile is registered for a PostgreSQL catalog, the second attempt ends the merge as it did without the rule
-onlyif catalog=postgres
 query III
 SELECT listings, head_reads, snapshot_inserts FROM commit_log()
 ----
 3	2	1
 
-# none is registered for a Quack catalog either, the first attempt ends it
+# on a Quack catalog the first attempt ends it
 onlyif catalog=quack
 query III
 SELECT listings, head_reads, snapshot_inserts FROM commit_log()

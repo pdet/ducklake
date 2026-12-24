@@ -50,7 +50,7 @@ FROM ducklake_merge_conflicts('dl', 'own')
 data file	1	t	3	4	2	[main, both]
 
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'own', dry_run => true, resolve_tables => MAP {1: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'own', dry_run => true, resolve_tables => MAP {1: 'main'})
 ----
 3	5	{}	NULL	0	{main=[1]}
 4	6	{}	NULL	0	{main=[1]}
@@ -65,7 +65,7 @@ SELECT * FROM ducklake_merge_conflicts('dl', 'own')
 Cannot merge branch "own", it holds no changes row for 1 of its 2 snapshots since snapshot 2, which it continues from
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'own', dry_run => true, resolve_tables => MAP {1: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'own', dry_run => true, resolve_tables => MAP {1: 'main'})
 ----
 it holds no changes row for 1 of its 2 snapshots since snapshot 2
 
@@ -88,7 +88,7 @@ SELECT * FROM ducklake_merge_conflicts('dl', 'own')
 Cannot merge branch "own", main holds no changes row for 1 of its 2 snapshots since snapshot 2
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'own', dry_run => true, resolve_tables => MAP {1: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'own', dry_run => true, resolve_tables => MAP {1: 'main'})
 ----
 main holds no changes row for 1 of its 2 snapshots since snapshot 2
 

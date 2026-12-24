@@ -243,7 +243,7 @@ foreach dry_run true false
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'top', dry_run => {dry_run})
 ----
-Cannot rebase branch "below" yet, it holds inlined rows
+Cannot rebase branch "below" yet, an inlined data table of main holds rows of the branch
 
 endloop
 

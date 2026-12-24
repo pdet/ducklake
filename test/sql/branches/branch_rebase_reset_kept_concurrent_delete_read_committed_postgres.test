@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_rebase_reset_kept_concurrent_delete_read_committed_postgres.test
-# description: under READ COMMITTED the rebase of a reset branch is refused for a late delete of the branch
+# description: under READ COMMITTED the rebase of a reset branch takes a late delete of the branch
 # group: [branches]
 
 require ducklake

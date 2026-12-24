@@ -60,13 +60,13 @@ DELETE FROM dl.t WHERE i = 1
 statement ok con1
 BEGIN
 
-query IITTIT con1
+query IITTITT con1
 SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
-8	10	{}	NULL	0	{main=[1]}
-9	11	{tables_inserted_into=[3]}	NULL	0	{}
-10	12	{tables_deleted_from=[2]}	NULL	1	{}
-11	13	{tables_deleted_from=[2]}	NULL	0	{}
+8	10	{}	NULL	0	{main=[1]}	dev
+9	11	{tables_inserted_into=[3]}	NULL	0	{}	dev
+10	12	{tables_deleted_from=[2]}	NULL	1	{}	dev
+11	13	{tables_deleted_from=[2]}	NULL	0	{}	dev
 
 # the branch commits its snapshot 12 behind the call
 statement ok con2
@@ -128,14 +128,14 @@ SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
 statement ok con1
 BEGIN
 
-query IITTIT con1
+query IITTITT con1
 SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
-8	10	{}	NULL	0	{main=[1]}
-9	11	{tables_inserted_into=[3]}	NULL	0	{}
-10	12	{tables_deleted_from=[2]}	NULL	1	{}
-11	13	{tables_deleted_from=[2]}	NULL	0	{}
-12	14	{tables_inserted_into=[3]}	NULL	0	{}
+8	10	{}	NULL	0	{main=[1]}	dev
+9	11	{tables_inserted_into=[3]}	NULL	0	{}	dev
+10	12	{tables_deleted_from=[2]}	NULL	1	{}	dev
+11	13	{tables_deleted_from=[2]}	NULL	0	{}	dev
+12	14	{tables_inserted_into=[3]}	NULL	0	{}	dev
 
 # main deletes from u behind the call, a table without an answer
 statement ok con2
@@ -190,14 +190,14 @@ SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
 statement ok con1
 BEGIN
 
-query IITTIT con1
+query IITTITT con1
 SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 3: 'main'})
 ----
-8	11	{}	NULL	0	{main=[1]}
-9	12	{}	NULL	0	{main=[3]}
-10	13	{tables_deleted_from=[2]}	NULL	1	{}
-11	14	{tables_deleted_from=[2]}	NULL	0	{}
-12	15	{}	NULL	0	{main=[3]}
+8	11	{}	NULL	0	{main=[1]}	dev
+9	12	{}	NULL	0	{main=[3]}	dev
+10	13	{tables_deleted_from=[2]}	NULL	1	{}	dev
+11	14	{tables_deleted_from=[2]}	NULL	0	{}	dev
+12	15	{}	NULL	0	{main=[3]}	dev
 
 # main commits to another table behind the call
 statement ok con2

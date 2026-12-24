@@ -194,22 +194,27 @@ CALL ducklake_create_branch('dl', 'low', from_branch => 'top', version => 18)
 statement ok
 CALL ducklake_reset_branch('dl', 'top', version => 17)
 
-foreach verb merge rebase
-
-statement error
-CALL ducklake_{verb}_branch('dl', 'top')
+# low moves along with the deletion it reads, the other one stays behind
+query TIII
+SELECT branch_name, source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'top')
 ----
-Cannot rebase branch "low" yet, a file of the commits a reset kept holds rows or deletions of the commits the reset undid
+top	17	20	0
+low	18	21	1
 
-endloop
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'low')
+
+query T
+SELECT list(i ORDER BY i) FROM low.w
+----
+[2, 3]
+
+statement ok
+DETACH low
 
 statement ok
 CALL ducklake_drop_branch('dl', 'low')
-
-query TII
-SELECT branch_name, source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'top')
-----
-top	17	21
 
 query T
 SELECT list(i ORDER BY i) FROM dl.t

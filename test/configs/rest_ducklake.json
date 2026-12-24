@@ -1519,6 +1519,8 @@
         "test/sql/branches/branch_merge_into_parent_inlined_retried.test",
         "test/sql/branches/branch_merge_into_parent_inlined_versions.test",
         "test/sql/branches/branch_merge_into_parent_kept_inlined.test",
+        "test/sql/branches/branch_merge_into_parent_kept_inlined_shared.test",
+        "test/sql/branches/branch_merge_into_parent_kept_inlined_further.test",
         "test/sql/branches/branch_merge_into_parent_kept_inlined_one_name.test",
         "test/sql/branches/branch_merge_into_parent_reset_shared.test",
         "test/sql/branches/branch_merge_replay_foreign_file.test",

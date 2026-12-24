@@ -57,14 +57,14 @@ statement ok
 DETACH dev
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
+Cannot rebase branch "kid" yet, the commits its reset kept hold inlined rows
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
+Cannot rebase branch "kid" yet, the commits its reset kept hold inlined rows
 
 # nothing moved, the table of the old row holds the rows both branches read through it
 query II

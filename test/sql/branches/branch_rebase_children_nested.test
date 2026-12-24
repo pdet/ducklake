@@ -139,7 +139,7 @@ foreach dry_run true false
 statement error
 SELECT * FROM ducklake_rebase_branch('dl', 'up', dry_run => {dry_run})
 ----
-Cannot rebase branch "low" yet, it holds inlined rows
+Cannot rebase branch "low" yet, an inlined data table of main holds rows of the branch
 
 endloop
 

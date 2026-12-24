@@ -38,10 +38,10 @@ DELETE FROM dl.t WHERE i BETWEEN 10 AND 24
 statement ok con1
 BEGIN
 
-query IITTIT con1
+query IITTITT con1
 SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
 ----
-3	5	{tables_deleted_from=[1]}	NULL	1	{both=[1]}
+3	5	{tables_deleted_from=[1]}	NULL	1	{both=[1]}	dev
 
 # main writes its delete file again behind the call, at 5, with fifteen rows more
 statement ok con2
@@ -112,10 +112,10 @@ DELETE FROM dl.t WHERE i = 55
 statement ok con1
 BEGIN
 
-query IITTIT con1
+query IITTITT con1
 SELECT * FROM ducklake_merge_branch('dl', 'own', resolve_tables => MAP {1: 'both'})
 ----
-8	10	{tables_deleted_from=[1]}	NULL	1	{both=[1]}
+8	10	{tables_deleted_from=[1]}	NULL	1	{both=[1]}	own
 
 # main replaces thirteen rows of the file of the branch behind the call, at 10: the answer no longer holds
 statement ok con2

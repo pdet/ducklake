@@ -349,10 +349,16 @@ DETACH at_undone
 statement ok
 CALL ducklake_reset_branch('dl', 'undone', version => 24)
 
-statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'undone')
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'undone')
 ----
-Cannot merge branch "undone" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
+23	24	0
+24	25	1
+
+query I
+SELECT list(i ORDER BY i) FROM at_side.t WHERE i >= 50
+----
+[51, 52]
 
 # twice deletes from the file it inserted, a reset keeps this, and deletes from that file again behind the reset
 statement ok
@@ -375,7 +381,7 @@ statement ok
 DETACH at_twice
 
 statement ok
-CALL ducklake_reset_branch('dl', 'twice', version => 25)
+CALL ducklake_reset_branch('dl', 'twice', version => 27)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_twice (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -387,10 +393,17 @@ DELETE FROM at_twice.t WHERE i = 61
 statement ok
 DETACH at_twice
 
-statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'twice')
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'twice')
 ----
-Cannot merge branch "twice" yet, it deleted from a data file before and behind the snapshot it was reset to
+26	27	0
+27	28	0
+28	29	1
+
+query I
+SELECT list(i ORDER BY i) FROM at_side.t WHERE i >= 60
+----
+[62]
 
 include test/template/branch_merge_named_files.test_template
 

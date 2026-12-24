@@ -1,5 +1,5 @@
 # name: test/sql/branches/sqlite_wal_branch_rebase_reset_kept_concurrent_delete.test
-# description: on a SQLite catalog in WAL mode the rebase of a reset branch is refused for a late delete of the branch
+# description: on a SQLite catalog in WAL mode the rebase of a reset branch takes a late delete of the branch
 # group: [branches]
 
 require ducklake

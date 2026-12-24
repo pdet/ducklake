@@ -72,7 +72,7 @@ statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
 ----
 3	6	{inlined_delete=[1]}	NULL	0	{both=[1]}
 4	7	{inlined_delete=[1]}	NULL	0	{both=[1]}

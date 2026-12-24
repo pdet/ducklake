@@ -96,7 +96,7 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('dl', dry_run => true, version
 1
 
 # the plan names the five tag commits, each four above its snapshot of dev
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true) WHERE changes::VARCHAR LIKE '%tags_%'
 ORDER BY source_snapshot
 ----

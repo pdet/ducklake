@@ -64,17 +64,20 @@ include test/template/branch_named_files.test_template
 
 include test/template/branch_stored_files.test_template
 
-# dev deletes from the first file of main, as the kept commits do, which a merge refuses yet and a rebase does not
+# dev deletes from the first file of main, as the kept commits do
 statement ok
 DELETE FROM dev.t WHERE i = 3
 
 statement ok
 DETACH dev
 
-statement error
-CALL ducklake_merge_branch('dl', 'dev')
+query TII
+SELECT branch_name, count(*), count(conflict) FROM ducklake_merge_branch('dl', 'dev', dry_run => true) GROUP BY ALL
+ORDER BY ALL
 ----
-Cannot merge branch "dev" yet, it deleted from a data file before and behind the snapshot it was reset to
+dev	6	0
+kid	8	0
+mid	1	0
 
 statement ok
 INSERT INTO dl.u VALUES (2)

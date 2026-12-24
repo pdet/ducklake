@@ -44,10 +44,10 @@ DELETE FROM dl.t WHERE i IN (3, 20)
 statement ok con1
 BEGIN
 
-query IITTIT con1
+query IITTITT con1
 SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
 ----
-5	7	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
+5	7	{tables_deleted_from=[1]}	NULL	0	{both=[1]}	dev
 
 # main deletes another row of the file behind the call, at 7
 statement ok con2
@@ -135,10 +135,10 @@ DELETE FROM dl.t WHERE i < 111
 statement ok con1
 BEGIN
 
-query IITTIT con1
+query IITTITT con1
 SELECT * FROM ducklake_merge_branch('dl', 'own', resolve_tables => MAP {1: 'both'})
 ----
-11	13	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
+11	13	{tables_deleted_from=[1]}	NULL	0	{both=[1]}	own
 
 # main ends the file behind the call, at 13, by a delete of the rows that are left
 statement ok con2
@@ -207,10 +207,10 @@ DELETE FROM dl.t WHERE i < 211
 statement ok con1
 BEGIN
 
-query IITTIT con1
+query IITTITT con1
 SELECT * FROM ducklake_merge_branch('dl', 'hold', resolve_tables => MAP {1: 'both'})
 ----
-17	19	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
+17	19	{tables_deleted_from=[1]}	NULL	0	{both=[1]}	hold
 
 # main replaces the rows that are left behind the call, at 19: its end of the file also inserts
 statement ok con2
@@ -278,10 +278,10 @@ SET VARIABLE scheduled_before = (SELECT count(*) FROM meta.ducklake_files_schedu
 statement ok con1
 BEGIN
 
-query IITTIT con1
+query IITTITT con1
 SELECT * FROM ducklake_merge_branch('dl', 'late', resolve_tables => MAP {1: 'both'})
 ----
-22	24	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
+22	24	{tables_deleted_from=[1]}	NULL	0	{both=[1]}	late
 
 # main commits on another table behind the call, at 24
 statement ok con2

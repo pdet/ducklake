@@ -88,7 +88,7 @@ FROM ducklake_merge_conflicts('dl', 'dev')
 
 # both passes that rule, and the inserts of the same transactions land
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
 ----
 6	11	{tables_inserted_into=[3], tables_delete_attempted=[1]}	NULL	0	{both=[1]}
 7	12	{tables_inserted_into=[3], tables_delete_attempted=[2]}	NULL	0	{both=[2]}

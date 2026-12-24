@@ -56,13 +56,13 @@ endloop
 statement ok con1
 BEGIN
 
-query IITTIT con1
+query IITTITT con1
 SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'both'})
 ----
-9	14	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
-10	15	{tables_inserted_into=[2]}	NULL	0	{both=[2]}
-11	16	{tables_inserted_into=[3]}	NULL	0	{both=[3]}
-12	17	{tables_inserted_into=[4]}	NULL	0	{both=[4]}
+9	14	{tables_deleted_from=[1]}	NULL	0	{both=[1]}	dev
+10	15	{tables_inserted_into=[2]}	NULL	0	{both=[2]}	dev
+11	16	{tables_inserted_into=[3]}	NULL	0	{both=[3]}	dev
+12	17	{tables_inserted_into=[4]}	NULL	0	{both=[4]}	dev
 
 # main alters u behind the call: no answer both passes that
 statement ok con2
@@ -119,13 +119,13 @@ SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
 statement ok con1
 BEGIN
 
-query IITTIT con1
+query IITTITT con1
 SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main', 3: 'both', 4: 'both'})
 ----
-9	15	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
-10	16	{}	NULL	0	{main=[2]}
-11	17	{tables_inserted_into=[3]}	NULL	0	{both=[3]}
-12	18	{tables_inserted_into=[4]}	NULL	0	{both=[4]}
+9	15	{tables_deleted_from=[1]}	NULL	0	{both=[1]}	dev
+10	16	{}	NULL	0	{main=[2]}	dev
+11	17	{tables_inserted_into=[3]}	NULL	0	{both=[3]}	dev
+12	18	{tables_inserted_into=[4]}	NULL	0	{both=[4]}	dev
 
 statement ok con2
 UPDATE dl.t SET i = 100 WHERE i = 1
@@ -139,13 +139,13 @@ attempting to merge branch "dev" with answers - but table 1 cannot take both any
 statement ok con1
 BEGIN
 
-query IITTIT con1
+query IITTITT con1
 SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both', 4: 'both'})
 ----
-9	16	{}	NULL	0	{main=[1]}
-10	17	{}	NULL	0	{main=[2]}
-11	18	{tables_inserted_into=[3]}	NULL	0	{both=[3]}
-12	19	{tables_inserted_into=[4]}	NULL	0	{both=[4]}
+9	16	{}	NULL	0	{main=[1]}	dev
+10	17	{}	NULL	0	{main=[2]}	dev
+11	18	{tables_inserted_into=[3]}	NULL	0	{both=[3]}	dev
+12	19	{tables_inserted_into=[4]}	NULL	0	{both=[4]}	dev
 
 statement ok con2
 DROP TABLE dl.w
@@ -169,13 +169,13 @@ SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
 statement ok con1
 BEGIN
 
-query IITTIT con1
+query IITTITT con1
 SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'both'})
 ----
-9	17	{}	NULL	0	{main=[1]}
-10	18	{}	NULL	0	{main=[2]}
-11	19	{}	NULL	0	{main=[3]}
-12	20	{tables_inserted_into=[4]}	NULL	0	{both=[4]}
+9	17	{}	NULL	0	{main=[1]}	dev
+10	18	{}	NULL	0	{main=[2]}	dev
+11	19	{}	NULL	0	{main=[3]}	dev
+12	20	{tables_inserted_into=[4]}	NULL	0	{both=[4]}	dev
 
 statement ok con2
 INSERT INTO dev.x VALUES (11)
@@ -189,14 +189,14 @@ attempting to merge branch "dev" with answers - but the branch has committed sin
 statement ok con1
 BEGIN
 
-query IITTIT con1
+query IITTITT con1
 SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'both'})
 ----
-9	17	{}	NULL	0	{main=[1]}
-10	18	{}	NULL	0	{main=[2]}
-11	19	{}	NULL	0	{main=[3]}
-12	20	{tables_inserted_into=[4]}	NULL	0	{both=[4]}
-13	21	{tables_inserted_into=[4]}	NULL	0	{both=[4]}
+9	17	{}	NULL	0	{main=[1]}	dev
+10	18	{}	NULL	0	{main=[2]}	dev
+11	19	{}	NULL	0	{main=[3]}	dev
+12	20	{tables_inserted_into=[4]}	NULL	0	{both=[4]}	dev
+13	21	{tables_inserted_into=[4]}	NULL	0	{both=[4]}	dev
 
 statement ok con2
 DELETE FROM dl.x WHERE i = 3
@@ -255,10 +255,10 @@ INSERT INTO dl.t VALUES (30)
 statement ok con1
 BEGIN
 
-query IITTIT con1
+query IITTITT con1
 SELECT * FROM ducklake_merge_branch('dl', 'dev2', resolve_tables => MAP {1: 'both'})
 ----
-25	27	{tables_deleted_from=[1]}	NULL	1	{both=[1]}
+25	27	{tables_deleted_from=[1]}	NULL	1	{both=[1]}	dev2
 
 # behind the call main inserts into t again and deletes from that data file, which the branch left alone
 statement ok con2

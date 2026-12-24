@@ -42,10 +42,10 @@ DELETE FROM dl.t WHERE i = 1
 statement ok con1
 BEGIN
 
-query IITTIT con1
+query IITTITT con1
 SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
-4	6	{}	NULL	0	{main=[1]}
+4	6	{}	NULL	0	{main=[1]}	dev
 
 # the branch commits to the answered table behind the call, a change the call did not show
 statement ok con2
@@ -82,11 +82,11 @@ SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
 statement ok con1
 BEGIN
 
-query IITTIT con1
+query IITTITT con1
 SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
-4	6	{}	NULL	0	{main=[1]}
-5	7	{}	NULL	0	{main=[1]}
+4	6	{}	NULL	0	{main=[1]}	dev
+5	7	{}	NULL	0	{main=[1]}	dev
 
 statement ok con2
 INSERT INTO dev.u VALUES (7)
@@ -97,12 +97,12 @@ COMMIT
 attempting to merge branch "dev" with answers - but the branch has committed since the call, its newest snapshot was 5 and is 6. Run the dry run again, in a new transaction
 
 # a call in a new transaction sees the three snapshots and merges them
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
-4	6	{}	NULL	0	{main=[1]}
-5	7	{}	NULL	0	{main=[1]}
-6	8	{tables_inserted_into=[2]}	NULL	0	{}
+4	6	{}	NULL	0	{main=[1]}	dev
+5	7	{}	NULL	0	{main=[1]}	dev
+6	8	{tables_inserted_into=[2]}	NULL	0	{}	dev
 
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 5

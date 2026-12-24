@@ -137,13 +137,13 @@ statement ok
 CALL truncate_duckdb_logs()
 
 statement ok
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
 
 statement ok
 UPDATE meta.ducklake_delete_file SET partial_max = NULL WHERE delete_file_id = 5
 
 statement ok
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
 
 statement ok
 CALL disable_logging()
@@ -192,7 +192,7 @@ Cannot merge branch "dev" yet, table 1 cannot take both: main holds the end of d
 
 # of two tables that cannot take both the lower id is named, not the table of the earlier snapshot
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {3: 'both', 1: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {3: 'both', 1: 'both'})
 ----
 Cannot merge branch "dev" yet, table 1 cannot take both: main holds the end of data file 0 since snapshot 9, which snapshot 12 of the branch deleted from
 
@@ -264,7 +264,7 @@ UPDATE meta.ducklake_delete_file SET partial_max = NULL WHERE delete_file_id = 4
 
 # the merge takes both for the three tables
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both'})
 ----
 10	17	{tables_deleted_from=[3]}	NULL	1	{both=[3]}
 11	18	{tables_deleted_from=[2]}	NULL	1	{both=[2]}

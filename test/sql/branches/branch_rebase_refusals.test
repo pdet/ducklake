@@ -816,7 +816,7 @@ statement ok
 BEGIN
 
 query IITTIT
-SELECT * EXCLUDE (resolved, branch_name) FROM ducklake_merge_branch('dl', 'dry', dry_run => true) UNION ALL
+SELECT * EXCLUDE (resolved) FROM ducklake_merge_branch('dl', 'dry', dry_run => true) UNION ALL
     SELECT * FROM ducklake_rebase_branch('dl', 'dry')
 ----
 13	14	{tables_inserted_into=[2]}	NULL	0	dry

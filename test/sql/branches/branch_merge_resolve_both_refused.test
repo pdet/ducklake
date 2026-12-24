@@ -172,13 +172,13 @@ table	9	NULL	deleted_from_table	[main, both]
 
 # a drop of main is final
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
 ----
 Cannot merge branch "dev", table 1 cannot take both: snapshot 23 of main dropped it
 
 # an alter of main is not passed yet
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {2: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {2: 'both'})
 ----
 Cannot merge branch "dev" yet, table 2 cannot take both: snapshot 24 of main altered it
 
@@ -218,7 +218,7 @@ statement ok
 UPDATE meta.ducklake_data_file SET data_file_id = 4000 WHERE data_file_id = 4
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {5: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {5: 'both'})
 ----
 Cannot merge branch "dev" yet, table 5 cannot take both: main holds no row of data file 4 any more, which snapshot 25 of the branch deleted from
 
@@ -246,7 +246,7 @@ table	4	NULL	inserted_into_table	[main]
 table	6	NULL	inlined_insert	[main, both]
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {4: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {4: 'both'})
 ----
 Cannot merge branch "dev" yet, table 4 cannot take both: main holds the end of data file 3 since snapshot 20, which snapshot 24 of the branch deleted from
 
@@ -271,7 +271,7 @@ WHERE branch_id = 1 AND snapshot_id = 29
 
 # the same call with main for the tables that cannot take both merges; f and n take main as well, h takes both
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'main',
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'main',
     5: 'both', 6: 'main', 7: 'both', 8: 'both', 9: 'both'})
 ----
 21	35	{}	NULL	0	{main=[1]}
@@ -351,12 +351,12 @@ statement ok
 DELETE FROM dl.c WHERE i = 3
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev2', dry_run => true, resolve_tables => MAP {3: 'main', 5: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev2', dry_run => true, resolve_tables => MAP {3: 'main', 5: 'both'})
 ----
 Cannot merge branch "dev2", table 3 cannot take main alone: snapshot 46 of the branch also changed table 5, which has no answer 'main'
 
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev2', dry_run => true, resolve_tables => MAP {3: 'both', 5: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev2', dry_run => true, resolve_tables => MAP {3: 'both', 5: 'both'})
 ----
 46	49	{tables_inserted_into=[3, 5]}	NULL	0	{both=[3, 5]}
 
@@ -411,7 +411,7 @@ SELECT table_id, main_change, answers FROM ducklake_merge_conflicts('dl', 'dev2'
 6	inlined_delete	[main]
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev2', dry_run => true,
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev2', dry_run => true,
     resolve_tables => MAP {3: 'both', 5: 'both', 6: 'both'})
 ----
 Cannot merge branch "dev2", table 6 cannot take both: snapshot 47 of the branch and snapshot 49 of main both deleted position 2 of data file 5, and snapshot 47 of the branch also inserted into the table

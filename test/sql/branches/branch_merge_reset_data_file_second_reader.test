@@ -43,7 +43,7 @@ SELECT rows_flushed FROM ducklake_flush_inlined_data('dev')
 statement ok
 DETACH dev
 
-# no function creates a branch on a branch yet, kid continues from the head of dev by hand
+# kid continues from the head of dev by hand
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 5)
 
@@ -53,12 +53,12 @@ CALL ducklake_reset_branch('dl', 'dev', version => 3)
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
+Cannot merge branch "dev" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
+Cannot merge branch "dev" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
 
 # the file is as the flush wrote it, kid reads both of its rows and dev the kept one
 query II

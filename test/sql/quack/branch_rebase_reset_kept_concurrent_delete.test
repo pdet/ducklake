@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_rebase_reset_kept_concurrent_delete.test
-# description: on Quack the rebase of a reset branch is refused for a late delete of the branch
+# description: on Quack the commit of a rebase of a reset branch takes a delete of the branch behind its call
 # group: [quack]
 
 require ducklake

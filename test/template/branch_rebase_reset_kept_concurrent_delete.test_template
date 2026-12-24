@@ -72,11 +72,9 @@ CALL truncate_duckdb_logs()
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# the commit plans again and meets a delete file before the reset and one behind it
-statement error con1
+# the commit plans again and takes a delete file before the reset and one behind it
+statement ok con1
 COMMIT
-----
-Cannot rebase branch "dev" yet, it deleted from a data file before and behind the snapshot it was reset to
 
 statement ok
 CALL disable_logging()
@@ -87,23 +85,23 @@ WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
 
 foreach reads <variable:main_reads>
 
-# a transaction that holds one snapshot plans without the late delete first, that attempt wrote a file and sent a batch
+# a transaction that holds one snapshot plans without the late delete first, the file of that attempt is written for nothing
 onlyif reads=snapshot
+query II
+SELECT count(*), count(DISTINCT nullif(name, '')) FROM attempts
+----
+2	2
+
+# a commit that reads what is committed takes the late delete in its one attempt
+onlyif reads=committed
 query II
 SELECT count(*), count(DISTINCT nullif(name, '')) FROM attempts
 ----
 1	1
 
-# a commit that reads what is committed is refused in its one attempt, ahead of a file and of a batch
-onlyif reads=committed
-query II
-SELECT count(*), count(DISTINCT nullif(name, '')) FROM attempts
-----
-0	0
-
 endloop
 
-# no file of an attempt is left and nothing of the rebase landed
+# the file of the attempt that landed is left and no other one, no file of before is gone
 query III
 SELECT (SELECT count(*) FROM attempts WHERE name IN (
         SELECT regexp_extract(file, '[^/\\]+$') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))),
@@ -112,25 +110,38 @@ SELECT (SELECT count(*) FROM attempts WHERE name IN (
     (SELECT count(*) FROM (SELECT file FROM files_before
         EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
 ----
-0	0	0
+1	1	0
 
 query IIIII
 SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
 ORDER BY ALL
 ----
+3	8	2	5	8
+3	8	2	6	9
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-1	(empty)	0	4
-2	dev	1	5
+3	dev	0	7
 
-# the attach of the branch reads and writes on
+# the attach of the branch is made again behind the move
+statement error
+SELECT * FROM dev.t
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
 query ITT
 SELECT (SELECT id FROM dev.current_snapshot()), list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
 ----
-6	[3]	[2]
+9	[3]	[2]
 
 statement ok
 INSERT INTO dev.t VALUES (30)

@@ -215,7 +215,7 @@ statement ok
 ROLLBACK
 
 # every snapshot of dev lands three above its id, a tag commit meets no commit of main
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
 6	9	{tables_inserted_into=[1]}	NULL	0	{}	dev
@@ -243,7 +243,7 @@ SELECT count(*) FROM ducklake_tags('dl')
 ----
 3
 
-query IITTIT
+query IITTITT
 SELECT * FROM ducklake_merge_branch('dl', 'dev')
 ----
 6	9	{tables_inserted_into=[1]}	NULL	0	{}	dev
