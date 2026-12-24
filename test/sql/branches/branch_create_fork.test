@@ -157,12 +157,6 @@ CALL ducklake_create_branch('dl', 'too_early', timestamp => TIMESTAMPTZ '2000-01
 ----
 No snapshot found at timestamp
 
-# the version option takes a snapshot id, not the name of a tag
-statement error
-CALL ducklake_create_branch('dl', 'by_tag', version => 'mark')
-----
-Could not convert string 'mark' to INT64
-
 statement error
 CALL ducklake_create_branch('dl', NULL)
 ----

@@ -168,17 +168,24 @@ optional_idx DuckLakeTableFunctionUtil::GetSnapshotIdOption(const TableFunctionB
 	return result.DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
 }
 
-unique_ptr<BoundAtClause> DuckLakeTableFunctionUtil::AtClauseFromOptions(const TableFunctionBindInput &input,
+unique_ptr<BoundAtClause> DuckLakeTableFunctionUtil::AtClauseFromOptions(ClientContext &context,
+                                                                         const TableFunctionBindInput &input,
                                                                          const string &function_name) {
 	Value version;
 	Value timestamp;
-	bool has_version = TryGetNonNullOption(input, "version", "integer", version);
+	bool has_version = TryGetNonNullOption(input, "version", "snapshot id or tag name", version);
 	bool has_timestamp = TryGetTimestampOption(input, "timestamp", timestamp);
 	if (has_version && has_timestamp) {
 		throw BinderException("%s: specify either version or timestamp, not both", function_name);
 	}
 	if (has_version) {
-		return make_uniq<BoundAtClause>(AtClauseFromValue(version));
+		if (version.type().id() == LogicalTypeId::TIMESTAMP_TZ) {
+			throw BinderException(
+			    "The version option must be a snapshot id or a tag name, timestamp takes a timestamp");
+		}
+		// every value the connection casts to a snapshot id is one
+		auto snapshot_id = version.TryCastAs(context, LogicalType::BIGINT);
+		return make_uniq<BoundAtClause>(VersionAtClauseFromValue(snapshot_id ? *snapshot_id : version));
 	}
 	if (has_timestamp) {
 		return make_uniq<BoundAtClause>(AtClauseFromValue(timestamp));
@@ -188,8 +195,13 @@ unique_ptr<BoundAtClause> DuckLakeTableFunctionUtil::AtClauseFromOptions(const T
 
 idx_t DuckLakeTableFunctionUtil::SnapshotFromOptions(ClientContext &context, TableFunctionBindInput &input,
                                                      DuckLakeCatalog &catalog, const string &function_name) {
-	auto at_clause = AtClauseFromOptions(input, function_name);
+	auto at_clause = AtClauseFromOptions(context, input, function_name);
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	if (at_clause && at_clause->GetValue().type().id() == LogicalTypeId::VARCHAR &&
+	    !transaction.GetMetadataManager().IsRemote()) {
+		// the server of a REST client resolves the name
+		at_clause = make_uniq<BoundAtClause>(transaction.AtClauseFromTag(StringValue::Get(at_clause->GetValue())));
+	}
 	return transaction.GetSnapshot(at_clause.get()).snapshot_id;
 }
 

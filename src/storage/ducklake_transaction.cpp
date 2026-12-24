@@ -2426,6 +2426,44 @@ void DuckLakeTransaction::DropSnapshotTag(const string &name) {
 	ExpireReleasedSnapshots();
 }
 
+//! The AT clause of the one snapshot the tags of the name stand for, which the chain of the reader has to hold
+static BoundAtClause AtClauseFromTags(const string &name, const vector<DuckLakeSnapshotTagInfo> &tags,
+                                      const DuckLakeBranchChain &chain, const string &reader) {
+	optional_idx snapshot_id;
+	for (auto &tag : tags) {
+		if (!StringUtil::CIEquals(tag.name, name)) {
+			continue;
+		}
+		if (!chain.Contains(tag.snapshot_branch_id, tag.snapshot_id)) {
+			auto owner = tag.snapshot_branch_id == 0 ? "main" : "branch " + to_string(tag.snapshot_branch_id);
+			throw InvalidInputException("Snapshot tag \"%s\" names snapshot %llu of %s, which %s does not read, "
+			                            "give an id that it reads or create a branch at the tag without from_branch",
+			                            name, tag.snapshot_id, owner, reader);
+		}
+		if (snapshot_id.IsValid() && snapshot_id.GetIndex() != tag.snapshot_id) {
+			throw InvalidInputException("Snapshot tag \"%s\" names snapshot %llu on main and snapshot %llu on %s, give "
+			                            "one of the two ids",
+			                            name, snapshot_id.GetIndex(), tag.snapshot_id, reader);
+		}
+		snapshot_id = tag.snapshot_id;
+	}
+	if (!snapshot_id.IsValid()) {
+		throw InvalidInputException("A snapshot tag with the name \"%s\" does not exist, the version option takes a "
+		                            "snapshot id or the name of a tag",
+		                            name);
+	}
+	return BoundAtClause("version", Value::BIGINT(NumericCast<int64_t>(snapshot_id.GetIndex())));
+}
+
+BoundAtClause DuckLakeTransaction::AtClauseFromTag(const string &name) {
+	// the head read fails once the attached branch is dropped
+	GetNewestVisibleSnapshotId();
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	auto tags = GetSnapshotTagsInternal(false);
+	VerifyAttachedBranchRow();
+	return AtClauseFromTags(name, tags, ducklake_catalog.AttachedChain(), "the attached branch");
+}
+
 vector<DuckLakeBranchInfo> DuckLakeTransaction::LoadBranchesForNewBranch(const string &name) {
 	if (StringUtil::CIEquals(name, "main")) {
 		throw InvalidInputException("A branch cannot be named \"main\"");
@@ -2616,6 +2654,15 @@ unique_ptr<DuckLakeSnapshot> DuckLakeTransaction::FindBranchSnapshot(const DuckL
                                                                      const char *action,
                                                                      unique_ptr<DuckLakeSnapshot> &head) {
 	auto &metadata_manager = GetMetadataManager();
+	if (at_clause && at_clause->GetValue().type().id() == LogicalTypeId::VARCHAR) {
+		// the tags of main and those the branch lists, read ahead of the head that bounds their snapshots
+		auto tags = GetSnapshotTagsInternal(false);
+		auto branch_tags = metadata_manager.GetSnapshotTags(chain, false);
+		tags.insert(tags.end(), branch_tags.begin(), branch_tags.end());
+		auto tag_clause =
+		    AtClauseFromTags(StringValue::Get(at_clause->GetValue()), tags, chain, "branch \"" + branch_name + "\"");
+		return FindBranchSnapshot(chain, branch_name, &tag_clause, action, head);
+	}
 	// the snapshot cache answers for the attached chain, so the chain of the branch is read past it
 	head = metadata_manager.GetHeadSnapshot(chain);
 	unique_ptr<DuckLakeSnapshot> target;

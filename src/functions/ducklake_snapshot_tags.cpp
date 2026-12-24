@@ -146,7 +146,7 @@ DuckLakeCreateTagFunction::DuckLakeCreateTagFunction()
                         .AddPositionalOnly("tag_name", LogicalType::VARCHAR),
                     CreateTagExecute, CreateTagBind) {
 	GetSignature().WithTypedKwargs("options", [&](TypedKwargs &options) {
-		options.Add("version", LogicalType::BIGINT)
+		options.Add("version", LogicalType::ANY)
 		    .Add("timestamp", LogicalType::TIMESTAMP_TZ)
 		    .Add("expires_at", LogicalType::TIMESTAMP_TZ);
 	});
@@ -159,7 +159,7 @@ DuckLakeReplaceTagFunction::DuckLakeReplaceTagFunction()
                         .AddPositionalOnly("tag_name", LogicalType::VARCHAR),
                     ReplaceTagExecute, ReplaceTagBind) {
 	GetSignature().WithTypedKwargs("options", [&](TypedKwargs &options) {
-		options.Add("version", LogicalType::BIGINT)
+		options.Add("version", LogicalType::ANY)
 		    .Add("timestamp", LogicalType::TIMESTAMP_TZ)
 		    .Add("expected_snapshot", LogicalType::BIGINT);
 	});

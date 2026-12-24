@@ -151,7 +151,7 @@ ducklake_reset_branch: specify version or timestamp
 statement error
 CALL ducklake_reset_branch('dl', 'dev', version => NULL)
 ----
-The version option must be a non-null integer.
+The version option must be a non-null snapshot id or tag name.
 
 # a snapshot id is not negative, the option is cast as the version of a creation is
 statement error

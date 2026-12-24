@@ -971,6 +971,8 @@ public:
 	string SchemaVersionsLineageFilter(const string &prefix) const;
 	//! The live snapshot tags, with the times of their snapshots if requested
 	virtual vector<DuckLakeSnapshotTagInfo> GetSnapshotTags(bool with_snapshot_time = true);
+	//! The same for the tags that a given chain reads
+	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags(const DuckLakeBranchChain &chain, bool with_snapshot_time);
 	//! The live snapshot tag with the name, if any
 	unique_ptr<DuckLakeSnapshotTagInfo> GetTaggedSnapshot(const string &name);
 	//! The snapshot id of a VERSION value, a snapshot id or the name of a live snapshot tag or a branch

@@ -60,7 +60,7 @@ public:
 	//! The Success column of a function that returns no rows
 	static void SuccessReturnType(vector<LogicalType> &return_types, vector<Identifier> &names);
 	//! The AT clause of the version or timestamp option, unset when neither is given, both are refused
-	static unique_ptr<BoundAtClause> AtClauseFromOptions(const TableFunctionBindInput &input,
+	static unique_ptr<BoundAtClause> AtClauseFromOptions(ClientContext &context, const TableFunctionBindInput &input,
 	                                                     const string &function_name);
 	//! The snapshot of the version or timestamp option, or else the snapshot the transaction reads
 	static idx_t SnapshotFromOptions(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,

@@ -81,11 +81,11 @@ SELECT * FROM dl.t AT (VERSION => 'nope')
 ----
 No snapshot tag with the name "nope" exists, nor does a branch
 
-# the version option of a creation takes a snapshot id, not the name of a branch
+# the version option of a creation takes the name of a tag, not the name of a branch
 statement error
 CALL ducklake_create_branch('dl', 'child', version => 'dev')
 ----
-Could not convert string 'dev' to INT64
+A snapshot tag with the name "dev" does not exist
 
 # a string that reads as a number is a snapshot id, also when a branch row written by hand has it as its name
 statement ok

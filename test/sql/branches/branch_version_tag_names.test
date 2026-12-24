@@ -1,0 +1,179 @@
+# name: test/sql/branches/branch_version_tag_names.test
+# description: a creation, a reset and a tag take the name of a snapshot tag in place of a snapshot id
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+# v1.0 names snapshot 2 and latest takes its snapshot, a name answers in any case
+statement ok
+CALL ducklake_create_tag('dl', 'v1.0', version => 2)
+
+statement ok
+CALL ducklake_create_tag('dl', 'latest', version => 'V1.0')
+
+# fix continues from snapshot 2, where v1.0 was no tag yet, dev from snapshot 6, where both tags named 2
+statement ok
+CALL ducklake_create_branch('dl', 'fix', version => 'v1.0')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 0
+ORDER BY branch_id
+----
+1	fix	0	2
+2	dev	0	6
+
+statement ok
+CALL ducklake_create_tag('dl', 'late', version => 3)
+
+statement ok
+CALL ducklake_replace_tag('dl', 'latest', version => 'late')
+
+query II
+SELECT tag_name, snapshot_id FROM ducklake_tags('dl') ORDER BY tag_name
+----
+late	3
+latest	3
+v1.0	2
+
+# a value that casts to a snapshot id is one in every type
+foreach value '2' 1.6
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_tag('dl', 'x', version => {value})
+
+query I
+SELECT snapshot_id FROM ducklake_tags('dl') WHERE tag_name = 'x'
+----
+2
+
+statement ok
+ROLLBACK
+
+endloop
+
+# a prepared call takes an id and a name, also the name of a tag its transaction created
+statement ok
+PREPARE tag_at AS SELECT * FROM ducklake_create_tag('dl', $1, version => $2)
+
+statement ok
+BEGIN
+
+statement ok
+EXECUTE tag_at('by_id', 3)
+
+statement ok
+EXECUTE tag_at('by_name', 'by_id')
+
+query II
+SELECT tag_name, snapshot_id FROM ducklake_tags('dl') WHERE tag_name LIKE 'by%' ORDER BY tag_name
+----
+by_id	3
+by_name	3
+
+statement ok
+ROLLBACK
+
+statement error
+CALL ducklake_create_tag('dl', 'x', version => TIMESTAMPTZ '2020-01-01 00:00:00+00')
+----
+The version option must be a snapshot id or a tag name, timestamp takes a timestamp
+
+# the name of a branch is no tag, a reset takes it no more than a creation does
+statement error
+CALL ducklake_reset_branch('dl', 'fix', version => 'main')
+----
+A snapshot tag with the name "main" does not exist, the version option takes a snapshot id or the name of a tag
+
+# fix holds the snapshots 3 to 5, its own tag names its snapshot 3
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_fix (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'fix')
+
+statement ok
+INSERT INTO at_fix.t VALUES (103)
+
+statement ok
+CALL ducklake_create_tag('at_fix', 'checkpoint')
+
+statement ok
+INSERT INTO at_fix.t VALUES (105)
+
+statement ok
+DETACH at_fix
+
+# snapshot 3 of main is not the snapshot 3 of fix
+statement error
+CALL ducklake_reset_branch('dl', 'fix', version => 'late')
+----
+Snapshot tag "late" names snapshot 3 of main, which branch "fix" does not read, give an id that it reads or create a branch at the tag without from_branch
+
+# main moved the tag since dev continues from it
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'dev', version => 'latest')
+----
+Snapshot tag "latest" names snapshot 3 on main and snapshot 2 on branch "dev", give one of the two ids
+
+# a tag of the branch, then the tag of main that fix was created at
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'fix', version => 'checkpoint')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'fix', version => 'checkpoint')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 2
+ORDER BY branch_id
+----
+3	kid	1	3
+4	fix	1	3
+
+statement ok
+CALL ducklake_reset_branch('dl', 'fix', version => 'v1.0')
+
+query II
+SELECT parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'fix'
+----
+0	2
+
+# an attach at a dropped branch says so before it looks for the tag
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+statement error
+CALL ducklake_create_tag('at_kid', 'x', version => 'checkpoint')
+----
+The branch "kid" that DuckLake "at_kid" is attached at was dropped
+
+statement ok
+DETACH at_kid
+
+include test/template/branch_write_invariants.test_template

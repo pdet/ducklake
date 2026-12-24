@@ -75,7 +75,7 @@ static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFu
 		    DuckLakeTableFunctionUtil::SnapshotFromOptions(context, input, catalog, "ducklake_create_branch");
 	} else {
 		// the snapshot is resolved in the chain of the branch when the call runs
-		result->at_clause = DuckLakeTableFunctionUtil::AtClauseFromOptions(input, "ducklake_create_branch");
+		result->at_clause = DuckLakeTableFunctionUtil::AtClauseFromOptions(context, input, "ducklake_create_branch");
 	}
 	return std::move(result);
 }
@@ -118,7 +118,7 @@ static unique_ptr<FunctionData> ResetBranchBind(ClientContext &context, TableFun
 	auto result =
 	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
 	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
-	result->at_clause = DuckLakeTableFunctionUtil::AtClauseFromOptions(input, "ducklake_reset_branch");
+	result->at_clause = DuckLakeTableFunctionUtil::AtClauseFromOptions(context, input, "ducklake_reset_branch");
 	if (!result->at_clause) {
 		throw BinderException("ducklake_reset_branch: specify version or timestamp");
 	}
@@ -303,7 +303,7 @@ DuckLakeCreateBranchFunction::DuckLakeCreateBranchFunction()
                         .AddPositionalOnly("branch_name", LogicalType::VARCHAR),
                     CreateBranchExecute, CreateBranchBind) {
 	GetSignature().WithTypedKwargs("options", [&](TypedKwargs &options) {
-		options.Add("version", LogicalType::BIGINT)
+		options.Add("version", LogicalType::ANY)
 		    .Add("timestamp", LogicalType::TIMESTAMP_TZ)
 		    .Add("from_branch", LogicalType::VARCHAR);
 	});
@@ -324,7 +324,7 @@ DuckLakeResetBranchFunction::DuckLakeResetBranchFunction()
                         .AddPositionalOnly("branch_name", LogicalType::VARCHAR),
                     ResetBranchExecute, ResetBranchBind) {
 	GetSignature().WithTypedKwargs("options", [&](TypedKwargs &options) {
-		options.Add("version", LogicalType::BIGINT)
+		options.Add("version", LogicalType::ANY)
 		    .Add("timestamp", LogicalType::TIMESTAMP_TZ)
 		    .Add("expected_snapshot", LogicalType::BIGINT);
 	});

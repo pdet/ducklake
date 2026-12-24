@@ -1535,6 +1535,7 @@
         "test/sql/branches/branch_stale_tag.test",
         "test/sql/branches/branch_stale_tag_same_transaction.test",
         "test/sql/branches/branch_statement_texts.test",
+        "test/sql/branches/branch_version_tag_names.test",
         "test/sql/retry/id_counter_conflict_branch_functions.test",
         "test/sql/branches/branch_merge_reset.test",
         "test/sql/branches/branch_merge_reset_child.test",

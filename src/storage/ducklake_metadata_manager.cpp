@@ -10841,12 +10841,15 @@ string DuckLakeMetadataManager::CompactionBranchGuard(CompactionType type, Table
 }
 
 vector<DuckLakeSnapshotTagInfo> DuckLakeMetadataManager::GetSnapshotTags(bool with_snapshot_time) {
-	auto &catalog = transaction.GetCatalog();
-	if (!catalog.SupportsSnapshotTags()) {
+	return GetSnapshotTags(transaction.GetCatalog().AttachedChain(), with_snapshot_time);
+}
+
+vector<DuckLakeSnapshotTagInfo> DuckLakeMetadataManager::GetSnapshotTags(const DuckLakeBranchChain &chain,
+                                                                         bool with_snapshot_time) {
+	if (!transaction.GetCatalog().SupportsSnapshotTags()) {
 		return vector<DuckLakeSnapshotTagInfo>();
 	}
-	// the tags born in the view of the attached chain, with the time of a target the view holds
-	auto &chain = catalog.AttachedChain();
+	// the tags born in the view of the chain, with the time of a target the view holds
 	auto live_tags = RowVisibility(chain, "tag", RowKind("snapshot_tag"), "");
 	string time_column = "NULL";
 	string time_join;

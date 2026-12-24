@@ -124,6 +124,18 @@ SELECT * FROM client.t AT (VERSION => 'dev')
 ----
 Reading branch "dev" requires attaching it with the BRANCH option
 
+# a JSON string that casts to an id is one, the server resolves the name of the tag for a creation of its client
+statement ok rest_db:rest_server_con
+CALL ducklake_create_tag('dl', 'v1.0', version => '"3"'::JSON)
+
+statement ok
+CALL ducklake_create_branch('client', 'fix', version => 'v1.0')
+
+query II rest_db:rest_server_con
+SELECT parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'fix'
+----
+0	3
+
 statement ok
 DETACH client
 

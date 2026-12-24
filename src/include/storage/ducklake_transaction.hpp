@@ -421,6 +421,8 @@ public:
 	void SetSnapshotTagExpiry(const string &name, const Value &expires_at);
 	//! The live snapshot tags, with the changes of this transaction
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags();
+	//! The AT clause of the snapshot id a live snapshot tag of the name stands for, fails when there is none
+	BoundAtClause AtClauseFromTag(const string &name);
 	//! Creates a branch that continues from the snapshot of the attached branch
 	void CreateBranch(const string &name, idx_t parent_branch_snapshot);
 	//! Creates a branch that continues from the snapshot an AT clause names in the chain of a branch, or from its head
