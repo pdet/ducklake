@@ -1160,8 +1160,9 @@ public:
 	//! The statement that reads aggregates over the rows a branch holds in an inlined data table it registered
 	static string MergedInlinedAggregatesQuery(const Identifier &table_name, const string &select_list,
 	                                           idx_t branch_id);
-	//! The inlined data table of main that takes the inlined rows a merge moves for a table
-	Identifier MergedInlinedTarget(DuckLakeSnapshot &commit_snapshot, TableIndex table_id, string &batch_query);
+	//! The inlined data table of main for the inlined rows a merge moves, a new one begins at first_snapshot
+	Identifier MergedInlinedTarget(DuckLakeSnapshot &commit_snapshot, TableIndex table_id, idx_t first_snapshot,
+	                               string &batch_query);
 	//! Whether a registered inlined data table exists
 	bool RegisteredInlinedTableExists(const Identifier &table_name);
 	//! The statement that counts the data files of a table that main reads at its head

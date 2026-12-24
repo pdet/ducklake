@@ -7684,14 +7684,18 @@ Identifier DuckLakeMetadataManager::InlinedTableForNewRows(DuckLakeSnapshot &com
 }
 
 Identifier DuckLakeMetadataManager::MergedInlinedTarget(DuckLakeSnapshot &commit_snapshot, TableIndex table_id,
-                                                        string &batch_query) {
+                                                        idx_t first_snapshot, string &batch_query) {
 	// the versions are read in the attempt, main can have renamed the table since the transaction began
 	auto schema_versions = GetTableSchemaVersions(table_id, commit_snapshot);
 	// the replayed commits of the branch raised the schema version, a merge raises none of its own
 	bool new_schema_version = true;
 	// as in a commit with schema changes, a new inlined table registers at a version row of its table
-	return InlinedTableForNewRows(commit_snapshot, table_id, schema_versions, nullptr, vector<DuckLakeTableInfo>(),
-	                              true, false, new_schema_version, batch_query);
+	string new_table;
+	auto target = InlinedTableForNewRows(commit_snapshot, table_id, schema_versions, nullptr,
+	                                     vector<DuckLakeTableInfo>(), true, false, new_schema_version, new_table);
+	// a branch reads the tables registered up to its fork, which can be any of the replayed snapshots
+	batch_query += DuckLakeUtil::ReplacePlaceholders(new_table, {{"{SNAPSHOT_ID}", to_string(first_snapshot)}});
+	return target;
 }
 
 string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, DuckLakeSnapshot &commit_snapshot,

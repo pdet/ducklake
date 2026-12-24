@@ -83,10 +83,11 @@ SELECT * FROM meta.ducklake_inlined_data_1_1 WHERE _ducklake_begin_snapshot > 3 
 4	6	41	0
 5	6	42	0
 
-query ITI
-SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 AND table_id = 2
+query ITII
+SELECT table_id, table_name, schema_version, begin_snapshot FROM meta.ducklake_inlined_data_tables
+WHERE branch_id = 0 AND table_id = 2
 ----
-2	ducklake_inlined_data_2_2	2
+2	ducklake_inlined_data_2_2	2	5
 
 query IIII
 SELECT * FROM meta.ducklake_inlined_data_2_2

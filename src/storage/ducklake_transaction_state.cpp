@@ -3574,13 +3574,15 @@ string DuckLakeTransactionState::MergedInlinedRowsSql(const DuckLakeBranchMerge 
 	if (merge.snapshot_offset > 0) {
 		moved_snapshot = StringUtil::Format(" + %llu", merge.snapshot_offset);
 	}
+	auto first_snapshot = merge.branch.parent_branch_snapshot.GetIndex() + merge.snapshot_offset + 1;
 	string result;
 	for (auto &table : merge.inlined_tables) {
 		if (!table.holds_rows) {
 			// a table without a row goes with the branch
 			continue;
 		}
-		auto payload = context.merged_inlined_target(commit_state.commit_snapshot, table.table_id, result);
+		auto payload =
+		    context.merged_inlined_target(commit_state.commit_snapshot, table.table_id, first_snapshot, result);
 		merged_inlined_targets[table.table_id].push_back(payload);
 		auto columns = context.query_metadata_with_snapshot(
 		    head_snapshot,
