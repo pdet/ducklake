@@ -844,8 +844,8 @@ structure DeleteScanEntry {
     /// The last snapshot of the range.
     end_snapshot: UInt64
 
-    /// The last snapshot whose deletes in the previous delete file were made before the range, set for a catalog at a
-    /// branch when a branch that it continues from wrote that file.
+    /// Only the deletes of the previous delete file that are dated up to this snapshot were made before the range.
+    /// Set for a catalog at a branch when a branch that it continues from wrote the previous delete file.
     previous_delete_snapshot_max: UInt64
 
     /// Only the rows of the data file that were inserted up to this snapshot are rows of the served branch. Set for
