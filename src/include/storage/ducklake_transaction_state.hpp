@@ -361,13 +361,13 @@ public:
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
 	//! The newest snapshot row of each parent other than main, read for a new, a merged and a rebased branch
 	map<idx_t, unique_ptr<DuckLakeSnapshot>> ParentHeads(const DuckLakeCommitContext &context) const;
-	//! The branches this commit creates or rebases under a parent, in the order of the calls
+	//! The branches this commit creates, rebases or, with a merged one, moves under a parent, in the order of the calls
 	vector<reference<const DuckLakeBranchInfo>> BranchesUnder(idx_t parent_id) const;
-	//! The next snapshot of each named parent of such a branch, with the counters of its newest snapshot row
+	//! The next snapshot of each named parent of such a branch, behind those a merge lands on it
 	map<idx_t, DuckLakeSnapshot> ParentRecords(const vector<DuckLakeBranchInfo> &branches,
 	                                           const map<idx_t, unique_ptr<DuckLakeSnapshot>> &heads) const;
 	//! The snapshot rows of the batch for those snapshots
-	string WriteParentRecordSnapshots() const;
+	string WriteParentRecordSnapshots(const DuckLakeSnapshot &commit_snapshot) const;
 	//! Their changes rows, each names the branches under its parent
 	string WriteParentRecordChanges() const;
 	//! The id of the first branch this commit creates
@@ -622,7 +622,7 @@ public:
 	set<idx_t> deleted_branches;
 	//! Whether the commit attempt read a snapshot of its own for a dropped or reset branch whose rows it deletes
 	bool deleted_branch_holds_snapshot = false;
-	//! The snapshot the commit attempt writes on a named parent of a new or rebased branch, by the id of the parent
+	//! The snapshot the commit attempt writes on a named parent of a new, rebased or moved branch, by the parent id
 	map<idx_t, DuckLakeSnapshot> parent_records;
 	//! The ids that the commit gave the tables and views the transaction created, by their transaction-local id
 	map<TableIndex, TableIndex> committed_tables;

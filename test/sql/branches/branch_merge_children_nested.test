@@ -81,7 +81,7 @@ low	6	8	{tables_inserted_into=[1]}	NULL
 
 endloop
 
-# low continues from up at the snapshot top gave it, main lists the merge and up the commits alone
+# low continues from up at the snapshot top gave it, main lists the merge, up the commits and low above them
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
@@ -101,6 +101,7 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('at_up') WHERE snapshot_id >
 5	{tables_inserted_into=[2]}
 6	{tables_inserted_into=[1]}
 7	{}
+8	{branches_created=[low]}
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -116,7 +117,7 @@ SELECT (SELECT list(i ORDER BY i) FROM at_low.t), (SELECT list(i ORDER BY i) FRO
 ----
 [1, 2, 3, 20, 30]	[7]
 
-# up commits its 8 and low its 9, a merge of up brings low to main
+# up and low each commit their 9, a merge of up brings low to main
 statement ok
 INSERT INTO at_up.u VALUES (8)
 
@@ -134,7 +135,7 @@ SELECT branch_name, list(source_snapshot ORDER BY source_snapshot), list(snapsho
 FROM ducklake_merge_branch('dl', 'up') GROUP BY branch_name ORDER BY branch_name
 ----
 low	[7, 8, 9]	[12, 13, 14]
-up	[3, 4, 5, 6, 7, 8]	[8, 9, 10, 11, 12, 13]
+up	[3, 4, 5, 6, 7, 8, 9]	[8, 9, 10, 11, 12, 13, 14]
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
