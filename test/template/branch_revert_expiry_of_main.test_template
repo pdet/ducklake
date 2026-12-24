@@ -226,7 +226,7 @@ FROM lake_state()
 ----
 [0, 3, 4, 5, 7, 9, 11, 12, 13, 14, 15, 16, 17, 18]	bcefid	0
 
-# the snapshot before the reverted one is expired, then the snapshot of that expiry, whose number is free again
+# the snapshot before the reverted one is expired, then the snapshot of that expiry, whose changes row stays
 statement ok con1
 BEGIN
 
