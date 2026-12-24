@@ -72,7 +72,7 @@ public:
 	//! The side of the branch the branch option names against the base branch, by default the attached branch
 	static DuckLakeBranchSide BranchSideFromInput(ClientContext &context, DuckLakeCatalog &catalog,
 	                                              const Value &base_branch, const TableFunctionBindInput &input);
-	//! Refuses a side once the row of its branch is gone, called behind the reads of the side
+	//! Refuses a side once the row of its branch or of the base of a described one is gone, called behind its reads
 	static void VerifyBranchSide(ClientContext &context, DuckLakeCatalog &catalog, const DuckLakeBranchSide &side,
 	                             const TableFunctionBindInput &input);
 };

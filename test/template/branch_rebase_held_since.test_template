@@ -935,8 +935,8 @@ INSERT INTO side.t VALUES (20)
 statement ok
 DETACH side
 
-# a call with the branch option waits across a rebase of the branch of its attach, or across a rebase and a drop of side
-foreach scene own listed other moved gone
+# a call with the branch option waits across a move of the branch of its attach, or across a rebase and a drop of side
+foreach scene own listed other moved base merged gone
 
 statement ok
 CALL ducklake_create_branch('dl', 'named_{scene}', version => 3)
@@ -1014,6 +1014,23 @@ SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('named_moved
 ----
 Branch "side" was reset by another connection: call the function again
 
+# main is described by the head behind the move of its base, the listing behind the steps refuses that base
+onlyif threadid=0
+onlyif scene=base
+statement error
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('named_base_reader', 'side', branch => 'main')
+----
+Branch "side" was reset by another connection: call the function again
+
+# the commits a merge of the base gave main are not answered as those main made beside it
+onlyif threadid=0
+onlyif scene=merged
+statement error
+SELECT count(*), count(snapshot_time)
+FROM ducklake_snapshots_since('named_merged_reader', 'named_merged', branch => 'main')
+----
+The branch "named_merged" that DuckLake "named_merged_reader" is attached at was dropped
+
 # the listing behind the steps finds side gone, its commits are not answered as expired
 onlyif threadid=0
 onlyif scene=gone
@@ -1061,6 +1078,8 @@ statement ok
 
 onlyif threadid=1
 skipif scene=moved
+skipif scene=base
+skipif scene=merged
 skipif scene=gone
 statement ok
 CALL ducklake_rebase_branch('dl', 'named_{scene}')
@@ -1069,6 +1088,16 @@ onlyif threadid=1
 onlyif scene=moved
 statement ok
 CALL ducklake_rebase_branch('dl', 'side')
+
+onlyif threadid=1
+onlyif scene=base
+statement ok
+CALL ducklake_rebase_branch('dl', 'side')
+
+onlyif threadid=1
+onlyif scene=merged
+statement ok
+CALL ducklake_merge_branch('dl', 'named_merged')
 
 onlyif threadid=1
 onlyif scene=gone

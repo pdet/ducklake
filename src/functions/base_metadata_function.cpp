@@ -229,10 +229,8 @@ static idx_t BranchIdFromName(DuckLakeTransaction &transaction, const vector<Duc
 	return branch->branch_id;
 }
 
-//! Refuses a branch whose row is gone
-static void VerifyBranchRow(DuckLakeTransaction &transaction, idx_t branch_id, const string &name) {
-	// the branches are listed again behind the reads of the chain
-	auto branches = transaction.GetMetadataManager().LoadBranches();
+//! Refuses a branch whose row a listing behind the reads of the call no longer holds
+static void VerifyBranchRow(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id, const string &name) {
 	if (DuckLakeBranchChain::FindBranch(branches, branch_id)) {
 		return;
 	}
@@ -270,7 +268,7 @@ DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext 
 		auto described_head = transaction.GetMetadataManager().GetHeadSnapshot(chain);
 		if (!described_head) {
 			// a concurrent drop is named ahead of a chain without a snapshot
-			VerifyBranchRow(transaction, described_id, described);
+			VerifyBranchRow(transaction.GetMetadataManager().LoadBranches(), described_id, described);
 			throw InvalidInputException("Branch \"%s\" holds no snapshot", described);
 		}
 		head = described_head->snapshot_id;
@@ -281,18 +279,23 @@ DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext 
 		                            attached ? "the attached branch" : "branch \"" + described + "\"");
 	}
 	// one branch shares its head
-	return DuckLakeBranchSide(std::move(chain), shared.IsValid() ? shared.GetIndex() : head, head);
+	return DuckLakeBranchSide(std::move(chain), base_id, shared.IsValid() ? shared.GetIndex() : head, head);
 }
 
 void DuckLakeTableFunctionUtil::VerifyBranchSide(ClientContext &context, DuckLakeCatalog &catalog,
                                                  const DuckLakeBranchSide &side, const TableFunctionBindInput &input) {
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
-	auto branch_id = side.chain.BranchId();
-	if (branch_id == catalog.AttachedBranchId()) {
+	if (side.chain.BranchId() == catalog.AttachedBranchId()) {
 		transaction.VerifyAttachedBranchRow();
-	} else {
-		VerifyBranchRow(transaction, branch_id, GetStringOption(input, "branch"));
+		return;
 	}
+	auto branches = transaction.GetMetadataManager().LoadBranches();
+	VerifyBranchRow(branches, side.chain.BranchId(), GetStringOption(input, "branch"));
+	// a merge of the base ahead of the read of the described head gives its commits to the described branch
+	if (side.base_id == catalog.AttachedBranchId()) {
+		transaction.VerifyAttachedBranchRowIn(branches);
+	}
+	VerifyBranchRow(branches, side.base_id, NameFromInput(input.inputs[1], "Branch"));
 }
 
 DuckLakeCatalog &DuckLakeBaseMetadataFunction::GetCatalog(ClientContext &context, TableFunctionBindInput &input) {
