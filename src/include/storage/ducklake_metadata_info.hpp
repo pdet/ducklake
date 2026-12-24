@@ -869,7 +869,7 @@ struct DuckLakeSnapshotCommit {
 struct DuckLakePickedCommit {
 	//! Whether the commit is undone on the lineage that holds it, a cherry pick writes it to another one
 	bool revert = false;
-	//! The stored name of the branch and the chain it reads
+	//! The name of the branch and the chain it reads
 	string branch_name;
 	DuckLakeBranchChain chain = DuckLakeBranchChain::Main();
 	//! The snapshot of the commit under the branch that owns it

@@ -1,0 +1,160 @@
+# name: test/sql/branches/branch_revert_on_branch.test
+# description: a revert through an attach of a branch undoes a commit of its lineage by a commit of the branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1, snapshot 3 of main inserts two rows, updates a row and deletes a row
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (10, 'x'), (11, 'y')
+
+statement ok
+UPDATE lake.t SET v = 'C' WHERE i = 3
+
+statement ok
+DELETE FROM lake.t WHERE i = 4
+
+statement ok
+COMMIT
+
+# Dev is branch 1 and continues from snapshot 3 of main, its attach spells the name in lower case
+statement ok
+CALL ducklake_create_branch('lake', 'Dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 4 of the branch inserts a row, snapshot 5 updates a row and deletes a row it inherits
+statement ok
+INSERT INTO dev.t VALUES (5, 'e')
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = 'B' WHERE i = 2
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+COMMIT
+
+# snapshot 5 of main inserts a row the branch does not read
+statement ok
+INSERT INTO lake.t VALUES (77, 'main')
+
+include test/template/branch_lake_state.test_template
+
+# the revert of a commit of the branch returns what it wrote, a row that stands again and a row set back
+query TTIII
+CALL ducklake_revert('dev', 5)
+----
+main	t	1	1	0
+
+# the revert of a commit of main that the branch inherited is a commit of the branch as well
+query TTIII
+CALL ducklake_revert('dev', 3)
+----
+main	t	1	1	2
+
+# the branch reads the rows of both commits as they were before them, the rows that stand again under new row ids
+query IIT
+SELECT rowid, i, v FROM dev.t ORDER BY rowid
+----
+1	2	b
+2	3	c
+7	5	e
+11	1	a
+13	4	d
+
+# the feeds of the reverts hold the changes of the two commits turned around
+query IITIT
+SELECT snapshot_id, rowid, change_type, i, v FROM dev.table_changes('t', 6, 7) ORDER BY snapshot_id, rowid, change_type
+----
+6	1	update_postimage	2	b
+6	1	update_preimage	2	B
+6	11	insert	1	a
+7	2	update_postimage	3	c
+7	2	update_preimage	3	C
+7	4	delete	10	x
+7	5	delete	11	y
+7	13	insert	4	d
+
+# both reverts are snapshots of the branch, no row of main and no statistic of the table changed
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 3
+ORDER BY branch_id, snapshot_id
+----
+0	4	created_branch:"Dev"
+0	5	inserted_into_table:1
+1	4	inserted_into_table:1
+1	5	inserted_into_table:1,deleted_from_table:1
+1	6	inserted_into_table:1,deleted_from_table:1
+1	7	inserted_into_table:1,deleted_from_table:1
+
+include test/template/branch_lake_state.test_template
+
+query IIII
+SELECT count(*), count(DISTINCT main), count(DISTINCT table_stats), count(DISTINCT branch_1) FROM lake_state
+----
+2	1	1	2
+
+query IIT
+SELECT rowid, i, v FROM lake.t ORDER BY rowid
+----
+0	1	a
+1	2	b
+2	3	C
+4	10	x
+5	11	y
+9	77	main
+
+# a commit the branch no longer holds as it was is refused, the text names the branch as its attach does
+statement error
+CALL ducklake_revert('dev', 3)
+----
+Cannot revert snapshot 3 of branch "dev": it updated row 2 of table "t", which the attached branch holds with other
+
+# the revert of a revert commits with the author, the message and the extra info of its transaction
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'pdet', 'Revert snapshot 7', extra_info => '{"reverts": 7}')
+
+query TTIII
+CALL ducklake_revert('dev', 7)
+----
+main	t	2	1	1
+
+statement ok
+COMMIT
+
+query IITTT
+SELECT branch_id, snapshot_id, author, commit_message, commit_extra_info FROM meta.ducklake_snapshot_changes
+WHERE author IS NOT NULL
+----
+1	8	pdet	Revert snapshot 7	{"reverts": 7}
+
+include test/template/branch_write_invariants.test_template

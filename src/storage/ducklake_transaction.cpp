@@ -2885,7 +2885,7 @@ shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::BindPickedCommit(const str
 	commit.revert = revert;
 	if (revert) {
 		// a revert names no branch, its commit stands in the lineage of the attach
-		commit.branch_name = "main";
+		commit.branch_name = ducklake_catalog.OnBranch() ? ducklake_catalog.AttachedBranchName() : string("main");
 		commit.chain = ducklake_catalog.AttachedChain();
 	} else {
 		auto pending = DuckLakeBranchChain::FindBranch(state->new_branches, branch_name);
@@ -2987,8 +2987,10 @@ void DuckLakeTransaction::CheckPickedSource(const DuckLakePickedCommit &commit) 
 			}
 		}
 	}
-	if (!commit.revert) {
-		// the branches are listed last and told first, a drop or a merge of the branch removes its snapshot rows too
+	// the branches are listed last and told first, a drop or a merge of the branch removes its snapshot rows too
+	if (commit.revert) {
+		VerifyAttachedBranchRow();
+	} else {
 		DuckLakeTransactionState::CheckPickedBranchRow(metadata_manager.LoadBranches(), commit);
 	}
 	if (commit.snapshots_found) {

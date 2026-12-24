@@ -796,10 +796,6 @@ static unique_ptr<LogicalOperator> RevertBind(ClientContext &context, TableFunct
 	    context, input, DatabaseModificationType::INSERT_DATA | DatabaseModificationType::DELETE_DATA,
 	    "reverting snapshots");
 	RefuseReadCommitted(context, catalog, "reverting snapshots", "revert");
-	if (catalog.OnBranch()) {
-		// a revert reads its commit in the lineage of main alone
-		catalog.ThrowUnsupportedOnBranch("reverting snapshots");
-	}
 	return BindPick(context, input, bind_index, return_names, catalog, string(), input.inputs[1], true);
 }
 
