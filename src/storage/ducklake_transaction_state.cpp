@@ -2287,6 +2287,23 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		auto &conflict_table = merge.snapshots[i].conflict_table;
 		idx_t conflict_snapshot = DConstants::INVALID_INDEX;
 		auto changes = MergedSnapshotChanges(snapshot);
+		if (!merge.moved_with.empty()) {
+			auto changed_tables = SnapshotTables(snapshot, changes);
+			for (auto &file : snapshot.files) {
+				changed_tables.insert(file.second);
+			}
+			for (auto &table_id : changed_tables) {
+				// a rebase plans the first row that moves ahead of the list and takes no answers
+				if (!merges.empty() && merges[0].LeftOutTables().count(table_id)) {
+					// the rows it read of the merged branch do not reach main
+					throw NotImplementedException("Cannot merge branch \"%s\" yet, table %d cannot take main: "
+					                              "snapshot %d of branch \"%s\", which moves with it, changed it",
+					                              merges[0].branch.name, table_id.index, snapshot.snapshot_id,
+					                              merge.ReaderOf(snapshot.snapshot_id));
+				}
+			}
+			merge.changed_tables.insert(changed_tables.begin(), changed_tables.end());
+		}
 		bool rest_kept = false;
 		if (collect) {
 			kept_table_rules.clear();
@@ -2422,8 +2439,6 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	}
 	if (merge.collect_conflicts) {
 		GroupMergeConflicts(merge.conflicts);
-	} else if (conflicts && !answered) {
-		return;
 	}
 	if (collect) {
 		// the list names a dropped table by its last name, a merge with answers writes no stats row for one
@@ -2432,6 +2447,10 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				merge.dropped_tables.emplace(table_id, other.snapshot_id);
 			}
 		}
+	}
+	// only the conflicts of the merged branch itself take answers, which the rest of the plan tests
+	if (conflicts && !answered && (!merge.collect_conflicts || !merge.moved_with.empty())) {
+		return;
 	}
 	for (auto &snapshot : own) {
 		auto &changes = snapshot.changes;

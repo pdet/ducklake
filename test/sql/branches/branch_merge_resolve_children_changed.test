@@ -1,0 +1,247 @@
+# name: test/sql/branches/branch_merge_resolve_children_changed.test
+# description: no change of a table by a branch below a merged one goes with the answer main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t and u are the tables 1 and 2, each branch below dev changes t in a way of its own
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT r FROM range(100) q(r)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev.t WHERE i < 50
+
+statement ok
+DETACH at_dev
+
+statement ok
+INSERT INTO dl.t SELECT r FROM range(100, 200) q(r)
+
+statement ok
+CALL ducklake_create_branch('dl', 'insert', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_insert (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'insert', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_insert.t VALUES (300)
+
+statement ok
+DETACH at_insert
+
+query I
+SELECT answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE branch_name = 'dev'
+----
+[both]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+Not implemented Error: Cannot merge branch "dev" yet, table 1 cannot take main: snapshot 5 of branch "insert", which moves with it, changed it
+
+statement ok
+CALL ducklake_drop_branch('dl', 'insert')
+
+statement ok
+CALL ducklake_create_branch('dl', 'delete', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_delete (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'delete', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_delete.t WHERE i = 50
+
+statement ok
+DETACH at_delete
+
+query I
+SELECT answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE branch_name = 'dev'
+----
+[both]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+Not implemented Error: Cannot merge branch "dev" yet, table 1 cannot take main: snapshot 6 of branch "delete", which moves with it, changed it
+
+statement ok
+CALL ducklake_drop_branch('dl', 'delete')
+
+statement ok
+CALL ducklake_create_branch('dl', 'update', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_update (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'update', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+UPDATE at_update.t SET i = 301 WHERE i = 50
+
+statement ok
+DETACH at_update
+
+query I
+SELECT answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE branch_name = 'dev'
+----
+[both]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+Not implemented Error: Cannot merge branch "dev" yet, table 1 cannot take main: snapshot 7 of branch "update", which moves with it, changed it
+
+statement ok
+CALL ducklake_drop_branch('dl', 'update')
+
+statement ok
+CALL ducklake_create_branch('dl', 'inlined', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_inlined (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'inlined', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_inlined.t VALUES (304)
+
+statement ok
+DETACH at_inlined
+
+query I
+SELECT answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE branch_name = 'dev'
+----
+[both]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+Not implemented Error: Cannot merge branch "dev" yet, table 1 cannot take main: snapshot 8 of branch "inlined", which moves with it, changed it
+
+statement ok
+CALL ducklake_drop_branch('dl', 'inlined')
+
+statement ok
+CALL ducklake_create_branch('dl', 'inlined_delete', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_inlined_delete (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'inlined_delete', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM at_inlined_delete.t WHERE i = 50
+
+statement ok
+DETACH at_inlined_delete
+
+query I
+SELECT answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE branch_name = 'dev'
+----
+[both]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+Not implemented Error: Cannot merge branch "dev" yet, table 1 cannot take main: snapshot 9 of branch "inlined_delete", which moves with it, changed it
+
+statement ok
+CALL ducklake_drop_branch('dl', 'inlined_delete')
+
+statement ok
+CALL ducklake_create_branch('dl', 'by_hand', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_by_hand (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'by_hand', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_by_hand.t WHERE i = 50
+
+statement ok
+DETACH at_by_hand
+
+# a change that the changes row does not name, by hand, stands in the delete file
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:2' WHERE branch_id = 7 AND snapshot_id = 10
+
+query I
+SELECT answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE branch_name = 'dev'
+----
+[both]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+Not implemented Error: Cannot merge branch "dev" yet, table 1 cannot take main: snapshot 10 of branch "by_hand", which moves with it, changed it
+
+statement ok
+CALL ducklake_drop_branch('dl', 'by_hand')
+
+# a branch that only read t, or whose reset took its change of t back, leaves the answer open
+statement ok
+CALL ducklake_create_branch('dl', 'reader', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'reader', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_reader.u SELECT i FROM at_reader.t WHERE i = 50
+
+statement ok
+INSERT INTO at_reader.t VALUES (302)
+
+statement ok
+DETACH at_reader
+
+query IT
+SELECT branch_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+dev	[both]
+
+statement ok
+CALL ducklake_reset_branch('dl', 'reader', version => 11)
+
+query IT
+SELECT branch_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+dev	[main, both]
+
+query II
+SELECT count(*), count(conflict) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+9	0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'reader', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT count(*) FROM at_reader.t), (SELECT list(i) FROM at_reader.u)
+----
+200	[50]
+
+include test/template/branch_write_invariants.test_template

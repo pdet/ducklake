@@ -557,6 +557,8 @@ struct DuckLakeBranchMerge {
 	map<TableIndex, DuckLakeMergeAnswer> answers;
 	//! Whether a commit attempt plans the merge with the answers its call applied
 	bool commit_attempt = false;
+	//! The tables the branch changed when it moves with another one, whose answers cannot leave them to main
+	set<TableIndex> changed_tables;
 	//! Whether the plan keeps every conflict of the merge, not only the first of each snapshot
 	bool collect_conflicts = false;
 	//! The conflicts the plan kept, in the order they are listed

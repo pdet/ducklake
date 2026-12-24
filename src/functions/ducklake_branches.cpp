@@ -308,6 +308,7 @@ static unique_ptr<FunctionData> MergeConflictsBind(ClientContext &context, Table
 	add_column("left_out_snapshots", LogicalType::BIGINT);
 	add_column("left_out_data_files", LogicalType::BIGINT);
 	add_column("left_out_delete_files", LogicalType::BIGINT);
+	add_column("branch_name", LogicalType::VARCHAR);
 	// the conflicts are those of a merge at the snapshot the transaction reads
 	DuckLakeTransaction::Get(context, result->catalog).GetSnapshot();
 	return std::move(result);
@@ -362,10 +363,9 @@ static void MergeConflictsExecute(ClientContext &context, TableFunctionInput &da
 	if (!state.executed) {
 		state.executed = true;
 		auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
-		auto merge = transaction.MergeConflicts(data.name);
 		// the rows of a table share one lookup of its names
 		map<TableIndex, optional_ptr<CatalogEntry>> tables;
-		for (auto &conflict : merge.conflicts) {
+		auto add_conflict = [&](const DuckLakeBranchMerge &merge, const DuckLakeMergeConflict &conflict) {
 			auto named = tables.find(conflict.table_id);
 			if (named == tables.end()) {
 				auto found = FindConflictTable(transaction, merge, conflict.table_id);
@@ -390,8 +390,8 @@ static void MergeConflictsExecute(ClientContext &context, TableFunctionInput &da
 				answers.emplace_back(answer);
 			}
 			row.push_back(Value::LIST(LogicalType::VARCHAR, std::move(answers)));
-			if (conflict.unit == DuckLakeMergeConflictUnit::OTHER) {
-				// no table is left out by a conflict without one
+			if (conflict.unit == DuckLakeMergeConflictUnit::OTHER || !merge.moved_with.empty()) {
+				// no table is left out by a conflict without one or by a branch that moves along
 				row.emplace_back(LogicalType::LIST(LogicalType::BIGINT));
 				row.insert(row.end(), 3, Value(LogicalType::BIGINT));
 			} else {
@@ -404,7 +404,13 @@ static void MergeConflictsExecute(ClientContext &context, TableFunctionInput &da
 				row.push_back(Value::BIGINT(NumericCast<int64_t>(conflict.left_out_data_files)));
 				row.push_back(Value::BIGINT(NumericCast<int64_t>(conflict.left_out_delete_files)));
 			}
+			row.emplace_back(merge.ReaderOf(conflict.first_source_snapshot));
 			state.rows.push_back(std::move(row));
+		};
+		for (auto &merge : transaction.MergeConflicts(data.name)) {
+			for (auto &conflict : merge.conflicts) {
+				add_conflict(merge, conflict);
+			}
 		}
 	}
 	DuckLakeBaseMetadataFunction::ScanRows(state.rows, state.offset, output);

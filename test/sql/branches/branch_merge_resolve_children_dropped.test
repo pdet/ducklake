@@ -1,0 +1,129 @@
+# name: test/sql/branches/branch_merge_resolve_children_dropped.test
+# description: the list names a table main dropped where a branch below alone changed it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t, u and v are the tables 1 to 3, dev deletes from t, kid inserts into v and main drops both
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 2
+
+statement ok
+INSERT INTO at_dev.u VALUES (10)
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.v VALUES (20)
+
+statement ok
+DETACH at_kid
+
+statement ok
+DROP TABLE dl.v
+
+query TTTTT
+SELECT schema_name, table_name, branch_change, answers, branch_name FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+main	v	inserted_into_table	[]	kid
+
+statement ok
+DROP TABLE dl.t
+
+query TTTTT
+SELECT schema_name, table_name, branch_change, answers, branch_name FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+main	t	deleted_from_table	[main]	dev
+main	v	inserted_into_table	[]	kid
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'}) ORDER BY branch_name, source_snapshot
+----
+5	9	dev	{}	{main=[1]}	NULL
+6	10	dev	{tables_inserted_into=[2]}	{}	NULL
+7	11	dev	{branches_created=[kid]}	{}	NULL
+7	11	kid	{tables_inserted_into=[3]}	{}	snapshot 7 of main - attempting to insert into table with index "3" - but another transaction has dropped it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+TransactionContext Error: Transaction conflict - attempting to rebase branch "kid" - but its snapshot 7 meets snapshot 7 of main - attempting to insert into table with index "3" - but another transaction has dropped it
+
+# merged into dev first, the insert of kid takes main as well
+query II
+SELECT count(*), count(conflict) FROM ducklake_merge_branch('dl', 'kid')
+----
+1	0
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'dev')
+
+query TTTTT
+SELECT schema_name, table_name, branch_change, answers, branch_name FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+main	t	deleted_from_table	[main]	dev
+main	v	inserted_into_table	[main]	dev
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 3: 'main'}) ORDER BY branch_name, source_snapshot
+----
+5	11	dev	{}	{main=[1]}	NULL
+6	12	dev	{tables_inserted_into=[2]}	{}	NULL
+7	13	dev	{branches_created=[kid]}	{}	NULL
+8	14	dev	{}	{main=[3]}	NULL
+9	15	dev	{branches_created=[low]}	{}	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'at_low' ORDER BY ALL
+----
+u
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_low.u
+----
+[10]	[0]
+
+include test/template/branch_write_invariants.test_template

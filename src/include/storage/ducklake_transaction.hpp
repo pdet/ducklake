@@ -432,8 +432,8 @@ public:
 	                                           const map<TableIndex, DuckLakeMergeAnswer> &answers);
 	//! The snapshots a rebase of the branch moves above the head of its parent, a dry run leaves the branch as it is
 	vector<DuckLakeMergedSnapshot> RebaseBranch(const string &name, bool dry_run, bool changes_made);
-	//! The plan of a merge of the branch with every conflict it meets on main, nothing is merged
-	DuckLakeBranchMerge MergeConflicts(const string &name);
+	//! The plans of a merge of the branch and of the branches that move with it with every conflict they meet
+	vector<DuckLakeBranchMerge> MergeConflicts(const string &name);
 	//! Whether the transaction changed or is to change anything besides the branches it merges or rebases
 	bool ChangesMadeBesidesMerges() const;
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates

@@ -2699,11 +2699,6 @@ DuckLakeTransaction::ReplayCommittedBranch(const vector<DuckLakeBranchInfo> &bra
 	}
 	auto merge = DuckLakeMetadataManager::NewBranchMerge(remaining, committed);
 	auto merges = DuckLakeMetadataManager::NewBranchMerges(remaining, committed, rebase);
-	if (!answers.empty() && merges.size() > 1) {
-		// the changes a branch below read may be left out
-		throw NotImplementedException("Cannot merge branch \"%s\" with answers yet, branch \"%s\" moves with it",
-		                              committed.name, merges[1].ReaderOf(merges[1].head));
-	}
 	for (auto &moved : merges) {
 		if (state->ResetsBranch(moved.branch.branch_id)) {
 			throw InvalidInputException("Cannot %s branch \"%s\", this transaction reset it", moved.Verb(),
@@ -2745,9 +2740,9 @@ DuckLakeTransaction::ReplayCommittedBranch(const vector<DuckLakeBranchInfo> &bra
 		}
 		plan_head = *parent_head;
 	}
-	merges[0].collect_conflicts = collect_conflicts;
 	merges[0].answers = answers;
 	for (auto &moved : merges) {
+		moved.collect_conflicts = collect_conflicts;
 		DuckLakeTransactionState::PlanBranchMerge(
 		    moved, plan_head, merges, [&]() { return GetMetadataManager().ListInlinedTables(); },
 		    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
@@ -2789,18 +2784,27 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::RebaseBranch(const string &n
 	    ReplayBranch(name, false, !dry_run, changes_made, target_head, {}, true));
 }
 
-DuckLakeBranchMerge DuckLakeTransaction::MergeConflicts(const string &name) {
+vector<DuckLakeBranchMerge> DuckLakeTransaction::MergeConflicts(const string &name) {
 	// an attach at a snapshot name takes the tag lock to resolve the name
 	auto target_head = GetSnapshot();
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	auto merges = ReplayBranch(name, true, false, false, target_head, {}, false);
-	if (merges.size() > 1) {
-		// a merge takes no answers yet while another branch moves with it
-		for (auto &conflict : merges[0].conflicts) {
-			conflict.answers.clear();
+	set<TableIndex> changed_tables;
+	for (auto &merge : merges) {
+		changed_tables.insert(merge.changed_tables.begin(), merge.changed_tables.end());
+	}
+	for (auto &conflict : merges[0].conflicts) {
+		// main leaves out the tables in the same snapshots too, none that a branch moving along changed
+		auto left_out = conflict.tables_in_same_snapshots;
+		left_out.push_back(conflict.table_id);
+		if (std::any_of(left_out.begin(), left_out.end(), [&](const TableIndex &table_id) {
+			    return changed_tables.find(table_id) != changed_tables.end();
+		    })) {
+			auto &answers = conflict.answers;
+			answers.erase(std::remove(answers.begin(), answers.end(), "main"), answers.end());
 		}
 	}
-	return std::move(merges[0]);
+	return merges;
 }
 
 void DuckLakeTransaction::ThrowCannotCherryPick(const DuckLakePickedCommit &commit, const string &reason) {
