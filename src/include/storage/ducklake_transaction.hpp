@@ -565,7 +565,7 @@ private:
 	//! The committed tag that matches the name and this transaction did not drop
 	optional_ptr<const DuckLakeSnapshotTagInfo> FindCommittedSnapshotTag(const string &name,
 	                                                                     vector<DuckLakeSnapshotTagInfo> &tags);
-	vector<DuckLakeSnapshotTagInfo> GetSnapshotTagsInternal(bool with_snapshot_time = true);
+	vector<DuckLakeSnapshotTagInfo> GetSnapshotTagsInternal(bool with_snapshot_time = true, bool one_state = false);
 	//! The snapshot of a name under which this transaction changed a tag or a branch, unset when it changed neither
 	optional_idx ResolveChangedSnapshotName(const string &name);
 	//! The branch rows, refuses a new branch name that is main or taken

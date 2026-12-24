@@ -971,8 +971,9 @@ public:
 	string SchemaVersionsLineageFilter(const string &prefix) const;
 	//! The live snapshot tags, with the times of their snapshots if requested
 	virtual vector<DuckLakeSnapshotTagInfo> GetSnapshotTags(bool with_snapshot_time = true);
-	//! The same for the tags that a given chain reads
-	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags(const DuckLakeBranchChain &chain, bool with_snapshot_time);
+	//! The same for the tags that a given chain reads, with one_state no commit lands between the rows and their ends
+	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags(const DuckLakeBranchChain &chain, bool with_snapshot_time,
+	                                                bool one_state = false);
 	//! The live snapshot tag with the name, if any
 	unique_ptr<DuckLakeSnapshotTagInfo> GetTaggedSnapshot(const string &name);
 	//! The snapshot id of a VERSION value, a snapshot id or the name of a live snapshot tag or a branch
@@ -1388,6 +1389,10 @@ protected:
 
 	//! The query for the newest snapshot a chain reads
 	virtual string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const;
+	//! The query in the form that reads one state of the metadata catalog at any isolation level
+	virtual string OneStateQuery(string query) const {
+		return query;
+	}
 	//! The branch conjunct of a lookup on the snapshots of main, preceded by AND, empty before 2.0
 	string MainSnapshotFilter() const;
 	//! The same for the snapshots of the attached branch

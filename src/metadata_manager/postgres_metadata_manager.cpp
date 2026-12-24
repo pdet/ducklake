@@ -591,12 +591,14 @@ ORDER BY c.relname, a.attnum)",
 	return ProbeMetadataColumnsFromListing(PostgresQuery(remote_query));
 }
 
+string PostgresMetadataManager::OneStateQuery(string query) const {
+	// one statement of the server reads one state at any isolation level
+	SubstituteCatalogPlaceholders(query, SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
+	return PostgresQuery(query);
+}
+
 string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const {
-	// one statement of the server reads the head of the chain from one state at any isolation level
-	auto remote_query = DuckLakeMetadataManager::GetLatestSnapshotQuery(chain);
-	SubstituteCatalogPlaceholders(remote_query,
-	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
-	return PostgresQuery(remote_query);
+	return OneStateQuery(DuckLakeMetadataManager::GetLatestSnapshotQuery(chain));
 }
 
 string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot,

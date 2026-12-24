@@ -2457,7 +2457,7 @@ static BoundAtClause AtClauseFromTags(const string &name, const vector<DuckLakeS
 
 BoundAtClause DuckLakeTransaction::AtClauseFromTag(const string &name) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	auto tags = GetSnapshotTagsInternal(false);
+	auto tags = GetSnapshotTagsInternal(false, true);
 	VerifyAttachedBranchRow();
 	return AtClauseFromTags(name, tags, ducklake_catalog.AttachedChain(), "the attached branch");
 }
@@ -2654,8 +2654,8 @@ unique_ptr<DuckLakeSnapshot> DuckLakeTransaction::FindBranchSnapshot(const DuckL
 	auto &metadata_manager = GetMetadataManager();
 	if (at_clause && at_clause->GetValue().type().id() == LogicalTypeId::VARCHAR) {
 		// the tags of main and those the branch lists, read ahead of the head unless the caller gives it
-		auto tags = GetSnapshotTagsInternal(false);
-		auto branch_tags = metadata_manager.GetSnapshotTags(chain, false);
+		auto tags = GetSnapshotTagsInternal(false, true);
+		auto branch_tags = metadata_manager.GetSnapshotTags(chain, false, true);
 		tags.insert(tags.end(), branch_tags.begin(), branch_tags.end());
 		auto tag_clause =
 		    AtClauseFromTags(StringValue::Get(at_clause->GetValue()), tags, chain, "branch \"" + branch_name + "\"");
@@ -3035,10 +3035,13 @@ vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::GetSnapshotTags() {
 	return GetSnapshotTagsInternal();
 }
 
-vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::GetSnapshotTagsInternal(bool with_snapshot_time) {
+vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::GetSnapshotTagsInternal(bool with_snapshot_time, bool one_state) {
 	auto &metadata_manager = GetMetadataManager();
 	vector<DuckLakeSnapshotTagInfo> result;
-	for (auto &tag : metadata_manager.GetSnapshotTags(with_snapshot_time)) {
+	auto committed = one_state
+	                     ? metadata_manager.GetSnapshotTags(ducklake_catalog.AttachedChain(), with_snapshot_time, true)
+	                     : metadata_manager.GetSnapshotTags(with_snapshot_time);
+	for (auto &tag : committed) {
 		if (state->dropped_snapshot_tags.find(tag.name) == state->dropped_snapshot_tags.end() &&
 		    state->expired_snapshot_tags.find(tag.name) == state->expired_snapshot_tags.end()) {
 			result.push_back(std::move(tag));

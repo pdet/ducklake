@@ -10845,7 +10845,7 @@ vector<DuckLakeSnapshotTagInfo> DuckLakeMetadataManager::GetSnapshotTags(bool wi
 }
 
 vector<DuckLakeSnapshotTagInfo> DuckLakeMetadataManager::GetSnapshotTags(const DuckLakeBranchChain &chain,
-                                                                         bool with_snapshot_time) {
+                                                                         bool with_snapshot_time, bool one_state) {
 	if (!transaction.GetCatalog().SupportsSnapshotTags()) {
 		return vector<DuckLakeSnapshotTagInfo>();
 	}
@@ -10865,7 +10865,7 @@ FROM {METADATA_CATALOG}.ducklake_snapshot_tag tag%s
 WHERE %s
 ORDER BY tag.begin_snapshot ASC, tag.tag_name ASC;)",
 	                                time_column, time_join, live_tags);
-	auto result = Query(query);
+	auto result = Query(one_state ? OneStateQuery(query) : query);
 	result->ThrowIfError("Failed to get snapshot tags from DuckLake: ");
 	auto &context = *transaction.GetConnection().context;
 	vector<DuckLakeSnapshotTagInfo> tags;
