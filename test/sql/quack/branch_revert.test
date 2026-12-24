@@ -298,14 +298,16 @@ SELECT count(*) FROM lake.e
 ----
 0
 
-# another connection expires the snapshot that wrote the file and removes the file
+# another connection expires the snapshot that wrote the file, a cleanup removes it and a replaced delete file of f
 query I con2
 SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [17])
 ----
 17
 
-statement ok con2
-CALL ducklake_cleanup_old_files('lake', cleanup_all => true)
+query I con2
+SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
+----
+2
 
 # the call reads the expiry of that moment and is refused ahead of its first read of a file
 statement error con1
