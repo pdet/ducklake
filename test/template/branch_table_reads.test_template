@@ -10,7 +10,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pinned (DATA_PATH '{DATA_PATH}/{BASE_
 
 statement ok
 SET VARIABLE table_reads = (
-    SELECT string_agg(format('SELECT ''{}'', any_value(typeof(r)), list(r ORDER BY rowid)::VARCHAR, ' ||
+    SELECT string_agg(format('SELECT ''{}'', typeof(any_value(r)), list(r ORDER BY rowid)::VARCHAR, ' ||
                              'list(rowid ORDER BY rowid)::VARCHAR FROM pinned.{} r', replace(path, 'main.', ''), path),
                       ' UNION ALL ')
     FROM (SELECT schema_name || '.' || table_name AS path FROM duckdb_tables() WHERE database_name = 'pinned'))

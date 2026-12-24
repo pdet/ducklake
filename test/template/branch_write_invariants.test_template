@@ -88,8 +88,8 @@ WITH RECURSIVE chain(branch_id, member, cap) AS (
     WINDOW w AS (PARTITION BY c.branch_id ORDER BY s.snapshot_id)
 )
 SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables
-        WHERE begin_snapshot IS NULL OR branch_id IS NULL
-           OR table_name <> 'ducklake_inlined_data_' || table_id || '_' || schema_version
+        WHERE begin_snapshot IS NULL OR table_name IS NULL
+           OR table_name IS DISTINCT FROM 'ducklake_inlined_data_' || table_id || '_' || schema_version
               || CASE WHEN branch_id = 0 THEN '' ELSE '_' || branch_id END),
        (SELECT count(*) FROM (SELECT table_name FROM meta.ducklake_inlined_data_tables
                               GROUP BY table_name HAVING count(*) > 1)),
@@ -162,7 +162,8 @@ SELECT (SELECT count(*) FROM (SELECT branch_id, begin_snapshot AS snapshot_id FR
                               UNION ALL SELECT branch_id FROM meta.ducklake_snapshot
                               UNION ALL SELECT branch_id FROM meta.ducklake_file_visibility
                               UNION ALL SELECT branch_id FROM meta.ducklake_delete_file_visibility
-                              UNION ALL SELECT branch_id FROM meta.ducklake_inlined_data_tables)
+                              UNION ALL SELECT branch_id FROM meta.ducklake_inlined_data_tables
+                              UNION ALL SELECT branch_id FROM meta.ducklake_inlined_data_visibility)
         ANTI JOIN meta.ducklake_branch USING (branch_id))
 ----
 0	0	0
@@ -188,7 +189,8 @@ query III
 SELECT (SELECT count(*) FROM meta.ducklake_partition_column ANTI JOIN meta.ducklake_partition_info USING (partition_id))
        + (SELECT count(*) FROM meta.ducklake_sort_expression ANTI JOIN meta.ducklake_sort_info USING (sort_id))
        + (SELECT count(*) FROM meta.ducklake_macro_impl ANTI JOIN meta.ducklake_macro USING (macro_id))
-       + (SELECT count(*) FROM meta.ducklake_macro_parameters ANTI JOIN meta.ducklake_macro USING (macro_id))
+       + (SELECT count(*) FROM meta.ducklake_macro_parameters
+          ANTI JOIN meta.ducklake_macro_impl USING (macro_id, impl_id))
        + (SELECT count(*) FROM meta.ducklake_column_mapping ANTI JOIN meta.ducklake_table USING (table_id))
        + (SELECT count(*) FROM meta.ducklake_name_mapping ANTI JOIN meta.ducklake_column_mapping USING (mapping_id))
        + (SELECT count(*) FROM meta.ducklake_metadata o ANTI JOIN meta.ducklake_table t ON t.table_id = o.scope_id
