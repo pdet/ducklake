@@ -267,6 +267,7 @@
         "test/sql/branches/branch_maintenance_counters.test",
         "test/sql/branches/branch_maintenance_moved_alias.test",
         "test/sql/branches/branch_maintenance_transaction.test",
+        "test/sql/branches/branch_feed_file_ended_by_merge.test",
         "test/sql/branches/branch_feed_full_delete_previous_file.test",
         "test/sql/branches/branch_feed_inherited_dated_deletes.test",
         "test/sql/branches/branch_feed_inherited_partial_file.test",
