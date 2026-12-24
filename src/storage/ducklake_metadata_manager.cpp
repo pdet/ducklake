@@ -6426,7 +6426,7 @@ DuckLakeMetadataManager::GetExtendedFilesForTable(DuckLakeTableEntry &table, Duc
 	return files;
 }
 
-//! The order of the version rows of a table, the newest of those an old migration gave one begin holds from there on
+//! The order of the version rows of a table, a branch puts the newest of those an old migration gave one begin last
 static const char *VersionRowOrder(bool on_branch) {
 	return on_branch ? "begin_snapshot ASC, schema_version ASC" : "begin_snapshot ASC";
 }
