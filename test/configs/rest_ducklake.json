@@ -1560,6 +1560,7 @@
         "test/sql/branches/branch_revert_oracle.test",
         "test/sql/branches/branch_revert_refusals.test",
         "test/sql/branches/branch_revert_refusals_table.test",
+        "test/sql/branches/branch_revert_scale.test",
         "test/sql/branches/branch_revert_statement.test",
         "test/sql/branches/branch_revert_transaction.test",
         "test/sql/branches/branch_revert_twice.test",
