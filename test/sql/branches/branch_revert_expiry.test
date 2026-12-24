@@ -278,7 +278,7 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 ORDER BY snapshot_id
 ----
 18	created_branch:"dev"
-19	inserted_into_table:1,expired_snapshot:15,expired_snapshot:16
+19	inserted_into_table:1,inserted_into_table:1:1.16,expired_snapshot:15,expired_snapshot:16
 
 include test/template/branch_write_invariants.test_template
 
