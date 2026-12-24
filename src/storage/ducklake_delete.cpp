@@ -294,7 +294,7 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &contex
 	bool dated = !deletes.snapshot_ids.empty();
 	auto &left_out = delete_file.left_out_positions;
 	if (!left_out.empty()) {
-		// the data file lost rows, a position behind them moves down and one of them names no row any more
+		// a data file of the branch lost rows, a position behind them moves down and one of them names no row any more
 		idx_t kept = 0;
 		for (idx_t i = 0; i < deletes.deleted_rows.size(); i++) {
 			auto position = deletes.deleted_rows[i];

@@ -837,18 +837,17 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 		    field_id == MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID) {
 			continue;
 		}
-		vector<Value> stats_list;
-		for (auto &stat : column_stats) {
-			stats_list.push_back(Value::STRUCT({{"key", Value(stat.first)}, {"value", Value(stat.second.ToString())}}));
-		}
 		if (!variant_offset.IsValid() && left_out.empty()) {
 			DuckLakeColumnStats field_stats(field_type);
 			field_stats.column_size_bytes = StringUtil::ToUnsigned(column_size->second.ToString());
 			written_file.column_stats.emplace(FieldIndex(field_id), std::move(field_stats));
 			continue;
 		}
+		vector<Value> stats_list;
+		for (auto &stat : column_stats) {
+			stats_list.push_back(Value::STRUCT({{"key", Value(stat.first)}, {"value", Value(stat.second.ToString())}}));
+		}
 		if (!variant_offset.IsValid()) {
-			// a file that lost rows takes the stats of the rows that stay
 			auto field_stats = WrittenColumnStats(field_type, stats_list, written_file.row_count);
 			auto skips_stats = [&](idx_t field) {
 				return data_file.skipped_stats_fields.count(FieldIndex(field)) > 0;
