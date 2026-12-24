@@ -66,7 +66,7 @@ struct DuckLakeFunctionInfo : public TableFunctionInfo {
 	bool include_local_changes = true;
 	//! The chain a scan of insertions or deletions reads, the attached chain when unset, not written by the serializer
 	unique_ptr<DuckLakeBranchChain> chain;
-	//! Whether the files before a delete file date the rows it copied, set for a commit that is reverted
+	//! Whether the files before a delete file date the rows it copied, set for a revert, not written by the serializer
 	bool dated_by_earlier_files = false;
 
 	shared_ptr<DuckLakeTransaction> GetTransaction();
