@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_inlined_columns.test
-# description: a merge refuses a table of the branch that was bound at other columns than main reads, behind the conflicts
+# description: a merge reads a table of the branch with the columns of its version and refuses columns main never had
 # group: [branches]
 
 require ducklake
@@ -53,7 +53,7 @@ WHERE branch_id <> 0 ORDER BY ALL
 1	6	1	ducklake_inlined_data_1_2_1	2
 1	7	2	ducklake_inlined_data_2_5_1	5
 
-# by hand dev registers a second table of t under schema version 1, where t had one column
+# by hand dev registers a second table of t at snapshot 1 of main, where t had one column, as a rebase can leave it
 statement ok
 CREATE TABLE meta.ducklake_inlined_data_1_1_1 (_ducklake_row_id BIGINT, _ducklake_begin_snapshot BIGINT, i INTEGER,
     _ducklake_branch_id BIGINT)
@@ -62,23 +62,7 @@ statement ok
 INSERT INTO meta.ducklake_inlined_data_1_1_1 VALUES (90, 6, 90, 1)
 
 statement ok
-INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_1_1', 1, 6, 1)
-
-statement error
-CALL ducklake_merge_branch('dl', 'dev', dry_run => true)
-----
-Cannot merge branch "dev" yet, its inlined rows of table 1 do not have the columns main reads the table with
-
-statement error
-CALL ducklake_merge_branch('dl', 'dev')
-----
-Cannot merge branch "dev" yet, its inlined rows of table 1 do not have the columns main reads the table with
-
-statement ok
-DELETE FROM meta.ducklake_inlined_data_tables WHERE table_name = 'ducklake_inlined_data_1_1_1'
-
-statement ok
-DROP TABLE meta.ducklake_inlined_data_1_1_1
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_1_1', 1, 1, 1)
 
 # by hand main reads a second field of the nested column from its snapshot 6 on, and lists no change of n
 statement ok
@@ -97,17 +81,19 @@ Cannot merge branch "dev" yet, its inlined rows of table 2 do not have the colum
 statement ok
 DELETE FROM meta.ducklake_column WHERE table_id = 2 AND column_id = 3
 
-# without either the branch merges
+# without it the branch merges
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
 ----
 6	7	NULL
 7	8	NULL
 
-query I
-SELECT list(i ORDER BY i) FROM dl.t
+query II
+SELECT * FROM dl.t ORDER BY i
 ----
-[1, 40]
+1	NULL
+40	4
+90	NULL
 
 query I
 SELECT list(s.a ORDER BY s.a) FROM dl.n
@@ -135,3 +121,29 @@ query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'late', dry_run => true)
 ----
 10	12	snapshot 11 of main - attempting to insert into table with index "1" - but another transaction has altered it
+
+# with both main reads each table of the branch with the columns of its version, by hand late has a second one of snapshot 1
+statement ok
+CREATE TABLE meta.ducklake_inlined_data_1_1_2 (_ducklake_row_id BIGINT, _ducklake_begin_snapshot BIGINT, i INTEGER,
+    _ducklake_branch_id BIGINT)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_1_2 VALUES (91, 10, 91, 2)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_1_2', 1, 1, 2)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'late', resolve_tables => MAP {1: 'both'})
+----
+10	12	NULL
+
+query III
+SELECT * FROM dl.t ORDER BY i
+----
+1	NULL	NULL
+40	4	NULL
+50	5	NULL
+90	NULL	NULL
+91	NULL	NULL

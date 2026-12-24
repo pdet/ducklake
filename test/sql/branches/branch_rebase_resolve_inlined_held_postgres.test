@@ -1,0 +1,108 @@
+# name: test/sql/branches/branch_rebase_resolve_inlined_held_postgres.test
+# description: on Postgres a rebase with answers gives up at a held inlined table, whether it drops or renames it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_rebase_resolve_inlined_held CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_rebase_resolve_inlined_held', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines a row into each table, the rebase drops the inlined table of the first and renames that of the second
+foreach table gone kept
+
+statement ok
+CREATE TABLE dl.{table} (i INTEGER)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_rebase_resolve_inlined_held', METADATA_CATALOG 'meta_dev', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 10)
+
+foreach table gone kept
+
+statement ok
+INSERT INTO dev.{table} VALUES (1)
+
+statement ok
+ALTER TABLE dl.{table} ADD COLUMN j INTEGER DEFAULT 7
+
+endloop
+
+foreach table gone kept
+
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM dev.{table}
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both'})
+----
+<REGEX>:.*transaction\.\nAnother transaction holds a lock that this commit needs.*canceling statement due to lock timeout.*
+
+statement ok con1
+COMMIT
+
+query IT
+SELECT branch_id, table_name
+FROM meta.branch_rebase_resolve_inlined_held.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY ALL
+----
+1	ducklake_inlined_data_1_3_1
+1	ducklake_inlined_data_2_4_1
+
+endloop
+
+# the call sent again lands
+query IIT
+SELECT source_snapshot, snapshot, resolved
+FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both'})
+----
+3	6	{main=[1]}
+4	7	{both=[2]}
+
+statement ok
+DETACH dev
+
+query IT
+SELECT branch_id, table_name
+FROM meta.branch_rebase_resolve_inlined_held.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY ALL
+----
+2	ducklake_inlined_data_2_2_2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_rebase_resolve_inlined_held', METADATA_CATALOG 'meta_dev', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT i, j FROM dev.kept
+----
+1	7
+
+query I
+SELECT count(*) FROM dev.gone
+----
+0

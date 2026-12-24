@@ -456,7 +456,7 @@ public:
 	                                           bool changes_made, const map<TableIndex, DuckLakeMergeAnswer> &answers);
 	//! The snapshots a rebase of the branch moves above the head of main, the commit rebases unless it is a dry run
 	vector<DuckLakeMergedSnapshot> RebaseBranch(ClientContext &context, const string &name, bool dry_run,
-	                                            bool changes_made);
+	                                            bool changes_made, const map<TableIndex, DuckLakeMergeAnswer> &answers);
 	//! The plan of a merge of the branch with every conflict it meets on main, nothing is merged
 	DuckLakeBranchMerge MergeConflicts(ClientContext &context, const string &name);
 	//! Whether the transaction changed or is to change anything besides the branches it merges or rebases

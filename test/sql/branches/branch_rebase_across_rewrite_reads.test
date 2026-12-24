@@ -1,0 +1,99 @@
+# name: test/sql/branches/branch_rebase_across_rewrite_reads.test
+# description: a deletion a rebase does not find in the file a rewrite of main wrote ends it with a text that names it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the data files 0 and 1 with a delete file on each before the branch, main rewrites both into the data file 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1000)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1000, 2000)
+
+statement ok
+DELETE FROM dl.t WHERE i < 200 OR i >= 1800
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0.1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i IN (500, 1500)
+
+statement ok
+DETACH dev
+
+# both old files number their rows from other row ids, by hand: the written file holds no row for a deletion
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = row_id_start + 5000 WHERE data_file_id IN (0, 1)
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+<REGEX>:.*Cannot rebase a deletion from a data file of table 1 that main rewrote, none of the 1 files of the rewrite holds a row with the row id (5500|6500)([^0-9].*)?
+
+# the second old file numbers its rows as before: the written file holds the row of one deletion of the
+# branch and no row for the other
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 1000 WHERE data_file_id = 1
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+<REGEX>:.*Cannot rebase a deletion from a data file of table 1 that main rewrote, none of the 1 files of the rewrite holds a row with the row id 5500([^0-9].*)?
+
+# the failed call left the branch where it stood and no file behind
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	4
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE data_file_id = 0
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'dev')
+----
+5	7	2	NULL
+
+query IIIII
+SELECT f.data_file_id, f.delete_count, f.partial_max, v.branch_id, v.snapshot_id
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE NOT v.is_delete AND v.branch_id <> 0
+----
+4	2	NULL	2	7
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT count(*) FROM dev.t AT (VERSION => 7)), list(i ORDER BY i) FROM dev.t
+WHERE i BETWEEN 499 AND 501 OR i BETWEEN 1499 AND 1501
+----
+1598	[499, 501, 1499, 1501]

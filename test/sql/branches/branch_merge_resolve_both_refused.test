@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_resolve_both_refused.test
-# description: the answer both is refused beside a drop or an alter of main and by its test on the data files
+# description: the answer both is refused beside a drop of main and by its test on the data files
 # group: [branches]
 
 require ducklake
@@ -159,7 +159,7 @@ SELECT unit, table_id, data_file_id, main_change, answers FROM ducklake_merge_co
 ORDER BY table_id, unit DESC, main_change
 ----
 table	1	NULL	dropped_table	[main]
-table	2	NULL	altered_table	[main]
+table	2	NULL	altered_table	[main, both]
 table	3	NULL	inserted_into_table	[main, both]
 data file	3	2	NULL	[main, both]
 table	4	NULL	inserted_into_table	[main, both]
@@ -175,12 +175,6 @@ statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
 ----
 Cannot merge branch "dev", table 1 cannot take both: snapshot 23 of main dropped it
-
-# an alter of main is not passed yet
-statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {2: 'both'})
-----
-Cannot merge branch "dev" yet, table 2 cannot take both: snapshot 24 of main altered it
 
 # a delete file of main on the data file stands beside the delete file of the branch, another row
 query ITT
@@ -227,10 +221,10 @@ UPDATE meta.ducklake_data_file SET data_file_id = 4 WHERE data_file_id = 4000
 
 # a merge makes the checks of its dry run, and no table falls back to main
 statement error
-CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both', 3: 'main', 4: 'both', 5: 'both',
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'main', 4: 'both', 5: 'both',
     6: 'main', 7: 'main', 8: 'both', 9: 'both'})
 ----
-Cannot merge branch "dev" yet, table 2 cannot take both: snapshot 24 of main altered it
+Cannot merge branch "dev", table 1 cannot take both: snapshot 23 of main dropped it
 
 # the test reads the rows of main and none of its lists: the lists of its delete, its rewrite and its inlined delete
 # are emptied by hand: no data file has a conflict of its own, both is still no answer for the rewritten table 4

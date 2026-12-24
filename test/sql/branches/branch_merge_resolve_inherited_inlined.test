@@ -76,18 +76,13 @@ table	3	inlined_delete	inlined_delete	9	15	2	[main, both]
 table	3	inlined_delete	inlined_insert	9	15	2	[main, both]
 table	3	inlined_insert	inlined_delete	9	15	1	[main, both]
 
-# an alter takes main alone
+# an alter of main takes both answers
 query ITTIIIT
 SELECT table_id, branch_change, main_change, first_source_snapshot, main_snapshot, snapshots, answers::VARCHAR
 FROM ducklake_merge_conflicts('dl', 'on_altered') ORDER BY ALL
 ----
-4	inlined_delete	altered_table	12	16	2	[main]
-4	inlined_insert	altered_table	12	16	1	[main]
-
-statement error
-CALL ducklake_merge_branch('dl', 'on_altered', resolve_tables => MAP {4: 'both'})
-----
-table 4 cannot take both: snapshot 16 of main altered it
+4	inlined_delete	altered_table	12	16	2	[main, both]
+4	inlined_insert	altered_table	12	16	1	[main, both]
 
 # without an answer the merge keeps the conflict of a commit
 statement error
@@ -118,10 +113,10 @@ SELECT source_snapshot, snapshot, changes::VARCHAR, resolved::VARCHAR FROM duckl
 
 query IITT
 SELECT source_snapshot, snapshot, changes::VARCHAR, resolved::VARCHAR FROM ducklake_merge_branch('dl',
-    'on_altered', resolve_tables => MAP {4: 'main'})
+    'on_altered', resolve_tables => MAP {4: 'both'})
 ----
-12	26	{}	{main=[4]}
-13	27	{}	{main=[4]}
+12	26	{inlined_insert=[4], inlined_delete=[4]}	{both=[4]}
+13	27	{inlined_delete=[4]}	{both=[4]}
 
 query TT
 SELECT list((id, v) ORDER BY id), list((id, v) ORDER BY id) FILTER (WHERE rowid = 0) FROM dl.inlined_row
@@ -154,13 +149,13 @@ SELECT list((id, v) ORDER BY id) FROM dl.other_row
 query T
 SELECT list((id, v, w) ORDER BY id) FROM dl.altered
 ----
-[(1, a, NULL), (2, b, NULL), (3, c, NULL), (4, d, NULL)]
+[(1, branch, NULL), (3, c, NULL), (4, d, NULL)]
 
 query IIII
 SELECT (SELECT count(*) FROM dl.inlined_row), (SELECT count(*) FROM dl.data_file), (SELECT count(*) FROM dl.other_row),
     (SELECT count(*) FROM dl.altered)
 ----
-4	24	3	4
+4	24	3	3
 
 # the ends of the branch are ends of main where its table took both and gone where it took main
 query IIIIII
@@ -172,6 +167,8 @@ FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
 3	0	0	8	0	23
 3	1	0	8	0	24
 3	2	0	8	0	15
+4	0	0	11	0	26
+4	1	0	11	0	27
 
 statement ok
 DETACH dl

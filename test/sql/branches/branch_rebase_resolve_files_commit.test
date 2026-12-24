@@ -1,0 +1,13 @@
+# name: test/sql/branches/branch_rebase_resolve_files_commit.test
+# description: a rebase with the answer both beside commits of main behind its call that delete from data files the branch holds a delete file on
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_rebase_resolve_files_commit.test_template

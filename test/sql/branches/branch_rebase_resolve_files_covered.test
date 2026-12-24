@@ -1,0 +1,153 @@
+# name: test/sql/branches/branch_rebase_resolve_files_covered.test
+# description: a rebase with both drops a delete file of the branch when main deleted every row it holds, the other deletions of the branch stay
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t, u and w are the tables 1 to 3 with one data file of 40 rows each, snapshots 1 to 6
+foreach name t u w
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name t u w
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(40)
+
+endloop
+
+# the creation is snapshot 7, dev continues from 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev writes a delete file on each data file at 7 to 9, deletes a row of t inlined at 10 and the rest of u at 11
+foreach name t u w
+
+statement ok
+DELETE FROM dev.{name} WHERE i < 12
+
+endloop
+
+statement ok
+DELETE FROM dev.t WHERE i = 30
+
+statement ok
+DELETE FROM dev.u
+
+statement ok
+DETACH dev
+
+# main deletes every row the files of dev hold: in a delete file from t and u at 8 and 9, inlined from w at 10 and 11
+foreach name t u
+
+statement ok
+DELETE FROM dl.{name} WHERE i < 20
+
+endloop
+
+statement ok
+DELETE FROM dl.w WHERE i < 6
+
+statement ok
+DELETE FROM dl.w WHERE i BETWEEN 6 AND 11
+
+# no file is written, a dry run says what the call does
+foreach dry_run true false
+
+query IIITT
+SELECT source_snapshot, snapshot, rewritten_files, conflict, resolved::VARCHAR FROM ducklake_rebase_branch('dl', 'dev',
+    dry_run => {dry_run}, resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both'})
+----
+7	12	0	NULL	{both=[1]}
+8	13	0	NULL	{both=[2]}
+9	14	0	NULL	{both=[3]}
+10	15	0	NULL	{both=[1]}
+11	16	0	NULL	{both=[2]}
+
+endloop
+
+# the two delete files of main stand alone, the inlined deletion of dev stays
+query IIIII
+SELECT f.table_id, v.branch_id, v.snapshot_id, v.is_delete, f.delete_count
+FROM meta.ducklake_delete_file_visibility v JOIN meta.ducklake_delete_file f USING (delete_file_id) ORDER BY ALL
+----
+1	0	8	0	20
+2	0	9	0	20
+
+query III
+SELECT row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1"
+----
+30	15	2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query TIT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT count(*) FROM dev.u),
+    (SELECT list(i ORDER BY i) FROM dev.w WHERE i < 15)
+----
+[20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 31, 32, 33, 34, 35, 36, 37, 38, 39]	0	[12, 13, 14]
+
+# the branch ends the data file of u at its last commit
+query IIII
+SELECT (SELECT count(*) FROM dev.t AT (VERSION => 14)), (SELECT count(*) FROM dev.t AT (VERSION => 15)),
+    (SELECT count(*) FROM dev.u AT (VERSION => 15)), (SELECT count(*) FROM dev.u AT (VERSION => 16))
+----
+20	19	20	0
+
+query IIII
+SELECT snapshot_id, count(*), min(i), max(i) FROM ducklake_table_changes('dev', 'main', 'u', 7, 16)
+WHERE change_type = 'delete' GROUP BY snapshot_id ORDER BY snapshot_id
+----
+9	20	0	19
+16	20	20	39
+
+statement ok
+DETACH dev
+
+query III
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.u), (SELECT count(*) FROM dl.w)
+----
+20	20	28
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+12	13	0	NULL
+13	14	0	NULL
+14	15	0	NULL
+15	16	0	NULL
+16	17	0	NULL
+
+query III
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.u), (SELECT count(*) FROM dl.w)
+----
+19	0	28
+
+query IIII
+SELECT snapshot_id, count(*), min(i), max(i) FROM ducklake_table_changes('dl', 'main', 't', 7, 17)
+WHERE change_type = 'delete' GROUP BY snapshot_id ORDER BY snapshot_id
+----
+8	20	0	19
+16	1	30	30
+
+statement ok
+DETACH dl

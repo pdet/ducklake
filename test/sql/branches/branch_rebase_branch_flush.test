@@ -1,0 +1,167 @@
+# name: test/sql/branches/branch_rebase_branch_flush.test
+# description: a rebase of a branch that flushed writes its files again, a second one and a merge read the same rows
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with three inlined rows of main at 3, z is table 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.z (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# the creation is snapshot 4, dev is branch 1 and continues from 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+# dev inlines two rows at 4, updates one at 5 and flushes at 6, at 7 it inlines a row and at 8 it deletes a flushed one
+statement ok
+INSERT INTO dev.t VALUES (4), (5)
+
+statement ok
+UPDATE dev.t SET i = 50 WHERE i = 5
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+INSERT INTO dev.t VALUES (6)
+
+statement ok
+DELETE FROM dev.t WHERE i = 4
+
+statement ok
+CREATE TEMP TABLE want (v BIGINT, t_rows VARCHAR)
+
+foreach v 4 5 6 7 8
+
+statement ok
+INSERT INTO want SELECT {v}, (SELECT list({'r': rowid, 'i': i} ORDER BY rowid, i)::VARCHAR
+    FROM dev.t AT (VERSION => {v}))
+
+endloop
+
+statement ok
+CREATE TEMP TABLE want_changes AS SELECT snapshot_id AS v, rowid AS r, change_type, i
+FROM ducklake_table_changes('dev', 'main', 't', 4, 8)
+
+statement ok
+DETACH dev
+
+# main commits its snapshot 5, so the rebase moves the five snapshots of dev by two
+statement ok
+INSERT INTO dl.z VALUES (0)
+
+query IITTI
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict, rewritten_files
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+4	6	{inlined_insert=[1]}	NULL	1
+5	7	{inlined_insert=[1], inlined_delete=[1]}	NULL	1
+6	8	{flushed_inlined=[1]}	NULL	0
+7	9	{inlined_insert=[1]}	NULL	0
+8	10	{inlined_delete=[1]}	NULL	0
+
+query I
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'dev')
+----
+5
+
+# the data file and its delete file stay files of the branch, their rows name the moved snapshots
+query IIIII
+SELECT data_file_id, record_count, partial_max, snapshot_id, branch_id FROM meta.ducklake_data_file
+JOIN meta.ducklake_file_visibility USING (data_file_id) ORDER BY ALL
+----
+3	3	7	6	2
+
+query III
+SELECT data_file_id, delete_count, branch_id FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) ORDER BY ALL
+----
+3	1	2
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+2
+
+foreach moved 2 4
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+foreach v 4 5 6 7 8
+
+query I
+SELECT (SELECT t_rows FROM want WHERE v = {v}) = (SELECT list({'r': rowid, 'i': i} ORDER BY rowid, i)::VARCHAR
+    FROM dev.t AT (VERSION => {v} + {moved}))
+----
+true
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM (FROM want_changes EXCEPT ALL SELECT snapshot_id - {moved}, rowid, change_type, i
+    FROM ducklake_table_changes('dev', 'main', 't', 4 + {moved}, 8 + {moved}))),
+    (SELECT count(*) FROM (SELECT snapshot_id - {moved}, rowid, change_type, i
+    FROM ducklake_table_changes('dev', 'main', 't', 4 + {moved}, 8 + {moved}) EXCEPT ALL FROM want_changes))
+----
+0	0
+
+statement ok
+DETACH dev
+
+# main reads none of it, commits again and dev follows a second time
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+statement ok
+INSERT INTO dl.z VALUES ({moved})
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+endloop
+
+# dev moved by 6 with the third rebase, the merge lands it on main one snapshot higher
+query II
+SELECT min(snapshot - source_snapshot), sum(rewritten_files) FROM ducklake_merge_branch('dl', 'dev')
+----
+1	2
+
+foreach v 4 5 6 7 8
+
+query I
+SELECT (SELECT t_rows FROM want WHERE v = {v}) = (SELECT list({'r': rowid, 'i': i} ORDER BY rowid, i)::VARCHAR
+    FROM dl.t AT (VERSION => {v} + 7))
+----
+true
+
+endloop
+
+statement ok
+DETACH dl

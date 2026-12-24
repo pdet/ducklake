@@ -1,0 +1,61 @@
+# name: test/sql/branches/branch_merge_resolve_altered_inlined_nested.test
+# description: a merge stores inlined rows with the nested columns of the fork, main altered their fields
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# main holds no inlined table, so the merge creates one
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (s STRUCT(a INTEGER, l STRUCT(b VARCHAR, m MAP(VARCHAR, INTEGER))[]), i INTEGER)
+
+# the last field of s has a higher id than the columns behind s
+statement ok
+ALTER TABLE dl.t ADD COLUMN s.c INTEGER
+
+# the order in the catalog can differ from the ids, here the fields come in front of their columns
+statement ok
+UPDATE meta.ducklake_column SET column_order = column_order + 100 WHERE parent_column IS NULL
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES ({'a': 10, 'l': [{'b': 'x', 'm': MAP {'k': 5}}], 'c': 30}, 1)
+
+statement ok
+DETACH dev
+
+statement ok
+ALTER TABLE dl.t DROP COLUMN s.a
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN s.d INTEGER
+
+query I
+SELECT count(conflict) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+0
+
+query II
+SELECT table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0
+----
+ducklake_inlined_data_1_2	2
+
+query IIIIII
+SELECT s.l[1].b, s.l[1].m['k'], s.c, s.d, i, len(struct_keys(s)) FROM dl.t
+----
+x	5	30	NULL	1	3

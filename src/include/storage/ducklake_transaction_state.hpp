@@ -39,6 +39,10 @@ struct DuckLakeCommitContext {
 	std::function<bool(const Identifier &)> registered_inlined_table_exists;
 	//! The inlined data table of main that takes the inlined rows a merge moves for a table
 	std::function<Identifier(DuckLakeSnapshot &, TableIndex, idx_t, string &)> merged_inlined_target;
+	//! The inlined data table of main that holds rows with the columns a table had at a snapshot of main
+	std::function<Identifier(const DuckLakeSnapshot &, TableIndex, idx_t, string &)> inlined_table_at_snapshot;
+	//! The statements that move the inlined data tables of a rebased branch
+	std::function<string(const DuckLakeBranchMerge &)> move_inlined_tables;
 	//! The files that only the given branches name by an event, a branch drop removes them
 	std::function<DuckLakeBranchFiles(const vector<idx_t> &, const map<idx_t, idx_t> &)> list_branch_files;
 	//! Returns the latest snapshot for the first commit attempt.
@@ -76,6 +80,8 @@ struct DuckLakeCommitContext {
 	};
 	//! Wraps the drops of the inlined data tables of a branch, on Postgres they do not wait for a reader
 	std::function<string(const string &)> bounded_lock_wait_sql;
+	//! The statements that drop an inlined data table and fail where a merge moves rows into it
+	std::function<string(idx_t, idx_t, const Identifier &)> drop_empty_inlined_table_sql;
 	//! Executes the batched snapshot/changes SQL against the metadata DB.
 	std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string &)> execute_commit_batch;
 	//! Classifies metadata-catalog errors that are safe to retry.
@@ -272,10 +278,8 @@ struct DuckLakeConflictChecks {
 	std::function<void()> renames;
 	//! The tables whose inlined rows the commit deleted
 	set<TableIndex> tables_deleted_inlined_rows;
-	//! Whether a flush by another commit meets every inlined delete, as for a commit, or the tables above alone
-	bool flush_meets_every_inlined_delete = true;
-	//! Whether a flush of a table meets the inlined deletes and the flushes of another commit on that table
-	bool flush_meets_inlined_writers = true;
+	//! Whether a flush meets every inlined delete and flush of its table, or the deletes of the tables above alone
+	bool flush_meets_every_inlined_writer = true;
 	//! Whether a branch created meanwhile can read the files a compaction merged
 	bool branches_read_merged_files = true;
 };
@@ -439,7 +443,10 @@ public:
 	static void ReadMergedInlinedTables(DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables,
 	                                    const std::function<bool(const Identifier &)> &table_exists,
 	                                    const std::function<unique_ptr<QueryResult>(string)> &executor);
-	//! Refuses a merge where a table its branch registered was bound at other columns than main reads
+	//! Refuses an attempt where an inlined row of the branch holds a NULL that main allows no more
+	static void CheckMergedInlinedNulls(const DuckLakeBranchMerge &merge, idx_t target_head,
+	                                    const std::function<unique_ptr<QueryResult>(string)> &executor);
+	//! Refuses a merge of inlined rows where main reads other columns and lists no change of the table
 	static void
 	CheckMergedInlinedColumns(const DuckLakeBranchMerge &merge, const DuckLakeBranchChain &chain,
 	                          const DuckLakeSnapshot &target_snapshot, bool row_visibility,
@@ -648,7 +655,7 @@ public:
 	map<idx_t, idx_t> reset_branch_heads;
 	//! The committed branches this transaction merges into main
 	vector<DuckLakeBranchInfo> merged_branches;
-	//! What the call of a merge with answers kept, by the id of its branch
+	//! What the call of a merge or a rebase with answers kept, by the id of its branch
 	map<idx_t, DuckLakeMergeCall> merge_calls;
 	//! The committed branches this transaction rebases onto the head of main
 	vector<DuckLakeBranchInfo> rebased_branches;

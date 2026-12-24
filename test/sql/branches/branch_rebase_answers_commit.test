@@ -1,0 +1,13 @@
+# name: test/sql/branches/branch_rebase_answers_commit.test
+# description: the commit of a rebase judges what was committed behind the call with the answers of the call
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_rebase_answers_commit.test_template

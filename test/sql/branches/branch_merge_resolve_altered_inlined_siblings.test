@@ -1,0 +1,144 @@
+# name: test/sql/branches/branch_merge_resolve_altered_inlined_siblings.test
+# description: two merges into the inlined tables of altered tables leave the branches beside them what they read
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# main has an inlined table with the columns of the fork for the second table alone
+foreach name,rows fresh,0 held,10
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', {rows})
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER)
+
+endloop
+
+statement ok
+INSERT INTO dl.held VALUES (1, 10)
+
+foreach name,i first,2 second,3 beside,4
+
+statement ok
+CALL ducklake_create_branch('dl', '{name}')
+
+endloop
+
+foreach name,i first,2 second,3 beside,4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 10)
+
+foreach tbl fresh held
+
+statement ok
+INSERT INTO {name}.{tbl} VALUES ({i}, {i} * 10)
+
+endloop
+
+statement ok
+DETACH {name}
+
+endloop
+
+foreach name fresh held
+
+statement ok
+ALTER TABLE dl.{name} ADD COLUMN k INTEGER DEFAULT 7
+
+endloop
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'first', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+4	9
+5	10
+
+statement ok
+CALL ducklake_create_branch('dl', 'between', version => 9)
+
+query II
+SELECT source_snapshot, snapshot
+FROM ducklake_merge_branch('dl', 'second', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+5	13
+6	14
+
+# a later branch adds rows with the columns fresh has now, main alters the table once more
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO late.fresh VALUES (5, 50, 500)
+
+statement ok
+DETACH late
+
+statement ok
+ALTER TABLE dl.fresh ADD COLUMN l INTEGER DEFAULT 8
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'late', resolve_tables => MAP {1: 'both'})
+----
+16	18
+
+# main and beside have each registered an inlined table for the same table and version
+query II
+SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE table_id = 1 AND schema_version = 3 ORDER BY ALL
+----
+0	ducklake_inlined_data_1_3
+3	ducklake_inlined_data_1_3_3
+
+query IIII
+SELECT * FROM dl.fresh ORDER BY i
+----
+2	20	7	8
+3	30	7	8
+5	50	500	8
+
+query III
+SELECT * FROM dl.held ORDER BY i
+----
+1	10	7
+2	20	7
+3	30	7
+
+foreach name beside between
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+query II
+SELECT * FROM beside.fresh
+----
+4	40
+
+query II
+SELECT * FROM beside.held ORDER BY i
+----
+1	10
+4	40
+
+query III
+SELECT * FROM between.fresh
+----
+2	20	7

@@ -1,0 +1,274 @@
+# name: test/sql/branches/branch_rebase_resolve_inlined_altered.test
+# description: a rebase with the answer both keeps the inlined rows of the branch in a table main altered
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables have the ids and the schema versions 1 to 5, the second has other columns since version 6
+foreach name added moved dropped renamed widened
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER)
+
+endloop
+
+statement ok
+ALTER TABLE dl.moved ADD COLUMN k INTEGER DEFAULT 5
+
+# the branch continues from snapshot 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+foreach name added moved dropped renamed widened
+
+statement ok
+INSERT INTO dev.{name} (i, j) VALUES (100, 1000), (101, 1010)
+
+endloop
+
+statement ok
+UPDATE dev.added SET j = 1001 WHERE i = 100
+
+statement ok
+DELETE FROM dev.dropped WHERE i = 101
+
+statement ok
+DETACH dev
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
+----
+1	7	1	ducklake_inlined_data_1_7_1	7
+1	8	2	ducklake_inlined_data_2_6_1	6
+1	9	3	ducklake_inlined_data_3_9_1	9
+1	10	4	ducklake_inlined_data_4_10_1	10
+1	11	5	ducklake_inlined_data_5_11_1	11
+
+statement ok
+ALTER TABLE dl.added ADD COLUMN k INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE dl.moved RENAME COLUMN k TO l
+
+statement ok
+ALTER TABLE dl.dropped DROP COLUMN j
+
+statement ok
+ALTER TABLE dl.renamed RENAME COLUMN j TO k
+
+statement ok
+ALTER TABLE dl.widened ALTER COLUMN j SET TYPE BIGINT
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved FROM ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'both', 5: 'both'})
+----
+7	13	NULL	{both=[1]}
+8	14	NULL	{both=[2]}
+9	15	NULL	{both=[3]}
+10	16	NULL	{both=[4]}
+11	17	NULL	{both=[5]}
+12	18	NULL	{both=[1]}
+13	19	NULL	{both=[3]}
+
+# the inlined tables keep the columns of the old fork, snapshot 6 with schema version 6, and are registered there
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
+----
+2	6	1	ducklake_inlined_data_1_6_2	6
+2	6	2	ducklake_inlined_data_2_6_2	6
+2	6	3	ducklake_inlined_data_3_6_2	6
+2	6	4	ducklake_inlined_data_4_6_2	6
+2	6	5	ducklake_inlined_data_5_6_2	6
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query III
+SELECT * FROM dev.added ORDER BY i
+----
+100	1001	7
+101	1010	7
+
+query III
+SELECT i, j, l FROM dev.moved ORDER BY i
+----
+100	1000	5
+101	1010	5
+
+query I
+SELECT * FROM dev.dropped
+----
+100
+
+query II
+SELECT i, k FROM dev.renamed ORDER BY i
+----
+100	1000
+101	1010
+
+query II
+SELECT * FROM dev.widened WHERE j > 1000
+----
+101	1010
+
+query II
+SELECT (SELECT count(*) FROM dev.dropped AT (VERSION => 14)),
+    (SELECT list(i ORDER BY i) FROM dev.dropped AT (VERSION => 18))
+----
+0	[100, 101]
+
+query IIIII
+SELECT snapshot_id, change_type, i, j, k FROM ducklake_table_changes('dev', 'main', 'added', 13, 19) ORDER BY ALL
+----
+13	insert	100	1000	7
+13	insert	101	1010	7
+18	update_postimage	100	1001	7
+18	update_preimage	100	1000	7
+
+# the branch writes to these rows, and a row with the new columns into an inlined table of their version
+statement ok
+INSERT INTO dev.added VALUES (102, 1020, 3)
+
+statement ok
+INSERT INTO dev.widened VALUES (102, 5000000000)
+
+statement ok
+UPDATE dev.widened SET j = j + 5000000000 WHERE i = 100
+
+statement ok
+DELETE FROM dev.renamed WHERE k = 1010
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 AND table_id IN (1, 5) ORDER BY ALL
+----
+2	6	1	ducklake_inlined_data_1_6_2	6
+2	6	5	ducklake_inlined_data_5_6_2	6
+2	20	1	ducklake_inlined_data_1_7_2	7
+2	21	5	ducklake_inlined_data_5_11_2	11
+
+query III
+SELECT * FROM dev.added ORDER BY i
+----
+100	1001	7
+101	1010	7
+102	1020	3
+
+query II
+SELECT * FROM dev.widened ORDER BY i
+----
+100	5000001000
+101	1010
+102	5000000000
+
+statement ok
+DETACH dev
+
+# main alters one of the tables once more, a second rebase registers its newer inlined table at the fork as well
+statement ok
+ALTER TABLE dl.added RENAME COLUMN k TO m
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved
+FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+WHERE resolved::VARCHAR <> '{}'
+----
+13	15	NULL	{both=[1]}
+18	20	NULL	{both=[1]}
+20	22	NULL	{both=[1]}
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 AND table_id IN (1, 5) ORDER BY ALL
+----
+3	6	1	ducklake_inlined_data_1_6_3	6
+3	6	5	ducklake_inlined_data_5_6_3	6
+3	12	1	ducklake_inlined_data_1_11_3	11
+3	23	5	ducklake_inlined_data_5_11_3	11
+
+# the branch reads each of the two inlined tables with the columns of its own registration
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query III
+SELECT i, j, m FROM dev.added ORDER BY i
+----
+100	1001	7
+101	1010	7
+102	1020	3
+
+query II
+SELECT * FROM dev.widened ORDER BY i
+----
+100	5000001000
+101	1010
+102	5000000000
+
+statement ok
+DETACH dev
+
+# the merge behind it needs no answer, each row goes to an inlined table of main with the columns it was written with
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'dev') WHERE conflict IS NULL
+----
+11
+
+query IIT
+SELECT table_id, schema_version, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 ORDER BY ALL
+----
+1	1	ducklake_inlined_data_1_1
+1	7	ducklake_inlined_data_1_7
+2	6	ducklake_inlined_data_2_6
+3	3	ducklake_inlined_data_3_3
+4	4	ducklake_inlined_data_4_4
+5	5	ducklake_inlined_data_5_5
+5	11	ducklake_inlined_data_5_11
+
+query III
+SELECT i, j, m FROM dl.added ORDER BY i
+----
+100	1001	7
+101	1010	7
+102	1020	3
+
+query III
+SELECT i, j, l FROM dl.moved ORDER BY i
+----
+100	1000	5
+101	1010	5
+
+query II
+SELECT (SELECT list(i) FROM dl.dropped), (SELECT list(i) FROM dl.renamed WHERE k = 1000)
+----
+[100]	[100]
+
+query II
+SELECT * FROM dl.widened WHERE j >= 1010 ORDER BY i
+----
+100	5000001000
+101	1010
+102	5000000000
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+0

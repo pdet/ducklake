@@ -1317,7 +1317,7 @@ TransactionChangeInformation DuckLakeTransaction::GetTransactionChanges() const 
 		changes.merged_branches.insert(branch.name);
 	}
 	for (const auto &call : state->merge_calls) {
-		// the snapshot of a merge records the tables of its answers, by answer
+		// the snapshot of a merge or a rebase records the tables of its answers, by answer
 		for (const auto &answer : call.second.answers) {
 			switch (answer.second) {
 			case DuckLakeMergeAnswer::MAIN:
@@ -1801,6 +1801,9 @@ void DuckLakeTransaction::DropEmptySupersededInlinedTablesClientSide() {
 	context.execute_in_transaction = [&](string q) {
 		return metadata_manager->ExecuteDropInTransaction(q);
 	};
+	context.drop_empty_inlined_table_sql = [&](idx_t table_id, idx_t schema_version, const Identifier &table_name) {
+		return metadata_manager->DropEmptyInlinedTableSql(table_id, schema_version, table_name);
+	};
 	context.invalidate_schema_cache = [&](idx_t schema_version) {
 		ducklake_catalog.InvalidateSchemaCache(schema_version);
 	};
@@ -1869,6 +1872,13 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.merged_inlined_target = [&](DuckLakeSnapshot &snapshot, TableIndex table_id, idx_t first_snapshot,
 	                                    string &batch_query) {
 		return metadata_manager->MergedInlinedTarget(snapshot, table_id, first_snapshot, batch_query);
+	};
+	context.inlined_table_at_snapshot = [&](const DuckLakeSnapshot &snapshot, TableIndex table_id, idx_t first_snapshot,
+	                                        string &batch_query) {
+		return metadata_manager->InlinedTableAtSnapshot(snapshot, table_id, first_snapshot, batch_query);
+	};
+	context.move_inlined_tables = [&](const DuckLakeBranchMerge &merge) {
+		return metadata_manager->MoveInlinedTablesSql(merge, context.bounded_lock_wait_sql);
 	};
 	context.list_inlined_tables = [&](const vector<idx_t> &branch_ids) {
 		return metadata_manager->ListInlinedTables(branch_ids);
@@ -2004,7 +2014,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		return !branch_check_failed && (option_lock_failed || metadata_manager->IsRetryableCommitError(message));
 	};
 	context.is_lock_timeout = [&](const ErrorData &error) {
-		// a reader holds an inlined table for as long as it stays open, so a commit that drops one gives up at once
+		// a reader holds an inlined table while it stays open, so a commit that drops or renames one gives up at once
 		return !branch_check_failed && !drops_inlined_tables && metadata_manager->IsLockTimeout(error);
 	};
 	context.is_catalog_rejection = [&](const string &message) {
@@ -2108,6 +2118,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	};
 	context.execute_in_transaction = [&](string q) {
 		return metadata_manager->ExecuteDropInTransaction(q);
+	};
+	context.drop_empty_inlined_table_sql = [&](idx_t table_id, idx_t schema_version, const Identifier &table_name) {
+		return metadata_manager->DropEmptyInlinedTableSql(table_id, schema_version, table_name);
 	};
 	context.query_metadata_with_snapshot = [&](DuckLakeSnapshot s, string q) {
 		return metadata_manager->Query(s, q);
@@ -2920,7 +2933,7 @@ DuckLakeTransaction::ReplayCommittedBranch(ClientContext &context, const vector<
 	for (const auto &snapshot : merge.snapshots) {
 		conflicts = conflicts || !snapshot.conflict.empty();
 	}
-	if (!conflicts) {
+	if (!conflicts && !rebase) {
 		// behind the conflicts of the plan, which show a change of the columns by main as a conflict
 		DuckLakeTransactionState::CheckMergedInlinedColumns(
 		    merge, DuckLakeBranchChain::Resolve(branches, committed.branch_id), target_head,
@@ -2957,11 +2970,12 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(ClientContext &c
 }
 
 vector<DuckLakeMergedSnapshot> DuckLakeTransaction::RebaseBranch(ClientContext &context, const string &name,
-                                                                 bool dry_run, bool changes_made) {
+                                                                 bool dry_run, bool changes_made,
+                                                                 const map<TableIndex, DuckLakeMergeAnswer> &answers) {
 	// an attach at a snapshot name takes the tag lock to resolve the name
 	auto target_head = GetSnapshot();
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	return ReplayBranch(context, name, false, !dry_run, changes_made, target_head, {}, true).snapshots;
+	return ReplayBranch(context, name, false, !dry_run, changes_made, target_head, answers, true).snapshots;
 }
 
 DuckLakeBranchMerge DuckLakeTransaction::MergeConflicts(ClientContext &context, const string &name) {

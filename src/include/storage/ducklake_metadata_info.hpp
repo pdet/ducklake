@@ -504,8 +504,8 @@ struct DuckLakeMovedInlinedDeletion {
 
 //! What the side that wrote a data file has deleted from it since
 struct DuckLakeWrittenFileDeletions {
-	//! The positions it deleted inlined
-	set<idx_t> inlined_positions;
+	//! The rows it deleted inlined by position, each with its snapshot
+	map<idx_t, idx_t> inlined_positions;
 	//! The rows of its delete file on the written file, each with its snapshot
 	map<idx_t, idx_t> file_positions;
 	//! That delete file, whose rows a delete file of the merge on the written file takes in
@@ -534,7 +534,7 @@ struct DuckLakeMergedRewrite {
 	map<DataFileIndex, DuckLakeWrittenFileDeletions> target_deletions;
 	//! The delete files the merge wrote for the written files, one for each that keeps a deletion of the branch
 	vector<DuckLakeDeleteFile> delete_files;
-	//! The written files whose delete file of the target went into the one the merge wrote
+	//! The written files whose delete file of the target went into the one the merge wrote, a rebase replaces none
 	set<DataFileIndex> replaced_outputs;
 	//! The written files no row is left of, each with the snapshot that ends it on the target
 	map<DataFileIndex, idx_t> ended_outputs;
@@ -542,6 +542,8 @@ struct DuckLakeMergedRewrite {
 	vector<DuckLakeMovedInlinedDeletion> moved_inlined_deletions;
 	//! The inlined deletions of the branch on rows the target deleted from a written file as well, which go
 	idx_t dropped_inlined_deletions = 0;
+	//! Whether a rebase follows the rewrite, the texts of its refusals name the call
+	bool rebase = false;
 	//! The rows both sides changed that were inlined at the fork, by row id, each with the snapshot of the first change
 	//! of the branch
 	map<idx_t, idx_t> contested_rows;
@@ -601,9 +603,11 @@ struct DuckLakeMergedDeleteFile {
 	bool data_file_moved = false;
 	//! The positions the target deleted inlined as well, the target keeps them and the file gives them up
 	set<idx_t> shared_positions;
-	//! The rows the successor holds as well, each with its snapshot: those of the delete file of the target that
-	//! changed since the fork, or those an answer of the merge deletes from the data file
+	//! The rows the successor holds as well, each with its snapshot: those the target deleted, in its delete file or
+	//! for a rebase inlined, and those an answer deletes from the data file
 	map<idx_t, idx_t> merged_positions;
+	//! Whether the target deleted every row that the file of a rebased branch holds, the file then goes
+	bool covered = false;
 	//! Whether the target ended the data file since the fork or the merge leaves it out: the file then goes whole and
 	//! none takes its place
 	bool data_file_ended = false;
@@ -620,17 +624,17 @@ struct DuckLakeMergedDeleteFile {
 	}
 	//! Whether the merge writes the file again
 	bool IsWrittenAgain() const {
-		return !data_file_ended &&
+		return !data_file_ended && !covered &&
 		       (HoldsSnapshots() || data_file_moved || !shared_positions.empty() || !merged_positions.empty());
 	}
 	//! Whether the merge adds the file for rows it leaves out, no file of the branch stands before it
 	bool IsAdded() const {
 		return !delete_file_id.IsValid();
 	}
-	//! Whether the file goes without a successor: it gave up every position it held, or its data file ended
+	//! Whether the file goes without a successor: it gave up every position it held, is covered or its data file ended
 	bool IsEmptied() const {
 		return rewritten.file_name.empty() &&
-		       (data_file_ended || (!shared_positions.empty() && merged_positions.empty()));
+		       (data_file_ended || covered || (!shared_positions.empty() && merged_positions.empty()));
 	}
 	//! Whether a rewrite of the target ended the data file, the deletions then follow their rows
 	bool FollowsRewrite() const {
@@ -665,9 +669,11 @@ struct DuckLakeMergedInlinedTable {
 	idx_t schema_version = 0;
 	//! Whether the table holds a row, a table without one goes with the branch
 	bool holds_rows = false;
+	//! The begin of its registration, a snapshot of the target when a rebase kept the columns the target had there
+	idx_t begin_snapshot = DConstants::INVALID_INDEX;
 };
 
-//! What a merge with answers keeps from its call for the attempts of its commit
+//! What a merge or a rebase with answers keeps from its call for the attempts of its commit
 struct DuckLakeMergeCall {
 	//! The answers the call applied, by table
 	map<TableIndex, DuckLakeMergeAnswer> answers;
@@ -691,8 +697,8 @@ struct DuckLakeMergeConflict {
 	//! The changes of the branch and of the target that a rule for a table joins, as the change lists spell them
 	string branch_change;
 	string main_change;
-	//! Whether a rule for a table sets rows the branch changed against rows the target changed
-	bool row_rule = false;
+	//! Whether a rule for a table leaves room for both sides
+	bool takes_both = false;
 	//! The first snapshot of the branch and the oldest commit of the target that show the conflict
 	idx_t first_source_snapshot = 0;
 	idx_t main_snapshot = 0;
@@ -726,6 +732,8 @@ struct DuckLakeBranchMerge {
 	//! How far the target has moved since the fork, its snapshots and schema versions the branch lands above
 	idx_t snapshot_offset = 0;
 	idx_t schema_version_offset = 0;
+	//! The schema version of the snapshot the branch continues from, the versions the branch raised lie above it
+	idx_t fork_schema_version = 0;
 	//! The snapshots the merge replays, oldest first
 	vector<DuckLakeMergedSnapshot> snapshots;
 	//! The delete files of the branch, read where the snapshots of the branch move
@@ -744,6 +752,9 @@ struct DuckLakeBranchMerge {
 	bool collect_conflicts = false;
 	//! The conflicts the plan kept, in the order they are listed
 	vector<DuckLakeMergeConflict> conflicts;
+	//! The tables with the answer both that the target altered since the fork, each with the columns whose bounds in
+	//! the files of the branch do not hold at their new type
+	map<TableIndex, set<FieldIndex>> target_altered_tables;
 	//! The tables the target dropped since the fork, each with the commit that dropped it, kept for the list and
 	//! for a merge with answers
 	map<TableIndex, idx_t> dropped_tables;
@@ -789,6 +800,11 @@ struct DuckLakeBranchMerge {
 		return answer != answers.end() && answer->second == given;
 	}
 
+	//! Whether a table takes main, which leaves out what the branch did to it
+	bool LeavesOut(TableIndex table_id) const {
+		return HasAnswer(table_id, DuckLakeMergeAnswer::MAIN);
+	}
+
 	//! The ids of the inlined rows of the branch in a table that an answer gives to the target, which do not move
 	set<idx_t> LeftOutInlinedRows(TableIndex table_id) const {
 		set<idx_t> row_ids;
@@ -812,7 +828,24 @@ struct DuckLakeBranchMerge {
 		                std::any_of(rewrites.begin(), rewrites.end(), [&](const DuckLakeMergedRewrite &rewrite) {
 			                return rewrite.table_id == table.table_id && rewrite.LeavesOutInlinedRows();
 		                });
-		return table.holds_rows && !left_out && !HasAnswer(table.table_id, DuckLakeMergeAnswer::MAIN);
+		return table.holds_rows && !left_out && !LeavesOut(table.table_id);
+	}
+
+	//! Whether the target altered a table since the fork that keeps the rows of both sides
+	bool TargetAltered(TableIndex table_id) const {
+		return target_altered_tables.find(table_id) != target_altered_tables.end();
+	}
+
+	//! Whether the target altered the table since the branch wrote its inlined rows, also before an earlier rebase
+	bool HasOlderColumns(const DuckLakeMergedInlinedTable &table) const {
+		return TargetAltered(table.table_id) || table.begin_snapshot <= branch.parent_branch_snapshot.GetIndex();
+	}
+
+	//! The snapshot of the target that has the columns of an inlined data table of the branch
+	DuckLakeSnapshot ColumnsSnapshot(const DuckLakeMergedInlinedTable &table) const {
+		auto fork = branch.parent_branch_snapshot.GetIndex();
+		return table.begin_snapshot <= fork ? DuckLakeSnapshot(table.begin_snapshot, table.schema_version, 0, 0)
+		                                    : DuckLakeSnapshot(fork, fork_schema_version, 0, 0);
 	}
 
 	//! The verb that names the operation in the texts of its refusals

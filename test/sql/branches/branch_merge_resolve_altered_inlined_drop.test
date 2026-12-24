@@ -1,0 +1,94 @@
+# name: test/sql/branches/branch_merge_resolve_altered_inlined_drop.test
+# description: the drop of an inlined data table without rows conflicts with a merge that moves rows into the table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+# a lake on a DuckDB file, where the second of two transactions that delete a row fails at once
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (100), (101)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+# the cleanup behind a flush of main deletes the registration of the older table and then drops it
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM meta.ducklake_inlined_data_tables WHERE table_id = 1 AND schema_version = 1
+
+statement ok
+SET ducklake_max_retry_count = 0
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+Failed to flush changes into DuckLake: Conflict on tuple deletion!
+
+statement ok
+RESET ducklake_max_retry_count
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+1
+
+query II
+SELECT table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 ORDER BY ALL
+----
+ducklake_inlined_data_1_1	1
+ducklake_inlined_data_1_2	2
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('dl')
+----
+3
+
+statement ok
+CALL disable_logging()
+
+# the transaction that drops the table looks for rows behind the delete
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query,
+    'DELETE FROM [^;]*inlined_data_tables [^;]*;\s*SELECT [^;]* EXISTS [^;]*data_1_1\b[^;]*;\s*' ||
+    'DROP TABLE [^;]*data_1_1\b[^;]*;')
+----
+1
+
+query II
+SELECT table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 ORDER BY ALL
+----
+ducklake_inlined_data_1_2	2
+
+query II
+SELECT * FROM dl.t ORDER BY i
+----
+1	NULL
+100	NULL
+101	NULL
