@@ -49,7 +49,7 @@ CALL ducklake_merge_branch('dl', 'b0')
 
 # each is registered at the version its table was created with, not at the one version of the merge
 query ITI
-SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables ORDER BY table_id
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 ORDER BY table_id
 ----
 1	ducklake_inlined_data_1_1	1
 2	ducklake_inlined_data_2_2	2
