@@ -359,6 +359,8 @@ DETACH tab
 statement ok
 CALL ducklake_drop_branch('dl', 'tab')
 
+include test/template/branch_write_invariants.test_template
+
 include test/template/branch_table_row_ends.test_template
 
 query TIITIIII
