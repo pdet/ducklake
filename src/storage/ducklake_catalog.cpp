@@ -2017,6 +2017,12 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 	attached_catalogs->catalogs.push_back(*this);
 }
 
+//! The device and the id of the file that the path of the database leads to, none if it is gone
+static pair<optional_idx, optional_idx> GetFileIdentity(AttachedDatabase &database) {
+	auto stats = FileSystem::Get(database).GetStatsIfExists(database.GetCatalog().GetDBPath());
+	return stats ? make_pair(stats->device_id, stats->file_id) : pair<optional_idx, optional_idx>();
+}
+
 void DuckLakeCatalog::FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &lookups) {
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
@@ -2037,6 +2043,10 @@ void DuckLakeCatalog::FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &
 			continue;
 		}
 		if (!same_name) {
+			if (GetFileIdentity(*database) != other.metadata_file) {
+				// DuckDB refuses the path of a file that is gone or replaced
+				continue;
+			}
 			TakeMetadataCatalog(other);
 		}
 		if (options.access_mode == AccessMode::READ_ONLY && !database->IsReadOnly()) {
@@ -2044,6 +2054,7 @@ void DuckLakeCatalog::FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &
 			options.access_mode = AccessMode::READ_WRITE;
 		}
 		metadata_database = database;
+		metadata_file = other.metadata_file;
 		attached_parameters = other.attached_parameters;
 		attaching_transaction = other.attaching_transaction;
 		return;
@@ -2072,8 +2083,11 @@ void DuckLakeCatalog::TakeMetadataCatalog(DuckLakeCatalog &other) {
 void DuckLakeCatalog::SetMetadataDatabase(DuckLakeTransaction &transaction) {
 	auto &database = transaction.GetMetadataCatalog().GetAttached();
 	lock_guard<mutex> guard(attached_catalogs->lock);
-	if (database.GetCatalog().IsDuckCatalog() && metadata_database.lock().get() != &database) {
+	auto &metadata_catalog = database.GetCatalog();
+	if (metadata_catalog.IsDuckCatalog() && !metadata_catalog.InMemory() &&
+	    metadata_database.lock().get() != &database) {
 		metadata_database = database.shared_from_this();
+		metadata_file = GetFileIdentity(database);
 		attached_parameters = options.metadata_parameters;
 		attaching_transaction = transaction.shared_from_this();
 	}

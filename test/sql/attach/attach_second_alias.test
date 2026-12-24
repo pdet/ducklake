@@ -132,3 +132,21 @@ statement error
 ATTACH 'ducklake:~/{BASE_TEST_NAME}_home.db' AS home_lake
 ----
 metadata catalog "__ducklake_metadata_home_lake" is already used by database "home_second"
+
+# DuckDB refuses the path of a metadata file that another file has replaced
+require notwindows
+
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_replaced' (FORMAT csv, PER_THREAD_OUTPUT)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_replaced/data_0.db' AS replaced
+
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_replaced' (
+    FORMAT csv, FILE_EXTENSION 'db', PER_THREAD_OUTPUT, OVERWRITE)
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_replaced/data_0.db' AS beside_replaced
+----
+Unique file handle conflict
