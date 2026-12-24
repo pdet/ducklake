@@ -547,6 +547,15 @@ FROM ducklake_tables_changed_since('dl', 'main', branch => 'dev')
 13	main	ren	NULL	NULL	false	false	0	0	1	0	0	0	1
 19	main	fc	NULL	NULL	false	false	0	0	1	0	1	0	1
 
+# the attach at dev answers what main changed since the two parted, by the names the chain of main reads
+query ITTTTI
+SELECT table_id, schema_name, table_name, previous_table_name, dropped, snapshots
+FROM ducklake_tables_changed_since('dev', 'dev', branch => 'main') WHERE table_id IN (6, 13, 29)
+----
+6	main	sw2	sw1	false	1
+13	main	ren2	ren	true	2
+29	s.n	deep	NULL	false	2
+
 statement ok
 DETACH dev
 
