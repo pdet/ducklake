@@ -502,7 +502,7 @@ public:
 	string DeleteFiles(TableIndex table_id, const DuckLakeBranchChain &chain) const;
 	//! The chain a read names, the attached chain when it names none
 	const DuckLakeBranchChain &ReadChain(optional_ptr<const DuckLakeBranchChain> chain) const;
-	//! Adds the delete events the selected files lack in the view of the chain, on the branch of the commit
+	//! Adds the delete events the selected files lack in the view of the chain, on the attached branch of the chain
 	static string FileEndEvents(const DuckLakeBranchChain &chain, const string &visibility_table,
 	                            const string &file_id_column, const string &filter_column, const string &id_list,
 	                            const string &snapshot);
@@ -624,7 +624,7 @@ public:
 	//! was asked for if the snapshot was expired
 	DuckLakeSnapshot GetTableCreationSnapshot(TableIndex table_id, idx_t schema_version);
 	//! The snapshot that loads a table at a schema version, on a branch its own, that of the fork or of a version row
-	DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version, idx_t registrar = 0);
+	DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version, idx_t registrar);
 	virtual DuckLakeTableSchemaVersions GetTableSchemaVersions(TableIndex table_id, DuckLakeSnapshot snapshot);
 	//! The net row count of the data files that were committed before the snapshot's next file id
 	virtual idx_t GetNetDataFileRowCount(TableIndex table_id, DuckLakeSnapshot snapshot);
@@ -798,8 +798,8 @@ public:
 	//! The data files and delete files with an event of one of the branches and no event of another branch
 	//! An event of a branch up to its kept snapshot counts as one of another branch
 	DuckLakeBranchFiles ListBranchFiles(const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept);
-	//! The tables, specs and macros that only rows of the branches name, sorted by id, kept as in ListBranchFiles
-	DuckLakeBranchRowIds ListBranchRowIds(const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept);
+	//! Deletes the child rows, options and name maps under ids that only the branches name, kept as in ListBranchFiles
+	string DropBranchChildRows(const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept);
 	//! The listing of the inlined deletion tables the transaction's snapshot shares
 	shared_ptr<const unordered_set<string>> InlinedDeletionTables();
 	//! Also drops the empty inlined data tables of the replaced tables

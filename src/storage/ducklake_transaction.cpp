@@ -1684,11 +1684,12 @@ void DuckLakeTransaction::FlushChanges(ClientContext &context) {
 	auto retry_config = DuckLakeRetryConfig::FromContext(context);
 	auto transaction_changes = GetTransactionChanges();
 	if (ducklake_catalog.OnBranch()) {
-		// a commit on a branch changes no branch or option
+		// a commit on a branch changes no branch or option and flushes only what a flush of the branch marked
 		bool holds_flush = HoldsBranchFlush();
-		bool flushed_nothing = GetFlushedInlinedTables().empty() && GetFlushedInlinedFileDeletions().empty();
-		bool allowed = transaction_changes.AllowedOnBranch(holds_flush) && (holds_flush || flushed_nothing) &&
-		               ConfigOptionLockSql().empty();
+		bool flushed_nothing = transaction_changes.tables_flushed_inlined.empty() &&
+		                       GetFlushedInlinedTables().empty() && GetFlushedInlinedFileDeletions().empty();
+		bool allowed =
+		    transaction_changes.ChangesNoBranch() && (holds_flush || flushed_nothing) && ConfigOptionLockSql().empty();
 		if (!allowed) {
 			// LCOV_EXCL_START
 			CleanupFiles();
@@ -1861,8 +1862,8 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.list_branch_files = [&](const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept) {
 		return metadata_manager->ListBranchFiles(branch_ids, kept);
 	};
-	context.list_branch_row_ids = [&](const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept) {
-		return metadata_manager->ListBranchRowIds(branch_ids, kept);
+	context.drop_branch_child_rows = [&](const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept) {
+		return metadata_manager->DropBranchChildRows(branch_ids, kept);
 	};
 	context.get_snapshot = [&]() {
 		return GetSnapshot();
@@ -2207,7 +2208,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.catalog_version = ducklake_catalog.GetDuckLakeVersion();
 	context.commit_chain = ducklake_catalog.AttachedChain();
 	if (ducklake_catalog.OnBranch()) {
-		// the superseded inlined tables are tables of main, which a commit of a branch leaves
+		// the drop of superseded inlined tables looks at those of main alone, which a commit of a branch leaves
 		context.skip_drop_empty_inlined = true;
 		context.verify_branch_writes = [&]() {
 			VerifyBranchWrites(branch_check_failed);

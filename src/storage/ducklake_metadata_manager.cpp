@@ -2232,7 +2232,7 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 	string result;
 	string replayed_drops;
 	if (merge.snapshot_offset > 0) {
-		// a drop of a table ended the files the branch saw, where it lands it ends those the table holds there
+		// a replayed drop of a table ends the files the table holds where it lands, not those the branch saw
 		auto chain = merge.rebase ? DuckLakeBranchChain::ForkOfMain(merge.moved_to, fork + merge.snapshot_offset)
 		                          : DuckLakeBranchChain::OfBranch(merge.moved_to);
 		for (auto &snapshot : merge.snapshots) {
@@ -6426,6 +6426,11 @@ DuckLakeMetadataManager::GetExtendedFilesForTable(DuckLakeTableEntry &table, Duc
 	return files;
 }
 
+//! The order of the version rows of a table, a branch puts the newest of those an old migration gave one begin last
+static const char *VersionRowOrder(bool on_branch) {
+	return on_branch ? "begin_snapshot ASC, schema_version ASC" : "begin_snapshot ASC";
+}
+
 void DuckLakeMetadataManager::SetPartitionSchemaVersions(DuckLakeTableEntry &table,
                                                          vector<DuckLakeCompactionFileEntry> &files) {
 	// only the files written with an older partition spec need the schema version of that spec
@@ -6462,12 +6467,13 @@ void DuckLakeMetadataManager::SetPartitionSchemaVersions(DuckLakeTableEntry &tab
 ))",
 		                       ChainConjunct(chain, "e", "end_snapshot"), ChainConjunct(chain, "p", "begin_snapshot"));
 	}
+	auto version_order = VersionRowOrder(catalog.OnBranch());
 	auto result = Query(StringUtil::Format(R"(
 WITH snapshot_ranges AS (
 	SELECT
 		begin_snapshot,
 		COALESCE(
-			LEAD(begin_snapshot) OVER (ORDER BY begin_snapshot ASC%s),
+			LEAD(begin_snapshot) OVER (ORDER BY %s),
 			9223372036854775807
 		) AS end_snapshot,
 		schema_version
@@ -6484,9 +6490,8 @@ JOIN snapshot_ranges partition_sr
 	AND COALESCE(partition_spec.end_snapshot - 1, data.begin_snapshot) < partition_sr.end_snapshot
 WHERE data.data_file_id IN (%s)
 )",
-	                                       catalog.OnBranch() ? ", schema_version ASC" : "", table.GetTableId().index,
-	                                       SchemaVersionsLineageFilter(""), DataFiles(table.GetTableId()),
-	                                       partition_specs, GenerateIDList(file_ids)));
+	                                       version_order, table.GetTableId().index, SchemaVersionsLineageFilter(""),
+	                                       DataFiles(table.GetTableId()), partition_specs, GenerateIDList(file_ids)));
 	result->ThrowIfError("Failed to get the partition schema versions of compaction files from DuckLake: ");
 	for (auto &row : *result) {
 		auto entry = file_indexes.find(row.GetValue<idx_t>(0));
@@ -6579,13 +6584,13 @@ vector<DuckLakeCompactionFileEntry> DuckLakeMetadataManager::GetFilesForCompacti
 		partition_value_filter = "\n\tWHERE data_file_id IN (SELECT data_file_id FROM candidate_files)";
 	}
 
-	auto query = StringUtil::Format(
-	    R"(
+	auto version_order = VersionRowOrder(transaction.GetCatalog().OnBranch());
+	auto query = StringUtil::Format(R"(
 WITH %ssnapshot_ranges AS (
 	SELECT
 		begin_snapshot,
 		COALESCE(
-			LEAD(begin_snapshot) OVER (ORDER BY begin_snapshot ASC%s),
+			LEAD(begin_snapshot) OVER (ORDER BY %s),
 			9223372036854775807
 		) AS end_snapshot,
 		schema_version
@@ -6611,9 +6616,9 @@ LEFT JOIN (
 WHERE data.table_id=%d %s
 ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, del.begin_snapshot ASC
 	)",
-	    candidate_files_cte, transaction.GetCatalog().OnBranch() ? ", schema_version ASC" : "", table_id.index,
-	    SchemaVersionsLineageFilter(""), select_list, data_file_source, DeleteFiles(table_id), table_id.index,
-	    delete_file_filter, partition_value_filter, table_id.index, file_filter_clause);
+	                                candidate_files_cte, version_order, table_id.index, SchemaVersionsLineageFilter(""),
+	                                select_list, data_file_source, DeleteFiles(table_id), table_id.index,
+	                                delete_file_filter, partition_value_filter, table_id.index, file_filter_clause);
 	auto result = Query(query);
 	result->ThrowIfError("Failed to get compaction file list from DuckLake: ");
 	vector<DuckLakeCompactionFileEntry> files;
@@ -7317,7 +7322,7 @@ string DuckLakeMetadataManager::WriteNewInlinedTables(ClientContext &context, Du
                                                       const set<TableIndex> &replaced_tables) {
 	auto &catalog = transaction.GetCatalog();
 	if (catalog.OnBranch()) {
-		// a table of a branch is created by the commit that inlines its first row
+		// on a branch the commit that inlines the first row of a table creates its inlined data table
 		return string();
 	}
 	vector<string> inlined_tables;
@@ -8163,40 +8168,48 @@ DuckLakeBranchFiles DuckLakeMetadataManager::ListBranchFiles(const vector<idx_t>
 static string BranchRowIdsQuery(const string &row_table, const string &id_column, const string &branch_ids,
                                 const map<idx_t, idx_t> &kept) {
 	auto other = StringUtil::Format("o.branch_id NOT IN (%s)", branch_ids);
-	if (!kept.empty()) {
+	for (auto &entry : kept) {
 		// a row a merge takes from a row it deletes is no row of that branch
-		vector<string> kept_rows;
-		for (auto &entry : kept) {
-			kept_rows.push_back(
-			    StringUtil::Format("(o.branch_id = %llu AND o.begin_snapshot <= %llu)", entry.first, entry.second));
-		}
-		other = "(" + other + " OR " + StringUtil::Join(kept_rows, " OR ") + ")";
+		other += StringUtil::Format(" OR (o.branch_id = %llu AND o.begin_snapshot <= %llu)", entry.first, entry.second);
 	}
 	return StringUtil::Format("SELECT DISTINCT r.%s FROM {METADATA_CATALOG}.%s r WHERE r.branch_id IN (%s) AND NOT "
-	                          "EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s o WHERE o.%s = r.%s AND %s);",
+	                          "EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s o WHERE o.%s = r.%s AND (%s));",
 	                          id_column, row_table, branch_ids, row_table, id_column, id_column, other);
 }
 
-DuckLakeBranchRowIds DuckLakeMetadataManager::ListBranchRowIds(const vector<idx_t> &branch_ids,
-                                                               const map<idx_t, idx_t> &kept) {
-	auto id_list = StringUtil::Join(branch_ids, ", ", [](idx_t branch_id) { return to_string(branch_id); });
+string DuckLakeMetadataManager::DropBranchChildRows(const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept) {
 	auto list_ids = [&](const string &row_table, const string &id_column) {
-		auto result = Query(BranchRowIdsQuery(row_table, id_column, id_list, kept));
+		auto result = Query(BranchRowIdsQuery(row_table, id_column, GenerateIDList(branch_ids), kept));
 		result->ThrowIfError("Failed to list the catalog rows of dropped branches of DuckLake: ");
-		vector<idx_t> ids;
+		set<idx_t> ids;
 		for (auto &row : *result) {
-			ids.push_back(row.GetValue<idx_t>(0));
+			ids.insert(row.GetValue<idx_t>(0));
 		}
-		// the statements of the drop name the ids in ascending order
-		std::sort(ids.begin(), ids.end());
-		return ids;
+		return GenerateIDList(ids);
 	};
-	DuckLakeBranchRowIds ids;
-	ids.tables = list_ids("ducklake_table", "table_id");
-	ids.partition_specs = list_ids("ducklake_partition_info", "partition_id");
-	ids.sort_specs = list_ids("ducklake_sort_info", "sort_id");
-	ids.macros = list_ids("ducklake_macro", "macro_id");
-	return ids;
+	auto table_ids = list_ids("ducklake_table", "table_id");
+	auto partition_ids = list_ids("ducklake_partition_info", "partition_id");
+	auto sort_ids = list_ids("ducklake_sort_info", "sort_id");
+	auto macro_ids = list_ids("ducklake_macro", "macro_id");
+	string batch_query;
+	auto delete_rows = [&](const string &table, const string &id_filter, const string &id_list) {
+		if (!id_list.empty()) {
+			batch_query += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s;\n", table,
+			                                  StringUtil::Format(id_filter, id_list));
+		}
+	};
+	// these rows hold no branch, the deletes of the drop by branch leave them
+	delete_rows("ducklake_partition_column", "partition_id IN (%s)", partition_ids);
+	delete_rows("ducklake_sort_expression", "sort_id IN (%s)", sort_ids);
+	delete_rows("ducklake_macro_impl", "macro_id IN (%s)", macro_ids);
+	delete_rows("ducklake_macro_parameters", "macro_id IN (%s)", macro_ids);
+	delete_rows("ducklake_metadata", "scope = 'table' AND scope_id IN (%s)", table_ids);
+	delete_rows(
+	    "ducklake_name_mapping",
+	    "mapping_id IN (SELECT mapping_id FROM {METADATA_CATALOG}.ducklake_column_mapping WHERE table_id IN (%s))",
+	    table_ids);
+	delete_rows("ducklake_column_mapping", "table_id IN (%s)", table_ids);
+	return batch_query;
 }
 
 shared_ptr<const unordered_set<string>> DuckLakeMetadataManager::InlinedDeletionTables() {
@@ -11698,13 +11711,15 @@ WHERE data_file_id IN (%s);
 	// delete based on table id -> ducklake_table_stats, ducklake_table_column_stats, ducklake_partition_info
 	if (!deleted_table_ids.empty()) {
 		// Collect orphaned_inlined tables
+		// a table that a branch gives up was made there, so the branch alone registered inlined data tables for it
+		auto registrations = InlinedTableRegistrationTable(branch_id);
 		vector<Identifier> inlined_tables_to_drop;
 		{
 			auto result = Query(StringUtil::Format(R"(
 SELECT table_name
-FROM {METADATA_CATALOG}.ducklake_inlined_data_tables
+FROM {METADATA_CATALOG}.%s
 WHERE table_id IN (%s);)",
-			                                       deleted_table_ids));
+			                                       registrations, deleted_table_ids));
 			result->ThrowIfError("Failed to read ducklake_inlined_data_tables for cleanup in DuckLake: ");
 			for (auto &row : *result) {
 				inlined_tables_to_drop.push_back(row.GetValue<Identifier>(0));
@@ -11727,18 +11742,7 @@ WHERE table_id IN (%s);)",
 			tables_to_delete_from.push_back("ducklake_column_id_counter");
 		}
 		if (transaction.GetCatalog().OnBranch()) {
-			// a branch registers the inlined data tables it made apart from those of main
-			tables_to_delete_from.push_back("ducklake_branch_inlined_data_tables");
-			for (auto &registration : ReadBranchRegistrations(branch_id)) {
-				auto &table_id = registration.first;
-				if (std::find(cleanup_tables.begin(), cleanup_tables.end(), table_id) == cleanup_tables.end()) {
-					continue;
-				}
-				auto &inlined_table = registration.second;
-				// the drop below takes the table by this name, so the name has to carry its row
-				VerifyInlinedTableName(inlined_table.table_name, table_id, branch_id, inlined_table.schema_version);
-				inlined_tables_to_drop.push_back(std::move(inlined_table.table_name));
-			}
+			tables_to_delete_from.push_back(registrations);
 		}
 		for (auto &delete_tbl : tables_to_delete_from) {
 			auto result = Execute(StringUtil::Format(R"(

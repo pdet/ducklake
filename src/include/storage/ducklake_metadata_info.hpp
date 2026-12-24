@@ -839,14 +839,6 @@ struct DuckLakeBranchFiles {
 	vector<DuckLakeBranchFile> delete_files;
 };
 
-//! The ids a commit removes the child rows and the options of, those no branch row but the ones it deletes names
-struct DuckLakeBranchRowIds {
-	vector<idx_t> tables;
-	vector<idx_t> partition_specs;
-	vector<idx_t> sort_specs;
-	vector<idx_t> macros;
-};
-
 struct DuckLakeSnapshotCommit {
 	//! Author of the commit
 	Value author;
