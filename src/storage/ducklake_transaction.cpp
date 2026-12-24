@@ -2426,7 +2426,7 @@ void DuckLakeTransaction::DropSnapshotTag(const string &name) {
 	ExpireReleasedSnapshots();
 }
 
-//! The AT clause of the one snapshot the tags of the name stand for, which the chain of the reader has to hold
+//! The AT clause of the one snapshot the chain reads under the name of a tag
 static BoundAtClause AtClauseFromTags(const string &name, const vector<DuckLakeSnapshotTagInfo> &tags,
                                       const DuckLakeBranchChain &chain, const string &reader) {
 	optional_idx snapshot_id;

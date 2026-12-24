@@ -928,7 +928,7 @@ bool DuckLakeUtil::TryGetLiteralValue(const ParsedExpression &expr, Value &resul
 }
 
 optional<Value> DuckLakeUtil::TryParseSnapshotId(const Value &version) {
-	// the cast of a string to the BIGINT version parameters
+	// the version options cast a string the same way
 	return version.DefaultTryCastAs(LogicalType::BIGINT);
 }
 
