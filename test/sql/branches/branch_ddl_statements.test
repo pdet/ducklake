@@ -138,16 +138,16 @@ SELECT list(regexp_extract(query, 'SELECT DISTINCT r\.(\w+)_id FROM', 1) ORDER B
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE regexp_matches(query, 'SELECT DISTINCT r\.\w+ FROM \S+ducklake_\w+ r WHERE r\.branch_id IN')
 ----
-[table, partition, sort, macro]
+[schema, table, partition, sort, macro]
 
 # its batch deletes the bodies and the parameters of the macros f and h of dev ahead of the key of the branch
 query TTT
 SELECT regexp_extract_all(query, 'DELETE FROM \S+ducklake_(\w+) WHERE macro_id IN \([0-9, ]*\);', 1),
        regexp_extract_all(query, 'DELETE FROM \S+ducklake_\w+ WHERE macro_id IN \(([0-9, ]*)\);', 1),
-       regexp_extract_all(query, '(?:INSERT INTO|DELETE FROM|UPDATE) \S+ducklake_(\w+)', 1)[-6:]
+       regexp_extract_all(query, '(?:INSERT INTO|DELETE FROM|UPDATE) \S+ducklake_(\w+)', 1)[-7:]
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-[macro_impl, macro_parameters]	['9, 10', '9, 10']	[branch, snapshot_tag_visibility, macro_impl, macro_parameters, snapshot_changes, snapshot_changes]
+[macro_impl, macro_parameters]	['9, 10', '9, 10']	[branch, snapshot_tag_visibility, macro_impl, macro_parameters, metadata, snapshot_changes, snapshot_changes]
 
 query TT
 SELECT (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_impl),

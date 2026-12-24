@@ -300,9 +300,9 @@ CALL disable_logging()
 # the two listings stand behind the head read of dev, nothing reads the head of main, its catalog or a table path
 query T
 SELECT CASE WHEN counted() THEN drop_statements() ELSE ['head', 'registrations', 'data files', 'delete files',
-           'table ids', 'partition ids', 'sort ids', 'macro ids', 'batch'] END
+           'schema ids', 'table ids', 'partition ids', 'sort ids', 'macro ids', 'batch'] END
 ----
-[head, registrations, data files, delete files, table ids, partition ids, sort ids, macro ids, batch]
+[head, registrations, data files, delete files, schema ids, table ids, partition ids, sort ids, macro ids, batch]
 
 # dev committed data alone, so the batch names no table of a child row and no option
 query T
@@ -551,10 +551,10 @@ CALL disable_logging()
 # the schema of the head of main does not hold the table, one statement behind the listings reads its path
 query T
 SELECT CASE WHEN counted() THEN drop_statements()
-            ELSE ['head', 'registrations', 'data files', 'delete files', 'table paths', 'table ids', 'partition ids',
-                  'sort ids', 'macro ids', 'batch'] END
+            ELSE ['head', 'registrations', 'data files', 'delete files', 'table paths', 'schema ids', 'table ids',
+                  'partition ids', 'sort ids', 'macro ids', 'batch'] END
 ----
-[head, registrations, data files, delete files, table paths, table ids, partition ids, sort ids, macro ids, batch]
+[head, registrations, data files, delete files, table paths, schema ids, table ids, partition ids, sort ids, macro ids, batch]
 
 # that statement names the dropped table alone
 query T
@@ -641,9 +641,9 @@ CALL disable_logging()
 # the branch committed, so both listings run, they list nothing and the batch names no file table
 query T
 SELECT CASE WHEN counted() THEN drop_statements() ELSE ['head', 'registrations', 'data files', 'delete files',
-           'table ids', 'partition ids', 'sort ids', 'macro ids', 'batch'] END
+           'schema ids', 'table ids', 'partition ids', 'sort ids', 'macro ids', 'batch'] END
 ----
-[head, registrations, data files, delete files, table ids, partition ids, sort ids, macro ids, batch]
+[head, registrations, data files, delete files, schema ids, table ids, partition ids, sort ids, macro ids, batch]
 
 query TI
 SELECT CASE WHEN counted() THEN targets ELSE [] END, CASE WHEN counted() THEN scheduled ELSE 0 END

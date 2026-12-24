@@ -205,25 +205,21 @@ SELECT list(i ORDER BY i) FROM kid.o
 
 include test/template/branch_lake_state.test_template
 
-# the options of a table stay as its creation wrote them, neither dev nor kid changes one
-foreach attach dev kid
+# kid continues from dev, the options of what dev created are changed on dev
+statement error
+ALTER TABLE kid.o SET (parquet_compression = 'gzip')
+----
+A DuckLake attached at a branch does not support changing these options yet: options are shared by every branch, change them on an attach of branch "dev"
 
 statement error
-ALTER TABLE {attach}.o SET (parquet_compression = 'gzip')
+ALTER TABLE kid.o RESET (parquet_compression)
 ----
-A DuckLake attached at a branch does not support changing options yet: options are shared by every branch, change them on an attach of main
+A DuckLake attached at a branch does not support changing these options yet: options are shared by every branch, change them on an attach of branch "dev"
 
 statement error
-ALTER TABLE {attach}.o RESET (parquet_compression)
+CALL kid.set_option('parquet_compression', 'gzip', table_name => 'o')
 ----
-A DuckLake attached at a branch does not support changing options yet: options are shared by every branch, change them on an attach of main
-
-statement error
-CALL {attach}.set_option('parquet_compression', 'gzip', table_name => 'o')
-----
-A DuckLake attached at a branch does not support changing options yet: options are shared by every branch, change them on an attach of main
-
-endloop
+A DuckLake attached at a branch does not support changing these options yet: options are shared by every branch, change them on an attach of branch "dev"
 
 include test/template/branch_lake_state.test_template
 

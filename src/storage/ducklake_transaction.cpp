@@ -1669,12 +1669,11 @@ void DuckLakeTransaction::FlushChanges(ClientContext &context) {
 	auto retry_config = DuckLakeRetryConfig::FromContext(context);
 	auto transaction_changes = GetTransactionChanges();
 	if (ducklake_catalog.OnBranch()) {
-		// a commit on a branch changes no branch or option and flushes only what a flush of the branch marked
+		// a commit on a branch changes no branch and flushes only what a flush of the branch marked
 		bool holds_flush = HoldsBranchFlush();
 		bool flushed_nothing = transaction_changes.tables_flushed_inlined.empty() &&
 		                       GetFlushedInlinedTables().empty() && GetFlushedInlinedFileDeletions().empty();
-		bool allowed =
-		    transaction_changes.ChangesNoBranch() && (holds_flush || flushed_nothing) && ConfigOptionLockSql().empty();
+		bool allowed = transaction_changes.ChangesNoBranch() && (holds_flush || flushed_nothing);
 		if (!allowed) {
 			// LCOV_EXCL_START
 			CleanupFiles();
@@ -2220,16 +2219,30 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	}
 }
 
-//! The rows of an option name no branch
-static void VerifyCanChangeOptions(const DuckLakeCatalog &catalog) {
-	if (catalog.OnBranch()) {
-		catalog.ThrowUnsupportedOnBranch("changing options",
-		                                 "options are shared by every branch, change them on an attach of main");
+void DuckLakeTransaction::VerifyCanChangeOption(const DuckLakeConfigOption &option) {
+	if (!ducklake_catalog.OnBranch()) {
+		return;
 	}
+	auto creator = metadata_manager->GetCreatingBranch(option);
+	auto branches = metadata_manager->LoadBranches();
+	ducklake_catalog.VerifyAttachedChain(branches);
+	auto owner = DuckLakeBranchChain::FindBranch(branches, 0);
+	for (auto &segment : ducklake_catalog.AttachedChain().Segments()) {
+		// the commits a reset kept lie on a branch without a name, the named one that continues from it owns them
+		if (segment.branch_id == creator || owner->name.empty()) {
+			owner = DuckLakeBranchChain::FindBranch(branches, segment.branch_id);
+		}
+	}
+	if (owner->branch_id == ducklake_catalog.AttachedBranchId()) {
+		return;
+	}
+	auto way = owner->branch_id == 0 ? "main" : "branch \"" + owner->name + "\"";
+	ducklake_catalog.ThrowUnsupportedOnBranch("changing these options",
+	                                          "options are shared by every branch, change them on an attach of " + way);
 }
 
 void DuckLakeTransaction::SetConfigOption(const DuckLakeConfigOption &option) {
-	VerifyCanChangeOptions(ducklake_catalog);
+	VerifyCanChangeOption(option);
 	// write the config option to the metadata
 	auto metadata_rows = metadata_manager->SetConfigOption(option);
 	// the catalog copy is not transactional - remember the previous value so a rollback can restore it
@@ -2238,7 +2251,7 @@ void DuckLakeTransaction::SetConfigOption(const DuckLakeConfigOption &option) {
 }
 
 void DuckLakeTransaction::ResetConfigOption(const DuckLakeConfigOption &option) {
-	VerifyCanChangeOptions(ducklake_catalog);
+	VerifyCanChangeOption(option);
 	if (metadata_manager->ResetConfigOption(option)) {
 		config_option_undo.push_back(ducklake_catalog.ResetConfigOption(option));
 	}

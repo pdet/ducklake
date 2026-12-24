@@ -1,0 +1,163 @@
+# name: test/sql/branches/branch_options.test
+# description: a branch changes the options of the tables and schemas it created, its drop removes them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dev.born (i INTEGER)
+
+statement ok
+CREATE SCHEMA dev.s
+
+statement ok
+CREATE TABLE dev.s.u (i INTEGER)
+
+statement ok
+CALL dev.set_option('parquet_compression', 'gzip', schema => 's')
+
+statement ok
+ALTER TABLE dev.born SET (parquet_compression = 'zstd', parquet_version = 2)
+
+statement ok
+ALTER TABLE dev.born RESET (parquet_version)
+
+query TTTT
+SELECT scope, scope_entry, option_name, value FROM ducklake_options('dev') WHERE scope <> 'GLOBAL' ORDER BY ALL
+----
+SCHEMA	s	parquet_compression	gzip
+TABLE	main.born	parquet_compression	zstd
+
+statement ok
+INSERT INTO dev.born VALUES (1)
+
+statement ok
+INSERT INTO dev.s.u VALUES (1)
+
+query TT
+SELECT DISTINCT regexp_extract(file_name, '(\w+)[/\\]ducklake-', 1), compression
+FROM parquet_metadata('{DATA_PATH}/{BASE_TEST_NAME}_files/**/*.parquet') ORDER BY ALL
+----
+born	ZSTD
+u	GZIP
+
+# main created the schema main and the table that dev renamed
+statement ok
+ALTER TABLE dev.t RENAME TO t2
+
+foreach scope table_name=>'t2' schema=>'main'
+
+statement error
+CALL dev.set_option('parquet_compression', 'zstd', {scope})
+----
+A DuckLake attached at a branch does not support changing these options yet: options are shared by every branch, change them on an attach of main
+
+endloop
+
+# kid continues from dev, a rename by kid gives it no right and takes none from dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE kid.born RENAME TO kborn
+
+foreach scope table_name=>'kborn' schema=>'s'
+
+statement error
+CALL kid.set_option('parquet_compression', 'snappy', {scope})
+----
+A DuckLake attached at a branch does not support changing these options yet: options are shared by every branch, change them on an attach of branch "dev"
+
+endloop
+
+statement ok
+CALL dev.set_option('parquet_compression', 'snappy', table_name => 'born')
+
+# the commits a reset kept have no name, what they created is changed by each branch that continues from them
+statement ok
+SET VARIABLE kept = (SELECT max(snapshot_id) FROM ducklake_snapshots('dev'))
+
+statement ok
+INSERT INTO dev.born VALUES (2)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => getvariable('kept'))
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach attach,table dev,born kid,kborn
+
+statement ok
+CALL {attach}.set_option('parquet_compression', 'gzip', table_name => '{table}')
+
+statement ok
+CALL {attach}.set_option('parquet_compression', 'zstd', schema => 's')
+
+endloop
+
+# low continues from what dev committed since
+statement ok
+INSERT INTO dev.born VALUES (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+CALL low.set_option('parquet_compression', 'zstd', table_name => 'born')
+----
+A DuckLake attached at a branch does not support changing these options yet: options are shared by every branch, change them on an attach of branch "dev"
+
+query TT
+SELECT scope, value FROM meta.ducklake_metadata WHERE scope IS NOT NULL ORDER BY ALL
+----
+schema	zstd
+table	gzip
+
+# the options go with the last branch that holds the table and the schema
+foreach branch low dev kid
+
+statement ok
+DETACH {branch}
+
+statement ok
+CALL ducklake_drop_branch('dl', '{branch}')
+
+endloop
+
+query I
+SELECT count(*) FROM meta.ducklake_metadata WHERE scope IS NOT NULL
+----
+0

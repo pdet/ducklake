@@ -1,0 +1,55 @@
+# name: test/sql/quack/branch_options_reset.test
+# description: on Quack an option of a branch is not written in a transaction that was open when its branch was reset
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev')
+
+statement ok
+CREATE TABLE dev.born (i INTEGER)
+
+statement ok
+SET VARIABLE born = (SELECT id FROM dev.current_snapshot())
+
+statement ok
+INSERT INTO dev.born VALUES (1)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dev.born
+----
+1
+
+# the reset leaves the row of the attached branch without the name
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => getvariable('born'))
+
+# the statement would commit the option in front of the check of the commit
+statement error con1
+CALL dev.set_option('parquet_compression', 'zstd', table_name => 'born')
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+query I
+SELECT count(*) FROM meta.ducklake_metadata WHERE scope = 'table'
+----
+0

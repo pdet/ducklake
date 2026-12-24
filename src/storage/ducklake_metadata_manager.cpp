@@ -2074,12 +2074,13 @@ ORDER BY event.table_id, event.data_file_id;)",
 	                          ChainConjunct(rows, "event", "snapshot_id"));
 }
 
-string DuckLakeMetadataManager::MergedTableOptionsQuery(const DuckLakeBranchChain &rows, idx_t target) {
+string DuckLakeMetadataManager::MergedTableOptionsQuery(const DuckLakeBranchChain &rows, idx_t target,
+                                                        const string &scope) {
 	return StringUtil::Format(R"(
 SELECT key, value, scope_id FROM {METADATA_CATALOG}.ducklake_metadata
-WHERE scope = 'table' AND scope_id IN (SELECT table_id FROM {METADATA_CATALOG}.ducklake_table WHERE %s)
-  AND scope_id NOT IN (SELECT table_id FROM {METADATA_CATALOG}.ducklake_table WHERE branch_id = %llu);)",
-	                          ChainConjunct(rows, "", "begin_snapshot"), target);
+WHERE scope = '%s' AND scope_id IN (SELECT %s_id FROM {METADATA_CATALOG}.ducklake_%s WHERE %s)
+  AND scope_id NOT IN (SELECT %s_id FROM {METADATA_CATALOG}.ducklake_%s WHERE branch_id = %llu);)",
+	                          scope, scope, scope, ChainConjunct(rows, "", "begin_snapshot"), scope, scope, target);
 }
 
 string DuckLakeMetadataManager::SnapshotRecordQuery(idx_t branch_id, idx_t snapshot_id) {
@@ -8194,6 +8195,7 @@ string DuckLakeMetadataManager::DropBranchChildRows(const vector<idx_t> &branch_
 		}
 		return GenerateIDList(ids);
 	};
+	auto schema_ids = list_ids("ducklake_schema", "schema_id");
 	auto table_ids = list_ids("ducklake_table", "table_id");
 	auto partition_ids = list_ids("ducklake_partition_info", "partition_id");
 	auto sort_ids = list_ids("ducklake_sort_info", "sort_id");
@@ -8211,6 +8213,7 @@ string DuckLakeMetadataManager::DropBranchChildRows(const vector<idx_t> &branch_
 	delete_rows("ducklake_macro_impl", "macro_id IN (%s)", macro_ids);
 	delete_rows("ducklake_macro_parameters", "macro_id IN (%s)", macro_ids);
 	delete_rows("ducklake_metadata", "scope = 'table' AND scope_id IN (%s)", table_ids);
+	delete_rows("ducklake_metadata", "scope = 'schema' AND scope_id IN (%s)", schema_ids);
 	delete_rows(
 	    "ducklake_name_mapping",
 	    "mapping_id IN (SELECT mapping_id FROM {METADATA_CATALOG}.ducklake_column_mapping WHERE table_id IN (%s))",
@@ -12082,6 +12085,25 @@ static void ConfigOptionScope(const DuckLakeConfigOption &option, string &scope,
 		scope_id = "NULL";
 		scope_filter = "scope IS NULL";
 	}
+}
+
+idx_t DuckLakeMetadataManager::GetCreatingBranch(const DuckLakeConfigOption &option) {
+	string created;
+	if (option.table_id.IsValid()) {
+		created = StringUtil::Format("ducklake_table WHERE table_id = %d", option.table_id.index);
+	} else if (option.schema_id.IsValid()) {
+		created = StringUtil::Format("ducklake_schema WHERE schema_id = %d", option.schema_id.index);
+	} else {
+		return 0;
+	}
+	// a rename adds a row, also one of another branch, so the oldest row is that of the creation
+	auto result =
+	    Query("SELECT branch_id FROM {METADATA_CATALOG}." + created + " ORDER BY begin_snapshot ASC LIMIT 1;");
+	result->ThrowIfError("Failed to read the branch that created a table or a schema from DuckLake: ");
+	for (auto &row : *result) {
+		return row.GetValue<idx_t>(0);
+	}
+	return 0;
 }
 
 bool DuckLakeMetadataManager::ResetConfigOption(const DuckLakeConfigOption &option) {

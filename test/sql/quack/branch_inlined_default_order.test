@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_inlined_default_order.test
-# description: a branch inlines rows and deletions and flushes them while the Quack server sets default_order to DESC
+# description: a branch inlines, flushes and changes options while the Quack server sets default_order to DESC
 # group: [quack]
 
 require ducklake
@@ -144,6 +144,15 @@ query I
 SELECT count(*) FROM lake.t
 ----
 20
+
+# the oldest row of t is that of main, so the branch that renamed it changes none of its options
+statement ok
+ALTER TABLE b.t RENAME TO t2
+
+statement error
+CALL b.set_option('parquet_compression', 'zstd', table_name => 't2')
+----
+A DuckLake attached at a branch does not support changing these options yet: options are shared by every branch, change them on an attach of main
 
 statement ok
 DETACH b

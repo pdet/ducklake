@@ -138,7 +138,7 @@ SELECT count(*) FILTER (WHERE query LIKE '%DELETE FROM %ducklake_branch WHERE br
        count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT r.%r.branch_id IN (1) AND NOT EXISTS%')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
 ----
-2	4	8
+2	4	10
 
 query IIII
 SELECT (SELECT count(*) FROM meta.branch_drop_writer_rc.ducklake_branch WHERE branch_id = 1),
@@ -221,7 +221,7 @@ SELECT count(*) FILTER (WHERE query LIKE '%DELETE FROM %ducklake_branch WHERE br
        count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT r.%r.branch_id IN (2) AND NOT EXISTS%')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
 ----
-2	2	4
+2	2	5
 
 query IIII
 SELECT (SELECT count(*) FROM meta.branch_drop_writer_rc.ducklake_snapshot WHERE branch_id = 2),

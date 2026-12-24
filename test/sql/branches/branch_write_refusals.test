@@ -101,21 +101,21 @@ ROLLBACK
 statement error
 CALL dev.set_option('parquet_compression', 'zstd')
 ----
-<REGEX>:.*does not support changing options yet: options are shared by every branch, change them on an attach of main.*
+<REGEX>:.*does not support changing these options yet: options are shared by every branch, change them on an attach of main.*
 
 include test/template/branch_lake_state.test_template
 
 statement error
 ALTER TABLE dev.t SET (parquet_compression = 'zstd')
 ----
-<REGEX>:.*does not support changing options yet: options are shared by every branch, change them on an attach of main.*
+<REGEX>:.*does not support changing these options yet: options are shared by every branch, change them on an attach of main.*
 
 include test/template/branch_lake_state.test_template
 
 statement error
 ALTER TABLE dev.t RESET (parquet_compression)
 ----
-<REGEX>:.*does not support changing options yet: options are shared by every branch, change them on an attach of main.*
+<REGEX>:.*does not support changing these options yet: options are shared by every branch, change them on an attach of main.*
 
 include test/template/branch_lake_state.test_template
 
@@ -988,7 +988,7 @@ Cannot enable data inlining for table "t". Column "_ducklake_row_id" conflicts w
 statement error
 ALTER TABLE old_dev0.t RESET (data_inlining_row_limit)
 ----
-<REGEX>:.*does not support changing options yet: options are shared by every branch, change them on an attach of main.*
+<REGEX>:.*does not support changing these options yet: options are shared by every branch, change them on an attach of main.*
 
 # neither statement wrote a snapshot or an option
 query II

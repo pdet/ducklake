@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_table_options.test
-# description: the attach that merges a branch applies the options of the tables that the branch created
+# description: the attach that merges a branch applies the options of the tables and schemas that the branch created
 # group: [branches]
 
 require ducklake
@@ -17,7 +17,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
-foreach branch dev other
+foreach branch dev other made
 
 statement ok
 CALL ducklake_create_branch('dl', '{branch}', version => 1)
@@ -28,7 +28,8 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BAS
 
 endloop
 
-# dev creates a table that keeps its small files, one without an option and one with a codec, other creates a view
+# dev creates a table that keeps its small files, one without an option and one with a codec, other creates a view,
+# made a schema whose tables take a codec
 statement ok
 CREATE TABLE dev.kept (i INTEGER) WITH (auto_compact = false)
 
@@ -56,10 +57,19 @@ statement ok
 INSERT INTO other.t VALUES (1)
 
 statement ok
+CREATE SCHEMA made.s
+
+statement ok
+CALL made.set_option('parquet_compression', 'gzip', schema => 's')
+
+statement ok
 DETACH dev
 
 statement ok
 DETACH other
+
+statement ok
+DETACH made
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -67,7 +77,7 @@ CALL truncate_duckdb_logs()
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-foreach verb,branch rebase,dev merge,other merge,dev
+foreach verb,branch rebase,dev merge,other merge,dev merge,made
 
 statement ok
 CALL ducklake_{verb}_branch('dl', '{branch}')
@@ -97,11 +107,22 @@ SELECT DISTINCT compression FROM parquet_metadata('{DATA_PATH}/{BASE_TEST_NAME}_
 ----
 ZSTD
 
-# the merge of a branch that created a table reads the options once, neither the rebase nor the other merge does
+statement ok
+CREATE TABLE dl.s.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.s.u VALUES (1)
+
+query T
+SELECT DISTINCT compression FROM parquet_metadata('{DATA_PATH}/{BASE_TEST_NAME}_files/s/u/*.parquet')
+----
+GZIP
+
+# the merge of a created table or schema reads the options once, neither the rebase nor the merge of the view does
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE contains(query, 'ducklake_metadata') AND contains(query, 'scope_id')
 ----
-1
+2
 
 include test/template/branch_write_invariants.test_template

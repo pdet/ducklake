@@ -3471,28 +3471,34 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 }
 
 void DuckLakeTransactionState::ReadMergedTableOptions(const DuckLakeBranchMerge &merge,
-                                                      const DuckLakeCommitContext &context) {
-	bool created_table = false;
+                                                      const DuckLakeCommitContext &context, const string &scope) {
+	bool created = false;
 	for (auto &snapshot : merge.snapshots) {
 		auto changes = SnapshotChangeInformation::ParseChangesMade(snapshot.changes_made);
+		created = created || (scope == "schema" && !changes.created_schemas.empty());
 		for (auto &schema : changes.created_tables) {
 			for (auto &entry : schema.second) {
 				// the created views stand in the same list
-				created_table = created_table || entry.second == "table";
+				created = created || entry.second == scope;
 			}
 		}
 	}
-	if (!created_table) {
+	if (!created) {
 		return;
 	}
 	auto options = context.conflict_query_executor(
-	    DuckLakeMetadataManager::MergedTableOptionsQuery(merge.source, merge.branch.parent_id.GetIndex()));
-	options->ThrowIfError("Failed to read the table options of a merged branch from DuckLake: ");
+	    DuckLakeMetadataManager::MergedTableOptionsQuery(merge.source, merge.branch.parent_id.GetIndex(), scope));
+	options->ThrowIfError("Failed to read the options of a merged branch from DuckLake: ");
 	for (auto &row : *options) {
 		DuckLakeConfigOption option;
 		option.option.key = row.GetValue<string>(0);
 		option.option.value = row.GetValue<string>(1);
-		option.table_id = TableIndex(row.GetValue<idx_t>(2));
+		auto scope_id = row.GetValue<idx_t>(2);
+		if (scope == "schema") {
+			option.schema_id = SchemaIndex(scope_id);
+		} else {
+			option.table_id = TableIndex(scope_id);
+		}
 		committed_table_options.push_back(std::move(option));
 	}
 }
@@ -3525,7 +3531,8 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 	if (!merge.rebase) {
 		// the files of a rebased branch stay files of a branch, which the stats of main do not count
 		result += MergedStatsSql(merge, stats, context, inlined_tables, commit_state);
-		ReadMergedTableOptions(merge, context);
+		ReadMergedTableOptions(merge, context, "table");
+		ReadMergedTableOptions(merge, context, "schema");
 	}
 	result += DuckLakeMetadataManager::MoveBranchRowsSql(merge, inlined_tables);
 	return result;

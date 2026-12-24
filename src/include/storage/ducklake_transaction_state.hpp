@@ -426,8 +426,9 @@ public:
 	string MergedStatsSql(const DuckLakeBranchMerge &merge, optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
 	                      const DuckLakeCommitContext &context, const DuckLakeInlinedTables &inlined_tables,
 	                      DuckLakeCommitState &commit_state);
-	//! Takes the options of the tables that the merged branch created into those the attach applies once it committed
-	void ReadMergedTableOptions(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context);
+	//! Takes the options of the tables or of the schemas that the merged branch created into those the attach applies
+	void ReadMergedTableOptions(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context,
+	                            const string &scope);
 	//! The ids of the snapshots the tags point at, as a SQL list
 	static string TaggedSnapshotIdList(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &tags);
 	void CheckFileConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
@@ -564,7 +565,7 @@ public:
 	bool holds_branch_listing = false;
 	//! The query that made the last such listing, a flush beside it is refused
 	transaction_t branch_listing_query = MAXIMUM_QUERY_ID;
-	//! The options of the tables this commit creates or merges
+	//! The options of the tables this commit creates or merges and of the schemas it merges
 	vector<DuckLakeConfigOption> committed_table_options;
 	//! The statistics written for the fields that this commit adds to existing tables
 	map<TableIndex, map<FieldIndex, DuckLakeColumnStats>> added_field_stats;

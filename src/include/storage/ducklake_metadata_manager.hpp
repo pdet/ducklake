@@ -1043,6 +1043,8 @@ public:
 	unordered_set<idx_t> GetTablesWithMergeCandidates(const DuckLakeMergeAdjacentOptions &options);
 	//! The tables in scope with live delete files or inlined deletions
 	unordered_set<idx_t> GetTablesWithRewriteCandidates(const vector<TableIndex> &table_ids);
+	//! The branch that created the table or the schema of the option, main for an option of the whole DuckLake
+	idx_t GetCreatingBranch(const DuckLakeConfigOption &option);
 	//! Returns the rows the option is expected to have after it is written
 	virtual idx_t SetConfigOption(const DuckLakeConfigOption &option);
 	virtual bool ResetConfigOption(const DuckLakeConfigOption &option);
@@ -1214,8 +1216,8 @@ public:
 	static string MoveDeleteFileEndSql(idx_t branch_id, DataFileIndex predecessor, DataFileIndex successor);
 	//! The statement that reads the data file events of a branch
 	static string MergedDataFilesQuery(const DuckLakeBranchChain &rows);
-	//! The statement that reads the options of the tables a branch created, the target holds no version of them
-	static string MergedTableOptionsQuery(const DuckLakeBranchChain &rows, idx_t target);
+	//! The statement that reads the options of the tables and schemas a branch created, the target holds none of them
+	static string MergedTableOptionsQuery(const DuckLakeBranchChain &rows, idx_t target, const string &scope);
 	//! The statement that reads the column stats of the given data files in the columns of the stats of a table
 	static string FileColumnStatsQuery(const set<DataFileIndex> &file_ids, bool include_exactness);
 	//! The statement that records the snapshots of a merged branch with the ids they had and the ids they get
