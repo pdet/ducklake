@@ -80,11 +80,11 @@ ORDER BY branch_id, snapshot_id
 0	9	deleted_from_table:1
 1	7	deleted_from_table:1,deleted_from_table:2
 
-# a rebase takes no answers
+# no table is in conflict, an answer for one is refused
 statement error
 CALL ducklake_rebase_branch('dl', 'apart', resolve_tables => MAP {1: 'main'})
 ----
-Invalid named parameter "resolve_tables" for function ducklake_rebase_branch
+Cannot rebase branch "apart", resolve_tables names table 1, which has no conflict in this rebase
 
 # main only flushed u and deleted from another file of t: its delete in t does not count for the file of u
 query IIT

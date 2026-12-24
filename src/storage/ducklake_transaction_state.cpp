@@ -1066,11 +1066,10 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
 		auto call = merge_calls.find(branch.branch_id);
 		if (call != merge_calls.end()) {
 			if (merge.head != call->second.head) {
-				throw TransactionException(
-				    "Transaction conflict - attempting to merge branch \"%s\" with answers - but "
-				    "the branch has committed since the call, its newest snapshot was %d and is "
-				    "%d. Run the dry run again, in a new transaction",
-				    merge.branch.name, call->second.head, merge.head);
+				throw TransactionException("Transaction conflict - attempting to %s branch \"%s\" with answers - but "
+				                           "the branch has committed since the call, its newest snapshot was %d and is "
+				                           "%d. Run the dry run again, in a new transaction",
+				                           merge.Verb(), merge.branch.name, call->second.head, merge.head);
 			}
 			// every attempt plans with the answers the call applied
 			merge.answers = call->second.answers;
@@ -1254,6 +1253,7 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 				// the files of the rewrite and the delete files of the branch on its sources, by their full paths
 				auto &table_path = table_paths[rewrite.table_id.index];
 				auto followed = rewrite;
+				followed.rebase = merge.rebase;
 				for (auto &output : followed.outputs) {
 					output.path = DuckLakeMetadataManager::FromRelativePath(
 					    DuckLakePath {output.path, output.path_is_relative}, table_path, separator);
@@ -1425,6 +1425,10 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 		auto &table_path = table_paths[rewrite.table_id.index];
 		for (const auto &written_file : rewrite.delete_files) {
 			auto successor = DuckLakeTransaction::GetNewDeleteFile(rewrite.table_id, commit_state, written_file);
+			if (merge.rebase) {
+				// the move of the rows of the branch carries the event of the file
+				successor.begin_snapshot = successor.begin_snapshot.GetIndex() - merge.snapshot_offset;
+			}
 			successor_paths.push_back(DuckLakeMetadataManager::GetRelativePath(successor.path, table_path, separator));
 			successors.push_back(std::move(successor));
 		}
@@ -1693,16 +1697,16 @@ string BothObstacleText(const MergeBothObstacle &obstacle, idx_t fork, bool ende
 	auto &name = merge.branch.name;
 	if (merge.commit_attempt) {
 		// the call took the answer, so a commit of main behind it keeps both from the table
-		throw TransactionException("Transaction conflict - attempting to merge branch \"%s\" with answers - but table "
+		throw TransactionException("Transaction conflict - attempting to %s branch \"%s\" with answers - but table "
 		                           "%d cannot take both any more: %s. Run the dry run again, in a new transaction",
-		                           name, table_id.index, reason);
+		                           merge.Verb(), name, table_id.index, reason);
 	}
 	if (yet) {
-		throw NotImplementedException("Cannot merge branch \"%s\" yet, table %d cannot take both: %s", name,
+		throw NotImplementedException("Cannot %s branch \"%s\" yet, table %d cannot take both: %s", merge.Verb(), name,
 		                              table_id.index, reason);
 	}
-	throw InvalidInputException("Cannot merge branch \"%s\", table %d cannot take both: %s", name, table_id.index,
-	                            reason);
+	throw InvalidInputException("Cannot %s branch \"%s\", table %d cannot take both: %s", merge.Verb(), name,
+	                            table_id.index, reason);
 }
 
 //! What the snapshots of a merged branch changed by table, kept for the answers of the conflicts
@@ -1869,10 +1873,10 @@ void CheckMergeAnswers(const DuckLakeBranchMerge &merge, const MergedTableChange
 			auto object = table_id == answer.first
 			                  ? string("it")
 			                  : StringUtil::Format("table %d, which is in the same snapshots", table_id.index);
-			throw NotImplementedException("Cannot merge branch \"%s\" yet, table %d cannot take main: snapshot %d of "
+			throw NotImplementedException("Cannot %s branch \"%s\" yet, table %d cannot take main: snapshot %d of "
 			                              "the branch %s %s",
-			                              name, answer.first.index, other->second.snapshot_id, other->second.action,
-			                              object);
+			                              merge.Verb(), name, answer.first.index, other->second.snapshot_id,
+			                              other->second.action, object);
 		}
 	}
 	for (auto &answer : merge.answers) {
@@ -1885,9 +1889,9 @@ void CheckMergeAnswers(const DuckLakeBranchMerge &merge, const MergedTableChange
 			}
 		}
 		if (!conflicts) {
-			throw InvalidInputException("Cannot merge branch \"%s\", resolve_tables names table %d, which has no "
-			                            "conflict in this merge",
-			                            name, answer.first.index);
+			throw InvalidInputException("Cannot %s branch \"%s\", resolve_tables names table %d, which has no "
+			                            "conflict in this %s",
+			                            merge.Verb(), name, answer.first.index, merge.Verb());
 		}
 	}
 	for (auto &answer : merge.answers) {
@@ -1898,9 +1902,9 @@ void CheckMergeAnswers(const DuckLakeBranchMerge &merge, const MergedTableChange
 		for (auto &snapshot_id : snapshots->second) {
 			for (auto &table_id : changes.TiedTables(snapshot_id, answer.first)) {
 				if (!takes_main(table_id)) {
-					throw InvalidInputException("Cannot merge branch \"%s\", table %d cannot take main alone: snapshot "
+					throw InvalidInputException("Cannot %s branch \"%s\", table %d cannot take main alone: snapshot "
 					                            "%d of the branch also changed table %d, which has no answer 'main'",
-					                            name, answer.first.index, snapshot_id, table_id.index);
+					                            merge.Verb(), name, answer.first.index, snapshot_id, table_id.index);
 				}
 			}
 		}
@@ -2825,10 +2829,6 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			return known->second;
 		}
 		auto &followed = followed_rewrites[file];
-		if (merge.rebase) {
-			// a rebase follows no rewrite of main
-			return followed;
-		}
 		auto end = other_ends.find(file.index);
 		if (end == other_ends.end()) {
 			return followed;
@@ -3319,7 +3319,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				bool own_file = !own_rows_alone && holds_delete_file(file.first);
 				auto own_end = own_rows_alone || !has_row ? optional_idx() : ended_at(source.BranchId(), file.first);
 				bool own_end_alone = own_end.IsValid() && own_delete_files.find(file.first) == own_delete_files.end();
-				bool stands = own_rows_alone || own_file || own_end_alone;
+				// a rebase writes no file yet that holds what both sides deleted
+				bool stands = !merge.rebase && (own_rows_alone || own_file || own_end_alone);
 				auto other_end = stands && with_file ? ended_at(target, file.first) : optional_idx();
 				bool rewritten = stands && deleted_and_rewritten.find(file.first) != deleted_and_rewritten.end();
 				if (stands && (!other_end.IsValid() || rewritten || deleted_by_main(other_end.GetIndex()))) {

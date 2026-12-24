@@ -1,0 +1,110 @@
+# name: test/sql/branches/branch_rebase_across_rewrite_split_dates.test
+# description: a rebase across a rewrite that wrote several files dates the delete file of each by its own deletions
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# one data file of 6000 rows, main deletes 1000 of them at 3, the branch is created at 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(6000)
+
+statement ok
+DELETE FROM dl.t WHERE i < 1000
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# with a small target file size the rewrite of main at 5 writes the 5000 rows into several files
+statement ok
+CALL dl.set_option('parquet_row_group_size', '2048')
+
+statement ok
+CALL dl.set_option('target_file_size', '1KB')
+
+query II
+SELECT sum(files_processed), sum(files_created) > 1
+FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.1)
+----
+1	true
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes a row near the end of the old file at 4 and a row near its start at 5: one delete file, dated 4
+statement ok
+DELETE FROM dev.t WHERE i = 5900
+
+statement ok
+DELETE FROM dev.t WHERE i = 1500
+
+statement ok
+DETACH dev
+
+query II
+SELECT count(*), min(snapshot_id) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1 AND NOT is_delete
+----
+1	4
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'dev')
+ORDER BY source_snapshot
+----
+4	6	1	NULL
+5	7	0	NULL
+
+# the two rows stand in two written files: the delete file of each begins at the moved snapshot of its own deletion
+query III
+SELECT f.delete_count, v.branch_id, v.snapshot_id
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE NOT v.is_delete AND v.branch_id <> 0 ORDER BY v.snapshot_id
+----
+1	2	6
+1	2	7
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 5) WHERE i IN (1499, 1500, 1501, 5899, 5900, 5901)),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6) WHERE i IN (1499, 1500, 1501, 5899, 5900, 5901)),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 7) WHERE i IN (1499, 1500, 1501, 5899, 5900, 5901))
+----
+[1499, 1500, 1501, 5899, 5900, 5901]	[1499, 1500, 1501, 5899, 5901]	[1499, 1501, 5899, 5901]
+
+query III
+SELECT (SELECT count(*) FROM dev.t AT (VERSION => 5)), (SELECT count(*) FROM dev.t AT (VERSION => 6)),
+       (SELECT count(*) FROM dev.t AT (VERSION => 7))
+----
+5000	4999	4998
+
+statement ok
+DETACH dev
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+ORDER BY source_snapshot
+----
+6	7	0	NULL
+7	8	0	NULL
+
+query IT
+SELECT count(*), list(i ORDER BY i) FILTER (i IN (1499, 1500, 1501, 5899, 5900, 5901)) FROM dl.t
+----
+4998	[1499, 1501, 5899, 5901]

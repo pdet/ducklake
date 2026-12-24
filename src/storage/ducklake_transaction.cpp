@@ -1327,7 +1327,7 @@ TransactionChangeInformation DuckLakeTransaction::GetTransactionChanges() const 
 		changes.merged_branches.insert(branch.name);
 	}
 	for (const auto &call : state->merge_calls) {
-		// the snapshot of a merge records the tables of its answers, by answer
+		// the snapshot of a merge or a rebase records the tables of its answers, by answer
 		for (const auto &answer : call.second.answers) {
 			auto &resolved = answer.second == DuckLakeMergeAnswer::MAIN ? changes.tables_resolved_main
 			                                                            : changes.tables_resolved_both;
@@ -2808,11 +2808,12 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(ClientContext &c
 }
 
 vector<DuckLakeMergedSnapshot> DuckLakeTransaction::RebaseBranch(ClientContext &context, const string &name,
-                                                                 bool dry_run, bool changes_made) {
+                                                                 bool dry_run, bool changes_made,
+                                                                 const map<TableIndex, DuckLakeMergeAnswer> &answers) {
 	// an attach at a snapshot name takes the tag lock to resolve the name
 	auto target_head = GetSnapshot();
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	return ReplayBranch(context, name, false, !dry_run, changes_made, target_head, {}, true).snapshots;
+	return ReplayBranch(context, name, false, !dry_run, changes_made, target_head, answers, true).snapshots;
 }
 
 DuckLakeBranchMerge DuckLakeTransaction::MergeConflicts(ClientContext &context, const string &name) {

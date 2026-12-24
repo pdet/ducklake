@@ -118,13 +118,13 @@ WHERE f.table_id = 1 ORDER BY ALL
 statement ok
 SET VARIABLE scheduled_before = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
 
-query IITTI
+query IITTIT
 SELECT * FROM ducklake_rebase_branch('dl', 'dev')
 ----
-6	11	{tables_inserted_into=[1]}	NULL	0
-7	12	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	1
-8	13	{tables_deleted_from=[1]}	NULL	0
-9	14	{tables_deleted_from=[1]}	NULL	0
+6	11	{tables_inserted_into=[1]}	NULL	0	{}
+7	12	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	1	{}
+8	13	{tables_deleted_from=[1]}	NULL	0	{}
+9	14	{tables_deleted_from=[1]}	NULL	0	{}
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id

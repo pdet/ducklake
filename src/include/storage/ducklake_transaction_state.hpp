@@ -596,7 +596,7 @@ public:
 	map<idx_t, idx_t> reset_branch_heads;
 	//! The committed branches this transaction merges into main
 	vector<DuckLakeBranchInfo> merged_branches;
-	//! What the call of a merge with answers kept, by the id of its branch
+	//! What the call of a merge or a rebase with answers kept, by the id of its branch
 	map<idx_t, DuckLakeMergeCall> merge_calls;
 	//! The committed branches this transaction rebases onto the head of main
 	vector<DuckLakeBranchInfo> rebased_branches;

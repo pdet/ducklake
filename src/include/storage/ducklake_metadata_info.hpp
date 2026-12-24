@@ -493,6 +493,8 @@ struct DuckLakeMergedRewrite {
 	vector<DuckLakeMovedInlinedDeletion> moved_inlined_deletions;
 	//! The inlined deletions of the branch on rows the target deleted from a written file as well, which go
 	idx_t dropped_inlined_deletions = 0;
+	//! Whether a rebase follows the rewrite, the texts of its refusals name the call
+	bool rebase = false;
 };
 
 //! The delete file of a merged branch on a data file, with what the target holds on that data file
@@ -585,10 +587,10 @@ struct DuckLakeMergedInlinedTable {
 	bool holds_rows = false;
 };
 
-//! How a call of a merge answers the conflicts of a table: main leaves out what the branch did to it, both keeps it
+//! How a merge or a rebase answers the conflicts of a table: main leaves out what the branch did to it, both keeps it
 enum class DuckLakeMergeAnswer : uint8_t { MAIN, BOTH };
 
-//! What a merge with answers keeps from its call for the attempts of its commit
+//! What a merge or a rebase with answers keeps from its call for the attempts of its commit
 struct DuckLakeMergeCall {
 	//! The answers the call applied, by table
 	map<TableIndex, DuckLakeMergeAnswer> answers;

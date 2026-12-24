@@ -1,0 +1,158 @@
+# name: test/sql/branches/branch_rebase_answers_stats.test
+# description: a rebase with answers leaves the stats of main as they are, the branch counts and bounds what it reads
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# d and g have the ids 1 and 2, d holds no row at the fork, snapshot 3
+statement ok
+CREATE TABLE dl.d (i INTEGER, j VARCHAR)
+
+statement ok
+CREATE TABLE dl.g (i INTEGER)
+
+statement ok
+INSERT INTO dl.g VALUES (100), (200)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.d VALUES (1, 'a'), (2, 'b')
+
+statement ok
+INSERT INTO dev.g VALUES (1), (2)
+
+statement ok
+DETACH dev
+
+# main adds a column to d, which writes the stats row of that column, and deletes from g
+statement ok
+ALTER TABLE dl.d ADD COLUMN k INTEGER
+
+statement ok
+DELETE FROM dl.g WHERE i = 100
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	0	2
+2	2	4
+
+statement ok
+CREATE TEMP TABLE stats_before AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE column_stats_before AS SELECT * FROM meta.ducklake_table_column_stats
+
+query IITTIT
+SELECT * FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main'})
+----
+4	7	{}	NULL	0	{main=[1]}
+5	8	{}	NULL	0	{main=[2]}
+
+statement ok
+CREATE TEMP TABLE stats_behind AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE column_stats_behind AS SELECT * FROM meta.ducklake_table_column_stats
+
+foreach name stats column_stats
+
+query I
+SELECT count(*) FROM ((SELECT * FROM {name}_before EXCEPT ALL SELECT * FROM {name}_behind) UNION ALL
+    (SELECT * FROM {name}_behind EXCEPT ALL SELECT * FROM {name}_before))
+----
+0
+
+endloop
+
+# the branch reads the rows of main alone, also where a filter asks for a row that was left out
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query IIII
+SELECT count(*), min(i), max(i), count(*) FILTER (i < 100) FROM dev.g
+----
+1	200	200	0
+
+query II
+SELECT (SELECT count(*) FROM dev.g WHERE i = 1), (SELECT count(*) FROM dev.d)
+----
+0	0
+
+statement ok
+INSERT INTO dev.g VALUES (300)
+
+statement ok
+INSERT INTO dev.d VALUES (8, 'y', 80)
+
+query IIIT
+SELECT count(*), min(i), max(i), list(rowid ORDER BY rowid) FROM dev.g
+----
+2	200	300	[1, 4]
+
+statement ok
+DETACH dev
+
+# main inserts into d for the first time, which only the branch had written
+statement ok
+INSERT INTO dl.d VALUES (5, 'x', 7)
+
+query IIII
+SELECT count(*), min(i), max(i), (SELECT count(*) FROM dl.d WHERE i = 1) FROM dl.d
+----
+1	5	5	0
+
+query II
+SELECT rowid, i FROM dl.d
+----
+3	5
+
+# the merge adds the rows of the branch to the stats of main, the bounds of g hold no row that was left out
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+7	9	{}	NULL
+8	10	{}	NULL
+9	11	{tables_inserted_into=[2]}	NULL
+10	12	{tables_inserted_into=[1]}	NULL
+
+query TT
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 2
+----
+100	300
+
+query II
+SELECT table_id, record_count FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	2
+2	3
+
+query IIIII
+SELECT count(*), min(i), max(i), min(k), max(k) FROM dl.d
+----
+2	5	8	7	80
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.d), (SELECT list(i ORDER BY i) FROM dl.g)
+----
+[5, 8]	[200, 300]
+
+statement ok
+DETACH dl

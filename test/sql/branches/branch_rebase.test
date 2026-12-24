@@ -86,10 +86,10 @@ SET VARIABLE old_time = (SELECT snapshot_time::TIMESTAMPTZ FROM meta.ducklake_sn
     WHERE branch_id = 1 AND snapshot_id = 3)
 
 # the plan names every commit of the branch with the snapshot it gets and writes nothing
-query IITTI
+query IITTIT
 SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
 ----
-3	5	{tables_inserted_into=[1]}	NULL	0
+3	5	{tables_inserted_into=[1]}	NULL	0	{}
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
