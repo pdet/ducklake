@@ -1452,6 +1452,7 @@ void DuckLakeRESTCommit::ApplyRequests(const RESTCommitTransactionRequest &param
 		}
 		Apply(*requests[i]);
 	}
+	catalog.VerifyWritable();
 	if (!dropped_macros.empty()) {
 		DuckLakeSchemaEntry::ThrowIfTablesCallMacros(context, catalog, dropped_macros);
 	}
