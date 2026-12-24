@@ -120,13 +120,13 @@ SELECT count(*) FROM lake.o
 statement error con1
 CALL ducklake_revert('lake', 5)
 ----
-Cannot revert snapshot 5 of branch "main": another transaction has flushed or altered table "o"
+Cannot revert snapshot 5 of branch "main": another transaction has dropped an inlined data table of table "o"
 
 # the flush of o has dropped the empty inlined data table of x as well
 statement error con3
 CALL ducklake_revert('lake', 9)
 ----
-another transaction has flushed or altered table "x", call it again in a new transaction
+another transaction has dropped an inlined data table of table "x", call it again in a new transaction
 
 statement ok con1
 COMMIT
@@ -162,7 +162,7 @@ SELECT count(*) FROM lake.y
 statement error con1
 CALL ducklake_revert('lake', 9)
 ----
-another transaction has flushed or altered table "y", call it again in a new transaction
+another transaction has dropped an inlined data table of table "y", call it again in a new transaction
 
 # the new column of u refuses 12 in a new transaction too, it is named ahead of the inlined data table of y
 statement error con3
@@ -199,12 +199,12 @@ CHECKPOINT lake
 statement error con1
 CALL ducklake_revert('lake', 15)
 ----
-another transaction has flushed or altered table "u", call it again in a new transaction
+another transaction has dropped an inlined data table of table "u", call it again in a new transaction
 
 statement error con3
 CALL ducklake_revert('lake', 18)
 ----
-another transaction has flushed or altered table "f", call it again in a new transaction
+another transaction has dropped an inlined data table of table "f", call it again in a new transaction
 
 statement ok con1
 COMMIT

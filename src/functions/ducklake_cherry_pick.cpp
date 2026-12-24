@@ -443,8 +443,8 @@ static void CheckInlinedDataTables(DuckLakeTransaction &transaction, const DuckL
 	}
 	if (!missing_tables.empty()) {
 		DuckLakeTransaction::ThrowCannotCherryPick(
-		    commit, StringUtil::Format("another transaction has flushed or altered table \"%s\", call it again in a "
-		                               "new transaction",
+		    commit, StringUtil::Format("another transaction has dropped an inlined data table of table \"%s\", call it "
+		                               "again in a new transaction",
 		                               table.name.GetIdentifierName()));
 	}
 }
