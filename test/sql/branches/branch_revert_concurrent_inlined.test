@@ -259,5 +259,53 @@ d	[(3, 4), (4, 5), (5, 100)]
 t	[(1, 2), (2, 3), (3, 4), (5, 12), (8, 31), (9, 32), (12, 61), (13, 71)]
 u	[(0, 10), (1, 222)]
 
+# 23 writes eleven rows into a file, its revert ends beside an insert of a row that the catalog holds inlined
+statement ok
+INSERT INTO lake.d FROM range(200, 211)
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 23)
+----
+main	d	0	0	11
+
+statement ok con2
+INSERT INTO lake.d VALUES (300)
+
+statement error con1
+COMMIT
+----
+attempting to delete from table with index "2" - but another transaction has inserted into it
+
+# 25 inserts a row inlined, its revert ends beside an insert of eleven rows into a file
+statement ok
+INSERT INTO lake.d VALUES (400)
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 25)
+----
+main	d	0	0	1
+
+statement ok con2
+INSERT INTO lake.d FROM range(500, 511)
+
+statement error con1
+COMMIT
+----
+attempting to delete from table with index "2" - but another transaction has inserted into it
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 22 ORDER BY snapshot_id
+----
+23	inserted_into_table:2
+24	inlined_insert:2
+25	inlined_insert:2
+26	inserted_into_table:2
+
 statement ok
 DETACH lake
