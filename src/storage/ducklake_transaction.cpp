@@ -1684,11 +1684,12 @@ void DuckLakeTransaction::FlushChanges(ClientContext &context) {
 	auto retry_config = DuckLakeRetryConfig::FromContext(context);
 	auto transaction_changes = GetTransactionChanges();
 	if (ducklake_catalog.OnBranch()) {
-		// a commit on a branch changes no branch or option
+		// a commit on a branch changes no branch or option and flushes only what a flush of the branch marked
 		bool holds_flush = HoldsBranchFlush();
-		bool flushed_nothing = GetFlushedInlinedTables().empty() && GetFlushedInlinedFileDeletions().empty();
-		bool allowed = transaction_changes.AllowedOnBranch(holds_flush) && (holds_flush || flushed_nothing) &&
-		               ConfigOptionLockSql().empty();
+		bool flushed_nothing = transaction_changes.tables_flushed_inlined.empty() &&
+		                       GetFlushedInlinedTables().empty() && GetFlushedInlinedFileDeletions().empty();
+		bool allowed =
+		    transaction_changes.ChangesNoBranch() && (holds_flush || flushed_nothing) && ConfigOptionLockSql().empty();
 		if (!allowed) {
 			// LCOV_EXCL_START
 			CleanupFiles();
