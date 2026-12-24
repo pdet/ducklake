@@ -127,7 +127,7 @@ DETACH dev
 
 # no row and no table of the failed statements is left
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables),
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
     (SELECT count(*) FROM meta.ducklake_inlined_data_visibility),
     (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id > 0)
 ----
@@ -175,7 +175,7 @@ statement ok
 INSERT INTO dev.t VALUES (1)
 
 query II
-SELECT branch_id, table_name FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 3	ducklake_inlined_data_1_3_3
 
