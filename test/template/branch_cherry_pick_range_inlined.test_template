@@ -1,4 +1,4 @@
-# Ranges over commits with inlined kinds, needs {DUCKLAKE_CONNECTION}, {branch_meta}, {view_lands} and lake inlining 10
+# Ranges over inlined commits, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, {branch_meta}, {view_lands}, lake inlining 10
 
 # the setting is global, a commit of any connection is sent again without a wait
 statement ok
