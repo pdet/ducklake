@@ -1866,6 +1866,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	                                        string &batch_query) {
 		return metadata_manager->InlinedTableAtSnapshot(snapshot, table_id, first_snapshot, batch_query);
 	};
+	context.move_inlined_tables = [&](const DuckLakeBranchMerge &merge) {
+		return metadata_manager->MoveInlinedTablesSql(merge, context.bounded_lock_wait_sql);
+	};
 	context.list_inlined_tables = [&](const vector<idx_t> &branch_ids) {
 		return metadata_manager->ListInlinedTables(branch_ids);
 	};
@@ -1997,7 +2000,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		return !branch_check_failed && (option_lock_failed || metadata_manager->IsRetryableCommitError(message));
 	};
 	context.is_lock_timeout = [&](const ErrorData &error) {
-		// a reader holds an inlined table for as long as it stays open, so a commit that drops one gives up at once
+		// a reader holds an inlined table while it stays open, so a commit that drops or renames one gives up at once
 		return !branch_check_failed && !drops_inlined_tables && metadata_manager->IsLockTimeout(error);
 	};
 	context.is_catalog_rejection = [&](const string &message) {
@@ -2913,7 +2916,7 @@ DuckLakeTransaction::ReplayCommittedBranch(ClientContext &context, const vector<
 	for (const auto &snapshot : merge.snapshots) {
 		conflicts = conflicts || !snapshot.conflict.empty();
 	}
-	if (!conflicts) {
+	if (!conflicts && !rebase) {
 		// behind the conflicts of the plan, which show a change of the columns by main as a conflict
 		DuckLakeTransactionState::CheckMergedInlinedColumns(
 		    merge, DuckLakeBranchChain::Resolve(branches, committed.branch_id), target_head,

@@ -1300,6 +1300,9 @@ public:
 	//! The statements that delete what a branch wrote beside its files for the tables a merge leaves out
 	static string LeaveOutBranchTablesSql(idx_t branch_id, const set<TableIndex> &tables,
 	                                      const set<TableIndex> &inlined, const DuckLakeInlinedTables &inlined_tables);
+	//! The statements that give the inlined data tables of a rebased branch to the branch that takes its rows
+	string MoveInlinedTablesSql(const DuckLakeBranchMerge &merge,
+	                            const std::function<string(const string &)> &bounded_lock_wait_sql);
 	//! Whether the catalog holds any branch besides main, false before 2.0
 	bool HasBranches();
 	//! The resolved chain of every branch other than main, checks the attach that read no head or lost its row

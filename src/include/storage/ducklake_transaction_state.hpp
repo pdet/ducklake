@@ -41,6 +41,8 @@ struct DuckLakeCommitContext {
 	std::function<Identifier(DuckLakeSnapshot &, TableIndex, idx_t, string &)> merged_inlined_target;
 	//! The inlined data table of main that holds rows with the columns a table had at a snapshot of main
 	std::function<Identifier(const DuckLakeSnapshot &, TableIndex, idx_t, string &)> inlined_table_at_snapshot;
+	//! The statements that move the inlined data tables of a rebased branch
+	std::function<string(const DuckLakeBranchMerge &)> move_inlined_tables;
 	//! The files that only the given branches name by an event, a branch drop removes them
 	std::function<DuckLakeBranchFiles(const vector<idx_t> &, const map<idx_t, idx_t> &)> list_branch_files;
 	//! Returns the latest snapshot for the first commit attempt.
@@ -272,10 +274,8 @@ struct DuckLakeConflictChecks {
 	std::function<void()> renames;
 	//! The tables whose inlined rows the commit deleted
 	set<TableIndex> tables_deleted_inlined_rows;
-	//! Whether a flush by another commit meets every inlined delete, as for a commit, or the tables above alone
-	bool flush_meets_every_inlined_delete = true;
-	//! Whether a flush of a table meets the inlined deletes and the flushes of another commit on that table
-	bool flush_meets_inlined_writers = true;
+	//! Whether a flush meets every inlined delete and flush of its table, or the deletes of the tables above alone
+	bool flush_meets_every_inlined_writer = true;
 	//! Whether a branch created meanwhile can read the files a compaction merged
 	bool branches_read_merged_files = true;
 };
