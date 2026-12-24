@@ -1194,8 +1194,12 @@ string MergeSideKey(const MergeSideSnapshot &snapshot) {
 void CheckPickedConflicts(const MergeSideSnapshot &snapshot, const MergeSideSnapshot &other) {
 	auto &changes = snapshot.changes;
 	auto check = [&](const set<TableIndex> &tables, const char *conflict_action) {
-		ConflictCheck(changes.inserted_tables, "insert into table", {{tables, conflict_action}});
-		ConflictCheck(changes.tables_deleted_from, "delete from table", {{tables, conflict_action}});
+		for (auto inserted_tables : {&changes.inserted_tables, &changes.tables_inserted_inlined}) {
+			ConflictCheck(*inserted_tables, "insert into table", {{tables, conflict_action}});
+		}
+		for (auto deleted_tables : {&changes.tables_deleted_from, &changes.tables_deleted_inlined}) {
+			ConflictCheck(*deleted_tables, "delete from table", {{tables, conflict_action}});
+		}
 	};
 	// a commit of main that the snapshot picked made the change, also where that commit is a cherry pick itself
 	auto picked_other = changes.picked_snapshots.find(other.name);
