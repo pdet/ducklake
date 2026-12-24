@@ -75,6 +75,7 @@ SELECT statement FROM batch WHERE statement LIKE 'DELETE FROM %' AND statement L
 ----
 DELETE FROM ducklake_file_visibility WHERE branch_id = 1 AND table_id IN (1)
 DELETE FROM ducklake_delete_file_visibility WHERE branch_id = 1 AND table_id IN (1)
+DELETE FROM ducklake_inlined_data_visibility WHERE branch_id = 1 AND table_id IN (1)
 DELETE FROM ducklake_data_file WHERE data_file_id IN (1)
 DELETE FROM ducklake_file_column_stats WHERE data_file_id IN (1)
 DELETE FROM ducklake_file_variant_stats WHERE data_file_id IN (1)
@@ -109,7 +110,7 @@ SELECT (SELECT min(position) FROM batch WHERE statement LIKE 'UPDATE ducklake_sn
 FROM (SELECT min(position) AS first, max(position) AS last FROM batch
     WHERE statement LIKE 'DELETE FROM %IN (%' OR statement LIKE '%ducklake_files_scheduled_for_deletion%') left_out
 ----
-true	true	8
+true	true	9
 
 # the copied lists of the two snapshots that changed the table are set to NULL behind the copy
 query T

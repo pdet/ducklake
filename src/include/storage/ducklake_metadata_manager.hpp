@@ -1201,6 +1201,10 @@ public:
 	static string MergedNotNullColumnsQuery(const DuckLakeBranchChain &rows);
 	//! The statement that reads the tables whose inlined rows the branch ended
 	static string MergedInlinedRowEndsQuery(const DuckLakeBranchChain &rows);
+	//! The statement that reads the inlined rows a merged branch and its target both ended, the target up to its head
+	static string SharedInlinedRowEndsQuery(const DuckLakeBranchMerge &merge, idx_t target_head);
+	//! The statement that deletes the ends of a merged branch on the inlined rows its target ended as well
+	static string DeleteSharedInlinedRowEndsSql(const DuckLakeBranchMerge &merge);
 	//! The statement that reads every schema with its name and the schema it lies in
 	static string SchemaPathsQuery();
 	//! The data files a branch deleted from or ended, with table, dates, delete file and its newest deletion
@@ -1257,7 +1261,7 @@ public:
 	static string MoveBranchRowsSql(const DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables);
 	//! The statements that delete what a branch wrote beside its files for the tables a merge leaves out
 	static string LeaveOutBranchTablesSql(idx_t branch_id, const set<TableIndex> &tables,
-	                                      const set<TableIndex> &inlined, const DuckLakeInlinedTables &inlined_tables);
+	                                      const DuckLakeInlinedTables &inlined_tables);
 	//! Whether the catalog holds any branch besides main, false before 2.0
 	bool HasBranches();
 	//! The resolved chain of every branch other than main, checks the attach that read no head or lost its row

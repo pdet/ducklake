@@ -1806,6 +1806,12 @@
         "test/sql/branches/branch_merge_resolve_inlined_branch_flush.test",
         "test/sql/branches/branch_merge_resolve_inlined_main_row_end.test",
         "test/sql/branches/branch_merge_resolve_inlined_main_row_end_commit.test",
+        "test/sql/branches/branch_merge_resolve_inherited_inlined.test",
+        "test/sql/branches/branch_merge_resolve_inherited_inlined_commit.test",
+        "test/sql/branches/branch_merge_resolve_inherited_inlined_flush.test",
+        "test/sql/branches/branch_merge_resolve_inherited_inlined_shared.test",
+        "test/sql/branches/branch_merge_resolve_inherited_inlined_reset.test",
+        "test/sql/branches/branch_merge_resolve_inherited_inlined_versions.test",
         "test/sql/branches/branch_merge_resolve_inlined_mixed_kinds.test",
         "test/sql/branches/branch_merge_resolve_inlined_rules.test",
         "test/sql/branches/branch_merge_resolve_inlined_statements.test"

@@ -611,6 +611,8 @@ struct DuckLakeBranchMerge {
 	map<TableIndex, idx_t> dropped_tables;
 	//! The tables that take both in which both sides deleted one row of a data file inlined, the target keeps its date
 	set<TableIndex> shared_deletion_tables;
+	//! The tables that take both in which both sides deleted one inlined row, the target keeps its date as well
+	set<TableIndex> shared_row_end_tables;
 	//! The inlined deletions of the branch on rows the delete file of the target on their data file holds, by table
 	map<TableIndex, map<DataFileIndex, set<idx_t>>> shared_file_deletions;
 

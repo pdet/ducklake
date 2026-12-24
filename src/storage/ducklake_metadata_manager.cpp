@@ -2168,6 +2168,29 @@ string DuckLakeMetadataManager::MergedInlinedRowEndsQuery(const DuckLakeBranchCh
 	    RowVisibilityTableName("inlined_data"), ChainConjunct(rows, "", "end_snapshot"));
 }
 
+string DuckLakeMetadataManager::SharedInlinedRowEndsQuery(const DuckLakeBranchMerge &merge, idx_t target_head) {
+	return StringUtil::Format(R"(
+SELECT table_id, row_id, source_end.end_snapshot, target_end.end_snapshot
+FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility source_end
+JOIN {METADATA_CATALOG}.ducklake_inlined_data_visibility target_end
+  USING (table_id, row_id, row_branch_id, row_snapshot)
+WHERE %s AND source_end.end_snapshot <= %llu
+  AND target_end.branch_id = %llu AND target_end.end_snapshot <= %llu
+ORDER BY ALL;)",
+	                          ChainConjunct(merge.source, "source_end", "end_snapshot"), merge.head,
+	                          merge.branch.parent_id.GetIndex(), target_head);
+}
+
+string DuckLakeMetadataManager::DeleteSharedInlinedRowEndsSql(const DuckLakeBranchMerge &merge) {
+	auto tables = GenerateIDList(merge.shared_row_end_tables);
+	return StringUtil::Format(R"(DELETE FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility
+WHERE branch_id = %llu AND table_id IN (%s) AND (table_id, row_id, row_branch_id, row_snapshot) IN (
+    SELECT table_id, row_id, row_branch_id, row_snapshot FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility
+    WHERE branch_id = %llu AND table_id IN (%s));
+)",
+	                          merge.branch.branch_id, tables, merge.branch.parent_id.GetIndex(), tables);
+}
+
 string DuckLakeMetadataManager::SchemaPathsQuery() {
 	return "SELECT schema_id, schema_name, parent_schema_id FROM {METADATA_CATALOG}.ducklake_schema;";
 }
@@ -2452,17 +2475,13 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 }
 
 string DuckLakeMetadataManager::LeaveOutBranchTablesSql(idx_t branch_id, const set<TableIndex> &tables,
-                                                        const set<TableIndex> &inlined,
                                                         const DuckLakeInlinedTables &inlined_tables) {
 	string result;
-	for (auto &event_table : {"ducklake_file_visibility", "ducklake_delete_file_visibility"}) {
+	// the ends of the branch on inlined rows go as the events of its files go
+	for (auto &visibility_table :
+	     {"ducklake_file_visibility", "ducklake_delete_file_visibility", "ducklake_inlined_data_visibility"}) {
 		result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND table_id IN (%s);\n",
-		                             event_table, branch_id, GenerateIDList(tables));
-	}
-	if (!inlined.empty()) {
-		// the ends of the branch on the rows it inlined into these tables go as the events of its files go
-		result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND table_id IN (%s);\n",
-		                             RowVisibilityTableName("inlined_data"), branch_id, GenerateIDList(inlined));
+		                             visibility_table, branch_id, GenerateIDList(tables));
 	}
 	set<string> deletion_tables;
 	for (auto &table : inlined_tables.deletion_tables) {
