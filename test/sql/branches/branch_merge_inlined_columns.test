@@ -135,3 +135,38 @@ query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'late', dry_run => true)
 ----
 10	12	snapshot 11 of main - attempting to insert into table with index "1" - but another transaction has altered it
+
+# with both the columns of the fork count, by hand late registers a second table of t with one column
+statement ok
+CREATE TABLE meta.ducklake_inlined_data_1_1_2 (_ducklake_row_id BIGINT, _ducklake_begin_snapshot BIGINT, i INTEGER,
+    _ducklake_branch_id BIGINT)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_1_2 VALUES (90, 10, 90, 2)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_1_2', 1, 10, 2)
+
+statement error
+CALL ducklake_merge_branch('dl', 'late', dry_run => true, resolve_tables => MAP {1: 'both'})
+----
+Cannot merge branch "late" yet, its inlined rows of table 1 do not have the columns main reads the table with
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_tables WHERE table_name = 'ducklake_inlined_data_1_1_2'
+
+statement ok
+DROP TABLE meta.ducklake_inlined_data_1_1_2
+
+query IIT
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'late', resolve_tables => MAP {1: 'both'})
+----
+10	12	NULL
+
+query III
+SELECT * FROM dl.t ORDER BY i
+----
+1	NULL	NULL
+40	4	NULL
+50	5	NULL

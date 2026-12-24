@@ -638,8 +638,8 @@ struct DuckLakeMergeConflict {
 	//! The changes of the branch and of the target that a rule for a table joins, as the change lists spell them
 	string branch_change;
 	string main_change;
-	//! Whether a rule for a table sets rows the branch changed against rows the target changed
-	bool row_rule = false;
+	//! Whether a rule for a table leaves room for both sides
+	bool takes_both = false;
 	//! The first snapshot of the branch and the oldest commit of the target that show the conflict
 	idx_t first_source_snapshot = 0;
 	idx_t main_snapshot = 0;
@@ -673,6 +673,8 @@ struct DuckLakeBranchMerge {
 	//! How far the target has moved since the fork, its snapshots and schema versions the branch lands above
 	idx_t snapshot_offset = 0;
 	idx_t schema_version_offset = 0;
+	//! The schema version of the snapshot the branch continues from, read where main has committed since
+	idx_t fork_schema_version = 0;
 	//! The snapshots the merge replays, oldest first
 	vector<DuckLakeMergedSnapshot> snapshots;
 	//! The delete files of the branch, read where the snapshots of the branch move
@@ -691,6 +693,9 @@ struct DuckLakeBranchMerge {
 	bool collect_conflicts = false;
 	//! The conflicts the plan kept, in the order they are listed
 	vector<DuckLakeMergeConflict> conflicts;
+	//! The tables with the answer both that the target altered since the fork, each with the columns whose bounds in
+	//! the files of the branch do not hold at their new type
+	map<TableIndex, set<FieldIndex>> target_altered_tables;
 	//! The tables the target dropped since the fork, each with the commit that dropped it, kept for the list and
 	//! for a merge with answers
 	map<TableIndex, idx_t> dropped_tables;
@@ -721,6 +726,11 @@ struct DuckLakeBranchMerge {
 	bool MovesInlinedRows(const DuckLakeMergedInlinedTable &table) const {
 		auto answer = answers.find(table.table_id);
 		return table.holds_rows && (answer == answers.end() || answer->second != DuckLakeMergeAnswer::MAIN);
+	}
+
+	//! Whether the target altered a table since the fork that keeps the rows of both sides
+	bool TargetAltered(TableIndex table_id) const {
+		return target_altered_tables.find(table_id) != target_altered_tables.end();
 	}
 
 	//! The verb that names the operation in the texts of its refusals

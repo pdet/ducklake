@@ -39,6 +39,8 @@ struct DuckLakeCommitContext {
 	std::function<bool(const Identifier &)> registered_inlined_table_exists;
 	//! The inlined data table of main that takes the inlined rows a merge moves for a table
 	std::function<Identifier(DuckLakeSnapshot &, TableIndex, idx_t, string &)> merged_inlined_target;
+	//! The inlined data table of main that holds rows with the columns a table had at a snapshot of main
+	std::function<Identifier(const DuckLakeSnapshot &, TableIndex, idx_t, string &)> inlined_table_at_snapshot;
 	//! The files that only the given branches name by an event, a branch drop removes them
 	std::function<DuckLakeBranchFiles(const vector<idx_t> &, const map<idx_t, idx_t> &)> list_branch_files;
 	//! Returns the latest snapshot for the first commit attempt.
@@ -74,6 +76,8 @@ struct DuckLakeCommitContext {
 	};
 	//! Wraps the drops of the inlined data tables of a branch, on Postgres they do not wait for a reader
 	std::function<string(const string &)> bounded_lock_wait_sql;
+	//! The statements that drop an inlined data table and fail where a merge moves rows into it
+	std::function<string(idx_t, idx_t, const Identifier &)> drop_empty_inlined_table_sql;
 	//! Executes the batched snapshot/changes SQL against the metadata DB.
 	std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string &)> execute_commit_batch;
 	//! Classifies metadata-catalog errors that are safe to retry.
@@ -426,7 +430,7 @@ public:
 	static void ReadMergedInlinedTables(DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables,
 	                                    const std::function<bool(const Identifier &)> &table_exists,
 	                                    const std::function<unique_ptr<QueryResult>(string)> &executor);
-	//! Refuses a merge where a table its branch registered was bound at other columns than main reads
+	//! Refuses inlined rows with other columns than main has, at the fork for an altered table, or a NULL it forbids
 	static void
 	CheckMergedInlinedColumns(const DuckLakeBranchMerge &merge, const DuckLakeBranchChain &chain,
 	                          const DuckLakeSnapshot &target_snapshot, bool row_visibility,

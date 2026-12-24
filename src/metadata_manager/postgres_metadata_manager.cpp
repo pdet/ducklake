@@ -531,6 +531,25 @@ unique_ptr<QueryResult> PostgresMetadataManager::Query(string &query) {
 	return DuckLakeMetadataManager::Query(query);
 }
 
+string PostgresMetadataManager::DropEmptyInlinedTableSql(idx_t table_id, idx_t schema_version,
+                                                         const Identifier &table_name) const {
+	// DROP TABLE also takes a table made since the snapshot of the transaction, so the delete has to find a row
+	string branch_filter = transaction.GetCatalog().SupportsRowVisibility() ? " AND branch_id = 0" : "";
+	auto unregister = StringUtil::Format(R"(
+WITH unregistered AS (
+	DELETE FROM {METADATA_CATALOG}.ducklake_inlined_data_tables WHERE table_id = %d AND schema_version = %d%s
+	RETURNING table_id
+)
+SELECT CAST((SELECT 'The inlined data table is in use' WHERE NOT EXISTS (SELECT 1 FROM unregistered)
+             OR EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s)) AS INTEGER))",
+	                                     table_id, schema_version, branch_filter, table_name);
+	SubstituteCatalogPlaceholders(unregister,
+	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
+	return StringUtil::Format("CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, %s, prepare=FALSE);\n"
+	                          "DROP TABLE IF EXISTS {METADATA_CATALOG}.%s;\n",
+	                          SQLString(unregister), table_name);
+}
+
 unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapshot, string &query) {
 	SubstituteTransactionPlaceholders(snapshot, query);
 	auto &ducklake_catalog = transaction.GetCatalog();

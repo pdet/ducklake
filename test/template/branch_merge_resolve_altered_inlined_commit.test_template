@@ -1,0 +1,112 @@
+# What a merge with the answer both does with the inlined rows of the branch in tables main alters behind its call
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a commit behind a commit of main is tried again, the default number of retries is set here
+statement ok
+SET ducklake_max_retry_count = 10
+
+# t and u are the tables 1 and 2, main creates their inlined tables with them
+foreach name t u
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER)
+
+endloop
+
+# the branch continues from snapshot 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (100, 1000), (101, 1010)
+
+statement ok
+INSERT INTO dev.u VALUES (100, NULL)
+
+statement ok
+DETACH dev
+
+# the comments are the changes of main the calls pass
+foreach name t u
+
+statement ok
+COMMENT ON TABLE dl.{name} IS 'of main'
+
+endloop
+
+statement ok con1
+BEGIN
+
+query IITT con1
+SELECT source_snapshot, snapshot, conflict, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+3	6	NULL	{both=[1]}
+4	7	NULL	{both=[2]}
+
+# main sets the column NOT NULL in which the branch holds an inlined NULL
+statement ok con2
+ALTER TABLE dl.u ALTER COLUMN j SET NOT NULL
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "dev" with answers - but table 2 cannot take both any more: main set column "j" NOT NULL since snapshot 2, and an inlined row of the branch holds a NULL in it. Run the dry run again, in a new transaction
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+6	2
+
+statement ok con1
+BEGIN
+
+query IITT con1
+SELECT source_snapshot, snapshot, conflict, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
+----
+3	7	NULL	{both=[1]}
+4	8	NULL	{main=[2]}
+
+# on a DuckDB file main drops the inlined table without rows that the first attempt writes to
+statement ok con2
+ALTER TABLE dl.t DROP COLUMN j
+
+statement ok con1
+COMMIT
+
+query T
+SELECT list(table_name ORDER BY table_name) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 AND table_id = 1
+----
+[ducklake_inlined_data_1_1, ducklake_inlined_data_1_6]
+
+query II
+SELECT new_snapshot_id, old_snapshot_id FROM meta.ducklake_snapshot_remap ORDER BY ALL
+----
+8	3
+9	4
+
+query I
+SELECT * FROM dl.t ORDER BY i
+----
+100
+101
+
+query II
+SELECT * FROM dl.t AT (VERSION => 6)
+----
+
+query I
+SELECT count(*) FROM dl.u
+----
+0
+
+statement ok
+DETACH dl
