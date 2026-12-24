@@ -203,10 +203,22 @@ SELECT rowid, id, a, s FROM lake.k3 ORDER BY rowid
 5	6	60	r6
 
 # a commit that inserted, updated and deleted is undone whole
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 query TTIII
 CALL ducklake_revert('lake', 8)
 ----
 main	k4	1	1	1
+
+statement ok
+CALL disable_logging()
+
+# the call reads the inlined data tables registered for its table once
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'SELECT DISTINCT table_name')
+----
+1
 
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 13
