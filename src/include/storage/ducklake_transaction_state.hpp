@@ -17,8 +17,8 @@ namespace duckdb {
 struct DuckLakeAddedFields;
 class MacroCatalogEntry;
 
-//! Says why a drop of the named macros is refused for a table, empty if the table calls none of them
-using describe_macro_call_t = std::function<string(TableIndex, const identifier_set_t &)>;
+//! Says why a drop of the named macros is refused for a table of the branch or of main, empty if it calls none of them
+using describe_macro_call_t = std::function<string(TableIndex, const identifier_set_t &, bool of_branch)>;
 
 struct DuckLakeColumnSchemaEntry {
 	FieldIndex field_index;
@@ -426,6 +426,8 @@ public:
 	string MergedStatsSql(const DuckLakeBranchMerge &merge, optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
 	                      const DuckLakeCommitContext &context, const DuckLakeInlinedTables &inlined_tables,
 	                      DuckLakeCommitState &commit_state);
+	//! Takes the options of the tables that the merged branch created into those the attach applies once it committed
+	void ReadMergedTableOptions(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context);
 	//! The ids of the snapshots the tags point at, as a SQL list
 	static string TaggedSnapshotIdList(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &tags);
 	void CheckFileConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
@@ -562,6 +564,7 @@ public:
 	bool holds_branch_listing = false;
 	//! The query that made the last such listing, a flush beside it is refused
 	transaction_t branch_listing_query = MAXIMUM_QUERY_ID;
+	//! The options of the tables this commit creates or merges
 	vector<DuckLakeConfigOption> committed_table_options;
 	//! The statistics written for the fields that this commit adds to existing tables
 	map<TableIndex, map<FieldIndex, DuckLakeColumnStats>> added_field_stats;

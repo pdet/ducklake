@@ -415,4 +415,144 @@ SELECT u.*, b.j FROM dl.u, dl.b
 ----
 1	51	A	6	NULL
 
+# a branch begins to call macros that main drops, one of main with the name of a function is gone at the fork at 78
+foreach name p q r again lower
+
+statement ok
+CREATE MACRO dl.{name}(x) AS x + 1
+
+endloop
+
+statement ok
+DROP MACRO dl.lower
+
+statement ok
+CREATE SCHEMA dl.sn
+
+statement ok
+CREATE MACRO dl.sn.s(x) AS x * 2
+
+statement ok
+CALL ducklake_create_branch('dl', 'calls')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS calls (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'calls', DATA_INLINING_ROW_LIMIT 0)
+
+# the commits of calls at 79 to 84, it drops the last table that calls a macro again
+statement ok
+CREATE TABLE calls.c (i INTEGER, j INTEGER DEFAULT p(5), k VARCHAR DEFAULT lower('A'), l INTEGER DEFAULT again(1))
+
+statement ok
+ALTER TABLE calls.t ALTER i SET DEFAULT q(5)
+
+statement ok
+ALTER TABLE calls.b SET SORTED BY (r(i))
+
+statement ok
+CREATE TABLE calls.d (i INTEGER, j INTEGER DEFAULT sn.s(5))
+
+statement ok
+CREATE TABLE calls.e (i INTEGER DEFAULT p(5))
+
+statement ok
+DROP TABLE calls.e
+
+statement ok
+DETACH calls
+
+# the commits of main at 80 to 88, a table macro answers for no default and a macro made again does
+statement ok
+DROP MACRO dl.p
+
+statement ok
+CREATE MACRO dl.p(x) AS TABLE SELECT x AS y
+
+statement ok
+DROP MACRO dl.q
+
+statement ok
+DROP MACRO dl.r
+
+statement ok
+DROP SCHEMA dl.sn CASCADE
+
+statement ok
+DROP MACRO dl.again
+
+statement ok
+CREATE MACRO dl.again(x) AS x + 2
+
+statement ok
+CREATE MACRO dl.lower(x) AS x + 1
+
+statement ok
+DROP MACRO dl.lower
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'calls', dry_run => true)
+----
+79	89	snapshot 80 of main - Cannot drop macro "p" because the default of column "j" of table "c" calls it
+80	90	snapshot 82 of main - Cannot drop macro "q" because the default of column "i" of table "t" calls it
+81	91	snapshot 83 of main - Cannot drop macro "r" because the sort key of table "b" calls it
+82	92	snapshot 84 of main - Cannot drop macro "s" because the default of column "j" of table "d" calls it
+83	93	NULL
+84	94	NULL
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'calls', dry_run => true)
+EXCEPT SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'calls', dry_run => true)
+----
+
+foreach verb merge rebase
+
+statement error
+CALL ducklake_{verb}_branch('dl', 'calls')
+----
+branch "calls" - but its snapshot 79 meets snapshot 80 of main - Cannot drop macro "p" because the default of column "j" of table "c" calls it
+
+endloop
+
+# the ways out, main makes a macro again or the branch takes its call out
+statement ok
+CREATE MACRO dl.q(x) AS x + 3
+
+statement ok
+CREATE SCHEMA dl.sn
+
+statement ok
+CREATE MACRO dl.sn.s(x) AS x * 4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS calls (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'calls', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE calls.c ALTER j DROP DEFAULT
+
+statement ok
+ALTER TABLE calls.b RESET SORTED BY
+
+statement ok
+DETACH calls
+
+foreach verb rebase merge
+
+statement ok
+CALL ducklake_{verb}_branch('dl', 'calls')
+
+endloop
+
+foreach table c t b d
+
+statement ok
+INSERT INTO dl.{table} DEFAULT VALUES
+
+endloop
+
+query IITIII
+SELECT c.*, d.j, (SELECT max(i) FROM dl.t) FROM dl.c, dl.d
+----
+NULL	NULL	a	3	20	8
+
 include test/template/branch_write_invariants.test_template

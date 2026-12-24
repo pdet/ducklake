@@ -1138,7 +1138,7 @@ struct MergeSideSnapshot {
 	set<TableIndex> tables_deleted_inlined_rows;
 	//! The data files that were deleted from or ended, other than by the drop of their table
 	set<DataFileIndex> files;
-	//! The names of the macros of main that were dropped and not made again
+	//! The names of the macros of the fork that were dropped and not made again
 	identifier_set_t lost_macros;
 	//! Whether the other side deleted from or compacted a table this snapshot deleted from
 	bool deleted_by_others = false;
@@ -1654,12 +1654,13 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	SnapshotChangeInformation all_others;
 	bool schemas_dropped = false;
 	set<TableIndex> own_altered_tables;
-	set<MacroIndex> dropped_macros;
+	set<MacroIndex> own_dropped_macros;
+	set<MacroIndex> other_dropped_macros;
 	for (auto &snapshot : own) {
 		auto &changes = snapshot.changes;
 		own_altered_tables.insert(changes.altered_tables.begin(), changes.altered_tables.end());
 		if (describe_macro_call) {
-			dropped_macros.insert(changes.dropped_scalar_macros.begin(), changes.dropped_scalar_macros.end());
+			own_dropped_macros.insert(changes.dropped_scalar_macros.begin(), changes.dropped_scalar_macros.end());
 		}
 		own_deleted_tables.insert(changes.tables_deleted_from.begin(), changes.tables_deleted_from.end());
 		own_deleted_tables.insert(changes.tables_deleted_inlined.begin(), changes.tables_deleted_inlined.end());
@@ -1674,6 +1675,9 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		                                        changes.tables_merge_adjacent.end());
 		all_others.tables_rewrite_delete.insert(changes.tables_rewrite_delete.begin(),
 		                                        changes.tables_rewrite_delete.end());
+		if (describe_macro_call) {
+			other_dropped_macros.insert(changes.dropped_scalar_macros.begin(), changes.dropped_scalar_macros.end());
+		}
 		schemas_dropped = schemas_dropped || !changes.dropped_schemas.empty();
 	}
 	auto own_file_rows = read(DuckLakeMetadataManager::MergedFileChangesQuery(source, fork, 0),
@@ -1746,14 +1750,18 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		}
 	}
 	map<SchemaIndex, string> schema_keys;
-	if (schemas_dropped || !dropped_macros.empty()) {
+	if (schemas_dropped || !own_dropped_macros.empty() || !other_dropped_macros.empty()) {
 		auto schema_rows = read(DuckLakeMetadataManager::SchemaPathsQuery(), "the schemas");
 		schema_keys = DuckLakeMetadataManager::ReadSchemaKeys(*schema_rows);
 	}
-	if (!dropped_macros.empty()) {
+	auto find_lost_macros = [&](vector<MergeSideSnapshot> &side, const DuckLakeBranchChain &rows,
+	                            const set<MacroIndex> &dropped_macros) {
+		if (dropped_macros.empty()) {
+			return;
+		}
 		auto macro_rows =
-		    read(DuckLakeMetadataManager::MergedScalarMacrosQuery(source, dropped_macros), "the macros of the branch");
-		// the rows of the branch come first, its newest macro under a path and name stands for the one it inherited
+		    read(DuckLakeMetadataManager::MergedScalarMacrosQuery(rows, fork, dropped_macros), "the dropped macros");
+		// the rows above the fork come first, the newest macro under a path and name stands for the one of the fork
 		case_insensitive_map_t<MacroIndex> newest_macros;
 		for (auto &row : *macro_rows) {
 			auto name = row.GetValue<Identifier>(2);
@@ -1762,14 +1770,34 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			if (row.GetValue<idx_t>(3) > fork) {
 				continue;
 			}
-			for (auto &snapshot : own) {
+			for (auto &snapshot : side) {
 				auto &dropped = snapshot.changes.dropped_scalar_macros;
 				if (dropped.find(newest_macro) != dropped.end()) {
 					snapshot.lost_macros.insert(name);
 				}
 			}
 		}
-	}
+	};
+	find_lost_macros(own, source, own_dropped_macros);
+	find_lost_macros(others, target_rows, other_dropped_macros);
+	// a drop of a macro is refused while a table calls it, the side that dropped it asked its own tables alone
+	auto check_macro_calls = [&](const MergeSideSnapshot &dropping, const MergeSideSnapshot &calling, bool of_branch) {
+		if (dropping.lost_macros.empty()) {
+			return;
+		}
+		auto table_ids = calling.changes.altered_tables;
+		table_ids.insert(calling.renamed_tables.begin(), calling.renamed_tables.end());
+		for (auto &table_id : table_ids) {
+			if (!of_branch && own_altered_tables.find(table_id) != own_altered_tables.end()) {
+				// the branch can have taken the call out of the table
+				continue;
+			}
+			auto macro_call = describe_macro_call(table_id, dropping.lost_macros, of_branch);
+			if (!macro_call.empty()) {
+				throw TransactionException(macro_call);
+			}
+		}
+	};
 	auto describe = [&](idx_t other_snapshot, const ErrorData &error) {
 		auto message = error.RawMessage();
 		string prefix = "Transaction conflict - ";
@@ -1810,22 +1838,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				ConflictCheck(changes.dropped_views, "drop view", {{other.changes.altered_views, "altered it"}});
 				// a comment of the branch names the view by the name it had at the fork
 				ConflictCheck(changes.altered_views, "alter view", {{other.renamed_views, "renamed it"}});
-				if (snapshot.lost_macros.empty()) {
-					return;
-				}
-				// a drop of a macro is refused while a table calls it, the branch asked its own tables alone
-				auto other_tables = other.changes.altered_tables;
-				other_tables.insert(other.renamed_tables.begin(), other.renamed_tables.end());
-				for (auto &table_id : other_tables) {
-					if (own_altered_tables.find(table_id) != own_altered_tables.end()) {
-						// the branch can have taken the call out of the table
-						continue;
-					}
-					auto macro_call = describe_macro_call(table_id, snapshot.lost_macros);
-					if (!macro_call.empty()) {
-						throw TransactionException(macro_call);
-					}
-				}
+				check_macro_calls(snapshot, other, false);
+				check_macro_calls(other, snapshot, true);
 			};
 			checks.tables_deleted_inlined_rows = snapshot.tables_deleted_inlined_rows;
 			// a branch merges files it added itself, which lie above every branch main created since the fork
@@ -3456,6 +3470,33 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 	return result;
 }
 
+void DuckLakeTransactionState::ReadMergedTableOptions(const DuckLakeBranchMerge &merge,
+                                                      const DuckLakeCommitContext &context) {
+	bool created_table = false;
+	for (auto &snapshot : merge.snapshots) {
+		auto changes = SnapshotChangeInformation::ParseChangesMade(snapshot.changes_made);
+		for (auto &schema : changes.created_tables) {
+			for (auto &entry : schema.second) {
+				// the created views stand in the same list
+				created_table = created_table || entry.second == "table";
+			}
+		}
+	}
+	if (!created_table) {
+		return;
+	}
+	auto options = context.conflict_query_executor(
+	    DuckLakeMetadataManager::MergedTableOptionsQuery(merge.source, merge.branch.parent_id.GetIndex()));
+	options->ThrowIfError("Failed to read the table options of a merged branch from DuckLake: ");
+	for (auto &row : *options) {
+		DuckLakeConfigOption option;
+		option.option.key = row.GetValue<string>(0);
+		option.option.value = row.GetValue<string>(1);
+		option.table_id = TableIndex(row.GetValue<idx_t>(2));
+		committed_table_options.push_back(std::move(option));
+	}
+}
+
 string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &merge,
                                                   optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
                                                   const DuckLakeCommitContext &context,
@@ -3484,6 +3525,7 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 	if (!merge.rebase) {
 		// the files of a rebased branch stay files of a branch, which the stats of main do not count
 		result += MergedStatsSql(merge, stats, context, inlined_tables, commit_state);
+		ReadMergedTableOptions(merge, context);
 	}
 	result += DuckLakeMetadataManager::MoveBranchRowsSql(merge, inlined_tables);
 	return result;

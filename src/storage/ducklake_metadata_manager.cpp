@@ -2074,6 +2074,14 @@ ORDER BY event.table_id, event.data_file_id;)",
 	                          ChainConjunct(rows, "event", "snapshot_id"));
 }
 
+string DuckLakeMetadataManager::MergedTableOptionsQuery(const DuckLakeBranchChain &rows, idx_t target) {
+	return StringUtil::Format(R"(
+SELECT key, value, scope_id FROM {METADATA_CATALOG}.ducklake_metadata
+WHERE scope = 'table' AND scope_id IN (SELECT table_id FROM {METADATA_CATALOG}.ducklake_table WHERE %s)
+  AND scope_id NOT IN (SELECT table_id FROM {METADATA_CATALOG}.ducklake_table WHERE branch_id = %llu);)",
+	                          ChainConjunct(rows, "", "begin_snapshot"), target);
+}
+
 string DuckLakeMetadataManager::SnapshotRecordQuery(idx_t branch_id, idx_t snapshot_id) {
 	return StringUtil::Format("SELECT schema_version, next_file_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE "
 	                          "branch_id = %llu AND snapshot_id = %llu;",
@@ -2212,14 +2220,15 @@ map<SchemaIndex, string> DuckLakeMetadataManager::LoadSchemaKeys() {
 	return ReadSchemaKeys(*result);
 }
 
-string DuckLakeMetadataManager::MergedScalarMacrosQuery(const DuckLakeBranchChain &rows,
+string DuckLakeMetadataManager::MergedScalarMacrosQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot,
                                                         const set<MacroIndex> &dropped_macros) {
 	return StringUtil::Format(R"(
 SELECT macro_id, schema_id, macro_name, begin_snapshot FROM {METADATA_CATALOG}.ducklake_macro
 WHERE macro_id IN (SELECT macro_id FROM {METADATA_CATALOG}.ducklake_macro_impl WHERE type = 'scalar')
-  AND (macro_id IN (%s) OR %s)
+  AND (macro_id IN (%s) OR (%s AND begin_snapshot > %llu))
 ORDER BY begin_snapshot DESC;)",
-	                          GenerateIDList(dropped_macros), ChainConjunct(rows, "", "begin_snapshot"));
+	                          GenerateIDList(dropped_macros), ChainConjunct(rows, "", "begin_snapshot"),
+	                          after_snapshot);
 }
 
 string DuckLakeMetadataManager::MergedFileChangesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot,
@@ -4094,12 +4103,13 @@ identifier_set_t DuckLakeMetadataManager::GetInlinedTableNames(TableIndex table_
 	return table_names;
 }
 
-DuckLakeCatalogInfo DuckLakeMetadataManager::GetCatalogForSnapshot(DuckLakeSnapshot snapshot) {
+DuckLakeCatalogInfo DuckLakeMetadataManager::GetCatalogForSnapshot(DuckLakeSnapshot snapshot,
+                                                                   optional_ptr<const DuckLakeBranchChain> read_chain) {
 	auto &ducklake_catalog = transaction.GetCatalog();
 	auto result = BuildCatalogForSnapshot(
 	    snapshot, [this](DuckLakeSnapshot s, string q) { return Query(s, q); }, ducklake_catalog.DataPath(),
 	    ducklake_catalog.Separator(), ducklake_catalog.SupportsV1_1Metadata(), ducklake_catalog.SupportsRowVisibility(),
-	    ducklake_catalog.AttachedChain());
+	    ReadChain(read_chain));
 	// a set read while the attached branch ended can hold the rows of main, no caller gets it
 	transaction.VerifyAttachedBranchRow();
 	return result;

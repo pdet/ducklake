@@ -67,7 +67,7 @@ BEGIN
 statement error
 ALTER TABLE dev.b ALTER COLUMN f TYPE DOUBLE
 ----
-A DuckLake attached at a branch does not support type changes that rewrite file statistics yet
+A DuckLake attached at a branch does not support type changes that rewrite file statistics yet: replace the table with CREATE OR REPLACE TABLE ... AS
 
 statement ok
 ROLLBACK
@@ -77,23 +77,38 @@ include test/template/branch_lake_state.test_template
 statement error
 ALTER TABLE dev.b ALTER COLUMN ts TYPE TIMESTAMP
 ----
-A DuckLake attached at a branch does not support type changes that rewrite file statistics yet
+A DuckLake attached at a branch does not support type changes that rewrite file statistics yet: replace the table with CREATE OR REPLACE TABLE ... AS
 
 include test/template/branch_lake_state.test_template
 
 statement error
 ALTER TABLE dev.b ALTER COLUMN s TYPE STRUCT(f DOUBLE, ts TIMESTAMP_S)
 ----
-A DuckLake attached at a branch does not support type changes that rewrite file statistics yet
+A DuckLake attached at a branch does not support type changes that rewrite file statistics yet: replace the table with CREATE OR REPLACE TABLE ... AS
 
 include test/template/branch_lake_state.test_template
 
 statement error
 ALTER TABLE dev.b ALTER COLUMN s TYPE STRUCT(f FLOAT, ts TIMESTAMP_NS)
 ----
-A DuckLake attached at a branch does not support type changes that rewrite file statistics yet
+A DuckLake attached at a branch does not support type changes that rewrite file statistics yet: replace the table with CREATE OR REPLACE TABLE ... AS
 
 include test/template/branch_lake_state.test_template
+
+# the way out that the text names
+statement ok
+BEGIN
+
+statement ok
+CREATE OR REPLACE TABLE dev.b AS SELECT * REPLACE (f::DOUBLE AS f) FROM dev.b
+
+query T
+SELECT column_type FROM (DESCRIBE dev.b) WHERE column_name = 'f'
+----
+DOUBLE
+
+statement ok
+ROLLBACK
 
 # options, the text ends in the way out
 statement error
