@@ -134,7 +134,6 @@ statement ok
 SET explain_output = 'all'
 
 # no plan of a revert names a cherry pick
-
 query II
 EXPLAIN CALL ducklake_revert('lake', 3)
 ----

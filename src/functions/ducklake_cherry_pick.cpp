@@ -799,7 +799,6 @@ static unique_ptr<LogicalOperator> RevertBind(ClientContext &context, TableFunct
 		// a revert reads its commit in the lineage of main alone
 		catalog.ThrowUnsupportedOnBranch("reverting snapshots");
 	}
-	// the commit stands in the lineage of the attach, which names no branch
 	return BindPick(context, input, bind_index, return_names, catalog, string(), input.inputs[1], true);
 }
 
