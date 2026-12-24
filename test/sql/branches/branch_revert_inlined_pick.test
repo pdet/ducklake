@@ -107,6 +107,23 @@ SELECT count(*) FILTER (v = 'm'), sum(i), not_inverse('t', 5, 6), not_inverse('t
 ----
 20	190	0	0
 
+# a range of the four leaves two updated rows with the values they had and the deleted rows under new row ids
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'main', 5, end_snapshot => 8)
+----
+main	t	2	2	2
+
+query II
+SELECT count(*) FILTER (v = 'm'), sum(i) FROM tgt.t
+----
+20	190
+
+statement ok
+ROLLBACK
+
 # tgt takes 7 and then its revert
 query TTIII
 CALL ducklake_cherry_pick('tgt', 'main', 7)
