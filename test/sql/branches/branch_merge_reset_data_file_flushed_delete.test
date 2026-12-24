@@ -64,7 +64,7 @@ SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
 statement ok
 DETACH dev
 
-# the flush wrote the ended row into the data file and a delete file without a newest date at the delete's snapshot
+# the flush wrote the ended row into the data file and a delete file at the snapshot of the delete
 query II
 SELECT record_count, partial_max FROM meta.ducklake_data_file
 ----
@@ -73,7 +73,7 @@ SELECT record_count, partial_max FROM meta.ducklake_data_file
 query II
 SELECT delete_count, partial_max FROM meta.ducklake_delete_file
 ----
-1	NULL
+1	4
 
 query II
 SELECT branch_id, snapshot_id FROM meta.ducklake_delete_file_visibility
