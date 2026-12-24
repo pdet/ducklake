@@ -1738,7 +1738,6 @@
         "test/sql/branches/branch_ddl_beside_main.test",
         "test/sql/branches/branch_merge_ddl_own_ends.test",
         "test/sql/branches/branch_merge_ddl_pairs.test",
-        "test/sql/branches/branch_merge_ddl_one_side.test",
         "test/sql/branches/branch_merge_ddl_altered.test",
         "test/sql/branches/branch_rebase_ddl_altered.test",
         "test/sql/branches/branch_merge_ddl_altered_conflicts.test",
