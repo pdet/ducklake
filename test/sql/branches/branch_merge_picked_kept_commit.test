@@ -22,8 +22,8 @@ CREATE TABLE lake.{name} AS SELECT range::INTEGER AS i FROM range(3)
 
 endloop
 
-# the branches get the ids 1 to 8 and continue from snapshot 2 of main
-foreach name kept landed open rebased last other said dev
+# the branches get the ids 1 to 10 and continue from snapshot 2 of main
+foreach name kept landed open rebased last other said1 said2 said3 dev
 
 statement ok
 CALL ducklake_create_branch('lake', '{name}', version => 2)
@@ -34,19 +34,25 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_
 
 endloop
 
-# 3 of said has an author and 3 of other inserts into u, the other branches have equal commits as their 3
+# 3 of said1 has an author, 3 of said2 a message, 3 of said3 an extra info and 3 of other inserts into u
+loop i 1 4
+
 statement ok
 BEGIN
 
 statement ok
-INSERT INTO said.t VALUES (10)
+INSERT INTO said{i}.t VALUES (10)
 
 statement ok
-CALL ducklake_set_commit_message('said', 'ann', NULL)
+CALL ducklake_set_commit_message('said{i}', CASE WHEN {i} = 1 THEN 'ann' END, CASE WHEN {i} = 2 THEN 'ten' END,
+    extra_info => CASE WHEN {i} = 3 THEN 'more' END)
 
 statement ok
 COMMIT
 
+endloop
+
+# the other branches have equal commits as their 3
 foreach table kept.t landed.t open.t rebased.t last.t other.u
 
 statement ok
@@ -55,26 +61,26 @@ INSERT INTO {table} VALUES (10)
 endloop
 
 # landed and last end with their 3, the other branches have a 4
-foreach table kept.t open.t rebased.t other.u said.t
+foreach table kept.t open.t rebased.t other.u said1.t said2.t said3.t
 
 statement ok
 INSERT INTO {table} VALUES (11)
 
 endloop
 
-# dev picks the 3 of six branches as its 3 to 8
-foreach name kept open rebased last other said
+# dev picks the 3 of eight branches as its 3 to 10
+foreach name kept open rebased last other said1 said2 said3
 
 statement ok
 CALL ducklake_cherry_pick('dev', '{name}', 3)
 
 endloop
 
-# a rebase gives rebased the id 9
+# a rebase gives rebased the id 11
 statement ok
 CALL ducklake_rebase_branch('lake', 'rebased')
 
-foreach name last other said
+foreach name last other said1 said2 said3
 
 statement ok
 CALL ducklake_drop_branch('lake', '{name}')
@@ -84,9 +90,9 @@ endloop
 query II
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('lake', 'landed')
 ----
-3	15
+3	19
 
-# a reset of kept to its 3 gives it the id 10, late gets the id 11
+# a reset of kept to its 3 gives it the id 12, late gets the id 13
 statement ok
 CALL ducklake_reset_branch('lake', 'kept', version => 3)
 
@@ -113,19 +119,21 @@ CALL ducklake_drop_branch('lake', 'late')
 query II
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('lake', 'kept')
 ----
-3	20
+3	24
 
-# 20 of main is met by the pick of 3 of kept and by no pick of another branch
+# 24 of main is met by the pick of 3 of kept and by no pick of another branch
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'dev', dry_run => true)
 ----
-3	22	snapshot 20 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked
-4	23	NULL
-5	24	NULL
-6	25	NULL
-7	26	NULL
-8	27	NULL
-9	28	NULL
+3	26	snapshot 24 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked
+4	27	NULL
+5	28	NULL
+6	29	NULL
+7	30	NULL
+8	31	NULL
+9	32	NULL
+10	33	NULL
+11	34	NULL
 
 include test/template/branch_write_invariants.test_template
 
