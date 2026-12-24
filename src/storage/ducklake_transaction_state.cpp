@@ -2060,7 +2060,7 @@ map<idx_t, idx_t> DuckLakeTransactionState::DroppedBranchKeys(const DuckLakeComm
 	return keys;
 }
 
-vector<idx_t> DuckLakeTransactionState::DeletedBranchIds() const {
+string DuckLakeTransactionState::WriteDroppedBranchContents(const DuckLakeCommitContext &context) const {
 	// what a branch committed leaves with its row, a retired row keeps it, a swept row can hold snapshots of its own
 	bool sweeps_nameless_row = false;
 	vector<idx_t> branch_ids;
@@ -2076,16 +2076,8 @@ vector<idx_t> DuckLakeTransactionState::DeletedBranchIds() const {
 			sweeps_nameless_row = true;
 		}
 	}
-	if (!sweeps_nameless_row && !deleted_branch_holds_snapshot) {
+	if (branch_ids.empty() || (!sweeps_nameless_row && !deleted_branch_holds_snapshot)) {
 		// a branch without a snapshot of its own committed nothing
-		branch_ids.clear();
-	}
-	return branch_ids;
-}
-
-string DuckLakeTransactionState::WriteDroppedBranchFiles(const DuckLakeCommitContext &context) const {
-	auto branch_ids = DeletedBranchIds();
-	if (branch_ids.empty()) {
 		return string();
 	}
 	// every attempt lists again, a commit of a dropped branch since the last listing takes the key of the drop
@@ -2111,37 +2103,8 @@ string DuckLakeTransactionState::WriteDroppedBranchFiles(const DuckLakeCommitCon
 		return result;
 	};
 	return DuckLakeMetadataManager::DropBranchFiles(files, resolved_paths(files.data_files),
-	                                                resolved_paths(files.delete_files));
-}
-
-string DuckLakeTransactionState::WriteDroppedBranchChildRows(const DuckLakeCommitContext &context) const {
-	auto branch_ids = DeletedBranchIds();
-	if (branch_ids.empty()) {
-		return string();
-	}
-	// every attempt lists again, a commit of a dropped branch since the last listing takes the key of the drop
-	auto ids = context.list_branch_row_ids(branch_ids, merged_kept_commits);
-	string batch_query;
-	auto delete_rows = [&](const string &table, const string &id_filter, const vector<idx_t> &listed) {
-		if (listed.empty()) {
-			return;
-		}
-		auto id_list = StringUtil::Join(listed, ", ", [](idx_t id) { return to_string(id); });
-		batch_query += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s;\n", table,
-		                                  StringUtil::Format(id_filter, id_list));
-	};
-	// these rows hold no branch, the deletes of the drop by branch leave them
-	delete_rows("ducklake_partition_column", "partition_id IN (%s)", ids.partition_specs);
-	delete_rows("ducklake_sort_expression", "sort_id IN (%s)", ids.sort_specs);
-	delete_rows("ducklake_macro_impl", "macro_id IN (%s)", ids.macros);
-	delete_rows("ducklake_macro_parameters", "macro_id IN (%s)", ids.macros);
-	delete_rows("ducklake_metadata", "scope = 'table' AND scope_id IN (%s)", ids.tables);
-	delete_rows(
-	    "ducklake_name_mapping",
-	    "mapping_id IN (SELECT mapping_id FROM {METADATA_CATALOG}.ducklake_column_mapping WHERE table_id IN (%s))",
-	    ids.tables);
-	delete_rows("ducklake_column_mapping", "table_id IN (%s)", ids.tables);
-	return batch_query;
+	                                                resolved_paths(files.delete_files)) +
+	       context.drop_branch_child_rows(branch_ids, merged_kept_commits);
 }
 
 namespace {
@@ -4582,8 +4545,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	batch_queries +=
 	    DuckLakeMetadataManager::WriteBranchChanges(created_branches, next_branch_id, ended_branches, retired_branches,
 	                                                inlined_tables, context.bounded_lock_wait_sql);
-	batch_queries += WriteDroppedBranchFiles(context);
-	batch_queries += WriteDroppedBranchChildRows(context);
+	batch_queries += WriteDroppedBranchContents(context);
 	auto relative_paths = [&](const auto &entries) {
 		vector<DuckLakePath> result;
 		result.reserve(entries.size());

@@ -8177,26 +8177,39 @@ static string BranchRowIdsQuery(const string &row_table, const string &id_column
 	                          id_column, row_table, branch_ids, row_table, id_column, id_column, other);
 }
 
-DuckLakeBranchRowIds DuckLakeMetadataManager::ListBranchRowIds(const vector<idx_t> &branch_ids,
-                                                               const map<idx_t, idx_t> &kept) {
-	auto id_list = StringUtil::Join(branch_ids, ", ", [](idx_t branch_id) { return to_string(branch_id); });
+string DuckLakeMetadataManager::DropBranchChildRows(const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept) {
 	auto list_ids = [&](const string &row_table, const string &id_column) {
-		auto result = Query(BranchRowIdsQuery(row_table, id_column, id_list, kept));
+		auto result = Query(BranchRowIdsQuery(row_table, id_column, GenerateIDList(branch_ids), kept));
 		result->ThrowIfError("Failed to list the catalog rows of dropped branches of DuckLake: ");
-		vector<idx_t> ids;
+		set<idx_t> ids;
 		for (auto &row : *result) {
-			ids.push_back(row.GetValue<idx_t>(0));
+			ids.insert(row.GetValue<idx_t>(0));
 		}
-		// the statements of the drop name the ids in ascending order
-		std::sort(ids.begin(), ids.end());
-		return ids;
+		return GenerateIDList(ids);
 	};
-	DuckLakeBranchRowIds ids;
-	ids.tables = list_ids("ducklake_table", "table_id");
-	ids.partition_specs = list_ids("ducklake_partition_info", "partition_id");
-	ids.sort_specs = list_ids("ducklake_sort_info", "sort_id");
-	ids.macros = list_ids("ducklake_macro", "macro_id");
-	return ids;
+	auto table_ids = list_ids("ducklake_table", "table_id");
+	auto partition_ids = list_ids("ducklake_partition_info", "partition_id");
+	auto sort_ids = list_ids("ducklake_sort_info", "sort_id");
+	auto macro_ids = list_ids("ducklake_macro", "macro_id");
+	string batch_query;
+	auto delete_rows = [&](const string &table, const string &id_filter, const string &id_list) {
+		if (!id_list.empty()) {
+			batch_query += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s;\n", table,
+			                                  StringUtil::Format(id_filter, id_list));
+		}
+	};
+	// these rows hold no branch, the deletes of the drop by branch leave them
+	delete_rows("ducklake_partition_column", "partition_id IN (%s)", partition_ids);
+	delete_rows("ducklake_sort_expression", "sort_id IN (%s)", sort_ids);
+	delete_rows("ducklake_macro_impl", "macro_id IN (%s)", macro_ids);
+	delete_rows("ducklake_macro_parameters", "macro_id IN (%s)", macro_ids);
+	delete_rows("ducklake_metadata", "scope = 'table' AND scope_id IN (%s)", table_ids);
+	delete_rows(
+	    "ducklake_name_mapping",
+	    "mapping_id IN (SELECT mapping_id FROM {METADATA_CATALOG}.ducklake_column_mapping WHERE table_id IN (%s))",
+	    table_ids);
+	delete_rows("ducklake_column_mapping", "table_id IN (%s)", table_ids);
+	return batch_query;
 }
 
 shared_ptr<const unordered_set<string>> DuckLakeMetadataManager::InlinedDeletionTables() {

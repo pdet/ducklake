@@ -40,8 +40,8 @@ struct DuckLakeCommitContext {
 	std::function<DuckLakeInlinedTables(const vector<idx_t> &)> list_inlined_tables;
 	//! The files that only the given branches name by an event, a branch drop removes them
 	std::function<DuckLakeBranchFiles(const vector<idx_t> &, const map<idx_t, idx_t> &)> list_branch_files;
-	//! The ids only the given branch rows name, a commit that deletes those rows removes their child rows and options
-	std::function<DuckLakeBranchRowIds(const vector<idx_t> &, const map<idx_t, idx_t> &)> list_branch_row_ids;
+	//! Deletes the child rows, options and name maps under the ids that only the given branches name
+	std::function<string(const vector<idx_t> &, const map<idx_t, idx_t> &)> drop_branch_child_rows;
 	//! Returns the latest snapshot for the first commit attempt.
 	std::function<DuckLakeSnapshot()> get_snapshot;
 	//! What the expiries of the transaction delete in the commit attempt, read after the latest snapshot
@@ -372,12 +372,8 @@ public:
 	string WriteParentRecordChanges() const;
 	//! The id of the first branch this commit creates
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
-	//! The ids of the branch rows this commit deletes, none where it sweeps no row and no row it names committed
-	vector<idx_t> DeletedBranchIds() const;
-	//! The statements that remove the files only the deleted branches name, when one of them can hold a snapshot
-	string WriteDroppedBranchFiles(const DuckLakeCommitContext &context) const;
-	//! The statements that remove child rows, options and name maps under the ids only the deleted branch rows name
-	string WriteDroppedBranchChildRows(const DuckLakeCommitContext &context) const;
+	//! The statements that remove the files and child rows only the deleted branches name, when one can hold a snapshot
+	string WriteDroppedBranchContents(const DuckLakeCommitContext &context) const;
 	//! The next key of each dropped branch, whether a deleted one committed, fails behind a commit a reset did not read
 	map<idx_t, idx_t> DroppedBranchKeys(const DuckLakeCommitContext &context,
 	                                    const vector<DuckLakeBranchInfo> &branches, const set<idx_t> &deleted_ids,

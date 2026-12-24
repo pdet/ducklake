@@ -1861,8 +1861,8 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.list_branch_files = [&](const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept) {
 		return metadata_manager->ListBranchFiles(branch_ids, kept);
 	};
-	context.list_branch_row_ids = [&](const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept) {
-		return metadata_manager->ListBranchRowIds(branch_ids, kept);
+	context.drop_branch_child_rows = [&](const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept) {
+		return metadata_manager->DropBranchChildRows(branch_ids, kept);
 	};
 	context.get_snapshot = [&]() {
 		return GetSnapshot();
