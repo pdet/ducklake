@@ -98,6 +98,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	loader.RegisterFunction(DuckLakeRESTRowsFunction());
 	loader.RegisterFunction(DuckLakeSnapshotsFunction());
 	loader.RegisterFunction(DuckLakeSnapshotsSinceFunction());
+	loader.RegisterFunction(DuckLakeTablesChangedSinceFunction());
 	loader.RegisterFunction(DuckLakeTableInfoFunction());
 	loader.RegisterFunction(DuckLakeTableInsertionsFunction::GetFunctions());
 	loader.RegisterFunction(DuckLakeTableDeletionsFunction::GetFunctions());
@@ -149,6 +150,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 	loader.RegisterFunction(*table_changes);
 	auto table_changes_since = DuckLakeTableInsertionsFunction::GetDuckLakeTableChangesSince();
 	loader.RegisterFunction(*table_changes_since);
+	auto table_net_changes_since = DuckLakeTableInsertionsFunction::GetDuckLakeTableNetChangesSince();
+	loader.RegisterFunction(*table_net_changes_since);
 	loader.RegisterFunction(DuckLakeListFilesFunction());
 	loader.RegisterFunction(DuckLakeAddDataFilesFunction::GetFunctions());
 	loader.RegisterFunction(DuckLakeRemoveDataFilesFunction::GetFunctions());
