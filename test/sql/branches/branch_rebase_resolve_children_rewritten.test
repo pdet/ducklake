@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_rebase_resolve_children_rewritten.test
-# description: a data file that main wrote again is the only conflict of a commit two branches read, main is its answer
+# description: main is the answer for a data file it deleted from and wrote again, in a commit that two branches read
 # group: [branches]
 
 require ducklake
@@ -51,14 +51,17 @@ statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 5)
 
 statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
 CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
 
 query IITTTT
 SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
 FROM ducklake_rebase_branch('dl', 'dev', dry_run => true) ORDER BY branch_name, source_snapshot
 ----
-5	9	dev	{tables_deleted_from=[1]}	{}	snapshot 8 of main - attempting to delete from file with index "0" - but another transaction has compacted it
-6	10	late	{tables_inserted_into=[2]}	{}	NULL
+5	10	dev	{tables_deleted_from=[1]}	{}	snapshot 8 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+6	11	late	{tables_inserted_into=[2]}	{}	NULL
 
 query TITIIT
 SELECT table_name, len(tables_in_same_snapshots), answers, first_source_snapshot, main_snapshot, branch_name
@@ -75,17 +78,17 @@ query IITTTT
 SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
 FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main'}) ORDER BY branch_name, source_snapshot
 ----
-5	9	dev	{}	{main=[1]}	NULL
-6	10	late	{tables_inserted_into=[2]}	{}	NULL
+5	10	dev	{}	{main=[1]}	NULL
+6	11	late	{tables_inserted_into=[2]}	{}	NULL
 
 query ITII
 SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
 FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-4	NULL	0	8
-5	dev	4	9
-6	late	4	10
+4	NULL	0	9
+5	dev	4	10
+6	late	4	11
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -99,7 +102,7 @@ query TTTT
 SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT list(rowid ORDER BY i) FROM at_dev.t),
     (SELECT list(i ORDER BY i) FROM at_late.t), (SELECT list(rowid ORDER BY i) FROM at_late.t)
 ----
-[1, 2]	[0, 1]	[1, 2]	[0, 1]
+[2]	[1]	[2]	[1]
 
 query TT
 SELECT (SELECT list(i ORDER BY i) FROM at_dev.u), (SELECT list(i ORDER BY i) FROM at_late.u)

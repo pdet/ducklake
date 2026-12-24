@@ -348,6 +348,18 @@ static DuckLakeFileData RewriteFileData(const DuckLakeRewriteFile &file) {
 	return file_data;
 }
 
+//! Adds what a branch reads of a delete file that stands on a written file for a branch above it
+static void ReadInheritedDeletions(ClientContext &context, const DuckLakeInheritedDeleteFile &inherited,
+                                   set<PositionWithSnapshot> &positions) {
+	auto deletes = DuckLakeDeleteFilter::ScanDeleteFile(context, DuckLakeMultiFileList::GetDeleteData(inherited.file),
+	                                                    optional_idx(), inherited.last_snapshot);
+	auto begin_snapshot = inherited.file.begin_snapshot.GetIndex();
+	// a file without snapshots holds the deletions of the one it begins at
+	if (deletes.has_embedded_snapshots || begin_snapshot <= inherited.last_snapshot.GetIndex()) {
+		MergeDeletesWithSnapshots(deletes, begin_snapshot, positions);
+	}
+}
+
 void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTransaction &transaction,
                                              DuckLakeMergedRewrite &rewrite,
                                              const vector<DuckLakeMergedDeleteFile> &delete_files, idx_t fork,
@@ -363,7 +375,7 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 		for (idx_t i = 0; i < deletes.deleted_rows.size(); i++) {
 			auto snapshot_id = dated ? deletes.snapshot_ids[i] : delete_file.begin_snapshot;
 			if (snapshot_id <= fork) {
-				// the target deleted the row before the fork, so the rewrite wrote it to no file
+				// the rewrite wrote the row to no file, or a branch above deleted it from the file it wrote
 				continue;
 			}
 			own_deletions[delete_file.data_file_id].emplace(deletes.deleted_rows[i], snapshot_id + offset);
@@ -408,10 +420,26 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 			}
 		}
 	}
+	// the oldest deletion of the branch itself on a written file, those it inherits are older
+	auto first_own_snapshot = [&](const set<PositionWithSnapshot> &positions) {
+		optional_idx first_snapshot;
+		for (const auto &position : positions) {
+			auto snapshot_id = NumericCast<idx_t>(position.snapshot_id);
+			if (snapshot_id > fork + offset && (!first_snapshot.IsValid() || snapshot_id < first_snapshot.GetIndex())) {
+				first_snapshot = snapshot_id;
+			}
+		}
+		return first_snapshot;
+	};
 	auto &fs = FileSystem::GetFileSystem(context);
 	unordered_set<idx_t> found_rows;
 	for (const auto &output : rewrite.outputs) {
+		// what the branches above it deleted from the file comes first, a deletion of the branch replaces none of it
 		set<PositionWithSnapshot> positions;
+		auto inherited = rewrite.inherited_files.find(output.data_file_id);
+		if (inherited != rewrite.inherited_files.end()) {
+			ReadInheritedDeletions(context, inherited->second, positions);
+		}
 		idx_t row_count = 0;
 		DuckLakeInsert::ScanStoredRowIds(context, RewriteFileData(output), [&](idx_t position, idx_t row_id) {
 			row_count++;
@@ -450,9 +478,10 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 			for (auto position = positions.begin(); position != positions.end();) {
 				position = position->snapshot_id == last_snapshot ? positions.erase(position) : std::next(position);
 			}
-			if (positions.empty()) {
-				continue;
-			}
+		}
+		auto first_snapshot = first_own_snapshot(positions);
+		if (!first_snapshot.IsValid()) {
+			continue;
 		}
 		// the file goes where the delete files of the branch on the table stand, beside the data file without one
 		auto &written_like = delete_files.empty() ? output.path : delete_files[0].path;
@@ -461,11 +490,9 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 		DuckLakeOptionScope table_scope(rewrite.schema_id, rewrite.table_id);
 		bool use_deletion_vectors = delete_files.empty() ? transaction.GetCatalog().WriteDeletionVectors(table_scope)
 		                                                 : delete_files[0].format == DeleteFileFormat::PUFFIN;
-		auto first_snapshot = positions.begin()->snapshot_id;
 		bool dated = false;
 		for (const auto &position : positions) {
-			dated = dated || position.snapshot_id != first_snapshot;
-			first_snapshot = MinValue(first_snapshot, position.snapshot_id);
+			dated = dated || position.snapshot_id != positions.begin()->snapshot_id;
 		}
 		DuckLakeDeleteFile written_file;
 		if (dated) {
@@ -485,7 +512,7 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 			written_file = Write(input, use_deletion_vectors);
 		}
 		written_file.data_file_id = output.data_file_id;
-		written_file.begin_snapshot = NumericCast<idx_t>(first_snapshot);
+		written_file.begin_snapshot = first_snapshot;
 		rewrite.delete_files.push_back(std::move(written_file));
 	}
 	for (const auto &deleted : deleted_rows) {

@@ -1,0 +1,225 @@
+# Commits of a merge and of a rebase across a rewrite beside others, needs dl, meta and the catalog {branch_catalog}
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_move
+SET ducklake_retry_wait_ms = 0
+
+foreach scene 1 2 3 4 5
+
+statement ok
+CREATE TABLE dl.t{scene} (i INTEGER)
+
+endloop
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+# in each table a branch and one below it delete from the data file that main deleted from ahead of the fork
+foreach scene 1 2 3 4 5
+
+statement ok
+INSERT INTO dl.t{scene} SELECT range FROM range(1, 9)
+
+statement ok
+DELETE FROM dl.t{scene} WHERE i = 3
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev{scene}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev{scene}')
+
+statement ok
+DELETE FROM at_branch.t{scene} WHERE i = 2
+
+statement ok
+DETACH at_branch
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid{scene}', from_branch => 'dev{scene}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid{scene} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid{scene}')
+
+statement ok
+DELETE FROM at_kid{scene}.t{scene} WHERE i = 4
+
+endloop
+
+# main writes the file again while the merge is open, the plan of the commit follows it for both branches
+statement ok con_move
+BEGIN
+
+statement ok con_move
+CALL ducklake_merge_branch('dl', 'dev1')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't1', delete_threshold => 0)
+
+statement ok con_move
+COMMIT
+
+# main commits to another table while the merge is open, the files of the first attempt are written again
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't2', delete_threshold => 0)
+
+statement ok con_move
+BEGIN
+
+query TI con_move
+SELECT branch_name, sum(rewritten_files) FROM ducklake_merge_branch('dl', 'dev2') GROUP BY ALL ORDER BY ALL
+----
+dev2	1
+kid2	1
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+statement ok con_move
+COMMIT
+
+# kid3 deletes a row more while the rebase is open, the deletion moves along
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't3', delete_threshold => 0)
+
+statement ok con_move
+BEGIN
+
+statement ok con_move
+CALL ducklake_rebase_branch('dl', 'dev3')
+
+statement ok
+DELETE FROM at_kid3.t3 WHERE i = 5
+
+statement ok con_move
+COMMIT
+
+# a branch is created from kid5 and deletes a row while the rebase is open, it moves along
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't5', delete_threshold => 0)
+
+statement ok con_move
+BEGIN
+
+statement ok con_move
+CALL ducklake_rebase_branch('dl', 'dev5')
+
+statement ok
+CALL ducklake_create_branch('dl', 'late5', from_branch => 'kid5')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_late5 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'late5')
+
+statement ok
+DELETE FROM at_late5.t5 WHERE i = 5
+
+statement ok
+DETACH at_late5
+
+statement ok con_move
+COMMIT
+
+# main deletes from the file it wrote while the rebase is open, neither branch moves
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't4', delete_threshold => 0)
+
+statement ok con_move
+BEGIN
+
+statement ok con_move
+CALL ducklake_rebase_branch('dl', 'dev4')
+
+statement ok
+DELETE FROM dl.t4 WHERE i = 8
+
+statement error con_move
+COMMIT
+----
+<REGEX>:.*rebase branch "dev4".*has deleted from it.*
+
+query TT
+SELECT b.branch_name, p.branch_name
+FROM ducklake_branches('dl') b JOIN ducklake_branches('dl') p ON p.branch_id = b.parent_id ORDER BY ALL
+----
+dev3	main
+dev4	main
+dev5	main
+kid1	main
+kid2	main
+kid3	dev3
+kid4	dev4
+kid5	dev5
+late5	kid5
+
+foreach scene 1 2 3 4 5
+
+statement ok
+DETACH at_kid{scene}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid{scene} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid{scene}')
+
+endloop
+
+foreach scene 3 4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev{scene} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev{scene}')
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_late5 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'late5')
+
+# main reads the deletion of the merged branches, each branch below also its own
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t1), (SELECT list(i ORDER BY i) FROM dl.t2),
+    (SELECT list(i ORDER BY i) FROM dl.t3), (SELECT list(i ORDER BY i) FROM dl.t4)
+----
+[1, 4, 5, 6, 7, 8]	[1, 4, 5, 6, 7, 8]	[1, 2, 4, 5, 6, 7, 8]	[1, 2, 4, 5, 6, 7]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid1.t1
+----
+[1, 5, 6, 7, 8]	[0, 4, 5, 6, 7]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid2.t2
+----
+[1, 5, 6, 7, 8]	[0, 4, 5, 6, 7]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev3.t3
+----
+[1, 4, 5, 6, 7, 8]	[0, 3, 4, 5, 6, 7]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid3.t3
+----
+[1, 6, 7, 8]	[0, 5, 6, 7]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev4.t4
+----
+[1, 4, 5, 6, 7, 8]	[0, 3, 4, 5, 6, 7]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid4.t4
+----
+[1, 5, 6, 7, 8]	[0, 4, 5, 6, 7]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_late5.t5
+----
+[1, 6, 7, 8]	[0, 5, 6, 7]
+
+# no file of an attempt that failed is left
+include test/template/branch_stored_files.test_template

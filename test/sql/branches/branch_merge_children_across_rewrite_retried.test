@@ -1,0 +1,21 @@
+# name: test/sql/branches/branch_merge_children_across_rewrite_retried.test
+# description: merges and rebases that take a branch along across a rewrite, beside other commits
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+set variable branch_catalog meta
+
+include test/template/branch_merge_children_across_rewrite_retried.test_template
+
+include test/template/branch_write_invariants.test_template

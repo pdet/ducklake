@@ -2778,7 +2778,6 @@ DuckLakeTransaction::ReplayCommittedBranch(ClientContext &context, const vector<
 		// the commits of the branch move with several rows, the answers are checked against all of them at once
 		merge.rebase = rebase;
 		merge.only_checks_answers = true;
-		merge.moves_alone = false;
 		merge.answers = answers;
 		GetMetadataManager().LoadBranchHead(merge);
 		plan(merge, {});

@@ -1,0 +1,145 @@
+# name: test/sql/branches/branch_merge_children_across_rewrite_three.test
+# description: a branch two levels below a merged one keeps the rows it read of a data file that main rewrote
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the data file 0 at snapshot 3, main deletes a row of it at 4, dev is created at 5
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1, 11)
+
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 2
+
+statement ok
+CALL ducklake_create_branch('dl', 'mid', from_branch => 'dev')
+
+# mid changes another table alone, dev deletes a row more that mid and kid still read
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_mid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'mid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 9
+
+statement ok
+INSERT INTO at_mid.u VALUES (1)
+
+statement ok
+INSERT INTO at_mid.u VALUES (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'mid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_kid.t WHERE i IN (4, 9)
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH at_mid
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+query IITIT
+SELECT source_snapshot, snapshot, branch_name, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'dev') ORDER BY branch_name, source_snapshot
+----
+5	9	dev	1	NULL
+6	10	dev	0	NULL
+7	11	dev	0	NULL
+8	12	kid	1	NULL
+6	10	mid	0	NULL
+7	11	mid	0	NULL
+8	12	mid	0	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	mid	0	9
+5	kid	4	11
+
+# mid gets no delete file, that of kid holds the deletion of dev that mid reads
+query IIIII
+SELECT event.branch_id, file.data_file_id, event.snapshot_id, file.delete_count, file.partial_max
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE NOT event.is_delete AND event.snapshot_id > 4 ORDER BY ALL
+----
+0	7	9	2	11
+5	7	12	3	12
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_mid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'mid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 4, 5, 6, 7, 8, 10]	[0, 3, 4, 5, 6, 7, 9]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_mid.t
+----
+[1, 4, 5, 6, 7, 8, 9, 10]	[0, 3, 4, 5, 6, 7, 8, 9]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.t
+----
+[1, 5, 6, 7, 8, 10]	[0, 4, 5, 6, 7, 9]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('at_mid', 'main', 't', 5, 12) ORDER BY ALL
+----
+9	1	delete	2
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('at_kid', 'main', 't', 5, 12) ORDER BY ALL
+----
+9	1	delete	2
+12	3	delete	4
+12	8	delete	9
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

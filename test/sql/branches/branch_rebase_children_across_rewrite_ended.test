@@ -1,0 +1,229 @@
+# name: test/sql/branches/branch_rebase_children_across_rewrite_ended.test
+# description: a rebase ends the data files of a rewrite that a branch or one below it deleted every row of
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a to d are the tables 1 to 4, each with two data files that main deleted a row of
+foreach table a b c d
+
+statement ok
+CREATE TABLE dl.{table} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{table} VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.{table} VALUES (11), (12), (13)
+
+statement ok
+DELETE FROM dl.{table} WHERE i IN (3, 13)
+
+endloop
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main writes one file for the two of each table at 19
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', delete_threshold => 0) ORDER BY ALL
+----
+2	1
+2	1
+2	1
+2	1
+
+# dev takes the first file of c whole, kid what dev left of the first of a, of both of b and of the second of c
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM at_dev.a WHERE i = 1
+
+statement ok
+DELETE FROM at_dev.b WHERE i IN (1, 11)
+
+statement ok
+DELETE FROM at_dev.c WHERE i < 10
+
+statement ok
+DELETE FROM at_dev.d WHERE i = 1
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM at_kid.a WHERE i < 10
+
+statement ok
+DELETE FROM at_kid.b WHERE i < 10
+
+statement ok
+DELETE FROM at_kid.c
+
+statement ok
+DELETE FROM at_kid.d WHERE i = 2
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM at_kid.b
+
+# dev takes d whole behind the snapshot kid continues from
+statement ok
+DELETE FROM at_dev.d
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH at_kid
+
+query IITIT
+SELECT source_snapshot, snapshot, branch_name, rewritten_files, conflict
+FROM ducklake_rebase_branch('dl', 'dev') ORDER BY branch_name, source_snapshot
+----
+18	21	dev	4	NULL
+19	22	dev	0	NULL
+20	23	dev	0	NULL
+19	22	kid	0	NULL
+20	23	kid	0	NULL
+
+# the written files of b and c end on kid, that of d on dev
+query III
+SELECT branch_id, table_id, snapshot_id FROM meta.ducklake_file_visibility
+WHERE is_delete AND snapshot_id > 20 ORDER BY ALL
+----
+3	4	23
+4	2	23
+4	3	22
+
+query IIIII
+SELECT event.branch_id, event.table_id, event.snapshot_id, file.delete_count, file.partial_max
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE NOT event.is_delete AND event.snapshot_id > 20 ORDER BY ALL
+----
+3	1	21	1	NULL
+3	2	21	2	NULL
+3	3	21	2	NULL
+3	4	21	1	NULL
+4	1	22	2	22
+4	2	22	3	22
+4	4	22	2	22
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.a),
+    (SELECT list(i ORDER BY i) FROM dl.b),
+    (SELECT list(i ORDER BY i) FROM dl.c),
+    (SELECT list(i ORDER BY i) FROM dl.d)
+----
+[1, 2, 11, 12]	[1, 2, 11, 12]	[1, 2, 11, 12]	[1, 2, 11, 12]
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.a),
+    (SELECT list(i ORDER BY i) FROM at_dev.b),
+    (SELECT list(i ORDER BY i) FROM at_dev.c),
+    (SELECT list(i ORDER BY i) FROM at_dev.d)
+----
+[2, 11, 12]	[2, 12]	[11, 12]	NULL
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM at_kid.a),
+    (SELECT list(i ORDER BY i) FROM at_kid.b),
+    (SELECT list(i ORDER BY i) FROM at_kid.c),
+    (SELECT list(i ORDER BY i) FROM at_kid.d)
+----
+[11, 12]	NULL	NULL	[11, 12]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('at_kid', 'main', 'a', 20, 23) ORDER BY ALL
+----
+21	0	delete	1
+22	1	delete	2
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('at_kid', 'main', 'd', 20, 23) ORDER BY ALL
+----
+21	0	delete	1
+22	1	delete	2
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH at_kid
+
+# a merge of dev moves the ends of both once more
+query IITIT
+SELECT source_snapshot, snapshot, branch_name, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'dev') ORDER BY branch_name, source_snapshot
+----
+21	22	dev	0	NULL
+22	23	dev	0	NULL
+23	24	dev	0	NULL
+22	23	kid	3	NULL
+23	24	kid	0	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.a),
+    (SELECT list(i ORDER BY i) FROM dl.b),
+    (SELECT list(i ORDER BY i) FROM dl.c),
+    (SELECT list(i ORDER BY i) FROM dl.d)
+----
+[2, 11, 12]	[2, 12]	[11, 12]	NULL
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM at_kid.a),
+    (SELECT list(i ORDER BY i) FROM at_kid.b),
+    (SELECT list(i ORDER BY i) FROM at_kid.c),
+    (SELECT list(i ORDER BY i) FROM at_kid.d)
+----
+[11, 12]	NULL	NULL	[11, 12]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

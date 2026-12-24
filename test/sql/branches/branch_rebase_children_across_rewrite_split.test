@@ -1,0 +1,151 @@
+# name: test/sql/branches/branch_rebase_children_across_rewrite_split.test
+# description: a branch below a rebased one ends a data file of a rewrite that the rebased one ended later
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# one data file of 6000 rows for each table, main deletes 1000 of them ahead of the fork
+foreach table t v
+
+statement ok
+CREATE TABLE dl.{table} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{table} SELECT range FROM range(6000)
+
+statement ok
+DELETE FROM dl.{table} WHERE i < 1000
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# with a small target file size main writes the 5000 rows of each into several files at 8
+statement ok
+CALL dl.set_option('parquet_row_group_size', '2048')
+
+statement ok
+CALL dl.set_option('target_file_size', '1KB')
+
+query II
+SELECT files_processed, files_created > 1 FROM ducklake_rewrite_data_files('dl', delete_threshold => 0)
+----
+1	true
+1	true
+
+# kid continues ahead of the deletion of dev from t, it keeps a row more of t and deletes the one dev left of v
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev.v WHERE i > 1000
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev.t WHERE i > 1000
+
+statement ok
+DELETE FROM at_kid.t WHERE i > 1001
+
+statement ok
+DELETE FROM at_kid.v
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH at_kid
+
+query IITIT
+SELECT source_snapshot, snapshot, branch_name, rewritten_files, conflict
+FROM ducklake_rebase_branch('dl', 'dev') ORDER BY branch_name, source_snapshot
+----
+7	10	dev	1	NULL
+8	11	dev	0	NULL
+9	12	dev	1	NULL
+8	11	kid	1	NULL
+9	12	kid	0	NULL
+
+# the last written file of t ends on both, that of v on dev alone and the first one on kid
+query IIII
+SELECT branch_id, table_id, snapshot_id, count(*) > 0 FROM meta.ducklake_file_visibility
+WHERE is_delete AND snapshot_id > 9 GROUP BY ALL ORDER BY ALL
+----
+3	1	12	true
+3	2	10	true
+4	1	11	true
+4	2	12	true
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT list(i ORDER BY i) FROM at_dev.v),
+    (SELECT list(i ORDER BY i) FROM at_kid.t), (SELECT list(i ORDER BY i) FROM at_kid.v)
+----
+[1000]	[1000]	[1000, 1001]	NULL
+
+query III
+SELECT snapshot_id, count(*), count(DISTINCT rowid) FROM ducklake_table_deletions('at_kid', 'main', 'v', 9, 12)
+GROUP BY ALL ORDER BY ALL
+----
+10	4999	4999
+12	1	1
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH at_kid
+
+# a merge of dev moves the ends of both once more
+query IITIT
+SELECT source_snapshot, snapshot, branch_name, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'dev') ORDER BY branch_name, source_snapshot
+----
+10	11	dev	0	NULL
+11	12	dev	0	NULL
+12	13	dev	0	NULL
+11	12	kid	0	NULL
+12	13	kid	0	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.v),
+    (SELECT list(i ORDER BY i) FROM at_kid.t), (SELECT list(i ORDER BY i) FROM at_kid.v)
+----
+[1000]	[1000]	[1000, 1001]	NULL
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

@@ -439,6 +439,13 @@ struct DuckLakeRewriteSource {
 	optional_idx end_snapshot;
 };
 
+//! A delete file written for a file of a rewrite, as the branches below the one it was written for read it
+struct DuckLakeInheritedDeleteFile {
+	DuckLakeDeleteFile file;
+	//! The newest snapshot of it they read, none where the branch itself reads the whole file
+	optional_idx last_snapshot;
+};
+
 //! What a merged branch did to the data files that one rewrite of the target ended
 struct DuckLakeMergedRewrite {
 	TableIndex table_id;
@@ -447,6 +454,8 @@ struct DuckLakeMergedRewrite {
 	//! The files the rewrite wrote, which hold the rows of the files it ended
 	vector<DuckLakeRewriteFile> outputs;
 	map<DataFileIndex, DuckLakeRewriteSource> sources;
+	//! The delete files the branches above the merged one got on the written files
+	map<DataFileIndex, DuckLakeInheritedDeleteFile> inherited_files;
 	//! The delete files the merge wrote for the written files, one for each that keeps a deletion of the branch
 	vector<DuckLakeDeleteFile> delete_files;
 	//! The written files the branch deleted every row of, each with the snapshot that ends it on the target
@@ -588,8 +597,6 @@ struct DuckLakeBranchMerge {
 	string further_reader;
 	//! The branch that takes the rows of the branch
 	idx_t moved_to = 0;
-	//! Whether no other row moves with this one
-	bool moves_alone = true;
 	//! Whether the plan only checks the answers, each row of the branch then moves by a plan of its own
 	bool only_checks_answers = false;
 	//! The newest snapshot of the source, the snapshot the branch continues from when the source holds none

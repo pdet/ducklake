@@ -1,0 +1,179 @@
+# name: test/sql/branches/branch_merge_children_across_rewrite_split.test
+# description: a branch below a merged one ends no data file of a rewrite that the merged one ended
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# one data file of 6000 rows for each table, main deletes 1000 of them ahead of the fork
+foreach table t v
+
+statement ok
+CREATE TABLE dl.{table} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{table} SELECT range FROM range(6000)
+
+statement ok
+DELETE FROM dl.{table} WHERE i < 1000
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# with a small target file size main writes the 5000 rows of each into several files at 8
+statement ok
+CALL dl.set_option('parquet_row_group_size', '2048')
+
+statement ok
+CALL dl.set_option('target_file_size', '1KB')
+
+query II
+SELECT files_processed, files_created > 1 FROM ducklake_rewrite_data_files('dl', delete_threshold => 0)
+----
+1	true
+1	true
+
+# dev deletes all but the first row of t and kid, two levels below, that one
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM at_dev.t WHERE i > 1000
+
+statement ok
+DELETE FROM at_dev.v WHERE i = 1000
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_create_branch('dl', 'mid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_mid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'mid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_mid.v VALUES (6000)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'mid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+# from v each deletes a row of another written file
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM at_kid.t
+
+statement ok
+DELETE FROM at_kid.v WHERE i = 5999
+
+statement ok
+COMMIT
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH at_mid
+
+statement ok
+DETACH at_kid
+
+query IITIT
+SELECT source_snapshot, snapshot, branch_name, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'dev') ORDER BY branch_name, source_snapshot
+----
+7	11	dev	2	NULL
+8	12	dev	0	NULL
+9	13	kid	1	NULL
+8	12	mid	0	NULL
+9	13	mid	0	NULL
+
+# the first written file of t ends on kid, what is behind it on main, each of them once
+query III
+SELECT branch_id, table_id, min(snapshot_id) FROM meta.ducklake_file_visibility
+WHERE is_delete AND snapshot_id > 10 GROUP BY ALL ORDER BY ALL
+----
+0	1	11
+5	1	13
+
+query I
+SELECT count(*) FROM (SELECT data_file_id FROM meta.ducklake_file_visibility
+WHERE is_delete GROUP BY data_file_id HAVING count(*) > 1)
+----
+0
+
+# the delete file of kid stands on the last written file of v alone
+query IIII
+SELECT event.branch_id, event.snapshot_id, file.delete_count, file.partial_max
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE NOT event.is_delete AND event.snapshot_id > 10 AND event.table_id = 2 ORDER BY ALL
+----
+0	11	1	NULL
+5	13	1	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query IIII
+SELECT (SELECT list(i) FROM dl.t), (SELECT list(i) FROM at_kid.t), (SELECT count(*) FROM dl.v), (SELECT count(*) FROM at_kid.v)
+----
+[1000]	NULL	4999	4999
+
+query III
+SELECT snapshot_id, count(*), count(DISTINCT rowid) FROM ducklake_table_deletions('at_kid', 'main', 't', 10, 13)
+GROUP BY ALL ORDER BY ALL
+----
+11	4999	4999
+13	1	1
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_kid
+
+# the ends of kid land on main beside those of dev
+query IITIT
+SELECT source_snapshot, snapshot, branch_name, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'mid') ORDER BY branch_name, source_snapshot
+----
+13	15	kid	0	NULL
+12	14	mid	0	NULL
+13	15	mid	0	NULL
+
+query IITIT
+SELECT source_snapshot, snapshot, branch_name, rewritten_files, conflict
+FROM ducklake_merge_branch('dl', 'kid') ORDER BY branch_name, source_snapshot
+----
+15	17	kid	0	NULL
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.v)
+----
+0	4999
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

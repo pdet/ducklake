@@ -1,0 +1,142 @@
+# name: test/sql/branches/branch_rebase_resolve_children_across_rewrite.test
+# description: the answers of a rebase hold beside deletions that follow a rewrite
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t, v and u are the tables 1 to 3, main deletes a row of the files of t and v ahead of the fork
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+statement ok
+INSERT INTO dl.v VALUES (1), (2), (3), (4)
+
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+statement ok
+DELETE FROM dl.v WHERE i = 3
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev deletes from both and is reset to that, kid reads a commit more and changes neither of them
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 2
+
+statement ok
+DELETE FROM at_dev.v WHERE i = 2
+
+statement ok
+INSERT INTO at_dev.u VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 9)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.u VALUES (20)
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH at_kid
+
+# main writes both files again and inserts a row into each table
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0)
+
+statement ok
+INSERT INTO dl.t VALUES (5)
+
+statement ok
+INSERT INTO dl.v VALUES (5)
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+<REGEX>:.*attempting to rebase branch "dev" - but its snapshot 8 meets snapshot \d+ of main - attempting to delete from table with index "1" - but another transaction has inserted into it.*
+
+query IITITT
+SELECT source_snapshot, snapshot, branch_name, rewritten_files, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 2: 'main'})
+ORDER BY branch_name, source_snapshot
+----
+8	14	dev	1	{both=[1]}	NULL
+9	15	dev	0	{main=[2]}	NULL
+10	16	kid	0	{}	NULL
+11	17	kid	0	{}	NULL
+
+query IITITT
+SELECT source_snapshot, snapshot, branch_name, rewritten_files, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
+ORDER BY branch_name, source_snapshot
+----
+8	14	dev	1	{both=[1]}	NULL
+9	15	dev	0	{main=[2]}	NULL
+10	16	kid	0	{}	NULL
+11	17	kid	0	{}	NULL
+
+# the deletion from t stands on the written file, that from v is left out
+query IIIII
+SELECT event.branch_id, event.table_id, event.snapshot_id, file.delete_count, file.partial_max
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE NOT event.is_delete AND event.snapshot_id > 7 ORDER BY ALL
+----
+4	1	14	1	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t),
+    (SELECT list(i ORDER BY i) FROM at_dev.v),
+    (SELECT list(i ORDER BY i) FROM at_dev.u)
+----
+[1, 4, 5]	[1, 2, 4, 5]	NULL
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM at_kid.t),
+    (SELECT list(i ORDER BY i) FROM at_kid.v),
+    (SELECT list(i ORDER BY i) FROM at_kid.u)
+----
+[1, 4, 5]	[1, 2, 4, 5]	[10, 20]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

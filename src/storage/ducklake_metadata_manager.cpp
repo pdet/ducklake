@@ -1835,9 +1835,6 @@ vector<DuckLakeBranchMerge> DuckLakeMetadataManager::NewBranchMerges(const vecto
 			}
 		}
 	}
-	for (auto &merge : merges) {
-		merge.moves_alone = merges.size() == 1;
-	}
 	return merges;
 }
 
