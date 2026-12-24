@@ -144,3 +144,17 @@ SELECT (SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id 
     (SELECT list(branch_id) FROM meta.ducklake_snapshot_tag WHERE tag_name = 'both')
 ----
 created_tag:"both",renamed_branch:"feature"."later"	[0]
+
+# an attach made under an old name moves to the new one with all it was attached with
+statement error
+CALL ducklake_switch_branch('at_dev', 'feature')
+----
+No branch with the name "feature" exists
+
+statement ok
+CALL ducklake_switch_branch('at_dev', 'later')
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'feature'))
+----
+[1, 10, 11]	[1, 10]
