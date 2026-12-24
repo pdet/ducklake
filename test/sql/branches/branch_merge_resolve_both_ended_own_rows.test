@@ -1,0 +1,130 @@
+# name: test/sql/branches/branch_merge_resolve_both_ended_own_rows.test
+# description: both for a data file the branch ended: the rows it deleted before that end are no rows of the end
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t, u and v are the tables 1 to 3 with the data files 0 to 2 of 12 rows, snapshots 1 to 6
+foreach name t u v
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(12)
+
+endloop
+
+# the creation is snapshot 7, dev continues from 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev deletes inlined a row of t at 7 and every row of u at 8 and 9, at 10 it replaces a row of v
+statement ok
+DELETE FROM dev.t WHERE i = 5
+
+statement ok
+DELETE FROM dev.u WHERE i < 6
+
+statement ok
+DELETE FROM dev.u
+
+statement ok
+UPDATE dev.v SET i = 105 WHERE i = 5
+
+# at 11 to 13 it removes each data file and inserts in the same commit, that end takes the rows that are left
+foreach name t u v
+
+statement ok
+SET VARIABLE removed = (SELECT data_file FROM ducklake_list_files('dl', '{name}'))
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_remove_data_files('dev', '{name}', [getvariable('removed')])
+
+statement ok
+INSERT INTO dev.{name} VALUES (100)
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+DETACH dev
+
+# main deletes the row of t at 8, ends the data file of u at 9 and deletes the row of v that dev replaced at 10
+statement ok
+DELETE FROM dl.t WHERE i = 5
+
+statement ok
+DELETE FROM dl.u
+
+statement ok
+DELETE FROM dl.v WHERE i = 5
+
+# the ends of dev, which replaced rows, took none that main deleted from t or u
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY table_id, unit
+----
+data file	1	0	8	[main, both]
+table	1	NULL	8	[main, both]
+data file	2	1	9	[main, both]
+table	2	NULL	9	[main, both]
+data file	3	2	10	[main]
+table	3	NULL	10	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both'})
+----
+Cannot merge branch "dev", table 3 cannot take both: snapshot 10 of the branch and snapshot 10 of main both deleted position 5 of data file 2, and snapshot 10 of the branch also inserted into the table
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'both', 3: 'main'})
+----
+7	11	0	{both=[1]}
+8	12	0	{both=[2]}
+9	13	0	{both=[2]}
+10	14	0	{main=[3]}
+11	15	0	{both=[1]}
+12	16	0	{both=[2]}
+13	17	0	{main=[3]}
+
+# the end of dev on t lands above the deletion of main, the end of main on u stands alone, each row is told once
+query II
+SELECT data_file_id, snapshot_id FROM meta.ducklake_file_visibility WHERE is_delete::INTEGER = 1 ORDER BY ALL
+----
+0	15
+1	9
+
+query TII
+SELECT 't', snapshot_id, count(*) FROM ducklake_table_deletions('dl', 'main', 't', 7, 18) GROUP BY ALL
+UNION ALL SELECT 'u', snapshot_id, count(*) FROM ducklake_table_deletions('dl', 'main', 'u', 7, 18) GROUP BY ALL
+ORDER BY ALL
+----
+t	8	1
+t	15	11
+u	9	12
+
+query III
+SELECT (SELECT list(i) FROM dl.t), (SELECT list(i) FROM dl.u), (SELECT count(*) FROM dl.v)
+----
+[100]	[100]	11

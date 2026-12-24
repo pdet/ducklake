@@ -82,9 +82,11 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 13	inlined_delete:3
 14	deleted_from_table:3
 
-# each flush wrote a delete file that holds the dates of its rows
+# the newest date of each flushed delete file, for a deletion vector of one date the snapshot it begins at
 query III
-SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file ORDER BY ALL
+SELECT f.data_file_id, f.delete_count, COALESCE(f.partial_max, v.snapshot_id)
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE NOT v.is_delete ORDER BY ALL
 ----
 0	3	8
 1	2	11

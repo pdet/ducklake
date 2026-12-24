@@ -1,0 +1,84 @@
+# name: test/sql/branches/branch_merge_dated_back_delete_file_two_files.test
+# description: a merge reads each dated back delete file of main for itself
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a data file of 20 rows at snapshot 3, three inlined rows for each of two other partitions at 4
+statement ok
+CREATE TABLE dl.t (i INTEGER, p INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO dl.t SELECT range, 0 FROM range(20)
+
+statement ok
+INSERT INTO dl.t VALUES (100, 1), (101, 1), (102, 1), (200, 2), (201, 2), (202, 2)
+
+# main deletes one row of each partition at 5, before the branch
+statement ok
+DELETE FROM dl.t WHERE i IN (100, 200)
+
+# the creation is 6, main deletes from the first file at 7 and from the second partition at 8, the flush is 9
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+statement ok
+DELETE FROM dl.t WHERE i = 201
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+# the flush wrote a file for each partition, the delete file of neither names a newest deletion in its row
+query II
+SELECT delete_count, partial_max FROM meta.ducklake_delete_file ORDER BY ALL
+----
+1	7
+1	NULL
+2	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 102
+
+statement ok
+DELETE FROM dev.t WHERE i = 202
+
+statement ok
+DETACH dev
+
+# the file of the first partition holds no deletion behind the fork, the file of the second holds the one of 8
+query IIT
+SELECT source_snapshot, snapshot, regexp_replace(conflict, 'index "\d+"', 'index "N"')
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+6	10	NULL
+7	11	snapshot 8 of main - attempting to delete from file with index "N" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*attempting to merge branch "dev" - but its snapshot 7 meets snapshot 8 of main - attempting to delete from file with index "\d+" - but another transaction has deleted from it.*
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT id FROM dl.current_snapshot())
+----
+22	9

@@ -83,3 +83,34 @@ SELECT count(*) FROM ducklake_merge_conflicts('dl', '{name}')
 0
 
 endloop
+
+# a list that holds a conflict lists the branches once: main deletes a row and the view stands again
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+ALTER TABLE meta.ducklake_branch RENAME TO ducklake_branch_rows
+
+statement ok
+CREATE OR REPLACE SEQUENCE meta.listings
+
+statement ok
+CREATE VIEW meta.ducklake_branch AS SELECT rows.* FROM meta.ducklake_branch_rows rows,
+    (SELECT nextval('meta.listings') AS n) counter
+WHERE CASE WHEN counter.n >= 2 THEN error('second_listing_failure') ELSE true END
+
+query ITT
+SELECT table_id, main_change, answers FROM ducklake_merge_conflicts('dl', 'lone')
+----
+1	deleted_from_table	[main, both]
+
+query I
+SELECT nextval('meta.listings')
+----
+2
+
+statement ok
+DROP VIEW meta.ducklake_branch
+
+statement ok
+ALTER TABLE meta.ducklake_branch_rows RENAME TO ducklake_branch
