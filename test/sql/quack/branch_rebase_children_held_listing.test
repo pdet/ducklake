@@ -1,0 +1,120 @@
+# name: test/sql/quack/branch_rebase_children_held_listing.test
+# description: on Quack a rebase plans the branches below anew when one of them left its row behind the first listing
+# group: [quack]
+
+require notwindows
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+# the rebase comes from dl, the commits of a branch from an attach with a metadata catalog and a server session of its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev has the id 1 and continues from snapshot 2 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dev', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+DETACH at_dev
+
+# kid has the id 2 and continues from snapshot 3 of dev, its creation is snapshot 4 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_kid', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+INSERT INTO at_kid.t VALUES (21)
+
+statement ok
+DETACH at_kid
+
+# low has the id 3 and continues from snapshot 5 of kid
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'kid')
+
+# on the server the first read of the branch rows from now on answers eight seconds late
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SEQUENCE main.branch_reads')
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'ALTER TABLE main.ducklake_branch RENAME TO ducklake_branch_rows')
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE VIEW main.ducklake_branch AS SELECT r.* FROM
+    main.ducklake_branch_rows r
+    WHERE (SELECT sleep_ms(CASE WHEN nextval(''main.branch_reads'') = 1 THEN 8000 ELSE 0 END) IS NULL)')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+# the first listing holds kid and low, whose snapshots are gone behind it, so the call lists again and moves dev alone
+onlyif threadid=0
+query TII
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+ORDER BY ALL
+----
+dev	3	6
+dev	4	7
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(3000)
+
+# by hand the snapshots and the rows of kid and low go as behind their drops, in a server session of its own
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN TRANSACTION;
+DELETE FROM main.ducklake_snapshot WHERE branch_id IN (2, 3);
+DELETE FROM main.ducklake_branch_rows WHERE branch_id IN (2, 3);
+COMMIT;')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'DROP VIEW main.ducklake_branch')
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'ALTER TABLE main.ducklake_branch_rows RENAME TO ducklake_branch')
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'DROP SEQUENCE main.branch_reads')
+
+# the listing that waited, the one behind the refusal and the one of the second plan
+query II
+SELECT count(*) FILTER (WHERE elapsed_ms >= 7000), count(*) FILTER (WHERE elapsed_ms < 7000)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl' AND query LIKE '%FROM %ducklake_branch;%'
+----
+1	2
