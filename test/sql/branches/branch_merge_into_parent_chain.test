@@ -97,15 +97,15 @@ SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'kid'
 6	7	{tables_inserted_into=[1]}
 7	8	{tables_inserted_into=[1]}
 
-# the record of the merge of gk went with kid, the record of dev holds the four snapshots of kid
+# the record of the merge of gk went with kid, the record of dev names each commit by the branch row it was made under
 query IIIII
 SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
 ORDER BY ALL
 ----
 1	7	2	4	5
 1	7	2	5	6
-1	7	2	6	7
-1	7	2	7	8
+1	7	3	5	7
+1	7	3	6	8
 
 # dev lists the commits of both branches, the snapshot the creation of gk left lists no change
 query IT
@@ -161,12 +161,14 @@ SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 10, 20, 30, 31]
 
-# the record of the merge of kid went with dev, the record of main holds the six snapshots of dev
+# the record of the merge of kid went with dev, the record of main names the commits of all three branches
 query IIIIII
 SELECT branch_id, merge_snapshot_id, old_branch_id, min(old_snapshot_id), max(new_snapshot_id), count(*)
-FROM meta.ducklake_snapshot_remap GROUP BY ALL
+FROM meta.ducklake_snapshot_remap GROUP BY ALL ORDER BY ALL
 ----
-0	14	1	3	13	6
+0	14	1	3	9	2
+0	14	2	4	11	2
+0	14	3	5	13	2
 
 # a second lake in a database file of its own makes the same commits on one branch and merges it once
 statement ok
