@@ -106,3 +106,51 @@ statement error con1
 COMMIT
 ----
 <REGEX>:.*attempting to merge branch "side" - but its snapshot 3 meets snapshot 6 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked\n
+
+# up is branch 4 and continues from snapshot 1 of main, kid and sib are made from its snapshot 2
+statement ok
+CALL ducklake_create_branch('lake', 'up', version => 1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS up (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'up', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO up.t VALUES (40, 40)
+
+foreach name kid sib
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', from_branch => 'up', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO {name}.t VALUES (50, 50)
+
+endloop
+
+# 3 of kid lands on up as its 5
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('lake', 'kid', into_branch => 'up')
+----
+3	5
+
+# sib picks 5 of up behind the call of its merge into up, whose commit ends
+statement ok con1
+BEGIN
+
+query IIT con1
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('{other}', 'sib', into_branch => 'up')
+----
+3	6	NULL
+
+statement ok
+CALL ducklake_cherry_pick('sib', 'up', 5)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to merge branch "sib" - but its snapshot 4 meets snapshot 5 of branch "up" - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked\n
