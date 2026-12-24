@@ -415,7 +415,6 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 	DuckLakeInitializer initializer(*context, *this, options);
 	try {
 		initializer.Initialize();
-		attaching_transaction = DuckLakeTransaction::Get(*context, *this).shared_from_this();
 	} catch (...) {
 		// a database that failed to attach does not keep its name in the calling transaction
 		auto &meta_transaction = MetaTransaction::Get(*context);
@@ -1962,13 +1961,6 @@ void DuckLakeCatalog::EvictCacheEntries() {
 	stats_cache_entries.clear();
 }
 
-//! Whether the DuckLake is attached under its name, the caller releases the lookup after the registry lock
-static bool IsAttachedUnderItsName(DuckLakeCatalog &catalog, vector<shared_ptr<AttachedDatabase>> &lookups) {
-	lookups.emplace_back();
-	lookups.back() = DatabaseManager::Get(catalog.GetDatabase()).GetDatabase(catalog.GetAttached().GetName());
-	return lookups.back().get() == &catalog.GetAttached();
-}
-
 void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 	// these checks run before the metadata database is attached, which replaces any database of the same name
 	auto &name = GetAttached().GetName();
@@ -1993,10 +1985,8 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 	}
 	attached_catalogs =
 	    GetObjectCacheInstance().GetOrCreate<DuckLakeAttachedCatalogs>(DuckLakeAttachedCatalogs::ObjectType());
-	// released after the registry lock, a database that loses its last reference unregisters its DuckLake
-	vector<shared_ptr<AttachedDatabase>> lookups;
 	lock_guard<mutex> guard(attached_catalogs->lock);
-	bool found_metadata_catalog = FindMetadataCatalog(context, lookups);
+	FindMetadataCatalog();
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
 		auto &other_name = other.GetAttached().GetName();
@@ -2007,12 +1997,13 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 			continue;
 		}
 		// only DuckLakes with the same metadata database share their metadata catalog
-		if (!found_metadata_catalog && OwnsMetadataDatabase() && other.OwnsMetadataDatabase() &&
+		if (OwnsMetadataDatabase() && other.OwnsMetadataDatabase() &&
 		    other.MetadataDatabaseName() == MetadataDatabaseName() &&
-		    ((other.options.takes_metadata_catalog && IsAttachedUnderItsName(other, lookups)) ||
-		     other.MetadataType() != MetadataType() || other.MetadataPath() != MetadataPath())) {
+		    (metadata_database.expired() || other.metadata_database.lock() != metadata_database.lock()) &&
+		    (other.options.takes_metadata_catalog || other.MetadataType() != MetadataType() ||
+		     other.MetadataPath() != MetadataPath())) {
 			throw BinderException("Failed to attach database: metadata catalog %s is already used by database %s - "
-			                      "attach it with a METADATA_CATALOG of its own",
+			                      "attach this one with a METADATA_CATALOG of its own",
 			                      MetadataDatabaseName(), other_name);
 		}
 	}
@@ -2024,64 +2015,74 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 	attached_catalogs->catalogs.push_back(*this);
 }
 
-bool DuckLakeCatalog::FindMetadataCatalog(ClientContext &context, vector<shared_ptr<AttachedDatabase>> &lookups) {
+void DuckLakeCatalog::FindMetadataCatalog() {
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
 		bool same_name = other.MetadataDatabaseName() == MetadataDatabaseName();
-		if (!other.OwnsMetadataDatabase() || !(same_name || options.hide_metadata_catalog) ||
-		    !IsAttachedUnderItsName(other, lookups)) {
+		// released under the registry lock, which a DETACH takes before it closes the file
+		auto database = other.metadata_database.lock();
+		if (!database || !(same_name || options.hide_metadata_catalog) ||
+		    DatabaseManager::Get(GetDatabase()).GetDatabase(other.MetadataDatabaseName()) != database ||
+		    !DuckLakeInitializer::IsMetadataDatabase(*this, *database)) {
 			continue;
 		}
-		lookups.emplace_back();
-		lookups.back() = DatabaseManager::Get(GetDatabase()).GetDatabase(other.MetadataDatabaseName());
-		auto &metadata_database = lookups.back();
-		// a READ_ONLY metadata database is not taken, DuckDB opens its file again for each READ_ONLY ATTACH
-		if (!metadata_database || !metadata_database->GetCatalog().IsDuckCatalog() ||
-		    (!same_name && metadata_database->IsReadOnly()) ||
-		    !DuckLakeInitializer::IsMetadataDatabase(*this, *metadata_database)) {
-			continue;
+		if (!same_name && database->IsReadOnly()) {
+			// DuckDB opens the file again for each READ_ONLY ATTACH, as that of a remote file is by default
+			if (options.access_mode == AccessMode::READ_ONLY || DuckLakeUtil::IsRemotePath(database->StoredPath())) {
+				continue;
+			}
+			throw ResourceInUseException("Failed to attach database: database %s has the metadata file attached "
+			                             "READ_ONLY - attach this one READ_ONLY too or detach the READ_ONLY ones first",
+			                             other.GetAttached().GetName());
 		}
 		if (!same_name) {
-			TakeMetadataCatalog(context, other);
+			TakeMetadataCatalog(other);
 		}
-		if (options.access_mode == AccessMode::READ_ONLY && !metadata_database->IsReadOnly()) {
+		if (options.access_mode == AccessMode::READ_ONLY && !database->IsReadOnly()) {
 			// the metadata database stays writable for the other DuckLake, this one refuses writes itself
 			options.access_mode = AccessMode::READ_WRITE;
 		}
-		return true;
+		metadata_database = database;
+		attached_parameters = other.attached_parameters;
+		attaching_transaction = other.attaching_transaction;
+		return;
 	}
-	return false;
 }
 
-void DuckLakeCatalog::TakeMetadataCatalog(ClientContext &context, DuckLakeCatalog &other) {
-	auto &other_name = other.GetAttached().GetName();
-	// a rollback detaches what an ATTACH attached, only its own transaction uses it before the COMMIT
-	auto attaching = other.attaching_transaction.lock();
-	bool attached_here = attaching.get() == Transaction::TryGet(context, other.GetAttached()).get();
-	if (attaching && (!attached_here || attaching->CreatedCatalog() || attaching->MigratedCatalog())) {
+void DuckLakeCatalog::TakeMetadataCatalog(DuckLakeCatalog &other) {
+	if (!other.attaching_transaction.expired()) {
 		throw ResourceInUseException("Failed to attach database: database %s has the same metadata database and its "
 		                             "ATTACH is not committed - attach this one after that COMMIT",
-		                             other_name);
+		                             other.GetAttached().GetName());
 	}
 	for (auto &parameter : options.metadata_parameters) {
-		auto entry = other.MetadataParameters().find(parameter.first);
-		bool is_attached_with =
-		    entry != other.MetadataParameters().end() && Value::NotDistinctFrom(entry->second, parameter.second);
-		// the type is that of the metadata database
-		if (!is_attached_with && !StringUtil::CIEquals(parameter.first, "type")) {
+		auto entry = other.attached_parameters.find(parameter.first);
+		if (!StringUtil::CIEquals(parameter.first, "type") &&
+		    (entry == other.attached_parameters.end() || !Value::NotDistinctFrom(entry->second, parameter.second))) {
 			throw BinderException("Failed to attach database: database %s has the same metadata database and is "
 			                      "attached without this META_%s - leave the option out",
-			                      other_name, StringUtil::Upper(parameter.first));
+			                      other.GetAttached().GetName(), StringUtil::Upper(parameter.first));
 		}
 	}
 	options.metadata_database = other.MetadataDatabaseName();
 	options.takes_metadata_catalog = true;
 }
 
+void DuckLakeCatalog::SetMetadataDatabase(DuckLakeTransaction &transaction) {
+	auto &database = transaction.GetMetadataCatalog().GetAttached();
+	lock_guard<mutex> guard(attached_catalogs->lock);
+	if (database.GetCatalog().IsDuckCatalog() && metadata_database.lock().get() != &database) {
+		metadata_database = database.shared_from_this();
+		attached_parameters = options.metadata_parameters;
+		attaching_transaction = transaction.shared_from_this();
+	}
+}
+
 bool DuckLakeCatalog::SharesMetadataCatalog() {
 	if (!attached_catalogs) {
 		return false;
 	}
+	auto &db_manager = DatabaseManager::Get(GetDatabase());
 	// released after the registry lock, a database that loses its last reference unregisters its DuckLake
 	vector<shared_ptr<AttachedDatabase>> lookups;
 	lock_guard<mutex> guard(attached_catalogs->lock);
@@ -2092,7 +2093,9 @@ bool DuckLakeCatalog::SharesMetadataCatalog() {
 			continue;
 		}
 		// a DuckLake whose ATTACH failed stays registered, one under its name has attached its metadata database
-		if (IsAttachedUnderItsName(other, lookups)) {
+		lookups.emplace_back();
+		lookups.back() = db_manager.GetDatabase(other.GetAttached().GetName());
+		if (lookups.back().get() == &other.GetAttached()) {
 			return true;
 		}
 	}

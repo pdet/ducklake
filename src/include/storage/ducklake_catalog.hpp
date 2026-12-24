@@ -245,6 +245,8 @@ public:
 	}
 	//! Whether a DuckLake that is attached under its name has the metadata catalog of this one
 	bool SharesMetadataCatalog();
+	//! Keeps the attached metadata database for the DuckLakes that share it, unless the registration has found it
+	void SetMetadataDatabase(DuckLakeTransaction &transaction);
 	bool IsInitialized() const {
 		return initialized;
 	}
@@ -614,10 +616,10 @@ private:
 	void EvictCacheEntries();
 	//! Fails when the name or the metadata catalog is taken, or the calling transaction holds writes under the name
 	void RegisterCatalog(ClientContext &context);
-	//! Whether a DuckLake has this DuckDB file attached, an ATTACH that names no metadata catalog takes that one
-	bool FindMetadataCatalog(ClientContext &context, vector<shared_ptr<AttachedDatabase>> &lookups);
-	//! Fails when the metadata catalog of the other DuckLake is not committed or lacks an option of this ATTACH
-	void TakeMetadataCatalog(ClientContext &context, DuckLakeCatalog &other);
+	//! Finds a DuckLake whose metadata database this one shares, an ATTACH that names no metadata catalog takes it
+	void FindMetadataCatalog();
+	//! Fails when the metadata catalog of the other DuckLake is not committed or lacks an option besides the type
+	void TakeMetadataCatalog(DuckLakeCatalog &other);
 	//! Returns whether no other DuckLake uses the metadata catalog
 	bool UnregisterCatalog();
 	//! Gives an entry loaded from the catalog the oid of its id, so it keeps its oid across snapshots
@@ -699,7 +701,9 @@ private:
 	QueryCallback query_callback;
 	//! Set once this DuckLake is registered
 	shared_ptr<DuckLakeAttachedCatalogs> attached_catalogs;
-	//! The transaction that attached this DuckLake, expired once it has ended
+	//! The metadata database if it is a DuckDB file and what attached it, guarded by the lock of attached_catalogs
+	weak_ptr<AttachedDatabase> metadata_database;
+	case_insensitive_map_t<Value> attached_parameters;
 	weak_ptr<DuckLakeTransaction> attaching_transaction;
 };
 

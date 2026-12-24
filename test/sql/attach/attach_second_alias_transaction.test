@@ -6,72 +6,56 @@ require ducklake
 
 require parquet
 
-# no other metadata connection sees a DuckLake before its transaction commits
+statement ok con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS first (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+
+statement ok con1
+CREATE TABLE first.t AS SELECT 1 AS i
+
+statement ok con1
+DETACH first
+
+# the first ATTACH has to be committed, also for another one in its transaction
 statement ok con1
 BEGIN
 
 statement ok con1
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
-
-statement error con1
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS second
-----
-database "lake" has the same metadata database and its ATTACH is not committed - attach this one after that COMMIT
-
-statement ok con1
-ROLLBACK
-
-statement ok con1
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
-
-statement ok con1
-CREATE TABLE lake.t AS SELECT 1 AS i
-
-statement ok con1
-DETACH lake
-
-statement ok con1
-BEGIN
-
-statement ok con1
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
-
-# a transaction that has read the DuckLake did not attach it
-statement ok con2
-BEGIN
-
-query I con2
-FROM lake.t
-----
-1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS first
 
 statement error con2
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS second
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
 ----
-Resource In Use Error: Failed to attach database: database "lake" has the same metadata database
+Resource In Use Error: Failed to attach database: database "first" has the same metadata database and its ATTACH is not committed - attach this one after that COMMIT
 
-statement ok con2
-ROLLBACK
-
-# the transaction of the first ATTACH takes it
-statement ok con1
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS second
-
-statement ok con1
-INSERT INTO second.t VALUES (2)
+statement error con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
+----
+database "first" has the same metadata database and its ATTACH is not committed - attach this one after that COMMIT
 
 statement ok con1
 COMMIT
 
-query I con2
-SELECT list(i ORDER BY i) FROM lake.t
-----
-[1, 2]
-
-# a second whose ATTACH failed keeps the metadata catalog until its transaction ends, only the first alias takes it up
 statement ok con1
-DETACH second
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
 
+# an OR REPLACE by another DuckLake has the name before its metadata database is attached
+statement ok con2
+BEGIN
+
+statement error con2
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS lake (META_NONSENSE 1)
+----
+nonsense
+
+statement error con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS second
+----
+metadata catalog "__ducklake_metadata_lake" is already used by database "lake"
+
+statement ok con2
+ROLLBACK
+
+# a second whose ATTACH failed keeps the metadata catalog until its transaction ends, the first takes it up again
 statement ok con2
 BEGIN
 
@@ -83,22 +67,30 @@ does not match existing data path
 statement ok con1
 DETACH lake
 
-# its name is free for another database
 statement ok con1
-ATTACH ':memory:' AS second
-
-statement error con1
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS third
-----
-is already attached by database "__ducklake_metadata_lake"
-
-statement ok con1
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
+ATTACH 'ducklake:{TEST_DIR}/./{BASE_TEST_NAME}.db' AS lake
 
 statement ok con2
 ROLLBACK
 
 query I con1
-SELECT count(*) FROM lake.t
+FROM lake.t
 ----
-2
+1
+
+# an OR REPLACE that fails leaves its metadata database under the name until its ROLLBACK
+statement ok con2
+BEGIN
+
+statement error con2
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS lake (BRANCH 'dev')
+----
+does not create or migrate a DuckLake
+
+statement error con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other
+----
+database "lake" has the same metadata database and its ATTACH is not committed
+
+statement ok con2
+ROLLBACK

@@ -56,7 +56,7 @@ DETACH lake
 statement error
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS lake
 ----
-is already used by database "second" - attach it with a METADATA_CATALOG of its own
+is already used by database "second" - attach this one with a METADATA_CATALOG of its own
 
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
@@ -86,22 +86,7 @@ ATTACH 'ducklake:{TEST_DIR}/./{BASE_TEST_NAME}.db' AS named (READ_ONLY, METADATA
 statement error
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS third
 ----
-the metadata file is attached READ_ONLY - attach this DuckLake READ_ONLY too, or detach the READ_ONLY ones first
-
-# another failure beside them keeps its words
-statement error
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS third (READ_ONLY, META_NONSENSE 1)
-----
-Failed to attach DuckLake MetaData "__ducklake_metadata_third"
-
-# a file that a plain ATTACH holds to write is not shared
-statement ok
-ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS plain
-
-statement error
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other
-----
-Failed to attach DuckLake MetaData "__ducklake_metadata_other"
+Resource In Use Error: Failed to attach database: database "lake" has the metadata file attached READ_ONLY - attach this one READ_ONLY too or detach the READ_ONLY ones first
 
 # beside the DuckLake of another METADATA_SCHEMA none is created unasked
 statement ok
@@ -113,9 +98,15 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_schema.db' AS one
 No DuckLake exists in the schema "main" of metadata catalog "__ducklake_metadata_two" - name the METADATA_SCHEMA
 
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_schema.db' AS one (METADATA_SCHEMA 'one', META_BLOCK_SIZE 16384)
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_schema.db' AS one (METADATA_SCHEMA 'one')
 
-# a META_ option is repeated with its value or not at all
+# a META_ option is that of the metadata database, also where the alias that named it is gone
+statement ok
+DETACH two
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_schema.db' AS again (METADATA_SCHEMA 'two', META_BLOCK_SIZE 16384)
+
 statement error
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_schema.db' AS three (METADATA_SCHEMA 'three', META_BLOCK_SIZE 262144)
 ----

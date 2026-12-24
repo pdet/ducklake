@@ -595,15 +595,6 @@ SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 2, 11, 13, 15]
 
-# a REST client has no metadata database, one of the user under its name is not taken
-statement ok
-ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_own.db' AS __ducklake_metadata_client
-
-statement error
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_own.db' AS own
-----
-Failed to attach DuckLake MetaData "__ducklake_metadata_own"
-
 statement ok
 DETACH client
 

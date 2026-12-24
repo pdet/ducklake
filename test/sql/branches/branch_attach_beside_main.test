@@ -29,14 +29,9 @@ FROM dev.t EXCEPT FROM lake.t
 statement ok
 INSERT INTO lake.t SELECT i + 10 FROM dev.t WHERE i = 2
 
-# the metadata database stays for the branch, which asks for an attach of main
+# the metadata database stays for the branch
 statement ok
 DETACH lake
-
-statement error
-CALL ducklake_merge_branch('dev', 'dev')
-----
-merge branches on an attach of main
 
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS again

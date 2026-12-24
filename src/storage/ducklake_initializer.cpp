@@ -290,17 +290,9 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	const string attach_query =
 	    "ATTACH OR REPLACE {METADATA_PATH} AS {METADATA_CATALOG_NAME_IDENTIFIER}" + GetAttachOptions();
 	auto result = transaction.GetMetadataManager().AttachMetadata(attach_query);
-	if (result->HasError() && result->GetErrorType() == ExceptionType::RESOURCE_IN_USE) {
-		for (auto &database : DatabaseManager::Get(context).GetDatabases()) {
-			// DuckDB opens a file once unless every ATTACH of it is READ_ONLY
-			if (database->IsReadOnly() && IsMetadataDatabase(catalog, *database)) {
-				result->ThrowIfError("Failed to attach database: the metadata file is attached READ_ONLY - attach this "
-				                     "DuckLake READ_ONLY too, or detach the READ_ONLY ones first\n");
-			}
-		}
-	}
 	result->ThrowIfError("Failed to attach DuckLake MetaData \"" + catalog.MetadataDatabaseName() + "\" at path + \"" +
 	                     catalog.MetadataPath() + "\"");
+	catalog.SetMetadataDatabase(transaction);
 	// the extension of the metadata database registers its profile when the ATTACH loads it
 	auto catalog_type = transaction.GetMetadataCatalog().GetCatalogType();
 	catalog.SetMetadataCatalogType(catalog_type);
