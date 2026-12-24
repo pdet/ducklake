@@ -101,7 +101,7 @@ DROP VIEW keep.r
 statement ok
 COMMENT ON VIEW dl.r IS 'main'
 
-# kid continues from the snapshot 15 of dev, the function creates no child of a branch
+# kid continues from the snapshot 15 of dev, a branch row by hand takes no snapshot of main or dev
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (3, 'kid', 1, 15)
 
@@ -327,6 +327,10 @@ SELECT (SELECT count(*) FROM tab.own.a), (SELECT sum(i) FROM tab.b), (SELECT cou
 ----
 8	55	10
 
+# tab drops the table 20, whose file, inlined row and inlined deletion stay for the drop of the branch
+statement ok
+DROP TABLE tab.b
+
 query TTT
 SELECT (SELECT list(partition_id ORDER BY partition_id) FROM meta.ducklake_partition_column),
        (SELECT list(sort_id ORDER BY sort_id) FROM meta.ducklake_sort_expression),
@@ -354,6 +358,8 @@ DETACH tab
 
 statement ok
 CALL ducklake_drop_branch('dl', 'tab')
+
+include test/template/branch_write_invariants.test_template
 
 include test/template/branch_table_row_ends.test_template
 

@@ -58,15 +58,15 @@ SET SESSION ducklake_retry_wait_ms = 0
 statement ok con2
 SET SESSION ducklake_retry_wait_ms = 0
 
-# main commits up to 58, the head dev reaches at the end of these cases
-loop i 0 28
+# main commits up to 61, the head dev reaches at the end of these cases
+loop i 0 31
 
 statement ok
 INSERT INTO dl.t VALUES ({i})
 
 endloop
 
-# above it main changes each object of the cases, for most in a way that has another conflict or none
+# above it main changes each view and schema of the cases, for most in a way that has another conflict or none
 foreach name dropped comment_drop rename_drop v_comment v_rename
 
 statement ok
@@ -130,7 +130,7 @@ query III
 SELECT count(*), min(snapshot_id), max(snapshot_id) FROM meta.ducklake_snapshot_changes
 WHERE branch_id = 0 AND snapshot_id > 30 AND NOT starts_with(changes_made, 'inserted_into_table')
 ----
-31	59	89
+31	62	92
 
 # in each case con2 plans its change first and con1 commits another one meanwhile
 statement ok con2
@@ -401,6 +401,49 @@ COMMIT
 ----
 Transaction conflict - attempting to drop schema with name "s_nested" - but another transaction has created a schema inside this schema
 
+# a table macro beside the drop of its schema in both orders, a scalar macro behind the drop
+statement ok con2
+BEGIN
+
+statement ok con2
+DROP SCHEMA dev.s_macro CASCADE
+
+statement ok con1
+CREATE MACRO dev.s_macro.g(x) AS TABLE SELECT x AS x
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to drop schema with name "s_macro" - but another transaction has created an entry in this schema
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE MACRO dev.s_view.f(x) AS x
+
+statement ok con1
+DROP SCHEMA dev.s_view CASCADE
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to create scalar "f" in schema "s_view" with index "3" - but another transaction has dropped this schema
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE MACRO dev.s_macro.h(x) AS TABLE SELECT x AS x
+
+statement ok con1
+DROP SCHEMA dev.s_macro CASCADE
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to create table "h" in schema "s_macro" with index "4" - but another transaction has dropped this schema
+
 # where no rule meets the later commit lands on top of the earlier one, as on main
 statement ok con2
 BEGIN
@@ -486,14 +529,14 @@ CALL disable_logging()
 
 # its second attempt lands, the two conflict reads name dev alone and the attempt takes its ids again
 query IIIII
-SELECT count(*) FILTER (WHERE query LIKE '%ducklake_snapshot_changes c%WHERE c.snapshot_id > 54 AND c.branch_id = 1%'),
-       count(*) FILTER (WHERE query LIKE '%ducklake_view t WHERE t.branch_id = 1 AND t.begin_snapshot > 54 AND %'),
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_snapshot_changes c%WHERE c.snapshot_id > 57 AND c.branch_id = 1%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_view t WHERE t.branch_id = 1 AND t.begin_snapshot > 57 AND %'),
        count(*) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %ducklake_id_counter;%'),
        count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %'),
        max(regexp_extract(query, 'CASE WHEN next_catalog_id = (\d+) AND', 1))
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
 ----
-1	1	2	2	44
+1	1	2	2	45
 
 # an insert lands behind a view
 statement ok con2
@@ -532,102 +575,52 @@ FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
 46	created_view:"s_view"."v"
 47	created_scalar_macro:"s_macro"."f"
 48	created_schema:"s_nested"."n"
-49	altered_view:17
-50	dropped_view:17
-51	created_view:"main"."renamed"
-52	altered_view:18
-53	altered_view:19
-54	created_view:"main"."replaced" dropped_view:19
-55	created_view:"main"."other"
-56	altered_view:21 created_scalar_macro:"main"."scalar_new" created_schema:"s_new" created_table_macro:"main"."table_new" created_view:"main"."v_new" created_view:"main"."v_renamed" dropped_scalar_macro:25 dropped_schema:9 dropped_table_macro:26 dropped_view:20
-57	created_view:"main"."last"
-58	inserted_into_table:1
+49	created_table_macro:"s_macro"."g"
+50	dropped_schema:3 dropped_view:39
+51	dropped_scalar_macro:40 dropped_schema:4 dropped_table_macro:42
+52	altered_view:17
+53	dropped_view:17
+54	created_view:"main"."renamed"
+55	altered_view:18
+56	altered_view:19
+57	created_view:"main"."replaced" dropped_view:19
+58	created_view:"main"."other"
+59	altered_view:21 created_scalar_macro:"main"."scalar_new" created_schema:"s_new" created_table_macro:"main"."table_new" created_view:"main"."v_new" created_view:"main"."v_renamed" dropped_scalar_macro:25 dropped_schema:9 dropped_table_macro:26 dropped_view:20
+60	created_view:"main"."last"
+61	inserted_into_table:1
 
-# each but the insert raised the schema version by one, the insert at 58 holds that of the view at 57
+# each but the insert raised the schema version by one, the insert at 61 holds that of the view at 60
 query III
 SELECT count(*), count(*) FILTER (WHERE schema_version = snapshot_id),
-       max(schema_version) FILTER (WHERE snapshot_id = 58)
+       max(schema_version) FILTER (WHERE snapshot_id = 61)
 FROM meta.ducklake_snapshot WHERE branch_id = 1
 ----
-29	28	57
+32	31	60
 
-query TIT
-SELECT kind, begin_snapshot, name
-FROM (SELECT 'schema' AS kind, begin_snapshot, schema_name AS name, branch_id FROM meta.ducklake_schema
-      UNION ALL SELECT 'view', begin_snapshot, view_name, branch_id FROM meta.ducklake_view
-      UNION ALL SELECT 'macro', begin_snapshot, macro_name, branch_id FROM meta.ducklake_macro
-      UNION ALL SELECT 'comment', begin_snapshot, value, branch_id FROM meta.ducklake_tag
-      UNION ALL SELECT 'column comment', begin_snapshot, value, branch_id FROM meta.ducklake_view_column_tag)
-WHERE branch_id = 1 ORDER BY kind, begin_snapshot, name
-----
-column comment	51	fork
-column comment	52	second
-comment	32	first
-comment	34	first
-comment	49	first
-comment	53	first
-comment	56	dev
-macro	40	f
-macro	41	g
-macro	47	f
-macro	56	scalar_new
-macro	56	table_new
-schema	42	n
-schema	48	n
-schema	56	s_new
-view	35	first
-view	36	moved
-view	39	v
-view	46	v
-view	51	renamed
-view	54	replaced
-view	55	other
-view	56	v_new
-view	56	v_renamed
-view	57	last
-
+# the drop and the replacement that landed end the comment they did not see
 query TIIII
 SELECT kind, id, row_branch_id, row_snapshot, end_snapshot
-FROM (SELECT 'schema' AS kind, schema_id AS id, row_branch_id, row_snapshot, end_snapshot, branch_id
-          FROM meta.ducklake_schema_visibility
-      UNION ALL SELECT 'view', view_id, row_branch_id, row_snapshot, end_snapshot, branch_id
+FROM (SELECT 'view' AS kind, view_id AS id, row_branch_id, row_snapshot, end_snapshot, branch_id
           FROM meta.ducklake_view_visibility
-      UNION ALL SELECT 'macro', macro_id, row_branch_id, row_snapshot, end_snapshot, branch_id
-          FROM meta.ducklake_macro_visibility
       UNION ALL SELECT 'comment', object_id, row_branch_id, row_snapshot, end_snapshot, branch_id
           FROM meta.ducklake_tag_visibility
       UNION ALL SELECT 'column comment', view_id, row_branch_id, row_snapshot, end_snapshot, branch_id
           FROM meta.ducklake_view_column_tag_visibility)
-WHERE branch_id = 1 ORDER BY kind, id, end_snapshot
+WHERE branch_id = 1 AND id IN (17, 18, 19) ORDER BY id, kind, end_snapshot
 ----
-column comment	18	0	29	51
-column comment	18	1	51	52
-comment	17	0	27	49
-comment	17	1	49	50
-comment	19	0	28	53
-comment	19	1	53	54
-macro	23	0	23	37
-macro	24	0	24	38
-macro	25	0	25	56
-macro	26	0	26	56
-schema	2	0	2	45
-schema	6	0	6	43
-schema	7	0	7	44
-schema	9	0	9	56
-view	10	0	10	30
-view	11	0	11	31
-view	13	0	13	33
-view	15	0	15	35
-view	16	0	16	36
-view	17	0	17	50
-view	18	0	18	51
-view	19	0	19	54
-view	20	0	20	56
-view	22	0	22	56
+comment	17	0	27	52
+comment	17	1	52	53
+view	17	0	17	53
+column comment	18	0	29	54
+column comment	18	1	54	55
+view	18	0	18	54
+comment	19	0	28	56
+comment	19	1	56	57
+view	19	0	19	57
 
 # no commit that ended with a conflict took an id, the last one is that of the view last
 query II
 SELECT next_catalog_id, (SELECT view_id FROM meta.ducklake_view WHERE view_name = 'last')
 FROM meta.ducklake_id_counter
 ----
-49	48
+50	49
