@@ -47,7 +47,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BAS
 
 endloop
 
-# two commits of dev catch up with the snapshot 3 of main, so both commits of a pair below take the same number
+# two commits bring dev to the snapshot 3 of main, so both commits of each order in the first part share a number
 foreach old,new i,j j,i
 
 statement ok
