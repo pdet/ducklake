@@ -1,0 +1,200 @@
+# Calls for dev whose listing the readers of its shared commits leave behind, inside a loop level, needs the listing gate
+
+# the other thread works through an attach of its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_SCHEMA '{schema}')
+
+# t has the id 1, main holds the snapshots 1 and 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# dev has the id 1 and inserts 10 and 11 as its snapshots 3 and 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+DETACH at_dev
+
+# kid has the id 2 and continues from snapshot 4 of dev, low has the id 3 and continues from snapshot 6 of kid
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (METADATA_SCHEMA '{schema}', BRANCH 'kid',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+INSERT INTO at_kid.t VALUES (21)
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (METADATA_SCHEMA '{schema}', BRANCH 'low',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_low.t VALUES (30)
+
+statement ok
+DETACH at_low
+
+# dev and kid share snapshot 3 of the row 1, which holds no name behind the reset
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	kid	1	4
+3	low	2	6
+4	dev	1	3
+
+# a dry run lists the four rows, then a drop of low and a drop of kid land
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# a transaction that keeps its snapshot answers with the branches as it listed them
+onlyif threadid=0&&level=rr
+query TII
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+ORDER BY ALL
+----
+dev	3	7
+kid	4	8
+kid	5	9
+kid	6	10
+kid	7	11
+low	7	11
+
+# a call that reads the rows of the moment lists the branches again, no other branch reads a commit of dev now
+onlyif threadid=0&&level=rc
+query TII
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+ORDER BY ALL
+----
+dev	3	7
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'low')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'kid')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# kid and low again, both dev and kid continue from snapshot 3 of the row without a name
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (METADATA_SCHEMA '{schema}', BRANCH 'kid',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (22)
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'kid')
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+1	NULL	0	2
+4	dev	1	3
+5	kid	1	3
+6	low	5	4
+
+# the call of a rebase of dev lists the five rows, then a drop of low and a drop of kid land
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0&&level=rr
+query TI
+SELECT branch_name, count(*) FROM ducklake_rebase_branch('dl', 'dev') GROUP BY ALL ORDER BY ALL
+----
+dev	1
+kid	2
+
+onlyif threadid=0&&level=rc
+query TI
+SELECT branch_name, count(*) FROM ducklake_rebase_branch('dl', 'dev') GROUP BY ALL ORDER BY ALL
+----
+dev	1
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'low')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'kid')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+7	dev	0	12
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 2, 10]
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH other
