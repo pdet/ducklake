@@ -199,3 +199,39 @@ SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_low.t
 [1, 2, 3, 10, 11, 31]	[0, 1, 2, 3, 4, 5]
 
 include test/template/branch_write_invariants.test_template
+
+# a refusal of both names dev as the target: by hand a delete file of kid3 on a data file without a row, then a drop
+statement ok
+CALL ducklake_create_branch('dl', 'kid3', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid3 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid3', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_kid3.t WHERE i = 3
+
+statement ok
+DETACH at_kid3
+
+statement ok
+INSERT INTO at_dev.t VALUES (13)
+
+statement ok
+DETACH at_dev
+
+statement ok
+UPDATE meta.ducklake_delete_file SET data_file_id = 99 WHERE delete_file_id = 11
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid3', resolve_tables => MAP {1: 'both'})
+----
+table 1 cannot take both: branch "dev" holds no row of data file 99 any more, which snapshot 15 of the branch deleted from
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'dropped_table:1' WHERE branch_id = 1 AND snapshot_id = 15
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid3', resolve_tables => MAP {1: 'both'})
+----
+Cannot merge branch "kid3", table 1 cannot take both: snapshot 15 of branch "dev" dropped it
