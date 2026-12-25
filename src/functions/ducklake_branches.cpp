@@ -286,7 +286,7 @@ static unique_ptr<FunctionData> CurrentBranchBind(ClientContext &context, TableF
 	if (catalog.SupportsBranching()) {
 		row.push_back(Value::BIGINT(NumericCast<int64_t>(catalog.AttachedBranchId())));
 		// the name is the one the attach was given, main in any spelling is main
-		row.emplace_back(catalog.OnBranch() ? catalog.AttachedBranchName() : string("main"));
+		row.emplace_back(catalog.BranchName());
 	} else {
 		// a catalog before 2.0 has no branch, main included
 		row.emplace_back(LogicalType::BIGINT);

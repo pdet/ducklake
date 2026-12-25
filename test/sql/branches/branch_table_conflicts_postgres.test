@@ -1,0 +1,108 @@
+# name: test/sql/branches/branch_table_conflicts_postgres.test
+# description: the options of two attaches on PostgreSQL that lead to one DuckLake for the rows both branches changed
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+# a branch is written at the default isolation level alone, main can be attached at another one
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 1, 1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+UPDATE dl.t SET a = 10
+
+statement ok
+UPDATE dev.t SET b = 20
+
+query II
+SELECT joined_row, conflicting_columns FROM ducklake_table_conflicts('dev', 'main', 't', 'main')
+----
+{'id': 1, 'a': 10, 'b': 20}	[]
+
+query II
+SELECT joined_row, conflicting_columns FROM ducklake_table_conflicts('dl', 'main', 't', 'dev')
+----
+{'id': 1, 'a': 10, 'b': 20}	[]
+
+statement ok
+DETACH dl
+
+# the same path with a secret can be another database
+statement ok
+CREATE SECRET other_database (TYPE postgres)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    META_SECRET 'other_database', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+FROM ducklake_table_conflicts('dev', 'main', 't', 'main')
+----
+Binder Error: Branch "main" is not attached: attach it with the metadata options of "dev" to compare its rows
+
+# two schemas whose names differ in case hold two DuckLakes
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+foreach lake,schema upper,Table_Conflicts lower,table_conflicts
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {lake} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{lake}',
+    METADATA_SCHEMA '{schema}')
+
+statement ok
+CREATE TABLE {lake}.t AS SELECT 1 AS id
+
+statement ok
+CALL ducklake_create_branch('{lake}', 'dev')
+
+endloop
+
+statement ok
+DETACH lower
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lower_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_lower',
+    METADATA_SCHEMA 'table_conflicts', BRANCH 'dev')
+
+statement error
+FROM ducklake_table_conflicts('lower_dev', 'main', 't', 'main')
+----
+Binder Error: Branch "main" is not attached: attach it with the metadata options of "lower_dev" to compare its rows
+
+foreach attach,schema upper,Table_Conflicts lower_dev,table_conflicts
+
+statement ok
+DETACH {attach}
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA "{schema}" CASCADE')
+
+endloop

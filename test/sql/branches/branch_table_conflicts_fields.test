@@ -1,0 +1,111 @@
+# name: test/sql/branches/branch_table_conflicts_fields.test
+# description: the rows two branches both changed where a column of one side cannot hold the value of the other
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# over Quack one statement cannot read two attaches that share a metadata catalog
+statement ok
+SET VARIABLE dev_catalog = CASE WHEN '{DUCKLAKE_CONNECTION}' LIKE 'quack:%' THEN 'meta_dev' ELSE 'meta' END
+
+set variable dev_catalog <variable:dev_catalog>
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, mark INTEGER, renamed STRUCT(k INTEGER, x INTEGER), only_field STRUCT(x INTEGER),
+    dropped STRUCT(k INTEGER, x INTEGER)[], made_again MAP(VARCHAR, STRUCT(k INTEGER, x INTEGER)), wide BIGINT,
+    spaced STRUCT("a b" INTEGER), amount DECIMAL(10, 4))
+
+statement ok
+INSERT INTO dl.t SELECT i, 0, {'k': 0, 'x': i}, {'x': i}, [{'k': 0, 'x': i}], MAP {'a': {'k': 0, 'x': i}}, i,
+    {'a b': i}, i FROM range(1, 7) r(i)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{dev_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+# a DOUBLE has no value for this number and rounds it to the one below
+statement ok
+UPDATE dev.t SET mark = 1, wide = 9007199254740993
+
+# and it rounds the largest BIGINT to a number that a BIGINT cannot hold
+statement ok
+UPDATE dev.t SET wide = 9223372036854775807 WHERE id = 6
+
+statement ok
+ALTER TABLE dl.t RENAME renamed.x TO y
+
+statement ok
+ALTER TABLE dl.t RENAME only_field.x TO y
+
+statement ok
+ALTER TABLE dl.t DROP COLUMN dropped.element.x
+
+statement ok
+ALTER TABLE dl.t DROP COLUMN made_again.value.x
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN made_again.value.x INTEGER
+
+statement ok
+ALTER TABLE dl.t ALTER wide TYPE DOUBLE
+
+statement ok
+ALTER TABLE dl.t ALTER spaced TYPE STRUCT("a b" BIGINT)
+
+statement ok
+ALTER TABLE dl.t ALTER amount TYPE DECIMAL(12, 4)
+
+statement ok
+UPDATE dl.t SET renamed = {'k': 5, 'y': 1} WHERE id = 1
+
+statement ok
+UPDATE dl.t SET only_field = {'y': 5} WHERE id = 2
+
+statement ok
+UPDATE dl.t SET dropped = [{'k': 5}] WHERE id = 3
+
+statement ok
+UPDATE dl.t SET made_again = MAP {'a': {'k': 0, 'x': 5}} WHERE id = 4
+
+statement ok
+UPDATE dl.t SET wide = 9007199254740992 WHERE id = 5
+
+statement ok
+UPDATE dl.t SET mark = 1, spaced = {'a b': 5}, amount = 1.0001 WHERE id = 6
+
+# a column keeps the value of the branch where main renamed or dropped a nested field, a new one of the name is another
+query III
+SELECT rowid, joined_row = branch_row, conflicting_columns
+FROM ducklake_table_conflicts('dev', 'main', 't', 'main') ORDER BY rowid
+----
+0	true	[renamed]
+1	true	[only_field]
+2	true	[dropped]
+3	true	[made_again]
+4	true	[wide]
+5	false	[]
+
+query II
+SELECT joined_row.spaced, joined_row.amount
+FROM ducklake_table_conflicts('dev', 'main', 't', 'main') WHERE rowid = 5
+----
+{'a b': 5}	1.0001
+
+query III
+SELECT DISTINCT joined_row.mark, joined_row.wide = branch_row.wide, conflicting_columns
+FROM ducklake_table_conflicts('dl', 'main', 't', 'dev')
+----
+1	true	[wide]

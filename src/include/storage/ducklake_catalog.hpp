@@ -243,6 +243,8 @@ public:
 	bool OwnsMetadataDatabase() const {
 		return metadata_type != "rest";
 	}
+	//! A database that is attached at a branch of this DuckLake, or none
+	shared_ptr<AttachedDatabase> FindAttachOfBranch(DuckLakeTransaction &transaction, idx_t branch_id);
 	//! Whether a DuckLake that is attached under its name has the metadata catalog of this one
 	bool SharesMetadataCatalog();
 	bool IsInitialized() const {
@@ -422,6 +424,10 @@ public:
 	}
 	bool OnBranch() const {
 		return attached_chain.OnBranch();
+	}
+	//! The name of the branch the catalog is attached at, also for main
+	string BranchName() const {
+		return OnBranch() ? options.branch_name : "main";
 	}
 	//! The name the BRANCH option of the attach gave, empty without the option
 	const string &AttachedBranchName() const {

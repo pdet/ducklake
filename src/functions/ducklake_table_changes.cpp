@@ -23,22 +23,14 @@ ON d.snapshot_id = i.snapshot_id AND d.rowid = i.rowid
 	                          call, call, call, call);
 }
 
-//! Keeps the deletion a row id starts with and the insertion it ends with
-static string TableNetChangesMacroBody(const string &call) {
-	// list_unique tells two images apart without the collation of the session
-	// a second window stands above the check because a filter of a caller can run ahead of QUALIFY
+string DuckLakeTableInsertionsFunction::RowEndsQuery(const string &image, const string &call) {
 	return StringUtil::Format(R"(
-SELECT snapshot_id, rowid,
-       CASE WHEN first_value(change_type) OVER row_ends = last_value(change_type) OVER row_ends THEN change_type
-            WHEN change_type = 'insert' THEN 'update_postimage' ELSE 'update_preimage' END AS change_type,
-       image.*
-FROM (
     SELECT max(snapshot_id) OVER row_events AS snapshot_id, rowid, change_type, image
     FROM (
-        SELECT snapshot_id, rowid, 'insert' AS change_type, struct_pack(*COLUMNS(*)) AS image
+        SELECT snapshot_id, rowid, 'insert' AS change_type, %s AS image
         FROM ducklake_table_insertions%s
         UNION ALL
-        SELECT snapshot_id, rowid, 'delete', struct_pack(*COLUMNS(*))
+        SELECT snapshot_id, rowid, 'delete', %s
         FROM ducklake_table_deletions%s
     )
     WINDOW row_events AS (PARTITION BY rowid ORDER BY snapshot_id ASC, change_type ASC
@@ -50,12 +42,25 @@ FROM (
                             'can leave them')
                  WHEN change_type = 'insert' THEN lead(change_type) OVER row_events IS NULL
                  ELSE lag(change_type) OVER row_events IS NULL END
-)
+)",
+	                          image, call, image, call);
+}
+
+//! Keeps the deletion a row id starts with and the insertion it ends with
+static string TableNetChangesMacroBody(const string &call) {
+	// list_unique tells two images apart without the collation of the session
+	// a second window stands above the check because a filter of a caller can run ahead of QUALIFY
+	return StringUtil::Format(R"(
+SELECT snapshot_id, rowid,
+       CASE WHEN first_value(change_type) OVER row_ends = last_value(change_type) OVER row_ends THEN change_type
+            WHEN change_type = 'insert' THEN 'update_postimage' ELSE 'update_preimage' END AS change_type,
+       image.*
+FROM (%s)
 WINDOW row_ends AS (PARTITION BY rowid)
 QUALIFY first_value(change_type) OVER row_ends = last_value(change_type) OVER row_ends
     OR list_unique([first_value(image) OVER row_ends, last_value(image) OVER row_ends]) = 2
 )",
-	                          call, call);
+	                          DuckLakeTableInsertionsFunction::RowEndsQuery("struct_pack(*COLUMNS(*))", call));
 }
 
 static unique_ptr<CreateMacroInfo> TableChangesMacro(const char *name, const char *fourth_parameter,

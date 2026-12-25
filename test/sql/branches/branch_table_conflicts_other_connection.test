@@ -1,0 +1,23 @@
+# name: test/sql/branches/branch_table_conflicts_other_connection.test
+# description: the rows two branches both changed in a transaction that began before the branch was made again
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# over Quack one statement cannot read two attaches that share a metadata catalog
+statement ok
+SET VARIABLE dev_catalog = CASE WHEN '{DUCKLAKE_CONNECTION}' LIKE 'quack:%' THEN 'meta_dev' ELSE 'meta' END
+
+set variable dev_catalog <variable:dev_catalog>
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_table_conflicts_other_connection.test_template

@@ -1,0 +1,66 @@
+# name: test/sql/branches/branch_table_conflicts_schemas.test
+# description: the rows two branches both changed in tables of one name in several schemas
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# over Quack one statement cannot read two attaches that share a metadata catalog
+statement ok
+SET VARIABLE dev_catalog = CASE WHEN '{DUCKLAKE_CONNECTION}' LIKE 'quack:%' THEN 'meta_dev' ELSE 'meta' END
+
+set variable dev_catalog <variable:dev_catalog>
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE SCHEMA dl.p
+
+foreach schema p.s s "x.y"
+
+statement ok
+CREATE SCHEMA dl.{schema}
+
+statement ok
+CREATE TABLE dl.{schema}."it's" (place VARCHAR, a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO dl.{schema}."it's" VALUES ('{schema}', 1, 1)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{dev_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+foreach schema p.s s "x.y"
+
+statement ok
+UPDATE dl.{schema}."it's" SET a = 2
+
+statement ok
+UPDATE dev.{schema}."it's" SET b = 2
+
+query IIII
+SELECT joined_row.place = '{schema}', joined_row.a, joined_row.b, conflicting_columns
+FROM ducklake_table_conflicts('dev', '{schema}', 'it''s', 'main')
+----
+true	2	2	[]
+
+endloop
+
+# a schema name with a dot is found without the quotes too
+query II
+SELECT joined_row.a, joined_row.b FROM ducklake_table_conflicts('dev', 'x.y', 'it''s', 'main')
+----
+2	2

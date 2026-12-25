@@ -141,6 +141,11 @@ public:
 	DuckLakeTablesChangedSinceFunction();
 };
 
+class DuckLakeTableConflictsFunction : public TableFunction {
+public:
+	DuckLakeTableConflictsFunction();
+};
+
 class DuckLakeTableInfoFunction : public DuckLakeBaseMetadataFunction {
 public:
 	DuckLakeTableInfoFunction();
@@ -153,6 +158,8 @@ public:
 	static unique_ptr<CreateMacroInfo> GetDuckLakeTableChanges();
 	static unique_ptr<CreateMacroInfo> GetDuckLakeTableChangesSince();
 	static unique_ptr<CreateMacroInfo> GetDuckLakeTableNetChangesSince();
+	//! The deletion each row id starts with and the insertion it ends with, call follows the names of the row functions
+	static string RowEndsQuery(const string &image, const string &call);
 };
 
 class DuckLakeTableDeletionsFunction {

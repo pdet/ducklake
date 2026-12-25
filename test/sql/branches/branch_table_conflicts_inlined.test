@@ -1,0 +1,82 @@
+# name: test/sql/branches/branch_table_conflicts_inlined.test
+# description: the rows two branches both changed as inlined rows, and beside maintenance of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# over Quack one statement cannot read two attaches that share a metadata catalog
+statement ok
+SET VARIABLE dev_catalog = CASE WHEN '{DUCKLAKE_CONNECTION}' LIKE 'quack:%' THEN 'meta_dev' ELSE 'meta' END
+
+set variable dev_catalog <variable:dev_catalog>
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, a INTEGER, b INTEGER)
+
+# 20 rows are too many to be inlined
+statement ok
+INSERT INTO dl.t SELECT i, i, i FROM range(20) r(i)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{dev_catalog}', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+statement ok
+UPDATE dl.t SET a = 100 WHERE id IN (1, 2)
+
+statement ok
+UPDATE dl.t SET a = 200 WHERE id = 2
+
+statement ok
+DELETE FROM dl.t WHERE id IN (3, 4)
+
+statement ok
+UPDATE dev.t SET b = 100 WHERE id IN (1, 2, 3)
+
+statement ok
+UPDATE dev.t SET b = 200 WHERE id = 2
+
+statement ok
+DELETE FROM dev.t WHERE id = 4
+
+# maintenance of main moves rows between the catalog and its files and changes no row
+foreach maintenance none flush rewrite merge
+
+onlyif maintenance=flush
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+onlyif maintenance=rewrite
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+onlyif maintenance=merge
+statement ok
+INSERT INTO dl.t SELECT i, i, i FROM range(20, 40) r(i)
+
+onlyif maintenance=merge
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+query IIIIII
+SELECT * FROM ducklake_table_conflicts('dev', 'main', 't', 'main') ORDER BY rowid
+----
+1	{'id': 1, 'a': 1, 'b': 1}	{'id': 1, 'a': 1, 'b': 100}	{'id': 1, 'a': 100, 'b': 1}	{'id': 1, 'a': 100, 'b': 100}	[]
+2	{'id': 2, 'a': 2, 'b': 2}	{'id': 2, 'a': 2, 'b': 200}	{'id': 2, 'a': 200, 'b': 2}	{'id': 2, 'a': 200, 'b': 200}	[]
+3	{'id': 3, 'a': 3, 'b': 3}	{'id': 3, 'a': 3, 'b': 100}	NULL	NULL	NULL
+4	{'id': 4, 'a': 4, 'b': 4}	NULL	NULL	NULL	NULL
+
+endloop

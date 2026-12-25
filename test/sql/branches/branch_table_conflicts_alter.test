@@ -1,0 +1,202 @@
+# name: test/sql/branches/branch_table_conflicts_alter.test
+# description: the rows two branches both changed in a table that main altered since
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# over Quack one statement cannot read two attaches that share a metadata catalog
+statement ok
+SET VARIABLE dev_catalog = CASE WHEN '{DUCKLAKE_CONNECTION}' LIKE 'quack:%' THEN 'meta_dev' ELSE 'meta' END
+
+set variable dev_catalog <variable:dev_catalog>
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.goods (id INTEGER, "Price" INTEGER, old VARCHAR, size STRUCT(x INTEGER), "it's" INTEGER, rowid INTEGER)
+
+statement ok
+INSERT INTO dl.goods SELECT i, i * 100, 'old', {'x': i}, i, -i FROM range(1, 8) r(i)
+
+statement ok
+CREATE TABLE dl.counts AS SELECT 1 AS id, 0 AS a, 0 AS b
+
+statement ok
+CREATE TABLE dl.dropped (id INTEGER)
+
+statement ok
+CREATE TABLE dl.made_again (id INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{dev_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+UPDATE dev.goods SET "it's" = 0
+
+statement ok
+UPDATE dev.goods SET old = 'dev' WHERE id = 7
+
+statement ok
+UPDATE dev.counts SET b = 3
+
+statement ok
+ALTER TABLE dl.goods RENAME price TO cost
+
+statement ok
+ALTER TABLE dl.goods ALTER cost TYPE BIGINT
+
+statement ok
+ALTER TABLE dl.goods ADD COLUMN stock INTEGER DEFAULT 5
+
+# a new column takes the name that the renamed one had
+statement ok
+ALTER TABLE dl.goods ADD COLUMN price INTEGER
+
+statement ok
+ALTER TABLE dl.goods ADD COLUMN size.y INTEGER
+
+statement ok
+ALTER TABLE dl.goods DROP old
+
+statement ok
+ALTER TABLE dl.goods RENAME TO wares
+
+# values for a renamed column, one too large for the branch and a NULL, a column and a field that the branch lacks
+statement ok
+UPDATE dl.wares SET cost = 1 WHERE id = 1
+
+statement ok
+UPDATE dl.wares SET cost = 5000000000 WHERE id IN (2, 4)
+
+statement ok
+UPDATE dl.wares SET stock = 6 WHERE id = 3
+
+statement ok
+UPDATE dl.wares SET size = {'x': 9, 'y': 9} WHERE id = 4
+
+statement ok
+UPDATE dl.wares SET cost = NULL, size = {'x': 9, 'y': NULL} WHERE id = 5
+
+statement ok
+UPDATE dl.wares SET rowid = 77 WHERE id IN (6, 7)
+
+statement ok
+ALTER TABLE dl.counts DROP a
+
+statement ok
+ALTER TABLE dl.counts ADD COLUMN c INTEGER
+
+statement ok
+UPDATE dl.counts SET b = 1, c = 2
+
+query III
+SELECT base_row, joined_row, conflicting_columns
+FROM ducklake_table_conflicts('dev', 'main', 'goods', 'main') ORDER BY rowid
+----
+{'id': 1, 'cost': 1, 'size': {'x': 1, 'y': NULL}, 'it\'s': 1, 'rowid': -1, 'stock': 5, 'price': NULL}	{'id': 1, 'Price': 1, 'old': old, 'size': {'x': 1}, 'it\'s': 0, 'rowid': -1}	[]
+{'id': 2, 'cost': 5000000000, 'size': {'x': 2, 'y': NULL}, 'it\'s': 2, 'rowid': -2, 'stock': 5, 'price': NULL}	{'id': 2, 'Price': 200, 'old': old, 'size': {'x': 2}, 'it\'s': 0, 'rowid': -2}	[Price]
+{'id': 3, 'cost': 300, 'size': {'x': 3, 'y': NULL}, 'it\'s': 3, 'rowid': -3, 'stock': 6, 'price': NULL}	{'id': 3, 'Price': 300, 'old': old, 'size': {'x': 3}, 'it\'s': 0, 'rowid': -3}	[stock]
+{'id': 4, 'cost': 5000000000, 'size': {'x': 9, 'y': 9}, 'it\'s': 4, 'rowid': -4, 'stock': 5, 'price': NULL}	{'id': 4, 'Price': 400, 'old': old, 'size': {'x': 4}, 'it\'s': 0, 'rowid': -4}	[Price, size]
+{'id': 5, 'cost': NULL, 'size': {'x': 9, 'y': NULL}, 'it\'s': 5, 'rowid': -5, 'stock': 5, 'price': NULL}	{'id': 5, 'Price': NULL, 'old': old, 'size': {'x': 9}, 'it\'s': 0, 'rowid': -5}	[]
+{'id': 6, 'cost': 600, 'size': {'x': 6, 'y': NULL}, 'it\'s': 6, 'rowid': 77, 'stock': 5, 'price': NULL}	{'id': 6, 'Price': 600, 'old': old, 'size': {'x': 6}, 'it\'s': 0, 'rowid': 77}	[]
+{'id': 7, 'cost': 700, 'size': {'x': 7, 'y': NULL}, 'it\'s': 7, 'rowid': 77, 'stock': 5, 'price': NULL}	{'id': 7, 'Price': 700, 'old': dev, 'size': {'x': 7}, 'it\'s': 0, 'rowid': 77}	[]
+
+# seen from main a column it dropped is in conflict only where the branch changed it
+query III
+SELECT rowid, joined_row, conflicting_columns
+FROM ducklake_table_conflicts('dl', 'main', 'wares', 'dev') WHERE rowid IN (1, 3, 6) ORDER BY rowid
+----
+1	{'id': 2, 'cost': 5000000000, 'size': {'x': 2, 'y': NULL}, 'it\'s': 0, 'rowid': -2, 'stock': 5, 'price': NULL}	[]
+3	{'id': 4, 'cost': 5000000000, 'size': {'x': 9, 'y': 9}, 'it\'s': 0, 'rowid': -4, 'stock': 5, 'price': NULL}	[]
+6	{'id': 7, 'cost': 700, 'size': {'x': 7, 'y': NULL}, 'it\'s': 0, 'rowid': 77, 'stock': 5, 'price': NULL}	[old]
+
+# an attach at a snapshot lists the rows with the columns of the head, as its change feeds do
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 6)
+
+query II
+SELECT joined_row, conflicting_columns FROM ducklake_table_conflicts('old', 'main', 'counts', 'dev')
+----
+{'id': 1, 'b': 1, 'c': 2}	[b]
+
+statement ok
+DETACH dl
+
+query III
+SELECT base_row, joined_row, conflicting_columns FROM ducklake_table_conflicts('dev', 'main', 'counts', 'main')
+----
+{'id': 1, 'b': 1, 'c': 2}	{'id': 1, 'a': 0, 'b': 3}	[b, c]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a joined row has the types of the attached branch
+query II
+SELECT DISTINCT typeof(joined_row.price), typeof(joined_row.size)
+FROM ducklake_table_conflicts('dev', 'main', 'goods', 'main')
+----
+INTEGER	STRUCT(x INTEGER)
+
+# a table is the same one by its id, one of the same name is another table
+statement ok
+DROP TABLE dl.dropped
+
+statement error
+FROM ducklake_table_conflicts('dev', 'main', 'dropped', 'main')
+----
+Invalid Input Error: Table "dropped" does not exist at the head of branch "main"
+
+statement ok
+DROP TABLE dl.made_again
+
+statement ok
+CREATE TABLE dl.made_again (id INTEGER)
+
+statement error
+FROM ducklake_table_conflicts('dev', 'main', 'made_again', 'main')
+----
+Invalid Input Error: Table "made_again" does not exist at the head of branch "main"
+
+statement error
+FROM ducklake_table_conflicts('dl', 'main', 'made_again', 'dev')
+----
+Invalid Input Error: Table "made_again" does not exist at the head of branch "dev"
+
+# the head has the table under the name it had before the open transaction
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.wares RENAME TO things
+
+query I
+SELECT count(*) FROM ducklake_table_conflicts('dl', 'main', 'wares', 'dev')
+----
+7
+
+query I
+SELECT count(*) FROM ducklake_table_conflicts('dev', 'main', 'goods', 'main')
+----
+7
+
+statement error
+FROM ducklake_table_conflicts('dl', 'main', 'things', 'dev')
+----
+Catalog Error: Table with name things does not exist
+
+statement ok
+ROLLBACK

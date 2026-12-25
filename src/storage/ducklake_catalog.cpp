@@ -2035,6 +2035,44 @@ bool DuckLakeCatalog::SharesMetadataCatalog() {
 	return false;
 }
 
+//! The options of an ATTACH that say which metadata database it opens
+static case_insensitive_map_t<Value> MetadataDatabaseOptions(const DuckLakeCatalog &catalog) {
+	auto options = catalog.MetadataParameters();
+	options["type"] = Value(catalog.MetadataType());
+	options["path"] = Value(catalog.MetadataPath());
+	// the isolation level says how the database is read
+	options.erase("isolation_level");
+	return options;
+}
+
+shared_ptr<AttachedDatabase> DuckLakeCatalog::FindAttachOfBranch(DuckLakeTransaction &transaction, idx_t branch_id) {
+	// each ATTACH of a metadata database in memory opens another one
+	bool in_memory = transaction.GetMetadataCatalog().InMemory();
+	auto database_options = MetadataDatabaseOptions(*this);
+	// PostgreSQL tells schemas apart by the case of their names
+	auto &schema_name = MetadataSchemaName().GetIdentifierName();
+	auto &db_manager = DatabaseManager::Get(GetDatabase());
+	// released after the registry lock, a database that loses its last reference unregisters its DuckLake
+	vector<shared_ptr<AttachedDatabase>> lookups;
+	lock_guard<mutex> guard(attached_catalogs->lock);
+	for (auto &entry : attached_catalogs->catalogs) {
+		auto &other = entry.get();
+		lookups.emplace_back();
+		lookups.back() = db_manager.GetDatabase(other.GetAttached().GetName());
+		// a DuckLake whose ATTACH failed or still runs is registered as well, one under its name is attached
+		if (lookups.back().get() != &other.GetAttached()) {
+			continue;
+		}
+		bool same_database = other.MetadataDatabaseName() == MetadataDatabaseName() ||
+		                     (!in_memory && MetadataDatabaseOptions(other) == database_options);
+		if (same_database && other.MetadataSchemaName().GetIdentifierName() == schema_name &&
+		    other.AttachedBranchId() == branch_id) {
+			return lookups.back();
+		}
+	}
+	return nullptr;
+}
+
 bool DuckLakeCatalog::UnregisterCatalog() {
 	if (!attached_catalogs) {
 		return true;

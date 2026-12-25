@@ -1,0 +1,44 @@
+# A list of the rows both sides changed beside a branch that is made again, needs dl, dev_catalog
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 1, 1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{dev_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+UPDATE dl.t SET a = 2
+
+statement ok
+UPDATE dev.t SET b = 2
+
+# the transaction has read the branch and not yet main
+statement ok con1
+BEGIN
+
+query III con1
+FROM dev.t
+----
+1	1	2
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'dev')
+
+# main changed nothing since the new branch, which is not the branch the transaction reads
+statement error con1
+FROM ducklake_table_conflicts('dev', 'main', 't', 'main')
+----
+Invalid Input Error: The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement ok con1
+ROLLBACK

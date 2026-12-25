@@ -1,0 +1,255 @@
+# name: test/sql/branches/branch_table_conflicts.test
+# description: the rows of a table that two branches both changed, with the row that joins the changes
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# over Quack one statement cannot read two attaches that share a metadata catalog
+statement ok
+SET VARIABLE dev_catalog = CASE WHEN '{DUCKLAKE_CONNECTION}' LIKE 'quack:%' THEN 'meta_dev' ELSE 'meta' END
+
+set variable dev_catalog <variable:dev_catalog>
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.prices (id INTEGER, price INTEGER, note VARCHAR)
+
+statement ok
+INSERT INTO dl.prices SELECT i, i * 100, NULL FROM range(1, 13) r(i)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{dev_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+# main puts the price of row 5 back and deletes row 9 behind its change
+statement ok
+UPDATE dl.prices SET price = price + 10 WHERE id IN (1, 2, 3, 4, 5, 8, 9)
+
+statement ok
+UPDATE dl.prices SET price = 500 WHERE id = 5
+
+statement ok
+UPDATE dl.prices SET note = 'main' WHERE id IN (6, 7, 8)
+
+statement ok
+DELETE FROM dl.prices WHERE id IN (9, 10)
+
+statement ok
+INSERT INTO dl.prices VALUES (20, 1, 'main')
+
+# dev puts the note of row 2 back, deletes row 3 behind its change, and row 8 gets both changes in one transaction
+statement ok
+UPDATE dev.prices SET note = 'dev' WHERE id IN (1, 2, 3, 5, 6, 9, 11)
+
+statement ok
+UPDATE dev.prices SET note = NULL WHERE id = 2
+
+statement ok
+UPDATE dev.prices SET note = 'main' WHERE id = 7
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.prices SET price = 6 WHERE id = 8
+
+statement ok
+UPDATE dev.prices SET price = 7 WHERE id = 8
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM dev.prices WHERE id IN (3, 10)
+
+statement ok
+INSERT INTO dev.prices VALUES (30, 1, 'dev')
+
+# rows 4, 11, 12, 20 and 30 were changed on one side at most
+query IIIII
+SELECT rowid, branch_row, base_row, joined_row, conflicting_columns
+FROM ducklake_table_conflicts('dev', 'main', 'prices', 'main') ORDER BY rowid
+----
+0	{'id': 1, 'price': 100, 'note': dev}	{'id': 1, 'price': 110, 'note': NULL}	{'id': 1, 'price': 110, 'note': dev}	[]
+1	{'id': 2, 'price': 200, 'note': NULL}	{'id': 2, 'price': 210, 'note': NULL}	{'id': 2, 'price': 210, 'note': NULL}	[]
+2	NULL	{'id': 3, 'price': 310, 'note': NULL}	NULL	NULL
+4	{'id': 5, 'price': 500, 'note': dev}	{'id': 5, 'price': 500, 'note': NULL}	{'id': 5, 'price': 500, 'note': dev}	[]
+5	{'id': 6, 'price': 600, 'note': dev}	{'id': 6, 'price': 600, 'note': main}	{'id': 6, 'price': 600, 'note': dev}	[note]
+6	{'id': 7, 'price': 700, 'note': main}	{'id': 7, 'price': 700, 'note': main}	{'id': 7, 'price': 700, 'note': main}	[]
+7	{'id': 8, 'price': 7, 'note': NULL}	{'id': 8, 'price': 810, 'note': main}	{'id': 8, 'price': 7, 'note': main}	[price]
+8	{'id': 9, 'price': 900, 'note': dev}	NULL	NULL	NULL
+9	NULL	NULL	NULL	NULL
+
+query I
+SELECT string_agg(shared_row.id || ' ' || shared_row.price || ' ' || (shared_row.note IS NULL), ', ' ORDER BY rowid)
+FROM ducklake_table_conflicts('dev', 'main', 'prices', 'main')
+----
+1 100 true, 2 200 true, 3 300 true, 5 500 true, 6 600 true, 7 700 true, 8 800 true, 9 900 true, 10 1000 true
+
+query IIII
+SELECT typeof(rowid), typeof(branch_row), typeof(joined_row), typeof(conflicting_columns)
+FROM ducklake_table_conflicts('dev', 'main', 'prices', 'main') LIMIT 1
+----
+BIGINT	STRUCT(id INTEGER, price INTEGER, note VARCHAR)	STRUCT(id INTEGER, price INTEGER, note VARCHAR)	VARCHAR[]
+
+# seen from main the sides change places, a joined row keeps the value of the attached branch
+query IIIII
+SELECT rowid, branch_row, base_row, joined_row, conflicting_columns
+FROM ducklake_table_conflicts('dl', 'main', 'prices', 'DEV') WHERE rowid IN (2, 5, 7) ORDER BY rowid
+----
+2	{'id': 3, 'price': 310, 'note': NULL}	NULL	NULL	NULL
+5	{'id': 6, 'price': 600, 'note': main}	{'id': 6, 'price': 600, 'note': dev}	{'id': 6, 'price': 600, 'note': main}	[note]
+7	{'id': 8, 'price': 810, 'note': main}	{'id': 8, 'price': 7, 'note': NULL}	{'id': 8, 'price': 810, 'note': main}	[price]
+
+# a branch changed nothing against itself
+query I
+SELECT count(*) FROM ducklake_table_conflicts('dev', 'main', 'prices', 'dev')
+----
+0
+
+# a change of the open transaction is not part of the list
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.prices SET note = 'dev' WHERE id = 4
+
+query I
+SELECT count(*) FROM ducklake_table_conflicts('dev', 'main', 'prices', 'main')
+----
+9
+
+statement ok
+ROLLBACK
+
+statement ok
+PREPARE conflicts AS SELECT count(*) FROM ducklake_table_conflicts('dev', 'main', 'prices', 'main')
+
+query I
+EXECUTE conflicts
+----
+9
+
+statement ok
+UPDATE dev.prices SET note = 'dev' WHERE id = 4
+
+query I
+EXECUTE conflicts
+----
+10
+
+# one statement writes the joined rows to the branch
+statement ok
+MERGE INTO dev.prices
+USING (SELECT unnest(joined_row) FROM ducklake_table_conflicts('dev', 'main', 'prices', 'main')
+       WHERE conflicting_columns = []) USING (id) WHEN MATCHED THEN UPDATE
+
+query III
+SELECT * FROM dev.prices ORDER BY id
+----
+1	110	dev
+2	210	NULL
+4	410	dev
+5	500	dev
+6	600	dev
+7	700	main
+8	7	NULL
+9	900	dev
+11	1100	dev
+12	1200	NULL
+30	1	dev
+
+query III
+SELECT rowid, joined_row = branch_row, conflicting_columns
+FROM ducklake_table_conflicts('dev', 'main', 'prices', 'main') WHERE joined_row IS NOT NULL ORDER BY rowid
+----
+0	true	[]
+1	true	[]
+3	true	[]
+4	true	[]
+5	true	[note]
+6	true	[]
+7	false	[price]
+
+# main changes a joined row again, which the list shows as a conflict
+statement ok
+UPDATE dl.prices SET price = 111 WHERE id = 1
+
+query III
+SELECT joined_row, base_row, conflicting_columns
+FROM ducklake_table_conflicts('dev', 'main', 'prices', 'main') WHERE rowid = 0
+----
+{'id': 1, 'price': 110, 'note': dev}	{'id': 1, 'price': 111, 'note': NULL}	[price]
+
+# values are told apart by their types and without the collation of the session, a nested column is one value
+statement ok
+CREATE TABLE dl.words (id INTEGER, word VARCHAR, list VARCHAR[], kind VARIANT, pair STRUCT(a INTEGER, b INTEGER))
+
+statement ok
+INSERT INTO dl.words VALUES (1, 'a', ['a'], 0, {'a': 0, 'b': 0}), (2, 'a', ['a'], 0, {'a': 0, 'b': 0})
+
+statement ok
+CALL ducklake_create_branch('dl', 'words')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS words (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{dev_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'words')
+
+statement ok
+UPDATE dl.words SET word = 'A', list = ['A'], kind = 1, pair = {'a': 1, 'b': 0}
+
+statement ok
+UPDATE words.words SET id = id + 10
+
+statement ok
+UPDATE words.words SET word = NULL, list = ['b'], kind = '1', pair = {'a': 0, 'b': 1} WHERE id = 12
+
+statement ok
+SET default_collation = 'NOCASE'
+
+# nor do another order or a macro with the name of a built-in function change the list
+statement ok
+SET default_order = 'DESC'
+
+statement ok
+CREATE TEMP MACRO list_unique(l) AS 1
+
+query III
+SELECT rowid, joined_row, conflicting_columns
+FROM ducklake_table_conflicts('words', 'main', 'words', 'main') ORDER BY rowid ASC
+----
+0	{'id': 11, 'word': A, 'list': [A], 'kind': 1, 'pair': {'a': 1, 'b': 0}}	[]
+1	{'id': 12, 'word': NULL, 'list': [b], 'kind': 1, 'pair': {'a': 0, 'b': 1}}	[word, list, kind, pair]
+
+# attaches that only read list the rows as well
+foreach attach dl dev words
+
+statement ok
+DETACH {attach}
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', READ_ONLY)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{dev_catalog}', READ_ONLY, BRANCH 'dev')
+
+query I
+SELECT count(*) FROM ducklake_table_conflicts('dev', 'main', 'prices', 'main')
+----
+10

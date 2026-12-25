@@ -1,0 +1,280 @@
+# name: test/sql/branches/branch_table_conflicts_refused.test
+# description: what the list of the rows two branches both changed refuses
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# over Quack one statement cannot read two attaches that share a metadata catalog
+statement ok
+SET VARIABLE dev_catalog = CASE WHEN '{DUCKLAKE_CONNECTION}' LIKE 'quack:%' THEN 'meta_dev' ELSE 'meta' END
+
+set variable dev_catalog <variable:dev_catalog>
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 1, 1), (2, 2, 2)
+
+statement ok
+CREATE VIEW dl.v AS SELECT 1 AS id
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement error
+FROM ducklake_table_conflicts('dl', 'main', 't', 'nope')
+----
+Invalid Input Error: A branch with the name "nope" does not exist
+
+statement error
+FROM ducklake_table_conflicts('dl', 'main', 't', 'dev')
+----
+Binder Error: Branch "dev" is not attached: attach it with the metadata options of "dl" to compare its rows
+
+statement error
+FROM ducklake_table_conflicts(NULL, 'main', 't', 'dev')
+----
+Binder Error: Catalog cannot be NULL
+
+statement error
+FROM ducklake_table_conflicts('dl', NULL, 't', 'dev')
+----
+Binder Error: Schema cannot be NULL
+
+statement error
+FROM ducklake_table_conflicts('dl', 'main', NULL, 'dev')
+----
+Binder Error: Table cannot be NULL
+
+statement error
+FROM ducklake_table_conflicts('dl', 'main', 't', NULL)
+----
+Binder Error: Branch name cannot be NULL or empty
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{dev_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement error
+FROM ducklake_table_conflicts('dl', 'main', 'nope', 'dev')
+----
+Catalog Error: Table with name nope does not exist
+
+statement error
+FROM ducklake_table_conflicts('dl', 'main', 'v', 'dev')
+----
+Catalog Error: "v" is a View, not a table.
+
+statement ok
+UPDATE dl.t SET a = 10
+
+statement ok
+UPDATE dev.t SET b = 20 WHERE id = 2
+
+statement ok
+DETACH dl
+
+# an ATTACH that failed is registered until its transaction ends and does not stand for main
+statement ok con1
+BEGIN
+
+statement error con1
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS failed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'nope')
+----
+No branch with the name "nope" exists
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT joined_row, conflicting_columns FROM ducklake_table_conflicts('dev', 'main', 't', 'main')
+----
+{'id': 2, 'a': 10, 'b': 20}	[]
+
+statement ok con1
+ROLLBACK
+
+# the changes of an expired snapshot are not all kept, so there is no list
+statement ok
+INSERT INTO dl.t VALUES (3, 3, 3)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [5])
+
+statement error
+FROM ducklake_table_conflicts('dev', 'main', 't', 'main')
+----
+Invalid Input Error: Cannot read the row changes since snapshot 3: snapshot 5 was expired and the rows it changed are not all kept
+
+# a branch that is gone has no rows to compare
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement error
+FROM ducklake_table_conflicts('dl', 'main', 't', 'dev')
+----
+Invalid Input Error: A branch with the name "dev" does not exist
+
+statement error
+FROM ducklake_table_conflicts('dev', 'main', 't', 'main')
+----
+Invalid Input Error: The branch "dev" that DuckLake "dev" is attached at was dropped
+
+# a new branch of the name is another one than the attach reads
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement error
+FROM ducklake_table_conflicts('dl', 'main', 't', 'dev')
+----
+Binder Error: Branch "dev" is not attached: attach it with the metadata options of "dl" to compare its rows
+
+# two rows of main with one row id do not say what main made of the row
+statement ok
+CREATE TABLE dl.s AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('dl', 'twice')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS twice (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{dev_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'twice')
+
+statement ok
+UPDATE twice.s SET i = 2
+
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet'
+
+statement ok
+BEGIN
+
+loop i 0 2
+
+statement ok
+CALL ducklake_add_data_files('dl', 's', '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet')
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE row_id_start IN (2, 3)
+
+statement error
+FROM ducklake_table_conflicts('twice', 'main', 's', 'main')
+----
+Invalid Input Error: Cannot tell the net change of row id 0: its insertions and deletions do not match
+
+# another DuckLake of the metadata database, or of another one in memory, does not stand for the branch
+foreach lake,schema,catalog one,first,memory_1 two,second,memory_1 three,first,memory_2
+
+statement ok
+ATTACH 'ducklake::memory:' AS {lake} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{lake}', METADATA_SCHEMA '{schema}',
+    METADATA_CATALOG '{catalog}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE {lake}.t AS SELECT 1 AS id, 1 AS a, 1 AS b
+
+statement ok
+CALL ducklake_create_branch('{lake}', 'dev')
+
+statement ok
+UPDATE {lake}.t SET a = 10
+
+endloop
+
+statement ok
+ATTACH 'ducklake::memory:' AS one_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_one', METADATA_SCHEMA 'first',
+    METADATA_CATALOG 'memory_1', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+UPDATE one_dev.t SET b = 20
+
+query I
+SELECT joined_row FROM ducklake_table_conflicts('one_dev', 'main', 't', 'main')
+----
+{'id': 1, 'a': 10, 'b': 20}
+
+statement ok
+DETACH one
+
+statement error
+FROM ducklake_table_conflicts('one_dev', 'main', 't', 'main')
+----
+Binder Error: Branch "main" is not attached: attach it with the metadata options of "one_dev" to compare its rows
+
+# an open transaction keeps the names it has used for the attaches, also when another connection swaps them
+statement ok
+ATTACH 'ducklake::memory:' AS one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_one', METADATA_SCHEMA 'first',
+    METADATA_CATALOG 'memory_1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM one.t, one_dev.t
+
+statement ok con3
+BEGIN
+
+statement ok con3
+FROM one_dev.t
+
+statement ok con4
+BEGIN
+
+statement ok con4
+FROM pragma_metadata_info('one') AS a, pragma_metadata_info('one_dev') AS b
+
+statement ok con2
+ALTER DATABASE one SET ALIAS TO moved
+
+statement ok con2
+ALTER DATABASE one_dev SET ALIAS TO one
+
+statement ok con2
+ALTER DATABASE moved SET ALIAS TO one_dev
+
+query I con1
+SELECT joined_row FROM ducklake_table_conflicts('one_dev', 'main', 't', 'main')
+----
+{'id': 1, 'a': 10, 'b': 20}
+
+statement error con3
+FROM ducklake_table_conflicts('one_dev', 'main', 't', 'main')
+----
+TransactionContext Error: Database name "one_dev" was already used by a different database in this transaction
+
+statement error con4
+FROM ducklake_table_conflicts('one_dev', 'main', 't', 'main')
+----
+TransactionContext Error: Database "one_dev" was renamed while this transaction used it
+
+statement ok con1
+ROLLBACK
+
+statement ok con3
+ROLLBACK
+
+statement ok con4
+ROLLBACK
+
+query I
+SELECT joined_row FROM ducklake_table_conflicts('one', 'main', 't', 'main')
+----
+{'id': 1, 'a': 10, 'b': 20}
