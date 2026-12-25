@@ -866,6 +866,8 @@ struct DuckLakePickedCommit {
 	optional_idx previous_branch_id;
 	//! Whether the call found the snapshot rows of the commit and of the snapshot before it
 	bool snapshots_found = false;
+	//! Whether the call undoes an ALTER of the commit, which changes no row
+	bool reverts_alters = false;
 	//! The change list, author, message and extra info of the commit
 	string changes_made;
 	DuckLakeSnapshotCommit commit_info;
