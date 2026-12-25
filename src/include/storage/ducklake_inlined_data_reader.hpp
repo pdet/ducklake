@@ -54,7 +54,7 @@ private:
 	                            const DuckLakeInlinedColNames &col_names, const MultiFileColumnDefinition &col,
 	                            string &column, LogicalType &type);
 	bool TryEvaluateExpression(ClientContext &context, idx_t virtual_col_idx, Vector &input_vector,
-	                           const LogicalType &input_type, Vector &output_vector);
+	                           Vector &output_vector);
 
 	mutex lock;
 	DuckLakeFunctionInfo &read_info;

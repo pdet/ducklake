@@ -269,8 +269,7 @@ bool DuckLakeInlinedDataReader::TryInitializeScan(ClientContext &context, Global
 }
 
 bool DuckLakeInlinedDataReader::TryEvaluateExpression(ClientContext &context, idx_t virtual_col_idx,
-                                                      Vector &input_vector, const LogicalType &input_type,
-                                                      Vector &output_vector) {
+                                                      Vector &input_vector, Vector &output_vector) {
 	if (expression_map.empty() || virtual_col_idx >= column_ids.size()) {
 		return false;
 	}
@@ -279,10 +278,16 @@ bool DuckLakeInlinedDataReader::TryEvaluateExpression(ClientContext &context, id
 	if (expr_it == expression_executors.end()) {
 		return false;
 	}
+	auto &column_type = columns[local_id.GetId()].type;
 	DataChunk expr_input;
-	expr_input.Initialize(Allocator::Get(context), {input_type});
+	expr_input.Initialize(Allocator::Get(context), {column_type});
 	expr_input.Reset();
-	expr_input.data[0].Reference(input_vector);
+	if (input_vector.GetType() != column_type) {
+		// type was changed, the expression reads the new one
+		VectorOperations::Cast(context, input_vector, expr_input.data[0], scan_chunk.size());
+	} else {
+		expr_input.data[0].Reference(input_vector);
+	}
 	expr_input.SetChildCardinality(scan_chunk.size());
 	expr_it->second->ExecuteExpression(expr_input, output_vector);
 	return true;
@@ -298,8 +303,7 @@ AsyncResult DuckLakeInlinedDataReader::Scan(ClientContext &context, GlobalTableF
 			switch (virtual_columns[c]) {
 			case InlinedVirtualColumn::NONE: {
 				auto column_id = source_idx++;
-				if (TryEvaluateExpression(context, c, scan_chunk.data[column_id], scan_chunk.data[column_id].GetType(),
-				                          chunk.data[c])) {
+				if (TryEvaluateExpression(context, c, scan_chunk.data[column_id], chunk.data[c])) {
 					break;
 				}
 				if (chunk.data[c].GetType() != scan_chunk.data[column_id].GetType()) {
@@ -323,7 +327,7 @@ AsyncResult DuckLakeInlinedDataReader::Scan(ClientContext &context, GlobalTableF
 				} else {
 					VectorOperations::GenerateSequence(ordinal_vector, scan_chunk.size(), file_row_number);
 				}
-				if (TryEvaluateExpression(context, c, ordinal_vector, LogicalType::BIGINT, chunk.data[c])) {
+				if (TryEvaluateExpression(context, c, ordinal_vector, chunk.data[c])) {
 					continue;
 				}
 				VectorOperations::Copy(ordinal_vector, chunk.data[c], scan_chunk.size(), 0, 0);

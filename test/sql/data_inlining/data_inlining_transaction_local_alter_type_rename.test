@@ -106,3 +106,41 @@ SELECT i, v FROM ducklake.type_test2 ORDER BY i
 ----
 1	1.5
 2	2.5
+
+# a filter on a map reads the inlined rows of the transaction with the new type of the column
+statement ok
+CREATE TABLE ducklake.map_test(i INTEGER, m MAP(VARCHAR, FLOAT), s STRUCT(m MAP(VARCHAR, INTEGER)))
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.map_test VALUES (1, MAP {'k': 0.5}, {'m': MAP {'k': 10}}), (2, MAP {'k': 1.5}, {'m': MAP {'k': 20}}), (3, NULL, NULL)
+
+statement ok
+ALTER TABLE ducklake.map_test ALTER m TYPE MAP(VARCHAR, DOUBLE)
+
+statement ok
+ALTER TABLE ducklake.map_test ALTER s TYPE STRUCT(m MAP(VARCHAR, BIGINT))
+
+query III
+SELECT * FROM ducklake.map_test WHERE m['k'] = 0.5
+----
+1	{k=0.5}	{'m': {k=10}}
+
+query I
+SELECT i FROM ducklake.map_test WHERE s.m['k'] = 20
+----
+2
+
+statement ok
+DELETE FROM ducklake.map_test WHERE m['k'] = 1.5
+
+statement ok
+COMMIT
+
+query III
+SELECT * FROM ducklake.map_test ORDER BY i
+----
+1	{k=0.5}	{'m': {k=10}}
+3	NULL	NULL
