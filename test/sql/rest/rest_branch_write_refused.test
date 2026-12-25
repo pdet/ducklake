@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_branch_write_refused.test
-# description: A REST client at a branch is refused what an attach at a branch is, and another catalog under its prefix
+# description: A REST client at a branch is refused what an attach there is, another catalog and a read across a flush
 # group: [rest]
 
 require json
@@ -255,6 +255,55 @@ SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t),
 ----
 [2, 3, 6]	[3, 4]
 
+# two transactions read the inlined row of main ahead of its flush, one in a scan of dev, one in its changes
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 3, 6]
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT (SELECT list(i) FROM dev.table_changes('t', 2, 2)), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+[3]	[1, 2, 3]
+
+statement ok rest_db:rest_server_con
+CALL ducklake_flush_inlined_data('rest_lake')
+
+# behind the flush dev has the row in a file as well, a second scan and a second read of the changes are refused
+statement error
+INSERT INTO dev.t SELECT i + 10 FROM dev.t
+----
+The inlined rows of table "t" were flushed to files or expired while this transaction read the table: run the transaction again
+
+# a client of main reads on
+query I con1
+SELECT list(DISTINCT i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+statement error con1
+FROM dev.table_changes('t', 2, 2)
+----
+The inlined rows of table "t" were flushed to files or expired while this transaction read the table: run the transaction again
+
+statement ok
+ROLLBACK
+
+statement ok con1
+ROLLBACK
+
+statement ok
+DETACH dl
+
 # other is a second branch of the DuckLake, it is served under the prefix of dev while the client of dev stays attached
 statement ok rest_db:rest_server_con
 CALL ducklake_create_branch('rest_lake', 'other')
@@ -369,11 +418,11 @@ INSERT INTO dev.t VALUES (8)
 ----
 The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
 
-# the client removed the files of the refused commits, the file of main, a delete file and the files of 6 and 7 are left
+# the client removed the files of the refused commits, two of main, a delete file and the files of 6 and 7 are left
 query I
 SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_*_files/**')
 ----
-4
+5
 
 # attached again the client reads what is served
 statement ok
