@@ -357,8 +357,8 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		auto last_snapshot = candidate.max_partial_file_snapshot.IsValid()
 		                         ? candidate.max_partial_file_snapshot.GetIndex()
 		                         : candidate.file.begin_snapshot;
-		if (last_snapshot > snapshot.snapshot_id) {
-			// a commit after the snapshot of this transaction can have written it with other columns
+		if (last_snapshot > snapshot.snapshot_id || candidate.file.id.index >= snapshot.next_file_id) {
+			// a later commit wrote it, a flush dates its file by the rows and a merged branch brings older file ids
 			continue;
 		}
 		// only added files have a name mapping
