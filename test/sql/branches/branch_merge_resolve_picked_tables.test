@@ -87,6 +87,34 @@ SELECT (SELECT list(i ORDER BY i) FROM lake.t), (SELECT list(i ORDER BY i) FROM 
 ----
 [0, 1, 2, 10]	[0, 2]
 
+# 7 and 8 of side insert into u, 8 of main picks its 8 and 9 of main its 7
+statement ok
+CALL ducklake_create_branch('lake', 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'side', DATA_INLINING_ROW_LIMIT 0)
+
+loop i 20 22
+
+statement ok
+INSERT INTO side.u VALUES ({i})
+
+endloop
+
+foreach version 8 7
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'side', {version})
+
+endloop
+
+# the list names the first snapshot with the commit of main that picked it
+query III
+SELECT first_source_snapshot, main_snapshot, snapshots FROM ducklake_merge_conflicts('lake', 'side')
+----
+7	9	2
+
 include test/template/branch_write_invariants.test_template
 
 statement ok
