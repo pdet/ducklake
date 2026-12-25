@@ -110,7 +110,66 @@ SELECT s.c FROM dl.u WHERE s.c < 16777219.5
 ----
 16777219.0
 
+# a default that an earlier file of the transaction reads through FLOAT is found too
+statement ok
+CREATE TABLE dl.w (i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.w VALUES (1)
+
+statement ok
+ALTER TABLE dl.w ADD COLUMN v INTEGER DEFAULT 16777217
+
+statement ok
+ALTER TABLE dl.w ALTER COLUMN v TYPE FLOAT
+
+statement ok
+ALTER TABLE dl.w ALTER COLUMN v TYPE DOUBLE
+
+statement ok
+COMMIT
+
 query II
-SELECT min(v), max(v) FROM dl.u
+SELECT i, v FROM dl.w WHERE v = 16777216
 ----
-16777219.0	16777219.0
+1	16777216.0
+
+# the file ahead of a change to FLOAT loses its bounds, a file behind it and one of another type keep them
+statement ok
+CREATE TABLE dl.x (i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.x ADD COLUMN f INTEGER
+
+statement ok
+ALTER TABLE dl.x ADD COLUMN d DATE
+
+statement ok
+INSERT INTO dl.x VALUES (1, 5, DATE '2020-01-01')
+
+statement ok
+ALTER TABLE dl.x ALTER COLUMN f TYPE FLOAT
+
+statement ok
+ALTER TABLE dl.x ALTER COLUMN d TYPE TIMESTAMP
+
+statement ok
+INSERT INTO dl.x VALUES (2, 6, TIMESTAMP '2021-01-01')
+
+statement ok
+COMMIT
+
+query II
+SELECT c.column_name, count(s.min_value) FROM __ducklake_metadata_dl.ducklake_file_column_stats s
+JOIN __ducklake_metadata_dl.ducklake_column c USING (table_id, column_id)
+JOIN __ducklake_metadata_dl.ducklake_table t USING (table_id) WHERE t.table_name = 'x' GROUP BY ALL ORDER BY ALL
+----
+d	2
+f	1
+i	2

@@ -62,8 +62,13 @@ void DuckLakeCommitState::ClearRetypedCreatedBounds(TableIndex table_id,
 		if (column_entry == column_stats.end()) {
 			continue;
 		}
-		column_entry->second.ClearBounds();
-		column_entry->second.bounds_unknown = true;
+		auto &stats = column_entry->second;
+		if (stats.type.id() == LogicalTypeId::FLOAT || stats.type.id() == LogicalTypeId::DOUBLE) {
+			// written with the new type already
+			continue;
+		}
+		stats.ClearBounds();
+		stats.bounds_unknown = true;
 	}
 }
 
@@ -2172,10 +2177,9 @@ static optional_ptr<const DuckLakeColumnInfo> FindNestedField(const vector<DuckL
 	return nullptr;
 }
 
-//! Finds a field among the columns the transaction creates a table with or adds to a table
-static optional_ptr<const DuckLakeColumnInfo> FindQueuedField(const NewTableInfo &result,
-                                                              const unordered_map<idx_t, idx_t> &txn_added_fields,
-                                                              optional_idx created_table, FieldIndex field_id) {
+//! Finds a field of the columns the transaction adds, also of those whose version row it replaces
+static optional_ptr<const DuckLakeColumnInfo>
+FindAddedField(const NewTableInfo &result, const unordered_map<idx_t, idx_t> &txn_added_fields, FieldIndex field_id) {
 	for (auto &entry : txn_added_fields) {
 		auto &column = result.new_columns[entry.second].column_info;
 		auto field = column.id == field_id ? &column : FindNestedField(column.children, field_id);
@@ -2183,10 +2187,7 @@ static optional_ptr<const DuckLakeColumnInfo> FindQueuedField(const NewTableInfo
 			return field;
 		}
 	}
-	if (!created_table.IsValid()) {
-		return nullptr;
-	}
-	return FindNestedField(result.new_tables[created_table.GetIndex()].columns, field_id);
+	return nullptr;
 }
 
 //! A created or added column is replaced in place, so its files can hold a type no version row records any more
@@ -2196,7 +2197,14 @@ static void RecordRetypedCreatedColumns(DuckLakeCommitState &commit_state, const
 	auto float_type = DuckLakeTypes::ToString(LogicalType::FLOAT);
 	auto double_type = DuckLakeTypes::ToString(LogicalType::DOUBLE);
 	for (auto &new_field : change_info.new_fields) {
-		auto old_field = FindQueuedField(result, txn_added_fields, created_table, new_field.column_info.id);
+		optional_ptr<const DuckLakeColumnInfo> old_field;
+		if (created_table.IsValid()) {
+			old_field = FindNestedField(result.new_tables[created_table.GetIndex()].columns, new_field.column_info.id);
+		}
+		// the bounds of an added column stay right under any type but FLOAT, whose widening to DOUBLE rewrites them
+		if (!old_field && new_field.column_info.type == float_type) {
+			old_field = FindAddedField(result, txn_added_fields, new_field.column_info.id);
+		}
 		if (!old_field || old_field->type == new_field.column_info.type) {
 			continue;
 		}
