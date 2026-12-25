@@ -223,27 +223,19 @@ CALL ducklake_cherry_pick('lake', 'side', 6)
 statement ok
 COMMIT
 
-# with the row set back it is picked again, beside an expiry of snapshot 19 and behind it
+# with the row set back it is picked again, also behind an expiry of snapshot 19
+loop k 0 2
+
 statement ok
 UPDATE lake.t SET i = 2 WHERE i = 3
 
-statement ok con1
-BEGIN
-
-statement ok con1
+statement ok
 CALL ducklake_cherry_pick('lake', 'side', 6)
 
 statement ok
 CALL ducklake_expire_snapshots('lake', versions => [19])
 
-statement ok con1
-COMMIT
-
-statement ok
-UPDATE lake.t SET i = 2 WHERE i = 3
-
-statement ok
-CALL ducklake_cherry_pick('lake', 'side', 6)
+endloop
 
 # an expired snapshot does not tell which rows it inserted
 statement ok

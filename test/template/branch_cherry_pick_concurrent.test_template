@@ -779,3 +779,36 @@ statement error con1
 COMMIT
 ----
 <REGEX>:.*attempting to cherry pick snapshot 13 of branch late - but another transaction has added it to the attached branch already\n
+
+# an expiry takes the snapshot of an earlier pick behind the call of another, beside an insert into another table
+statement ok
+CALL ducklake_cherry_pick('lake', 'late', 14)
+
+statement ok
+SET VARIABLE earlier_pick = (SELECT snapshot_id FROM lake.t10 WHERE id = 41)
+
+statement ok
+DELETE FROM lake.t10 WHERE id = 41
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_cherry_pick('lake', 'late', 14)
+
+statement ok
+INSERT INTO lake.t9 VALUES (5, 5, 5)
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [getvariable('earlier_pick')])
+
+# a transaction that keeps its snapshot lands the pick, one that reads what is committed when it runs ends it
+statement maybe con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 14 of branch late - but another transaction has removed a snapshot of the attached branch that the pick read\n
+
+query I
+SELECT count(*) FROM lake.t10 WHERE id = 41
+----
+{stale_attempts}

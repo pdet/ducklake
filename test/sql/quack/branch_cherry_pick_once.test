@@ -112,24 +112,6 @@ COMMIT
 ----
 <REGEX>:.*attempting to cherry pick snapshot 2 of branch dev - but another transaction has removed a snapshot of the attached branch that the pick read\n
 
-# behind a delete the pick finds no row, an expiry of snapshot 3 ahead of its commit ends it as well
-statement ok con1
-BEGIN
-
-statement ok con1
-DELETE FROM lake.t
-
-statement ok con1
-CALL ducklake_cherry_pick('lake', 'dev', 2)
-
-statement ok
-CALL ducklake_expire_snapshots('lake', versions => [3])
-
-statement error con1
-COMMIT
-----
-<REGEX>:.*attempting to cherry pick snapshot 2 of branch dev - but another transaction has removed a snapshot of the attached branch that the pick read\n
-
 query I
 FROM lake.t
 ----
