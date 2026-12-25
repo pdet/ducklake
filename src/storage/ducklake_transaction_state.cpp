@@ -131,12 +131,14 @@ DuckLakeTransactionState::~DuckLakeTransactionState() {
 }
 
 void DuckLakeTransactionState::CleanupFiles() {
-	if (!files_owned_by_client) {
-		// a client removes the files it wrote itself, also when its commit was passed on to another server
-		local_changes.CleanupFiles(db);
-	}
 	// the process that commits a merge wrote its files
 	RemoveMergedFiles();
+	if (files_owned_by_client) {
+		// the client that wrote the files removes them, also when the commit was passed on to another server
+		return;
+	}
+	// remove any files that were written
+	local_changes.CleanupFiles(db);
 }
 
 void DuckLakeTransactionState::AddDataChanges(TransactionChangeInformation &changes,
@@ -839,7 +841,7 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
 		DuckLakeMetadataManager::ReadBranchHead(merge, *result);
 		merge.rebase = rebase;
 		if (verify_planned_merge) {
-			// a REST client lands the commits its call told and no other
+			// a REST client lands the commits that its call showed and no other
 			verify_planned_merge(merge);
 		}
 		PlanBranchMerge(merge, target_head, context.list_inlined_tables, context.conflict_query_executor);

@@ -1535,7 +1535,7 @@ void DuckLakeRESTCommit::ReplayBranch(const T &parameters, bool rebase) {
 	planned.rebase = rebase;
 	planned.head = parameters.head_snapshot_id;
 	planned.head_time = parameters.head_snapshot_time;
-	transaction.ReplayPlannedBranch(planned, [this, &parameters](const DuckLakeBranchMerge &merge) {
+	transaction.ReplayPlannedBranch(std::move(planned), [this, &parameters](const DuckLakeBranchMerge &merge) {
 		// a retry finds the metadata by name, which another DuckLake can have taken
 		VerifyServedDuckLake(request, parameters.ducklake);
 		string conflict;

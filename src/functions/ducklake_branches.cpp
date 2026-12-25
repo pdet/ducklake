@@ -29,7 +29,7 @@ static DuckLakeCatalog &GetBranchChangeCatalog(ClientContext &context, TableFunc
 		for (auto &option : input.named_parameters) {
 			if (carried_options.find(option.first) == carried_options.end()) {
 				throw NotImplementedException("DuckLake REST catalogs do not support the %s option",
-				                              StringUtil::Lower(option.first.GetIdentifierName()));
+				                              option.first.GetIdentifierName());
 			}
 		}
 		// the server checks the version of the DuckLake
