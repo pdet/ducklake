@@ -1,0 +1,158 @@
+# name: test/sql/branches/branch_merge_inlined_ddl_dropped.test
+# description: a merge lands the inlined rows of a table its branch dropped behind them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1, dev is branch 1 and continues from snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev writes two rows of t at 3 and drops it at 4, n lives from 5 to 7, another t is created at 8
+statement ok
+INSERT INTO dev.t VALUES (2), (3)
+
+statement ok
+DROP TABLE dev.t
+
+statement ok
+CREATE TABLE dev.n (x INTEGER)
+
+statement ok
+INSERT INTO dev.n VALUES (10)
+
+statement ok
+DROP TABLE dev.n
+
+statement ok
+CREATE TABLE dev.t (s VARCHAR)
+
+statement ok
+INSERT INTO dev.t VALUES ('new')
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+include test/template/branch_write_invariants.test_template
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+ORDER BY ALL
+----
+0	1	1	ducklake_inlined_data_1_1	1
+0	4	4	ducklake_inlined_data_4_2	2
+1	3	1	ducklake_inlined_data_1_2_1	2
+1	6	2	ducklake_inlined_data_2_5_1	5
+1	9	3	ducklake_inlined_data_3_8_1	8
+
+statement ok
+CREATE TEMP TABLE reads (version BIGINT, name VARCHAR, side VARCHAR, value VARCHAR)
+
+loop version 2 4
+
+statement ok
+INSERT INTO reads SELECT {version} + 2, 't', 'dev', list((t, rowid) ORDER BY rowid)::VARCHAR
+FROM dev.t AT (VERSION => {version})
+
+endloop
+
+loop version 5 7
+
+statement ok
+INSERT INTO reads SELECT {version} + 2, 'n', 'dev', list((n, rowid) ORDER BY rowid)::VARCHAR
+FROM dev.n AT (VERSION => {version})
+
+endloop
+
+loop version 8 10
+
+statement ok
+INSERT INTO reads SELECT {version} + 2, 't', 'dev', list((t, rowid) ORDER BY rowid)::VARCHAR
+FROM dev.t AT (VERSION => {version})
+
+endloop
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+ORDER BY ALL
+----
+0	1	1	ducklake_inlined_data_1_1	1
+0	4	4	ducklake_inlined_data_4_2	2
+0	8	2	ducklake_inlined_data_2_6	6
+0	11	3	ducklake_inlined_data_3_9	9
+
+include test/template/branch_write_invariants.test_template
+
+loop version 4 6
+
+statement ok
+INSERT INTO reads SELECT {version}, 't', 'main', list((t, rowid) ORDER BY rowid)::VARCHAR
+FROM dl.t AT (VERSION => {version})
+
+endloop
+
+loop version 7 9
+
+statement ok
+INSERT INTO reads SELECT {version}, 'n', 'main', list((n, rowid) ORDER BY rowid)::VARCHAR
+FROM dl.n AT (VERSION => {version})
+
+endloop
+
+loop version 10 12
+
+statement ok
+INSERT INTO reads SELECT {version}, 't', 'main', list((t, rowid) ORDER BY rowid)::VARCHAR
+FROM dl.t AT (VERSION => {version})
+
+endloop
+
+query TIIIT
+SELECT name, version, count(DISTINCT side), count(DISTINCT value), any_value(value) FROM reads GROUP BY ALL ORDER BY ALL
+----
+n	7	2	0	NULL
+n	8	2	1	[({'x': 10}, 0)]
+t	4	2	1	[({'i': 1}, 0)]
+t	5	2	1	[({'i': 1}, 0), ({'i': 2}, 1), ({'i': 3}, 2)]
+t	10	2	0	NULL
+t	11	2	1	[({'s': new}, 0)]
+
+query T
+SELECT table_name FROM ducklake_table_info('dl') ORDER BY ALL
+----
+o
+t
+
+# the stats of a dropped table stay as they were, the new table counts its row
+query IIII
+SELECT table_id, record_count, next_row_id, file_size_bytes FROM meta.ducklake_table_stats ORDER BY ALL
+----
+1	1	3	0
+2	0	1	0
+3	1	1	0

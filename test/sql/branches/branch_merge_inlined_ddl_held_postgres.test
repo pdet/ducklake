@@ -1,0 +1,110 @@
+# name: test/sql/branches/branch_merge_inlined_ddl_held_postgres.test
+# description: on Postgres a merge fails at once where a transaction reads an inlined data table that main would take
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_ddl_held CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_merge_ddl_held', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1, dev is branch 1 and creates n as table 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_merge_ddl_held', METADATA_CATALOG 'meta_dev', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (2)
+
+statement ok
+CREATE TABLE dev.n (i INTEGER)
+
+statement ok
+INSERT INTO dev.n VALUES (10)
+
+statement ok reader
+BEGIN
+
+query I reader
+SELECT i FROM dev.n
+----
+10
+
+# main would take the table of n under another name
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*transaction\.\nAnother transaction holds a lock that this commit needs.*canceling statement due to lock timeout.*
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version
+FROM meta.branch_merge_ddl_held.ducklake_inlined_data_tables
+ORDER BY ALL
+----
+0	1	1	ducklake_inlined_data_1_1	1
+1	3	1	ducklake_inlined_data_1_2_1	2
+1	5	2	ducklake_inlined_data_2_4_1	4
+
+query I
+SELECT i FROM dl.t
+----
+1
+
+statement ok reader
+COMMIT
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version
+FROM meta.branch_merge_ddl_held.ducklake_inlined_data_tables
+ORDER BY ALL
+----
+0	1	1	ducklake_inlined_data_1_1	1
+0	6	2	ducklake_inlined_data_2_4	4
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+query I
+SELECT i FROM dl.n
+----
+10
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_ddl_held CASCADE')

@@ -1,0 +1,128 @@
+# name: test/sql/branches/branch_merge_inlined_ddl_failed_batch.test
+# description: a merge whose batch fails at or behind the rename of an inlined data table leaves every table in place
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# t is table 1, dev is branch 1 and continues from snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (2)
+
+statement ok
+CREATE TABLE dev.n (i INTEGER)
+
+statement ok
+INSERT INTO dev.n VALUES (10), (11)
+
+statement ok
+DETACH dev
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+ORDER BY ALL
+----
+0	1	1	ducklake_inlined_data_1_1	1
+1	3	1	ducklake_inlined_data_1_2_1	2
+1	5	2	ducklake_inlined_data_2_4_1	4
+
+# by hand a table stands under the name that the table of n takes on main
+statement ok
+CREATE TABLE meta.ducklake_inlined_data_2_4 (x INTEGER)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Failed to flush changes into DuckLake
+
+statement ok
+DROP TABLE meta.ducklake_inlined_data_2_4
+
+# by hand the changes row of the snapshot the merge takes stands, the last statement of its batch fails
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (7, NULL, NULL, NULL, NULL, 0)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Failed to commit DuckLake transaction
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 7 AND branch_id = 0
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+ORDER BY ALL
+----
+0	1	1	ducklake_inlined_data_1_1	1
+1	3	1	ducklake_inlined_data_1_2_1	2
+1	5	2	ducklake_inlined_data_2_4_1	4
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.n
+----
+[10, 11]
+
+statement ok
+DETACH dev
+
+# without either the merge lands
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+3	4
+4	5
+5	6
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+ORDER BY ALL
+----
+0	1	1	ducklake_inlined_data_1_1	1
+0	6	2	ducklake_inlined_data_2_4	4
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.n
+----
+[10, 11]

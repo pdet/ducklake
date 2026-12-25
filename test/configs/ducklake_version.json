@@ -1256,7 +1256,26 @@
         "test/sql/branches/branch_rebase_ddl_dropped.test",
         "test/sql/branches/branch_rebase_ddl_dropped_expired.test",
         "test/sql/branches/branch_cherry_pick_ddl_dropped.test",
-        "test/sql/branches/branch_reset_ddl_dropped.test"
+        "test/sql/branches/branch_reset_ddl_dropped.test",
+        "test/sql/branches/branch_merge_inlined_ddl_altered.test",
+        "test/sql/branches/branch_merge_inlined_ddl_behind.test",
+        "test/sql/branches/branch_merge_inlined_ddl_created.test",
+        "test/sql/branches/branch_merge_inlined_ddl_dropped.test",
+        "test/sql/branches/branch_merge_inlined_ddl_failed_batch.test",
+        "test/sql/branches/branch_merge_inlined_ddl_no_table.test",
+        "test/sql/branches/branch_merge_inlined_ddl_open_attach.test",
+        "test/sql/branches/branch_merge_inlined_ddl_stats.test",
+        "test/sql/branches/branch_merge_inlined_ddl_retried.test",
+        "test/sql/branches/sqlite_wal_branch_merge_inlined_ddl_retried.test",
+        "test/sql/branches/branch_merge_inlined_ddl_held_postgres.test",
+        "test/sql/branches/branch_merge_inlined_ddl_count_read_back.test",
+        "test/sql/branches/branch_merge_inlined_ddl_empty.test",
+        "test/sql/branches/branch_merge_inlined_ddl_nested.test",
+        "test/sql/branches/branch_merge_inlined_ddl_reset.test",
+        "test/sql/branches/branch_merge_inlined_ddl_versions.test",
+        "test/sql/branches/branch_merge_inlined_ddl_one_transaction.test",
+        "test/sql/branches/branch_merge_inlined_ddl_rebased.test",
+        "test/sql/rest/rest_branch_merge_inlined_ddl.test"
       ]
     }
   ]

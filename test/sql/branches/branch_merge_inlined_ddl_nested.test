@@ -1,0 +1,117 @@
+# name: test/sql/branches/branch_merge_inlined_ddl_nested.test
+# description: a merge lands inlined rows that a branch wrote under each set of fields of a nested column
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1, dev is branch 1 and continues from snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER, st STRUCT(a INTEGER, b VARCHAR))
+
+statement ok
+INSERT INTO dl.t VALUES (1, {'a': 10, 'b': 'x'})
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the commits of dev at 3 to 9
+statement ok
+INSERT INTO dev.t VALUES (2, {'a': 20, 'b': 'y'})
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN st.c INTEGER
+
+statement ok
+INSERT INTO dev.t VALUES (3, {'a': 30, 'b': 'z', 'c': 300})
+
+statement ok
+ALTER TABLE dev.t DROP COLUMN st.b
+
+statement ok
+INSERT INTO dev.t VALUES (4, {'a': 40, 'c': 400})
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN st.a TO d
+
+statement ok
+INSERT INTO dev.t VALUES (5, {'d': 50, 'c': 500})
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+CREATE TEMP TABLE reads (version BIGINT, side VARCHAR, value VARCHAR)
+
+loop version 2 10
+
+statement ok
+INSERT INTO reads SELECT {version} + 2, 'dev', list((t, rowid) ORDER BY rowid)::VARCHAR
+FROM dev.t AT (VERSION => {version})
+
+endloop
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+ORDER BY ALL
+----
+0	1	1	ducklake_inlined_data_1_1	1
+0	4	2	ducklake_inlined_data_2_2	2
+0	7	1	ducklake_inlined_data_1_4	4
+0	9	1	ducklake_inlined_data_1_6	6
+0	11	1	ducklake_inlined_data_1_8	8
+
+include test/template/branch_write_invariants.test_template
+
+loop version 4 12
+
+statement ok
+INSERT INTO reads SELECT {version}, 'main', list((t, rowid) ORDER BY rowid)::VARCHAR
+FROM dl.t AT (VERSION => {version})
+
+endloop
+
+query IIIT
+SELECT version, count(DISTINCT side), count(DISTINCT value), any_value(value) FROM reads GROUP BY ALL ORDER BY ALL
+----
+4	2	1	[({'i': 1, 'st': {'a': 10, 'b': x}}, 0)]
+5	2	1	[({'i': 1, 'st': {'a': 10, 'b': x}}, 0), ({'i': 2, 'st': {'a': 20, 'b': y}}, 1)]
+6	2	1	[({'i': 1, 'st': {'a': 10, 'b': x, 'c': NULL}}, 0), ({'i': 2, 'st': {'a': 20, 'b': y, 'c': NULL}}, 1)]
+7	2	1	[({'i': 1, 'st': {'a': 10, 'b': x, 'c': NULL}}, 0), ({'i': 2, 'st': {'a': 20, 'b': y, 'c': NULL}}, 1), ({'i': 3, 'st': {'a': 30, 'b': z, 'c': 300}}, 2)]
+8	2	1	[({'i': 1, 'st': {'a': 10, 'c': NULL}}, 0), ({'i': 2, 'st': {'a': 20, 'c': NULL}}, 1), ({'i': 3, 'st': {'a': 30, 'c': 300}}, 2)]
+9	2	1	[({'i': 1, 'st': {'a': 10, 'c': NULL}}, 0), ({'i': 2, 'st': {'a': 20, 'c': NULL}}, 1), ({'i': 3, 'st': {'a': 30, 'c': 300}}, 2), ({'i': 4, 'st': {'a': 40, 'c': 400}}, 3)]
+10	2	1	[({'i': 1, 'st': {'d': 10, 'c': NULL}}, 0), ({'i': 2, 'st': {'d': 20, 'c': NULL}}, 1), ({'i': 3, 'st': {'d': 30, 'c': 300}}, 2), ({'i': 4, 'st': {'d': 40, 'c': 400}}, 3)]
+11	2	1	[({'i': 1, 'st': {'d': 10, 'c': NULL}}, 0), ({'i': 2, 'st': {'d': 20, 'c': NULL}}, 1), ({'i': 3, 'st': {'d': 30, 'c': 300}}, 2), ({'i': 4, 'st': {'d': 40, 'c': 400}}, 3), ({'i': 5, 'st': {'d': 50, 'c': 500}}, 4)]
+
+query TI
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('dl') ORDER BY ALL
+----
+t	5
+
+query IIT
+SELECT rowid, * FROM dl.t ORDER BY ALL
+----
+0	1	{'d': 10, 'c': NULL}
+1	2	{'d': 20, 'c': NULL}
+2	3	{'d': 30, 'c': 300}
+3	4	{'d': 40, 'c': 400}
+4	5	{'d': 50, 'c': 500}

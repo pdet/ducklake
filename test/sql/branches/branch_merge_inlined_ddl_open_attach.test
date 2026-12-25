@@ -1,0 +1,103 @@
+# name: test/sql/branches/branch_merge_inlined_ddl_open_attach.test
+# description: an attach of main that stays open over a merge reads and writes the inlined data tables main took
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1, dev is branch 1 and continues from snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN k INTEGER
+
+statement ok
+INSERT INTO dev.t VALUES (2, 20)
+
+statement ok
+CREATE TABLE dev.n (i INTEGER)
+
+statement ok
+INSERT INTO dev.n VALUES (10)
+
+statement ok
+DETACH dev
+
+# open has read its catalog at the head of main ahead of the merge
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS open (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT i FROM open.t
+----
+1
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query II
+SELECT * FROM open.t ORDER BY ALL
+----
+1	NULL
+2	20
+
+query I
+SELECT i FROM open.n
+----
+10
+
+# its rows go into the tables that came with the merge
+statement ok
+INSERT INTO open.t VALUES (3, 30)
+
+statement ok
+INSERT INTO open.n VALUES (11)
+
+statement ok
+DELETE FROM open.n WHERE i = 10
+
+query II
+SELECT * FROM dl.t ORDER BY ALL
+----
+1	NULL
+2	20
+3	30
+
+query II
+SELECT rowid, i FROM dl.n
+----
+1	11
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+ORDER BY ALL
+----
+0	1	1	ducklake_inlined_data_1_1	1
+0	5	1	ducklake_inlined_data_1_2	2
+0	7	2	ducklake_inlined_data_2_5	5
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH open

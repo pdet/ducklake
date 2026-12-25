@@ -1,0 +1,178 @@
+# name: test/sql/branches/branch_merge_inlined_ddl_created.test
+# description: a merge into main lands the inlined rows of the tables its branch created, each at its commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1, dev is branch 1 and continues from snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the commits of dev at 3 to 8, n is table 2, main creates a table at 4
+statement ok
+CREATE TABLE dev.n (i INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dev.n VALUES (3, 'x'), (4, 'y')
+
+statement ok
+UPDATE dev.n SET s = 'z' WHERE i = 3
+
+statement ok
+DELETE FROM dev.n WHERE i = 4
+
+statement ok
+CREATE TABLE dev.c AS SELECT 5 AS j, {'a': 1, 'b': [2, 3]} AS st
+
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA dev.w
+
+statement ok
+CREATE TABLE dev.w.k (x INTEGER)
+
+statement ok
+INSERT INTO dev.w.k VALUES (6)
+
+statement ok
+COMMIT
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+include test/template/branch_write_invariants.test_template
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+ORDER BY ALL
+----
+0	1	1	ducklake_inlined_data_1_1	1
+0	4	6	ducklake_inlined_data_6_2	2
+1	4	2	ducklake_inlined_data_2_3_1	3
+1	7	3	ducklake_inlined_data_3_4_1	4
+1	8	5	ducklake_inlined_data_5_5_1	5
+
+statement ok
+CREATE TEMP TABLE reads (version BIGINT, name VARCHAR, side VARCHAR, value VARCHAR)
+
+loop version 3 9
+
+statement ok
+INSERT INTO reads SELECT {version} + 2, 'n', 'dev', list((n, rowid) ORDER BY rowid)::VARCHAR
+FROM dev.n AT (VERSION => {version})
+
+endloop
+
+loop version 7 9
+
+statement ok
+INSERT INTO reads SELECT {version} + 2, 'c', 'dev', list((c, rowid) ORDER BY rowid)::VARCHAR
+FROM dev.c AT (VERSION => {version})
+
+endloop
+
+loop version 8 9
+
+statement ok
+INSERT INTO reads SELECT {version} + 2, 'w.k', 'dev', list((k, rowid) ORDER BY rowid)::VARCHAR
+FROM dev.w.k AT (VERSION => {version})
+
+endloop
+
+statement ok
+DETACH dev
+
+# the commits land two snapshots above their own
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	5	NULL
+4	6	NULL
+5	7	NULL
+6	8	NULL
+7	9	NULL
+8	10	NULL
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# main took the tables of the branch under the names and at the versions of its own tables
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+ORDER BY ALL
+----
+0	1	1	ducklake_inlined_data_1_1	1
+0	4	6	ducklake_inlined_data_6_2	2
+0	6	2	ducklake_inlined_data_2_4	4
+0	9	3	ducklake_inlined_data_3_5	5
+0	10	5	ducklake_inlined_data_5_6	6
+
+include test/template/branch_write_invariants.test_template
+
+loop version 5 11
+
+statement ok
+INSERT INTO reads SELECT {version}, 'n', 'main', list((n, rowid) ORDER BY rowid)::VARCHAR
+FROM dl.n AT (VERSION => {version})
+
+endloop
+
+loop version 9 11
+
+statement ok
+INSERT INTO reads SELECT {version}, 'c', 'main', list((c, rowid) ORDER BY rowid)::VARCHAR
+FROM dl.c AT (VERSION => {version})
+
+endloop
+
+loop version 10 11
+
+statement ok
+INSERT INTO reads SELECT {version}, 'w.k', 'main', list((k, rowid) ORDER BY rowid)::VARCHAR
+FROM dl.w.k AT (VERSION => {version})
+
+endloop
+
+query TIIIT
+SELECT name, version, count(DISTINCT side), count(DISTINCT value), any_value(value) FROM reads GROUP BY ALL ORDER BY ALL
+----
+c	9	2	1	[({'j': 5, 'st': {'a': 1, 'b': [2, 3]}}, 0)]
+c	10	2	1	[({'j': 5, 'st': {'a': 1, 'b': [2, 3]}}, 0)]
+n	5	2	0	NULL
+n	6	2	1	[({'i': 3, 's': x}, 0), ({'i': 4, 's': y}, 1)]
+n	7	2	1	[({'i': 3, 's': z}, 0), ({'i': 4, 's': y}, 1)]
+n	8	2	1	[({'i': 3, 's': z}, 0)]
+n	9	2	1	[({'i': 3, 's': z}, 0)]
+n	10	2	1	[({'i': 3, 's': z}, 0)]
+w.k	10	2	1	[({'x': 6}, 0)]
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, i, s FROM dl.table_changes('n', 5, 10) ORDER BY ALL
+----
+6	0	insert	3	x
+6	1	insert	4	y
+7	0	update_postimage	3	z
+7	0	update_preimage	3	x
+8	1	delete	4	y

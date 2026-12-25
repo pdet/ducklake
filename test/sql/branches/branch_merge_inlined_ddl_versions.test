@@ -1,0 +1,169 @@
+# name: test/sql/branches/branch_merge_inlined_ddl_versions.test
+# description: main takes the inlined data table of a branch whole behind a schema change that keeps the columns
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# each table holds one inlined row of main, dev is branch 1
+statement ok
+CREATE TABLE dl.nullable (i INTEGER NOT NULL)
+
+statement ok
+CREATE TABLE dl.required (i INTEGER)
+
+statement ok
+CREATE TABLE dl.defaulted (i INTEGER)
+
+statement ok
+CREATE TABLE dl.partitioned (i INTEGER)
+
+statement ok
+CREATE TABLE dl.renamed (i INTEGER)
+
+statement ok
+CREATE TABLE dl.commented (i INTEGER)
+
+foreach table nullable required defaulted partitioned renamed commented
+
+statement ok
+INSERT INTO dl.{table} VALUES (1)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ALTER TABLE dev.nullable ALTER COLUMN i DROP NOT NULL
+
+statement ok
+INSERT INTO dev.nullable VALUES (NULL)
+
+statement ok
+ALTER TABLE dev.required ALTER COLUMN i SET NOT NULL
+
+statement ok
+INSERT INTO dev.required VALUES (2)
+
+statement ok
+ALTER TABLE dev.defaulted ALTER COLUMN i SET DEFAULT 3
+
+statement ok
+INSERT INTO dev.defaulted VALUES (DEFAULT)
+
+statement ok
+ALTER TABLE dev.partitioned SET PARTITIONED BY (i)
+
+statement ok
+INSERT INTO dev.partitioned VALUES (4)
+
+statement ok
+ALTER TABLE dev.renamed RENAME TO moved
+
+statement ok
+INSERT INTO dev.moved VALUES (5)
+
+statement ok
+COMMENT ON TABLE dev.commented IS 'c'
+
+statement ok
+INSERT INTO dev.commented VALUES (6)
+
+statement ok
+DETACH dev
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# a comment writes no schema version of its table, so that row went into the table main has
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+ORDER BY ALL
+----
+0	1	1	ducklake_inlined_data_1_1	1
+0	2	2	ducklake_inlined_data_2_2	2
+0	3	3	ducklake_inlined_data_3_3	3
+0	4	4	ducklake_inlined_data_4_4	4
+0	5	5	ducklake_inlined_data_5_5	5
+0	6	6	ducklake_inlined_data_6_6	6
+0	14	8	ducklake_inlined_data_8_7	7
+0	16	1	ducklake_inlined_data_1_8	8
+0	18	2	ducklake_inlined_data_2_10	10
+0	20	3	ducklake_inlined_data_3_12	12
+0	22	4	ducklake_inlined_data_4_14	14
+0	24	5	ducklake_inlined_data_5_16	16
+
+include test/template/branch_write_invariants.test_template
+
+# a flush of main writes the rows of each table by the schema they were written under
+query TI
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('dl') ORDER BY ALL
+----
+commented	2
+defaulted	2
+moved	2
+nullable	2
+partitioned	2
+required	2
+
+statement ok
+CREATE TEMP TABLE reads (name VARCHAR, value VARCHAR)
+
+foreach table nullable required defaulted partitioned moved commented
+
+statement ok
+INSERT INTO reads SELECT '{table}', list(i ORDER BY i)::VARCHAR FROM dl.{table}
+
+endloop
+
+query TT
+SELECT * FROM reads ORDER BY ALL
+----
+commented	[1, 6]
+defaulted	[1, 3]
+moved	[1, 5]
+nullable	[1, NULL]
+partitioned	[1, 4]
+required	[1, 2]
+
+statement error
+INSERT INTO dl.required VALUES (NULL)
+----
+NOT NULL constraint failed
+
+statement ok
+INSERT INTO dl.nullable VALUES (NULL)
+
+statement ok
+INSERT INTO dl.defaulted VALUES (DEFAULT)
+
+query II
+SELECT rowid, i FROM dl.nullable ORDER BY ALL
+----
+0	1
+1	NULL
+2	NULL
+
+query II
+SELECT rowid, i FROM dl.defaulted ORDER BY ALL
+----
+0	1
+1	3
+2	3
