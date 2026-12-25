@@ -25,6 +25,21 @@ ALTER TABLE ducklake.test ADD COLUMN new_col2 INTEGER
 ----
 already exists
 
+# also where the transaction made the table with CREATE TABLE AS
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE ducklake.made AS SELECT 1 AS i
+
+statement error
+ALTER TABLE ducklake.made ADD COLUMN i INTEGER
+----
+already exists
+
+statement ok
+ROLLBACK
+
 statement ok
 ALTER TABLE ducklake.test ADD COLUMN IF NOT EXISTS new_col2 INTEGER
 

@@ -818,6 +818,8 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 		return nullptr;
 	}
 
+	// the column list of a CREATE TABLE AS renames a duplicate instead of refusing it
+	table_info.columns.SetAllowDuplicates(false);
 	table_info.columns.AddColumn(info.new_column.Copy());
 	CheckSupportedType(info.new_column.Type());
 
