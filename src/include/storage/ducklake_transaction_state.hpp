@@ -317,7 +317,7 @@ public:
 	static vector<pair<idx_t, idx_t>> PickedSnapshots(const DuckLakePickedCommit &commit);
 	//! Fails with a conflict unless the rows hold the snapshot of a picked commit and the snapshot before it
 	static void CheckPickedSnapshotRows(const DuckLakePickedCommit &commit, const set<pair<idx_t, idx_t>> &existing);
-	//! Fails when a snapshot that a pick of this transaction read lost its snapshot row meanwhile
+	//! Fails when a commit picked by this transaction or the snapshot before it lost its snapshot row meanwhile
 	void CheckPickedSnapshotsExist(const DuckLakeCommitContext &context) const;
 	//! The snapshots of a chain that hold inserts of a picked commit by table and id, up to the read snapshot or since
 	static map<TableIndex, map<idx_t, DuckLakePickedCommit>>

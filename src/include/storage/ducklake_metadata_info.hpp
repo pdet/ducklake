@@ -864,8 +864,6 @@ struct DuckLakePickedCommit {
 	optional_idx previous_branch_id;
 	//! Whether the call found the snapshot rows of the commit and of the snapshot before it
 	bool snapshots_found = false;
-	//! The snapshots of the attached branch searched for its rows, where an expiry beside the call can take files
-	vector<pair<idx_t, idx_t>> searched_snapshots;
 	//! The change list, author, message and extra info of the commit
 	string changes_made;
 	DuckLakeSnapshotCommit commit_info;

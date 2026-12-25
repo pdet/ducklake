@@ -653,8 +653,7 @@ static unique_ptr<LogicalOperator> PlanCopyCheck(ClientContext &context, Binder 
                                                  const shared_ptr<DuckLakePickedCommit> &commit,
                                                  DuckLakePickedCommit &copy, DuckLakeTableEntry &table,
                                                  bool only_inserts) {
-	auto &metadata_manager = transaction.GetMetadataManager();
-	metadata_manager.ReadPickedCommit(copy);
+	transaction.GetMetadataManager().ReadPickedCommit(copy);
 	auto snapshot_id = copy.snapshot.snapshot_id;
 	// a commit that only updated rows of the table inserted none that can stand twice
 	auto rows = ScanWrittenRows(context, binder, transaction, *commit, table, false);
@@ -670,12 +669,6 @@ static unique_ptr<LogicalOperator> PlanCopyCheck(ClientContext &context, Binder 
 			refusal += StringUtil::Format(", delete the rows that snapshot inserted into table \"%s\" first to cherry "
 			                              "pick it again",
 			                              table.name.GetIdentifierName());
-		}
-		if (metadata_manager.CommitsEachStatement()) {
-			// an expiry beside the pick can take files of either, the commit of the transaction looks for both again
-			for (auto &snapshot : {transaction.GetSnapshot(), copy.snapshot}) {
-				commit->searched_snapshots.emplace_back(snapshot.branch_id, snapshot.snapshot_id);
-			}
 		}
 		rows = LogicalCrossProduct::Create(std::move(rows),
 		                                   ScanHeldRows(context, binder, transaction, *commit, copy, table));

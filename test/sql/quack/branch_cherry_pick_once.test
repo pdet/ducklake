@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_cherry_pick_once.test
-# description: on Quack a second pick finds the rows of the first beside a flush and conflicts beside an expiry of them
+# description: on Quack a second pick finds the inlined rows of the first beside a flush by another connection
 # group: [quack]
 
 require ducklake
@@ -79,43 +79,6 @@ SELECT i, snapshot_id FROM lake.t
 ----
 10	3
 11	3
-
-# con1 reads main at snapshot 6, a rewrite and an expiry by another connection take the file of the row it finds there
-statement ok
-UPDATE lake.t SET i = i + 10
-
-statement ok
-DELETE FROM lake.t WHERE i = 20
-
-statement ok con1
-BEGIN
-
-query I con1
-FROM lake.t
-----
-21
-
-statement ok
-CALL ducklake_rewrite_data_files('lake', delete_threshold => 0)
-
-statement ok
-CREATE TABLE lake.z (i INTEGER)
-
-statement ok
-CALL ducklake_expire_snapshots('lake', versions => [5, 6, 7])
-
-statement ok con1
-CALL ducklake_cherry_pick('lake', 'dev', 2)
-
-statement error con1
-COMMIT
-----
-<REGEX>:.*attempting to cherry pick snapshot 2 of branch dev - but another transaction has removed a snapshot of the attached branch that the pick read\n
-
-query I
-FROM lake.t
-----
-21
 
 statement ok
 DETACH lake
