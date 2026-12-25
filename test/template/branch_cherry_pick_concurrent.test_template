@@ -810,6 +810,54 @@ SELECT count(*) FROM lake.t10 WHERE id = 41
 ----
 1
 
+# a revert brings the row of an earlier pick back behind the call of another, whose commit ends
+statement ok
+CALL ducklake_cherry_pick('lake', 'late', 15)
+
+statement ok
+DELETE FROM lake.t10 WHERE id = 42
+
+statement ok
+SET VARIABLE deleting = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_cherry_pick('lake', 'late', 15)
+
+statement ok
+CALL ducklake_revert('lake', getvariable('deleting'))
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 15 of branch late - but another transaction has added rows to the attached branch that can be its own\n
+
+# a revert asks for no copy, it lands behind the pick of another
+statement ok
+DELETE FROM lake.t10 WHERE id = 42
+
+statement ok
+SET VARIABLE deleting = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_revert('lake', getvariable('deleting'))
+
+statement ok con1
+CALL ducklake_cherry_pick('lake', 'late', 15)
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM lake.t10 WHERE id = 42
+----
+2
+
 # the row of a pick is inlined, an ALTER gives the table another inlined data table for the row behind it
 statement ok
 CALL ducklake_create_branch('lake', 'again', version => 12)
