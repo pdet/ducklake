@@ -2820,6 +2820,10 @@ void DuckLakeTransaction::ReplayPlannedBranch(DuckLakeBranchMerge planned,
 	auto &committed = *DuckLakeBranchChain::FindBranch(branches, branch_id);
 	// the commit writes the name as the row of the branch has it, the parent fields name the branch it lands on
 	auto merge = DuckLakeMetadataManager::NewBranchMerge(branches, committed);
+	if (!planned.rebase) {
+		// a REST client merges into main alone
+		CheckIntoBranch(committed, *DuckLakeBranchChain::FindNamedParent(branches, committed), string());
+	}
 	QueueReplay(merge.branch, planned.rebase, changes_made);
 	state->planned_merges[branch_id] = std::move(planned);
 	state->verify_planned_merge = std::move(verify);
