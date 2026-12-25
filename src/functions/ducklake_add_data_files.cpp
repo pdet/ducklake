@@ -927,8 +927,8 @@ DuckLakeColumnStats DuckLakeFileProcessor::ConstantColumnStats(const ParquetFile
                                                                FieldIndex field_index, const LogicalType &field_type,
                                                                const Value &value) const {
 	auto column_stats = DuckLakeColumnStats::FromConstant(field_type, value, file_metadata.row_count.GetIndex());
-	if (skipped_fields.count(field_index.index)) {
-		// a skipped column records counts but not the value
+	if (skipped_fields.count(field_index.index) || field_type.id() == LogicalTypeId::FLOAT) {
+		// a skipped column records counts but not the value, a FLOAT is read from the path again once it is a DOUBLE
 		column_stats.ClearBounds();
 	}
 	return column_stats;
