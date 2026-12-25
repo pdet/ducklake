@@ -131,7 +131,10 @@ INSERT INTO late.u VALUES (33)
 statement ok
 CALL ducklake_cherry_pick('lake', 'late', 8, end_snapshot => 10)
 
-# 4 of src is a range from 7 of main, which late continues from, to the moved 8 of late
+# 5 of src is a range from 7 of main, which late continues from, to the moved 8 of late, 7 holds a row src made itself
+statement ok
+DELETE FROM src.t WHERE i = 10
+
 statement ok
 CALL ducklake_cherry_pick('src', 'late', 7, end_snapshot => 8)
 
@@ -143,15 +146,17 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 ----
 10	inserted_into_table:2,inserted_into_table:2:5.8,inserted_into_table:2:3.3,inserted_into_table:2:5.9,inserted_into_table:2:3.4,inserted_into_table:2:6.10
 
-# each of the two asks in one statement where its commits were made, the ranges ahead of the rebase sent none
+# each of the four ranges asks in one statement where its commits were made
 query T
 SELECT regexp_extract(query, 'ducklake_snapshot_remap WHERE (.*);', 1)
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE regexp_matches(query, 'old_snapshot_id(, new_snapshot_id)? FROM \S+ducklake_snapshot_remap WHERE')
 ORDER BY timestamp
 ----
-((branch_id = 5 AND new_snapshot_id <= 9) OR branch_id = 6) AND new_snapshot_id >= 8 AND new_snapshot_id <= 10
-((branch_id = 5 AND new_snapshot_id <= 9) OR branch_id = 6) AND new_snapshot_id >= 7 AND new_snapshot_id <= 8
+((branch_id = 0 AND new_snapshot_id <= 2) OR branch_id = 2) AND new_snapshot_id >= 3 AND new_snapshot_id <= 6
+((branch_id = 0 AND new_snapshot_id <= 2) OR branch_id = 3) AND new_snapshot_id >= 4 AND new_snapshot_id <= 5
+((branch_id = 0 AND new_snapshot_id <= 7) OR (branch_id = 5 AND new_snapshot_id <= 9) OR branch_id = 6) AND new_snapshot_id >= 8 AND new_snapshot_id <= 10
+((branch_id = 0 AND new_snapshot_id <= 7) OR (branch_id = 5 AND new_snapshot_id <= 9) OR branch_id = 6) AND new_snapshot_id >= 7 AND new_snapshot_id <= 8
 
 # a drop of late removes the rows of its rebase, the older name of its 4 still ties the range of early to that of main
 statement ok
