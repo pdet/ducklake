@@ -810,12 +810,10 @@ static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTr
 	for (auto &table_id : altered_tables) {
 		auto before = catalog.GetEntryById(transaction, previous_snapshot, table_id);
 		auto after = catalog.GetEntryById(transaction, commit.snapshot, table_id);
-		if (!before || !after) {
-			// an expiry of another connection took the table between two reads of the call
-			// LCOV_EXCL_START
+		// an expiry of another connection can take the table between two reads of the call, the list can name a view
+		if (!before || !after || after->type != CatalogType::TABLE_ENTRY) {
 			DuckLakeTransaction::ThrowCannotCherryPick(
 			    commit, StringUtil::Format("table %d does not exist at it or the snapshot before it", table_id.index));
-			// LCOV_EXCL_STOP
 		}
 		auto alters = GetAlters(commit, after->Cast<DuckLakeTableEntry>(), before->Cast<DuckLakeTableEntry>(), refusal);
 		if (before->name.GetIdentifierName() != after->name.GetIdentifierName()) {

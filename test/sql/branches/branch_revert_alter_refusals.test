@@ -206,6 +206,15 @@ CALL ducklake_revert('lake', 26)
 ----
 it holds the change altered_view:12, only inserts, updates and deletes of rows, renamed columns, NOT NULL, defaults and
 
+# the list is set by hand to name the view as a table
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:12' WHERE snapshot_id = 26
+
+statement error
+CALL ducklake_revert('lake', 26)
+----
+Invalid Input Error: Cannot revert snapshot 26 of branch "main": table 12 does not exist at it or the snapshot before it
+
 # snapshot 27 alters the other table of snapshot 11, the exchanged names are told ahead of it
 statement ok
 COMMENT ON TABLE lake.t IS 'later'
