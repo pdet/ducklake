@@ -1073,6 +1073,7 @@
         "test/sql/quack/quack_branch_inlined_commit_client_loop.test",
         "test/sql/quack/quack_main_beside_branch_tables.test",
         "test/sql/quack/quack_branch_ddl_client_loop.test",
+        "test/sql/quack/quack_branch_compaction_beside_alter.test",
         "test/sql/quack/server_side_commit_staged_branch_names.test",
         "test/sql/branches/postgres_branch_merge_held_read.test"
       ]
@@ -1758,6 +1759,7 @@
         "test/sql/branches/branch_ddl_column_ids.test",
         "test/sql/branches/branch_ddl_no_table_stats.test",
         "test/sql/branches/branch_ddl_schema_versions.test",
+        "test/sql/branches/branch_ddl_staging_table.test",
         "test/sql/branches/branch_ddl_inlined_child.test",
         "test/sql/branches/branch_ddl_flush_altered.test",
         "test/sql/branches/branch_ddl_retried_insert.test",
