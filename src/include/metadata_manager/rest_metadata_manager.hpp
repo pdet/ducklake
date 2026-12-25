@@ -130,7 +130,7 @@ private:
 	};
 	InlinedRowsPlan PlanInlinedRows(const RESTInlinedRowsKey &key,
 	                                optional_ptr<const vector<DuckLakeProjectedColumn>> projection);
-	//! Adds the inlined rows of a response to the cache, a client at a branch fails if an earlier response has others
+	//! Adds the inlined rows of a response to the cache, a client at a branch fails if their number changed
 	void AddInlinedRows(const DuckLakeTableEntry &table, const RESTInlinedRowsKey &key,
 	                    const RESTInlinedField &projection, unique_ptr<RESTInlinedRows> inlined_data);
 	//! Fetches the inlined rows of a table with all columns, if a scan needs rows that the cache does not have

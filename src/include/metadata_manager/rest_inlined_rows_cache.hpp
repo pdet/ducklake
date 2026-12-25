@@ -42,7 +42,7 @@ struct RESTInlinedRowsResponse {
 	RESTInlinedField projection;
 	shared_ptr<RESTCachedInlinedRows> rows;
 	idx_t row_count = 0;
-	//! Whether an earlier response has another number of rows, a flush moves them to files and an expiry removes them
+	//! Whether an earlier response has another number of rows
 	bool rows_changed = false;
 };
 
