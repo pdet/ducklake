@@ -258,6 +258,12 @@ The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev"
 statement ok
 COMMIT
 
+# a merge of files carries no token and the server would merge the files of main, the client refuses it itself
+statement error
+CALL ducklake_merge_adjacent_files('dev')
+----
+Maintaining a branch through a DuckLake REST server is not supported yet
+
 statement ok rest_db:rest_server_con
 SELECT * FROM ducklake_rest_serve('rest_lake_dev',
     port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)

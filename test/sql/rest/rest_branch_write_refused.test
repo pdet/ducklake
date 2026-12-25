@@ -58,7 +58,7 @@ CALL ducklake_create_branch('dev', 'kid', from_branch => 'dev')
 ----
 DuckLake REST catalogs do not support the from_branch option
 
-# a merge of files and a CHECKPOINT are sent to the catalog at the branch, which refuses to compact
+# the client refuses a merge of files and a CHECKPOINT with the text of the catalog at the branch
 statement error
 CALL ducklake_merge_adjacent_files('dev')
 ----
