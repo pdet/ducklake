@@ -682,6 +682,43 @@ RESTListBranchesResponse DuckLakeRESTEndpoints::ListBranches(DuckLakeRESTRequest
 	return result;
 }
 
+static void VerifySupportsBranches(DuckLakeRESTRequest &request) {
+	if (!request.transaction->SupportsBranches()) {
+		ThrowUnsupportedByVersion(request.catalog->GetDuckLakeVersion(), "branches");
+	}
+}
+
+//! Fails unless the prefix still serves the DuckLake that the client is attached to
+static void VerifyServedDuckLake(DuckLakeRESTRequest &request, const RESTDuckLakeReference &ducklake) {
+	auto &catalog = *request.catalog;
+	// the transaction of a commit reads the snapshot of its client, so the head is read here
+	auto head = request.GetMetadataManager().GetSnapshot();
+	auto main_schema = catalog.GetEntryById(*request.transaction, *head, SchemaIndex(0));
+	auto main_schema_uuid = main_schema ? main_schema->Cast<DuckLakeSchemaEntry>().GetSchemaUUID() : string();
+	// a copy of a DuckLake has the same uuid, so its data path counts as well, by the text that the client was told
+	if (main_schema_uuid != ducklake.main_schema_uuid || catalog.DataPath() != ducklake.data_path) {
+		throw InvalidInputException("The DuckLake REST server serves another DuckLake under \"%s\" than the one this "
+		                            "client is attached to, or the same one with another data path or without its "
+		                            "schema main: detach the catalog and attach it again",
+		                            request.prefix);
+	}
+}
+
+RESTPlanBranchMergeResponse DuckLakeRESTEndpoints::PlanBranchMerge(DuckLakeRESTRequest &request,
+                                                                   const RESTPlanBranchMergeRequest &parameters) {
+	// a client of main has no token, the prefix can serve a branch of the same DuckLake by now
+	request.VerifyCatalogToken(string());
+	VerifyServedDuckLake(request, parameters.ducklake);
+	VerifySupportsBranches(request);
+	auto name = DuckLakeTableFunctionUtil::NameFromInput(Value(parameters.branch_name), "Branch");
+	auto merge = request.transaction->ReplayBranch(name, true, false, parameters.rebase);
+	RESTPlanBranchMergeResponse result;
+	result.branch = std::move(merge.branch);
+	result.head_snapshot_id = merge.head;
+	result.snapshots = std::move(merge.snapshots);
+	return result;
+}
+
 RESTListSnapshotsResponse DuckLakeRESTEndpoints::ListSnapshots(DuckLakeRESTRequest &request,
                                                                const RESTListSnapshotsRequest &parameters) {
 	DuckLakeSnapshotFilter filter;
@@ -861,10 +898,15 @@ protected:
 	void DeleteData(RESTDeleteDataRequest &parameters) override;
 	void CreateBranch(RESTCreateBranchRequest &parameters) override;
 	void DropBranch(RESTDropBranchRequest &parameters) override;
+	void MergeBranch(RESTMergeBranchRequest &parameters) override;
+	void RebaseBranch(RESTRebaseBranchRequest &parameters) override;
 
 private:
 	//! Checks the version, the writable attach at main and the name as the branch binds do, returns the name
 	string VerifyBranchChange(const string &branch_name);
+	//! Lists the branch of the request for the commit, which plans its merge or its rebase again
+	template <class T>
+	void ReplayBranch(const T &parameters, bool rebase);
 	void RemapNameMap(DuckLakeDataFile &file);
 	//! Deletes inlined rows, which are in the inlined data of any schema version of the table
 	void AddInlinedDeletes(DuckLakeTableEntry &table, const set<idx_t> &row_ids);
@@ -1444,9 +1486,7 @@ void DuckLakeRESTCommit::InsertFiles(RESTInsertFilesRequest &parameters) {
 }
 
 string DuckLakeRESTCommit::VerifyBranchChange(const string &branch_name) {
-	if (!transaction.SupportsBranches()) {
-		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
-	}
+	VerifySupportsBranches(request);
 	catalog.VerifyWritable();
 	DuckLakeTableFunctionUtil::RefuseBranchAttach(catalog);
 	return DuckLakeTableFunctionUtil::NameFromInput(Value(branch_name), "Branch");
@@ -1461,6 +1501,24 @@ void DuckLakeRESTCommit::CreateBranch(RESTCreateBranchRequest &parameters) {
 void DuckLakeRESTCommit::DropBranch(RESTDropBranchRequest &parameters) {
 	auto name = VerifyBranchChange(parameters.branch_name);
 	transaction.DropBranch(name, parameters.branch_id);
+}
+
+template <class T>
+void DuckLakeRESTCommit::ReplayBranch(const T &parameters, bool rebase) {
+	VerifyServedDuckLake(request, parameters.ducklake);
+	DuckLakeTableFunctionUtil::RefuseReplayOnBranch(catalog, rebase);
+	DuckLakeBranchInfo planned;
+	planned.name = VerifyBranchChange(parameters.branch_name);
+	planned.branch_id = parameters.branch_id;
+	transaction.ReplayPlannedBranch(planned, parameters.head_snapshot_id, rebase);
+}
+
+void DuckLakeRESTCommit::MergeBranch(RESTMergeBranchRequest &parameters) {
+	ReplayBranch(parameters, false);
+}
+
+void DuckLakeRESTCommit::RebaseBranch(RESTRebaseBranchRequest &parameters) {
+	ReplayBranch(parameters, true);
 }
 
 void DuckLakeRESTCommit::Configure(const RESTCommitTransactionRequest &parameters) {

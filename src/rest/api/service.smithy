@@ -75,6 +75,7 @@ service DuckLake {
         Select
         ListSnapshots
         ListBranches
+        PlanBranchMerge
         Compact
         TableChanges
         CommitTransaction
@@ -96,6 +97,8 @@ union CommitRequest {
     delete_data: DeleteDataRequest
     create_branch: CreateBranchRequest
     drop_branch: DropBranchRequest
+    merge_branch: ReplayBranchRequest
+    rebase_branch: ReplayBranchRequest
 }
 
 /// The path of a file or directory. Clients can have another view of the data path of the DuckLake than the server (e.g.

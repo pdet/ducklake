@@ -42,6 +42,11 @@ void DuckLakeTableFunctionUtil::RefuseBranchAttach(const DuckLakeCatalog &catalo
 	}
 }
 
+void DuckLakeTableFunctionUtil::RefuseReplayOnBranch(const DuckLakeCatalog &catalog, bool rebase) {
+	RefuseBranchAttach(catalog, rebase ? "rebasing branches" : "merging branches",
+	                   rebase ? "rebase branches on an attach of main" : "merge branches on an attach of main");
+}
+
 DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
                                                              DatabaseModificationType modification) {
 	auto &catalog = GetBranchCatalog(context, input);
@@ -160,11 +165,7 @@ static unique_ptr<FunctionData> ReplayBranchBind(ClientContext &context, TableFu
                                                  vector<LogicalType> &return_types, vector<Identifier> &names,
                                                  bool rebase) {
 	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
-	if (catalog.OnBranch()) {
-		catalog.ThrowUnsupportedOnBranch(rebase ? "rebasing branches" : "merging branches",
-		                                 rebase ? "rebase branches on an attach of main"
-		                                        : "merge branches on an attach of main");
-	}
+	DuckLakeTableFunctionUtil::RefuseReplayOnBranch(catalog, rebase);
 	auto result = make_uniq<DuckLakeMergeBranchData>(
 	    catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
 	result->rebase = rebase;

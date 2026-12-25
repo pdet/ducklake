@@ -137,6 +137,7 @@ struct RESTCompactionResult;
 struct RESTCreatedEntry;
 struct RESTDropNotNull;
 struct RESTDroppedFile;
+struct RESTDuckLakeReference;
 struct RESTErrorInfo;
 struct RESTErrorResponse;
 struct RESTFileOrder;
@@ -174,6 +175,8 @@ struct RESTListBranchesRequest;
 struct RESTListBranchesResponse;
 struct RESTListSnapshotsRequest;
 struct RESTListSnapshotsResponse;
+struct RESTPlanBranchMergeRequest;
+struct RESTPlanBranchMergeResponse;
 struct RESTSelectRequest;
 struct RESTSelectResponse;
 struct RESTTableChangesRequest;
@@ -192,6 +195,8 @@ struct RESTInsertFilesRequest;
 struct RESTDeleteDataRequest;
 struct RESTCreateBranchRequest;
 struct RESTDropBranchRequest;
+struct RESTMergeBranchRequest;
+struct RESTRebaseBranchRequest;
 
 //! A part of an HTTP request besides its JSON document, e.g. a table as an Arrow IPC stream
 struct RESTBodyPart {
@@ -269,6 +274,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeDeleteScanEntry &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDropNotNull &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDroppedFile &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTDuckLakeReference &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeEarlierDeleteFile &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTErrorInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTErrorResponse &value);
@@ -284,6 +290,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeMacroImplementation &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeMacroInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeMacroParameters &value);
+	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeMergedSnapshot &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeMetadata &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeColumnMappingInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeNameMapColumnInfo &value);
@@ -328,6 +335,8 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTListBranchesResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTListSnapshotsRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTListSnapshotsResponse &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTPlanBranchMergeRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTPlanBranchMergeResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTSelectRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTSelectResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTTableChangesRequest &value);
@@ -346,6 +355,8 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDeleteDataRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCreateBranchRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDropBranchRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTMergeBranchRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTRebaseBranchRequest &value);
 };
 
 template <>
@@ -391,6 +402,8 @@ RESTDropNotNull DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTDroppedFile DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
+RESTDuckLakeReference DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
 DuckLakeEarlierDeleteFile DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTErrorInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
@@ -420,6 +433,8 @@ template <>
 DuckLakeMacroInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 DuckLakeMacroParameters DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+DuckLakeMergedSnapshot DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 DuckLakeMetadata DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -509,6 +524,10 @@ RESTListSnapshotsRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTListSnapshotsResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
+RESTPlanBranchMergeRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTPlanBranchMergeResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
 RESTSelectRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTSelectResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
@@ -544,6 +563,10 @@ template <>
 RESTCreateBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTDropBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTMergeBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTRebaseBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 
 template <class T>
 struct RESTObjectCodec : public RESTCodec<RESTObjectCodec<T>> {
@@ -598,6 +621,8 @@ enum class RESTCommitRequestType : uint8_t {
 	DELETE_DATA,
 	CREATE_BRANCH,
 	DROP_BRANCH,
+	MERGE_BRANCH,
+	REBASE_BRANCH,
 };
 
 //! A request of a commit_transaction
@@ -855,6 +880,14 @@ struct RESTDroppedFile {
 	idx_t record_count = 0;
 	//! The size of the file.
 	idx_t file_size_bytes = 0;
+};
+
+//! The DuckLake that a client is attached to, as the first answers to the client named it.
+struct RESTDuckLakeReference {
+	//! The uuid of the schema `main`, empty if the DuckLake has no such schema.
+	string main_schema_uuid;
+	//! The `data_path` that `metadata` returned, unchanged.
+	string data_path;
 };
 
 //! The details of an error.
@@ -1174,6 +1207,24 @@ struct RESTListSnapshotsResponse {
 	string next_page_token;
 };
 
+struct RESTPlanBranchMergeRequest {
+	//! The name of the branch.
+	string branch_name;
+	//! The DuckLake that the client is attached to.
+	RESTDuckLakeReference ducklake;
+	//! Plan a rebase of the branch instead of a merge.
+	bool rebase = false;
+};
+
+struct RESTPlanBranchMergeResponse {
+	//! The branch. Its parent is `main`, at the snapshot that the first of the snapshots continues from.
+	DuckLakeBranchInfo branch;
+	//! The newest snapshot of the branch, or the one it continues from if it has none of its own.
+	idx_t head_snapshot_id = 0;
+	//! The snapshots of the branch, oldest first.
+	vector<DuckLakeMergedSnapshot> snapshots;
+};
+
 struct RESTSelectRequest : public RESTSnapshotReference {
 	//! The table to scan.
 	idx_t table_id = 0;
@@ -1482,6 +1533,40 @@ struct RESTDropBranchRequest : public RESTCommitRequest {
 	idx_t branch_id = 0;
 };
 
+//! The `merge_branch` request of a commit.
+struct RESTMergeBranchRequest : public RESTCommitRequest {
+	static constexpr const RESTCommitRequestType TYPE = RESTCommitRequestType::MERGE_BRANCH;
+
+	RESTMergeBranchRequest() : RESTCommitRequest(TYPE) {
+	}
+
+	//! The name of the branch, as `plan_branch_merge` returns it.
+	string branch_name;
+	//! The id of the branch, as `plan_branch_merge` returns it.
+	idx_t branch_id = 0;
+	//! The newest snapshot of the branch, as `plan_branch_merge` returns it.
+	idx_t head_snapshot_id = 0;
+	//! The DuckLake that the client is attached to.
+	RESTDuckLakeReference ducklake;
+};
+
+//! The `rebase_branch` request of a commit.
+struct RESTRebaseBranchRequest : public RESTCommitRequest {
+	static constexpr const RESTCommitRequestType TYPE = RESTCommitRequestType::REBASE_BRANCH;
+
+	RESTRebaseBranchRequest() : RESTCommitRequest(TYPE) {
+	}
+
+	//! The name of the branch, as `plan_branch_merge` returns it.
+	string branch_name;
+	//! The id of the branch, as `plan_branch_merge` returns it.
+	idx_t branch_id = 0;
+	//! The newest snapshot of the branch, as `plan_branch_merge` returns it.
+	idx_t head_snapshot_id = 0;
+	//! The DuckLake that the client is attached to.
+	RESTDuckLakeReference ducklake;
+};
+
 //===--------------------------------------------------------------------===//
 // Server
 //===--------------------------------------------------------------------===//
@@ -1502,6 +1587,9 @@ struct DuckLakeRESTEndpoints {
 	//! Returns the snapshots, optionally filtered.
 	static RESTListSnapshotsResponse ListSnapshots(DuckLakeRESTRequest &request,
 	                                               const RESTListSnapshotsRequest &parameters);
+	//! Returns what a merge of a branch into `main`, or a rebase of it onto `main`, does.
+	static RESTPlanBranchMergeResponse PlanBranchMerge(DuckLakeRESTRequest &request,
+	                                                   const RESTPlanBranchMergeRequest &parameters);
 	//! Plans a scan of a table.
 	static RESTSelectResponse Select(DuckLakeRESTRequest &request, const RESTSelectRequest &parameters);
 	//! Returns the files that hold the changes of a table between two snapshots, for change data feeds.
@@ -1539,6 +1627,8 @@ protected:
 	virtual void DeleteData(RESTDeleteDataRequest &request) = 0;
 	virtual void CreateBranch(RESTCreateBranchRequest &request) = 0;
 	virtual void DropBranch(RESTDropBranchRequest &request) = 0;
+	virtual void MergeBranch(RESTMergeBranchRequest &request) = 0;
+	virtual void RebaseBranch(RESTRebaseBranchRequest &request) = 0;
 };
 
 //! Handles the JSON body of a request to an endpoint, returns the JSON body of the response
@@ -1612,6 +1702,8 @@ public:
 	RESTListBranchesResponse ListBranches(const RESTListBranchesRequest &request);
 	//! Returns the snapshots, optionally filtered.
 	RESTListSnapshotsResponse ListSnapshots(const RESTListSnapshotsRequest &request);
+	//! Returns what a merge of a branch into `main`, or a rebase of it onto `main`, does.
+	RESTPlanBranchMergeResponse PlanBranchMerge(const RESTPlanBranchMergeRequest &request);
 	//! Plans a scan of a table.
 	RESTSelectResponse Select(const RESTSelectRequest &request);
 	//! Returns the files that hold the changes of a table between two snapshots, for change data feeds.

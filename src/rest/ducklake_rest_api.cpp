@@ -747,6 +747,22 @@ RESTDroppedFile DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	return result;
 }
 
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTDuckLakeReference &value) {
+	auto result = writer.CreateObject();
+	result.Add("main_schema_uuid", RESTWriteValue<RESTStringCodec>(writer, value.main_schema_uuid));
+	result.Add("data_path", RESTWriteValue<RESTStringCodec>(writer, value.data_path));
+	return result;
+}
+
+template <>
+RESTDuckLakeReference DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "DuckLakeReference");
+	RESTDuckLakeReference result;
+	RESTReadValue<RESTStringCodec>(in.Get("main_schema_uuid"), result.main_schema_uuid);
+	RESTReadValue<RESTStringCodec>(in.Get("data_path"), result.data_path);
+	return result;
+}
+
 JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const DuckLakeEarlierDeleteFile &value) {
 	auto result = writer.CreateObject();
 	result.Add("file", RESTWriteValue<RESTObjectCodec<DuckLakeFileData>>(writer, value.file));
@@ -1134,6 +1150,28 @@ DuckLakeMacroParameters DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTStringCodec>(in, "parameter_type", result.parameter_type, string(""));
 	RESTReadOptional<RESTTextCodec>(in, "default_value", result.default_value);
 	RESTReadOptional<RESTStringCodec>(in, "default_value_type", result.default_value_type, string(""));
+	return result;
+}
+
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const DuckLakeMergedSnapshot &value) {
+	auto result = writer.CreateObject();
+	result.Add("source_snapshot_id", RESTWriteValue<RESTUInt64Codec>(writer, value.source_snapshot));
+	result.Add("snapshot_id", RESTWriteValue<RESTUInt64Codec>(writer, value.snapshot));
+	result.Add("changes_made", RESTWriteValue<RESTStringCodec>(writer, value.changes_made));
+	result.Add("conflict", RESTWriteValue<RESTStringCodec>(writer, value.conflict));
+	result.Add("rewritten_files", RESTWriteValue<RESTUInt64Codec>(writer, value.rewritten_files));
+	return result;
+}
+
+template <>
+DuckLakeMergedSnapshot DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "MergedSnapshot");
+	DuckLakeMergedSnapshot result;
+	RESTReadValue<RESTUInt64Codec>(in.Get("source_snapshot_id"), result.source_snapshot);
+	RESTReadValue<RESTUInt64Codec>(in.Get("snapshot_id"), result.snapshot);
+	RESTReadOptional<RESTStringCodec>(in, "changes_made", result.changes_made, string(""));
+	RESTReadOptional<RESTStringCodec>(in, "conflict", result.conflict, string(""));
+	RESTReadOptional<RESTUInt64Codec>(in, "rewritten_files", result.rewritten_files, 0);
 	return result;
 }
 
@@ -1975,6 +2013,43 @@ RESTListSnapshotsResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	return result;
 }
 
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTPlanBranchMergeRequest &value) {
+	auto result = writer.CreateObject();
+	result.Add("branch_name", RESTWriteValue<RESTStringCodec>(writer, value.branch_name));
+	result.Add("ducklake", RESTWriteValue<RESTObjectCodec<RESTDuckLakeReference>>(writer, value.ducklake));
+	result.Add("rebase", RESTWriteValue<RESTBoolCodec>(writer, value.rebase));
+	return result;
+}
+
+template <>
+RESTPlanBranchMergeRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "PlanBranchMergeRequest");
+	RESTPlanBranchMergeRequest result;
+	RESTReadValue<RESTStringCodec>(in.Get("branch_name"), result.branch_name);
+	RESTReadValue<RESTObjectCodec<RESTDuckLakeReference>>(in.Get("ducklake"), result.ducklake);
+	RESTReadOptional<RESTBoolCodec>(in, "rebase", result.rebase, false);
+	return result;
+}
+
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTPlanBranchMergeResponse &value) {
+	auto result = writer.CreateObject();
+	result.Add("branch", RESTWriteValue<RESTObjectCodec<DuckLakeBranchInfo>>(writer, value.branch));
+	result.Add("head_snapshot_id", RESTWriteValue<RESTUInt64Codec>(writer, value.head_snapshot_id));
+	result.Add("snapshots",
+	           RESTWriteValue<RESTListCodec<RESTObjectCodec<DuckLakeMergedSnapshot>>>(writer, value.snapshots));
+	return result;
+}
+
+template <>
+RESTPlanBranchMergeResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "PlanBranchMergeResponse");
+	RESTPlanBranchMergeResponse result;
+	RESTReadValue<RESTObjectCodec<DuckLakeBranchInfo>>(in.Get("branch"), result.branch);
+	RESTReadValue<RESTUInt64Codec>(in.Get("head_snapshot_id"), result.head_snapshot_id);
+	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeMergedSnapshot>>>(in, "snapshots", result.snapshots);
+	return result;
+}
+
 JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTSelectRequest &value) {
 	auto result = writer.CreateObject();
 	RESTWriteOptional<RESTObjectCodec<DuckLakeSnapshot>>(writer, result, "snapshot", value.snapshot,
@@ -2435,6 +2510,46 @@ RESTDropBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	return result;
 }
 
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTMergeBranchRequest &value) {
+	auto result = writer.CreateObject();
+	result.Add("branch_name", RESTWriteValue<RESTStringCodec>(writer, value.branch_name));
+	result.Add("branch_id", RESTWriteValue<RESTUInt64Codec>(writer, value.branch_id));
+	result.Add("head_snapshot_id", RESTWriteValue<RESTUInt64Codec>(writer, value.head_snapshot_id));
+	result.Add("ducklake", RESTWriteValue<RESTObjectCodec<RESTDuckLakeReference>>(writer, value.ducklake));
+	return result;
+}
+
+template <>
+RESTMergeBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "MergeBranchRequest");
+	RESTMergeBranchRequest result;
+	RESTReadValue<RESTStringCodec>(in.Get("branch_name"), result.branch_name);
+	RESTReadValue<RESTUInt64Codec>(in.Get("branch_id"), result.branch_id);
+	RESTReadValue<RESTUInt64Codec>(in.Get("head_snapshot_id"), result.head_snapshot_id);
+	RESTReadValue<RESTObjectCodec<RESTDuckLakeReference>>(in.Get("ducklake"), result.ducklake);
+	return result;
+}
+
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTRebaseBranchRequest &value) {
+	auto result = writer.CreateObject();
+	result.Add("branch_name", RESTWriteValue<RESTStringCodec>(writer, value.branch_name));
+	result.Add("branch_id", RESTWriteValue<RESTUInt64Codec>(writer, value.branch_id));
+	result.Add("head_snapshot_id", RESTWriteValue<RESTUInt64Codec>(writer, value.head_snapshot_id));
+	result.Add("ducklake", RESTWriteValue<RESTObjectCodec<RESTDuckLakeReference>>(writer, value.ducklake));
+	return result;
+}
+
+template <>
+RESTRebaseBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "RebaseBranchRequest");
+	RESTRebaseBranchRequest result;
+	RESTReadValue<RESTStringCodec>(in.Get("branch_name"), result.branch_name);
+	RESTReadValue<RESTUInt64Codec>(in.Get("branch_id"), result.branch_id);
+	RESTReadValue<RESTUInt64Codec>(in.Get("head_snapshot_id"), result.head_snapshot_id);
+	RESTReadValue<RESTObjectCodec<RESTDuckLakeReference>>(in.Get("ducklake"), result.ducklake);
+	return result;
+}
+
 //===--------------------------------------------------------------------===//
 // Commit requests
 //===--------------------------------------------------------------------===//
@@ -2475,6 +2590,12 @@ optional_idx RESTCommitRequest::TypeFromPath(const string &path) {
 	if (path == "drop_branch") {
 		return static_cast<idx_t>(RESTCommitRequestType::DROP_BRANCH);
 	}
+	if (path == "merge_branch") {
+		return static_cast<idx_t>(RESTCommitRequestType::MERGE_BRANCH);
+	}
+	if (path == "rebase_branch") {
+		return static_cast<idx_t>(RESTCommitRequestType::REBASE_BRANCH);
+	}
 	return optional_idx();
 }
 
@@ -2505,6 +2626,10 @@ static unique_ptr<RESTCommitRequest> ReadCommitRequest(RESTCommitRequestType typ
 		return make_uniq<RESTCreateBranchRequest>(DuckLakeRESTSerializer::Read<RESTCreateBranchRequest>(parameters));
 	case RESTCommitRequestType::DROP_BRANCH:
 		return make_uniq<RESTDropBranchRequest>(DuckLakeRESTSerializer::Read<RESTDropBranchRequest>(parameters));
+	case RESTCommitRequestType::MERGE_BRANCH:
+		return make_uniq<RESTMergeBranchRequest>(DuckLakeRESTSerializer::Read<RESTMergeBranchRequest>(parameters));
+	case RESTCommitRequestType::REBASE_BRANCH:
+		return make_uniq<RESTRebaseBranchRequest>(DuckLakeRESTSerializer::Read<RESTRebaseBranchRequest>(parameters));
 	default:
 		throw InternalException("Unsupported RESTCommitRequestType");
 	}
@@ -2549,6 +2674,12 @@ JSONMutableValue RESTCommitRequestCodec::Write(JSONWriter &writer, const RESTCom
 		break;
 	case RESTCommitRequestType::DROP_BRANCH:
 		result.Add("drop_branch", DuckLakeRESTSerializer::Write(writer, value.Cast<RESTDropBranchRequest>()));
+		break;
+	case RESTCommitRequestType::MERGE_BRANCH:
+		result.Add("merge_branch", DuckLakeRESTSerializer::Write(writer, value.Cast<RESTMergeBranchRequest>()));
+		break;
+	case RESTCommitRequestType::REBASE_BRANCH:
+		result.Add("rebase_branch", DuckLakeRESTSerializer::Write(writer, value.Cast<RESTRebaseBranchRequest>()));
 		break;
 	default:
 		throw InternalException("Unsupported RESTCommitRequestType");
@@ -2607,6 +2738,12 @@ void DuckLakeRESTCommitHandler::Apply(RESTCommitRequest &request) {
 		break;
 	case RESTCommitRequestType::DROP_BRANCH:
 		DropBranch(request.Cast<RESTDropBranchRequest>());
+		break;
+	case RESTCommitRequestType::MERGE_BRANCH:
+		MergeBranch(request.Cast<RESTMergeBranchRequest>());
+		break;
+	case RESTCommitRequestType::REBASE_BRANCH:
+		RebaseBranch(request.Cast<RESTRebaseBranchRequest>());
 		break;
 	default:
 		throw InternalException("Unsupported RESTCommitRequestType");
@@ -2800,6 +2937,12 @@ static string ListSnapshotsEndpoint(DuckLakeRESTRequest &request, const string &
 	return DuckLakeRESTSerializer::ToResponse(request, result);
 }
 
+static string PlanBranchMergeEndpoint(DuckLakeRESTRequest &request, const string &body) {
+	auto parameters = DuckLakeRESTSerializer::ReadRequest<RESTPlanBranchMergeRequest>(request, body);
+	auto result = DuckLakeRESTEndpoints::PlanBranchMerge(request, parameters);
+	return DuckLakeRESTSerializer::ToResponse(request, result);
+}
+
 static string SelectEndpoint(DuckLakeRESTRequest &request, const string &body) {
 	auto parameters = DuckLakeRESTSerializer::ReadRequest<RESTSelectRequest>(request, body);
 	auto result = DuckLakeRESTEndpoints::Select(request, parameters);
@@ -2838,6 +2981,7 @@ const unordered_map<string, rest_endpoint_t> &DuckLakeRESTAPI::GetEndpoints() {
 	    {"get_snapshot_at", GetSnapshotAtEndpoint},
 	    {"list_branches", ListBranchesEndpoint},
 	    {"list_snapshots", ListSnapshotsEndpoint},
+	    {"plan_branch_merge", PlanBranchMergeEndpoint},
 	    {"select", SelectEndpoint},
 	    {"table_changes", TableChangesEndpoint},
 	    {"compact", CompactEndpoint},
@@ -2884,6 +3028,7 @@ const vector<RESTRoute> &DuckLakeRESTAPI::GetRoutes() {
 	      {"snapshot_ids", RESTParameterType::UINT_LIST, "snapshot_id"},
 	      {"page_size", RESTParameterType::UINT, "page_size"},
 	      {"page_token", RESTParameterType::STRING, "page_token"}}},
+	    {"plan_branch_merge", "POST", "/v1/branches/merge-plan", {}},
 	    {"select", "POST", "/v1/tables/{table_id}/scan", {{"table_id", RESTParameterType::UINT, ""}}},
 	    {"table_changes", "POST", "/v1/tables/{table_id}/changes", {{"table_id", RESTParameterType::UINT, ""}}},
 	    {"compact", "POST", "/v1/compactions", {}},
@@ -2926,6 +3071,10 @@ void DuckLakeRESTAPI::ValidateResponse(const string &endpoint, const string &res
 	}
 	if (endpoint == "list_snapshots") {
 		DuckLakeRESTSerializer::Read<RESTListSnapshotsResponse>(document.Root());
+		return;
+	}
+	if (endpoint == "plan_branch_merge") {
+		DuckLakeRESTSerializer::Read<RESTPlanBranchMergeResponse>(document.Root());
 		return;
 	}
 	if (endpoint == "select") {
@@ -3011,6 +3160,16 @@ RESTListSnapshotsResponse DuckLakeRESTClientAPI::ListSnapshots(const RESTListSna
 	auto response = Call("list_snapshots", DuckLakeRESTSerializer::ToJSON(request), true, parts);
 	response.context = context.get();
 	return DuckLakeRESTSerializer::ReadResponse<RESTListSnapshotsResponse>(response);
+}
+
+RESTPlanBranchMergeResponse DuckLakeRESTClientAPI::PlanBranchMerge(const RESTPlanBranchMergeRequest &request) {
+	RESTPathScope paths(GetPathMapper());
+	auto context = GetContext();
+	vector<RESTBodyPart> parts;
+	DuckLakeRESTSerializer::AddParts(*context, request, parts);
+	auto response = Call("plan_branch_merge", DuckLakeRESTSerializer::ToJSON(request), true, parts);
+	response.context = context.get();
+	return DuckLakeRESTSerializer::ReadResponse<RESTPlanBranchMergeResponse>(response);
 }
 
 RESTSelectResponse DuckLakeRESTClientAPI::Select(const RESTSelectRequest &request) {

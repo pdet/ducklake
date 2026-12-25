@@ -988,6 +988,43 @@ structure BranchInfo {
     parent_branch_snapshot: UInt64
 }
 
+/// The DuckLake that a client is attached to, as the first answers to the client named it.
+/// A request that holds it fails with a `400` once another DuckLake is served under the prefix.
+structure DuckLakeReference {
+    /// The uuid of the schema `main`, empty if the DuckLake has no such schema.
+    /// `snapshots/latest` returns it in the catalog, as the `schema_uuid` of the schema with the id `0`.
+    @required
+    main_schema_uuid: String
+
+    /// The `data_path` that `metadata` returned, unchanged.
+    /// A client with another view of the data path sends the path of the server.
+    @required
+    data_path: String
+}
+
+/// A snapshot of a branch and the snapshot that a merge or a rebase makes of it.
+@cppClass("DuckLakeMergedSnapshot")
+structure MergedSnapshot {
+    /// The id of the snapshot.
+    @required
+    @cppMember("source_snapshot")
+    source_snapshot_id: UInt64
+
+    /// The id that the snapshot gets.
+    @required
+    @cppMember("snapshot")
+    snapshot_id: UInt64
+
+    /// The changes of the snapshot, as in `ducklake_snapshot_changes`.
+    changes_made: String = ""
+
+    /// The first snapshot of `main` that the snapshot conflicts with and the conflict, empty without one.
+    conflict: String = ""
+
+    /// The number of files of the snapshot that the merge or the rebase writes again.
+    rewritten_files: UInt64 = 0
+}
+
 /// The commit information of a transaction.
 @cppClass("DuckLakeSnapshotCommit")
 structure CommitInfo {
@@ -1191,6 +1228,10 @@ list MacroInfoList {
 
 list MacroParameterList {
     member: MacroParameter
+}
+
+list MergedSnapshotList {
+    member: MergedSnapshot
 }
 
 list NameMapColumnList {

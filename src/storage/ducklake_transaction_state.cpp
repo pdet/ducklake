@@ -131,12 +131,11 @@ DuckLakeTransactionState::~DuckLakeTransactionState() {
 }
 
 void DuckLakeTransactionState::CleanupFiles() {
-	if (files_owned_by_client) {
-		// the client that wrote the files removes them, also when the commit was passed on to another server
-		return;
+	if (!files_owned_by_client) {
+		// a client removes the files it wrote itself, also when its commit was passed on to another server
+		local_changes.CleanupFiles(db);
 	}
-	// remove any files that were written
-	local_changes.CleanupFiles(db);
+	// the process that commits a merge wrote its files
 	RemoveMergedFiles();
 }
 
@@ -838,6 +837,13 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
 		auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchHeadQuery(merge.source));
 		result->ThrowIfError("Failed to read the newest snapshot of a merged branch from DuckLake: ");
 		DuckLakeMetadataManager::ReadBranchHead(merge, *result);
+		auto planned_head = planned_heads.find(branch.branch_id);
+		if (planned_head != planned_heads.end() && merge.head != planned_head->second) {
+			// a REST client lands the commits its call told and no commit that landed behind them
+			auto conflict = StringUtil::Format("moved its head from snapshot %d to %d since the call: call it again",
+			                                   planned_head->second, merge.head);
+			ThrowNameConflict(branch.name, rebase ? "rebase branch" : "merge branch", conflict.c_str());
+		}
 		merge.rebase = rebase;
 		PlanBranchMerge(merge, target_head, context.list_inlined_tables, context.conflict_query_executor);
 		ThrowMergeConflict(merge);
@@ -5141,7 +5147,8 @@ static void CommitMetadata(DuckLakeTransactionState &state, const DuckLakeCommit
 		} else {
 			auto outcome = commit_snapshot ? context.read_commit_outcome(*commit_snapshot)
 			                               : DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
-			if (outcome == DuckLakeCommitOutcome::PUBLISHED && state.files_owned_by_client) {
+			if (outcome == DuckLakeCommitOutcome::PUBLISHED && state.files_owned_by_client &&
+			    state.branch_merges.empty()) {
 				// the client of a server can name its files in any way, so they do not prove its commit
 				// an IO error keeps it unknown, and it is not sent again
 				throw IOException(error.RawMessage());

@@ -1,0 +1,214 @@
+# name: test/sql/rest/rest_branch_merge_requests.test
+# description: Requests by hand plan and merge a branch, each refused request answers its status and its text
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+include test/template/rest_branch_function_statements.test_template
+
+foreach lake,file rest_lake,rest_server native_lake,native
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('{lake}', 'dev')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{file}.db' AS {lake}_dev (
+    METADATA_CATALOG '__ducklake_metadata_{lake}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+INSERT INTO {lake}_dev.t VALUES (3), (4)
+
+statement ok rest_db:rest_server_con
+DELETE FROM {lake}_dev.t WHERE i = 3
+
+statement ok rest_db:rest_server_con
+DETACH {lake}_dev
+
+endloop
+
+# the uuid of the schema main and the data path of the served DuckLake, as the server returns them
+statement ok
+SET VARIABLE ducklake_value = (SELECT json_object('main_schema_uuid', schema_uuid, 'data_path', tag.value)
+    FROM (SELECT response->>'$.catalog.schemas[0].schema_uuid' AS schema_uuid
+          FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest?include_catalog=true', '')),
+         (SELECT unnest(from_json(response->'$.tags', '[{"key": "VARCHAR", "value": "VARCHAR"}]')) AS tag
+          FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/metadata', ''))
+    WHERE tag.key = 'data_path')
+
+set variable ducklake <variable:ducklake_value>
+
+# a plan returns the branch, its newest snapshot and the snapshots that the merge makes
+query II
+SELECT status, response FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/branches/merge-plan',
+    '{"branch_name": "DEV", "ducklake": {ducklake}}')
+----
+200	{"branch":{"branch_id":1,"branch_name":"dev","parent_id":0,"parent_branch_snapshot":3},"head_snapshot_id":5,"snapshots":[{"source_snapshot_id":4,"snapshot_id":5,"changes_made":"inserted_into_table:1","conflict":"","rewritten_files":0},{"source_snapshot_id":5,"snapshot_id":6,"changes_made":"deleted_from_table:1","conflict":"","rewritten_files":0}]}
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_merge_branch('native_lake', 'dev')
+
+query II
+SELECT status, response->'$.snapshot.snapshot_id' FROM ducklake_rest_request('{rest_server}', 'POST',
+    '/v1/transactions/commit', '{"requests": [{"merge_branch": {"branch_name": "dev", "branch_id": 1,
+    "head_snapshot_id": 5, "ducklake": {ducklake}}}]}')
+----
+200	7
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the server commits with the statements of ducklake_merge_branch
+query II rest_db:rest_server_con
+SELECT len(written), written = list_filter(logged_statements('native_lake'), lambda query: query LIKE '%INSERT INTO%')
+FROM (SELECT list_filter(logged_statements('rest_lake'), lambda query: query LIKE '%INSERT INTO%') AS written)
+----
+1	true
+
+# next has a snapshot of its own and child continues from it
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'next')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_next (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'next', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake_next.t VALUES (5)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'child', from_branch => 'next')
+
+# a plan by hand, its members replace those of the request and null leaves a member out
+statement ok
+CREATE MACRO plan(members, prefix := 'rest_lake') AS TABLE
+SELECT status, response->>'$.error.message' AS message
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/' || prefix || '/branches/merge-plan',
+    json_merge_patch('{"branch_name": "next", "ducklake": {ducklake}}', members))
+
+query III
+SELECT status, message, count(*)
+FROM (FROM plan('{"branch_name": null}') UNION ALL FROM plan('{"ducklake": null}')
+    UNION ALL FROM plan('{"ducklake": {"main_schema_uuid": "another"}}')
+    UNION ALL FROM plan('{"ducklake": {"data_path": "another/"}}')
+    UNION ALL FROM plan('{"branch_name": ""}')
+    UNION ALL FROM plan('{"branch_name": "main", "rebase": true}')
+    UNION ALL FROM plan('{"branch_name": "dev"}')
+    UNION ALL FROM plan('{}')
+    UNION ALL FROM plan('{"rebase": true}'))
+GROUP BY ALL ORDER BY ALL
+----
+400	A branch with the name "dev" does not exist	1
+400	Branch name cannot be NULL or empty	1
+400	Cannot merge branch "next", branch "child" continues from it	1
+400	DuckLake REST: missing required field "branch_name"	1
+400	DuckLake REST: missing required field "ducklake"	1
+400	The DuckLake REST server serves another DuckLake under "rest_lake" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again	2
+400	The main branch cannot be rebased	1
+501	Cannot rebase branch "next" yet, branch "child" continues from it	1
+
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('rest_lake', 'child')
+
+# a merge by hand with other requests ahead of it and behind it in its commit
+statement ok
+CREATE MACRO merge(members, prefix := 'rest_lake', ahead := '', behind := '', commit_members := '') AS TABLE
+SELECT status, regexp_extract(response->>'$.error.message', '[^\n]*$') AS message
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/' || prefix || '/transactions/commit',
+    '{' || commit_members || '"requests": [' || ahead || '{"merge_branch": ' || json_merge_patch('{"branch_id": 2,
+    "branch_name": "next", "head_snapshot_id": 9, "ducklake": {ducklake}}', members) || '}' || behind || ']}')
+
+statement ok
+SET VARIABLE creation = '{"create_branch": {"branch_name": "fresh", "snapshot_id": 8}}'
+
+query III
+SELECT status, message, count(*)
+FROM (FROM merge('{"branch_id": null}') UNION ALL FROM merge('{"head_snapshot_id": null}')
+    UNION ALL FROM merge('{"ducklake": null}')
+    UNION ALL FROM merge('{"ducklake": {"main_schema_uuid": "another"}}')
+    UNION ALL FROM merge('{"ducklake": {"data_path": "another/"}}')
+    UNION ALL FROM merge('{"branch_name": ""}')
+    UNION ALL FROM merge('{"branch_id": 0}')
+    UNION ALL FROM merge('{"branch_id": 3}')
+    UNION ALL FROM merge('{"head_snapshot_id": 8}')
+    UNION ALL FROM merge('{}', ahead := getvariable('creation') || ', ')
+    UNION ALL FROM merge('{}', ahead := '{"rebase_branch": {"branch_id": 2, "branch_name": "next",
+        "head_snapshot_id": 9, "ducklake": {ducklake}}}, ')
+    UNION ALL FROM merge('{}', behind := ', ' || getvariable('creation')))
+GROUP BY ALL ORDER BY ALL
+----
+400	Branch name cannot be NULL or empty	1
+400	Cannot merge branch "next", a branch is merged in a transaction of its own	2
+400	DuckLake REST: missing required field "branch_id"	1
+400	DuckLake REST: missing required field "ducklake"	1
+400	DuckLake REST: missing required field "head_snapshot_id"	1
+400	The DuckLake REST server serves another DuckLake under "rest_lake" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again	2
+400	The main branch cannot be merged	1
+409	Failed to commit: Cannot merge branch "next", a branch is merged in a transaction of its own	1
+409	Transaction conflict - attempting to merge branch with name next - but another transaction has dropped, merged, rebased or reset it already	1
+409	Transaction conflict - attempting to merge branch with name next - but another transaction has moved its head from snapshot 8 to 9 since the call: call it again	1
+
+# the server serves the branch itself and main at its newest and at an older snapshot
+foreach version 9 10
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_{version} (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', SNAPSHOT_VERSION {version})
+
+endloop
+
+foreach name next 9 10
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_{name}',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+endloop
+
+statement ok
+SET VARIABLE token = (SELECT '"catalog_token": ' || (response->'$.catalog_token')::VARCHAR || ', '
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_next&branch=next', ''))
+
+query III
+SELECT request, status, message
+FROM (SELECT 'plan at next' AS request, * FROM plan('{}', prefix := 'rest_lake_next')
+    UNION ALL SELECT 'merge at next', * FROM merge('{}', prefix := 'rest_lake_next')
+    UNION ALL SELECT 'merge at next with its token', *
+        FROM merge('{}', prefix := 'rest_lake_next', commit_members := getvariable('token'))
+    UNION ALL SELECT 'plan at 9', * FROM plan('{}', prefix := 'rest_lake_9')
+    UNION ALL SELECT 'plan at 10', * FROM plan('{}', prefix := 'rest_lake_10')
+    UNION ALL SELECT 'merge at 10', * FROM merge('{}', prefix := 'rest_lake_10'))
+ORDER BY ALL
+----
+merge at 10	400	Cannot write to "rest_lake_10", which is attached in read-only mode
+merge at next	400	The DuckLake REST server serves another DuckLake or branch under "rest_lake_next" than the one this client is attached to: detach the catalog and attach it again
+merge at next with its token	501	A DuckLake attached at a branch does not support merging branches yet: merge branches on an attach of main
+plan at 10	200	NULL
+plan at 9	400	Cannot merge branch "next" on a DuckLake attached at snapshot 9, a merge is planned at the head of main, snapshot 10
+plan at next	400	The DuckLake REST server serves another DuckLake or branch under "rest_lake_next" than the one this client is attached to: detach the catalog and attach it again
+
+# no refused request left a branch or a snapshot
+query II rest_db:rest_server_con
+SELECT max(snapshot_id), (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('rest_lake'))
+FROM ducklake_snapshots('rest_lake')
+----
+10	[main, next]
+
+# a group commit takes a merge, also in a transaction that began below the head of main
+query II
+SELECT status, response->'$.snapshot.snapshot_id' FROM ducklake_rest_request('{rest_server}', 'POST',
+    '/v1/rest_lake/transactions/group-commit', '{"snapshot_id": 8, "requests": [{"merge_branch": {"branch_name": "NEXT",
+    "branch_id": 2, "head_snapshot_id": 9, "ducklake": {ducklake}}}]}')
+----
+200	13
+
+query II rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake.t), changes FROM ducklake_snapshots('rest_lake') WHERE snapshot_id = 13
+----
+[1, 2, 4, 5]	{branches_merged=[next]}
+
+include test/template/rest_teardown.test_template

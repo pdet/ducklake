@@ -574,6 +574,8 @@ public:
 	vector<DuckLakeBranchInfo> merged_branches;
 	//! The committed branches this transaction rebases onto the head of main
 	vector<DuckLakeBranchInfo> rebased_branches;
+	//! The head a REST client planned the merge or the rebase of a branch at, by the id of the branch
+	map<idx_t, idx_t> planned_heads;
 	//! What the commit attempt read of the branches it merges or rebases
 	vector<DuckLakeBranchMerge> branch_merges;
 	//! The lineage of every branch the commit attempt merges or rebases, by the id of the branch

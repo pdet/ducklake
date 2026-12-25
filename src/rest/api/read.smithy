@@ -291,6 +291,42 @@ operation ListBranches {
     }
 }
 
+/// Returns what a merge of a branch into `main`, or a rebase of it onto `main`, does.
+///
+/// The snapshots are the rows that a dry run of `ducklake_merge_branch` or `ducklake_rebase_branch` returns, planned at
+/// the latest snapshot of `main`. The request commits nothing: a client that goes on sends the branch and its newest
+/// snapshot back in the `merge_branch` or the `rebase_branch` of a commit. It fails for a branch that the functions
+/// refuse, with their error.
+@http(method: "POST", uri: "/v1/branches/merge-plan")
+@readonly
+operation PlanBranchMerge {
+    input := {
+        /// The name of the branch.
+        @required
+        branch_name: String
+
+        /// The DuckLake that the client is attached to.
+        @required
+        ducklake: DuckLakeReference
+
+        /// Plan a rebase of the branch instead of a merge.
+        rebase: Boolean = false
+    }
+
+    output := {
+        /// The branch. Its parent is `main`, at the snapshot that the first of the snapshots continues from.
+        @required
+        branch: BranchInfo
+
+        /// The newest snapshot of the branch, or the one it continues from if it has none of its own.
+        @required
+        head_snapshot_id: UInt64
+
+        /// The snapshots of the branch, oldest first.
+        snapshots: MergedSnapshotList = []
+    }
+}
+
 /// Returns the files that hold the changes of a table between two snapshots, for change data feeds.
 ///
 /// `inlined_data` holds the inlined rows that were inserted (`insertions`) or deleted

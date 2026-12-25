@@ -73,6 +73,8 @@ public:
 	static void RefuseBranchAttach(const DuckLakeCatalog &catalog,
 	                               const string &action = "creating or dropping branches",
 	                               const string &hint = "create and drop branches on an attach of main");
+	//! Refuses a merge or a rebase of a branch on an attach of a branch
+	static void RefuseReplayOnBranch(const DuckLakeCatalog &catalog, bool rebase);
 	//! The side of the attached branch against the branch the value names
 	static DuckLakeBranchSide BranchSideFromInput(ClientContext &context, DuckLakeCatalog &catalog,
 	                                              const Value &base_branch);
