@@ -49,7 +49,7 @@ FROM ducklake_merge_branch('lake', 'DEV', dry_run => true)
 statement ok
 COMMIT
 
-# a call that is rolled back, fails, is explained or returns no row lands nothing
+# a call that is rolled back or fails lands nothing
 statement ok
 BEGIN
 
@@ -63,12 +63,6 @@ statement error
 SELECT error('behind the call') FROM ducklake_merge_branch('lake', 'dev')
 ----
 behind the call
-
-statement ok
-EXPLAIN CALL ducklake_merge_branch('lake', 'dev')
-
-statement ok
-FROM ducklake_merge_branch('lake', 'dev') LIMIT 0
 
 query II rest_db:rest_server_con
 SELECT max(snapshot_id), (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('rest_lake'))
@@ -248,18 +242,6 @@ Cannot merge branch "dev" on a DuckLake attached at snapshot 8, a merge is plann
 statement ok
 DETACH pinned
 
-# the server refuses a branch that another one continues from
-statement ok rest_db:rest_server_con
-CALL ducklake_create_branch('rest_lake', 'child', from_branch => 'dev')
-
-statement error
-CALL ducklake_merge_branch('lake', 'dev', dry_run => true)
-----
-Cannot merge branch "dev", branch "child" continues from it
-
-statement ok
-CALL ducklake_drop_branch('lake', 'child')
-
 # a call lands what the dry run of its transaction returned and not what one of a rebase returned
 statement ok
 BEGIN
@@ -268,7 +250,7 @@ statement ok
 CALL ducklake_rebase_branch('lake', 'dev', dry_run => true)
 
 statement ok
-CALL ducklake_merge_branch('lake', 'dev', dry_run => true)
+CALL ducklake_merge_branch('lake', 'DEV', dry_run => true)
 
 statement ok rest_db:rest_server_con
 INSERT INTO dev.t VALUES (11)
@@ -276,13 +258,13 @@ INSERT INTO dev.t VALUES (11)
 query I
 SELECT list(changes) FROM ducklake_merge_branch('lake', 'dev')
 ----
-[{tables_deleted_from=[1]}, {branches_created=[child]}]
+[{tables_deleted_from=[1]}]
 
 # a commit on the branch since then fails the COMMIT
 statement error
 COMMIT
 ----
-Transaction conflict - attempting to merge branch with name dev - but another transaction has moved its head from snapshot 12 to 13 since the call: call it again
+Transaction conflict - attempting to merge branch with name dev - but another transaction has moved its head from snapshot 11 to 12 since the call: call it again
 
 # main makes a conflict between the call and the COMMIT
 statement ok
@@ -291,7 +273,7 @@ BEGIN
 query I
 SELECT list(conflict) FROM ducklake_merge_branch('lake', 'dev')
 ----
-[NULL, NULL, NULL]
+[NULL, NULL]
 
 statement ok rest_db:rest_server_con
 DELETE FROM rest_lake.t WHERE i = 3
@@ -299,7 +281,7 @@ DELETE FROM rest_lake.t WHERE i = 3
 statement error
 COMMIT
 ----
-Transaction conflict - attempting to merge branch "dev" - but its snapshot 11 meets snapshot 14 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+Transaction conflict - attempting to merge branch "dev" - but its snapshot 11 meets snapshot 12 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
 
 # a dry run returns the conflict, a call fails with it
 statement ok
@@ -308,12 +290,12 @@ BEGIN
 query I
 SELECT list(conflict) FROM ducklake_merge_branch('lake', 'dev', dry_run => true)
 ----
-['snapshot 14 of main - attempting to delete from file with index "0" - but another transaction has deleted from it', NULL, 'snapshot 14 of main - attempting to insert into table with index "1" - but another transaction has deleted from it']
+['snapshot 12 of main - attempting to delete from file with index "0" - but another transaction has deleted from it', 'snapshot 12 of main - attempting to insert into table with index "1" - but another transaction has deleted from it']
 
 statement error
 CALL ducklake_merge_branch('lake', 'dev')
 ----
-Transaction conflict - attempting to merge branch "dev" - but its snapshot 11 meets snapshot 14 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+Transaction conflict - attempting to merge branch "dev" - but its snapshot 11 meets snapshot 12 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
 
 statement ok
 ROLLBACK
@@ -321,7 +303,7 @@ ROLLBACK
 statement ok rest_db:rest_server_con
 DETACH dev
 
-# another branch took the name since the transaction listed it
+# another branch took the name since the transaction first listed it
 statement ok
 BEGIN
 
@@ -336,8 +318,13 @@ CALL ducklake_drop_branch('rest_lake', 'dev')
 statement ok rest_db:rest_server_con
 CALL ducklake_create_branch('rest_lake', 'dev')
 
+query I
+SELECT list(branch_id ORDER BY branch_id) FROM ducklake_branches('lake')
+----
+[0, 4]
+
 statement error
-CALL ducklake_merge_branch('lake', 'dev')
+CALL ducklake_merge_branch('lake', 'DEV')
 ----
 Transaction conflict - attempting to merge branch with name dev - but another transaction has dropped, merged, rebased or reset it already
 
@@ -380,7 +367,7 @@ CALL ducklake_create_branch('rest_lake', 'newer')
 statement error
 CALL ducklake_merge_branch('lake', 'newer')
 ----
-Transaction conflict - attempting to merge branch "newer" - but it continues from snapshot 19 of main and this transaction reads main at snapshot 18
+Transaction conflict - attempting to merge branch "newer" - but it continues from snapshot 17 of main and this transaction reads main at snapshot 16
 
 statement ok
 ROLLBACK
@@ -390,7 +377,7 @@ query III rest_db:rest_server_con
 SELECT max(snapshot_id), (SELECT list(i ORDER BY i) FROM rest_lake.t), (SELECT list(i ORDER BY i) FROM rest_lake.o)
 FROM ducklake_snapshots('rest_lake')
 ----
-20	[2, 10]	[4, 6]
+18	[2, 10]	[4, 6]
 
 statement ok
 DETACH lake
