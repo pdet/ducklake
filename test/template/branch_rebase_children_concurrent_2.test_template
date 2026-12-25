@@ -52,8 +52,17 @@ SELECT count(*) FROM ducklake_rebase_branch('dl', 'top') WHERE branch_name = 'ea
 ----
 2
 
+onlyif action=rebase
 statement ok
-CALL ducklake_{action}_branch('dl', 'early_{action}')
+CALL ducklake_rebase_branch('dl', 'early_rebase', onto_branch => 'top')
+
+onlyif action=merge
+statement ok
+CALL ducklake_merge_branch('dl', 'early_merge', into_branch => 'top')
+
+onlyif action=drop
+statement ok
+CALL ducklake_drop_branch('dl', 'early_drop')
 
 statement ok con_rebase
 COMMIT
@@ -110,8 +119,17 @@ INSERT INTO dl.w VALUES (0)
 statement ok con_writer
 BEGIN
 
+onlyif action=rebase
 statement ok con_writer
-CALL ducklake_{action}_branch('dl', 'late_{action}')
+CALL ducklake_rebase_branch('dl', 'late_rebase', onto_branch => 'top')
+
+onlyif action=merge
+statement ok con_writer
+CALL ducklake_merge_branch('dl', 'late_merge', into_branch => 'top')
+
+onlyif action=drop
+statement ok con_writer
+CALL ducklake_drop_branch('dl', 'late_drop')
 
 statement ok
 CALL ducklake_rebase_branch('dl', 'top')

@@ -66,7 +66,7 @@ statement ok
 BEGIN
 
 query III
-SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 5	6	0
 6	7	1
@@ -252,7 +252,7 @@ statement ok
 BEGIN
 
 query I
-SELECT count(*) FROM ducklake_merge_branch('dl', 'empty')
+SELECT count(*) FROM ducklake_merge_branch('dl', 'empty', into_branch => 'dev')
 ----
 0
 
