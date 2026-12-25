@@ -121,12 +121,12 @@ statement ok
 CALL ducklake_create_tag('at_kid', 'x')
 
 query I
-SELECT count(*) FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+SELECT count(*) FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
 ----
 4
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 Attempting to write to database "dl" in a transaction that has already modified database "at_kid"
 
@@ -141,7 +141,7 @@ statement ok
 CALL ducklake_create_tag('at_dev', 'x')
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 Attempting to write to database "dl" in a transaction that has already modified database "at_dev"
 
@@ -156,7 +156,7 @@ statement ok
 CALL ducklake_create_tag('dl', 'x')
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 Cannot merge branch "kid", a branch is merged in a transaction of its own
 
@@ -168,7 +168,7 @@ statement ok
 BEGIN
 
 query I
-SELECT count(*) FROM ducklake_merge_branch('dl', 'kid')
+SELECT count(*) FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 4
 
@@ -193,7 +193,7 @@ SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 
 # the commits of kid land behind snapshot 7 of dev, the merge is snapshot 7 of main
 query IITT
-SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 7	8	{tables_inserted_into=[1]}	NULL
 8	9	{tables_inserted_into=[1], tags_created=[ktag]}	NULL
@@ -363,7 +363,7 @@ DETACH at_kid
 
 # main took the name ktag and dropped base since the fork of dev, no commit of kid meets a commit of main
 query IITT
-SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 9	12	{tables_inserted_into=[1]}	NULL
 10	13	{tags_created=[ktag]}	NULL
@@ -426,7 +426,7 @@ statement ok
 DETACH at_timed
 
 query IIT
-SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'timed')
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'timed', into_branch => 'dev')
 ----
 16	17	{tables_inserted_into=[1]}
 17	18	{tags_created=[brief]}
@@ -563,7 +563,8 @@ CALL ducklake_create_tag('at_old', 'd2')
 
 # by the four rules atf meets the tag dev wrote at 23 and base the drop kid gave dev at 15, d2 meets no commit above 12
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'old', dry_run => true)
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'old', into_branch => 'dev', dry_run => true)
 ----
 13	24	NULL
 14	25	snapshot 23 of branch "dev" - attempting to create tag with name atf - but another transaction has created a tag with this name already
@@ -576,7 +577,7 @@ include test/template/branch_lake_state.test_template
 
 # the call ends with the first of them
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'old')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'old', into_branch => 'dev')
 ----
 Transaction conflict - attempting to merge branch "old" - but its snapshot 14 meets snapshot 23 of branch "dev" - attempting to create tag with name atf - but another transaction has created a tag with this name already
 
@@ -593,7 +594,8 @@ statement ok
 CALL ducklake_drop_tag('at_dev', 'atf')
 
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'old', dry_run => true)
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'old', into_branch => 'dev', dry_run => true)
 WHERE changes::VARCHAR LIKE '%atf%'
 ----
 14	26	snapshot 23 of branch "dev" - attempting to create tag with name atf - but another transaction has created a tag with this name already

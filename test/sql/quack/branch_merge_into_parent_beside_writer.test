@@ -56,7 +56,7 @@ statement ok con_merge
 BEGIN
 
 query II con_merge
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 4	5
 
@@ -112,7 +112,7 @@ statement ok con_dev
 INSERT INTO at_dev.t VALUES (12)
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 7	8
 
@@ -145,7 +145,7 @@ statement ok con_merge
 BEGIN
 
 query II con_merge
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 10	11
 
@@ -198,7 +198,7 @@ statement ok con_dev
 INSERT INTO at_dev.t VALUES (14)
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 12	13
 

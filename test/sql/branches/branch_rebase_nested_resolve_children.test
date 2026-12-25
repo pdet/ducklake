@@ -71,13 +71,13 @@ statement ok
 INSERT INTO dl.t VALUES (5)
 
 statement error
-CALL ducklake_rebase_branch('dl', 'kid')
+CALL ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
 ----
 <REGEX>:.*attempting to rebase branch "kid" - but its snapshot 5 meets snapshot 6 of branch "dev" - .*
 
 query IITTTT
 SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
-FROM ducklake_rebase_branch('dl', 'kid', dry_run => true, resolve_tables => MAP {1: 'both'}) ORDER BY branch_name, source_snapshot
+FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev', dry_run => true, resolve_tables => MAP {1: 'both'}) ORDER BY branch_name, source_snapshot
 ----
 5	7	kid	{tables_deleted_from=[1]}	{both=[1]}	NULL
 6	8	kid	{tables_inserted_into=[2]}	{}	NULL
@@ -87,7 +87,7 @@ FROM ducklake_rebase_branch('dl', 'kid', dry_run => true, resolve_tables => MAP 
 # main stands for the side of dev
 query IITTTT
 SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
-FROM ducklake_rebase_branch('dl', 'kid', resolve_tables => MAP {1: 'main'}) ORDER BY branch_name, source_snapshot
+FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev', resolve_tables => MAP {1: 'main'}) ORDER BY branch_name, source_snapshot
 ----
 5	7	kid	{}	{main=[1]}	NULL
 6	8	kid	{tables_inserted_into=[2]}	{}	NULL

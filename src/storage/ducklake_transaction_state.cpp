@@ -1525,13 +1525,13 @@ struct MergeBothObstacle {
 	idx_t source_snapshot = 0;
 };
 
-//! What main holds on such a data file, as a refusal of the answer both words it
-string BothObstacleText(const MergeBothObstacle &obstacle, idx_t fork, bool ended) {
+//! What the target holds on such a data file, as a refusal of the answer both words it
+string BothObstacleText(const MergeBothObstacle &obstacle, const string &target, idx_t fork, bool ended) {
 	auto file_id = obstacle.data_file_id.index;
 	if (obstacle.kind == MergeBothObstacle::Kind::LATER_ROWS) {
-		return StringUtil::Format("data file %d holds rows main added since snapshot %d, and snapshot %d of the branch "
+		return StringUtil::Format("data file %d holds rows %s added since snapshot %d, and snapshot %d of the branch "
 		                          "ended the file",
-		                          file_id, fork, obstacle.source_snapshot);
+		                          file_id, target, fork, obstacle.source_snapshot);
 	}
 	string held;
 	switch (obstacle.kind) {
@@ -1545,7 +1545,7 @@ string BothObstacleText(const MergeBothObstacle &obstacle, idx_t fork, bool ende
 	default:
 		held = StringUtil::Format("no row of data file %d any more", file_id);
 	}
-	return StringUtil::Format("main holds %s, which snapshot %d of the branch deleted from", held,
+	return StringUtil::Format("%s holds %s, which snapshot %d of the branch deleted from", target, held,
 	                          obstacle.source_snapshot);
 }
 
@@ -2891,10 +2891,10 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			if (unpassed != unpassed_rules.end()) {
 				auto &rule = unpassed->second.second.get();
 				// a drop is final, a later merge may replay the rows of the branch into an altered table
-				ThrowCannotTakeBoth(
-				    merge, table_id,
-				    StringUtil::Format("snapshot %d of main %s", unpassed->second.first, rule.conflict_action),
-				    !IsDropRule(rule));
+				ThrowCannotTakeBoth(merge, table_id,
+				                    StringUtil::Format("snapshot %d of %s %s", unpassed->second.first, merge.Target(),
+				                                       rule.conflict_action),
+				                    !IsDropRule(rule));
 			}
 			auto obstacle = both_obstacle(table_id);
 			if (obstacle.kind == MergeBothObstacle::Kind::NONE) {
@@ -2909,7 +2909,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 					ended = ended || row.GetValue<idx_t>(0) == obstacle.data_file_id.index;
 				}
 			}
-			ThrowCannotTakeBoth(merge, table_id, BothObstacleText(obstacle, fork, ended), true);
+			ThrowCannotTakeBoth(merge, table_id, BothObstacleText(obstacle, merge.Target(), fork, ended), true);
 		}
 		for (auto &snapshot : merge.snapshots) {
 			if (moves_along(snapshot.source_snapshot)) {

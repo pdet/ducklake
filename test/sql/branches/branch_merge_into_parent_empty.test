@@ -39,7 +39,7 @@ include test/template/branch_lake_state.test_template
 
 # the merge returns no row and is the snapshot of main that lists it
 query I
-SELECT count(*) FROM ducklake_merge_branch('dl', 'kid')
+SELECT count(*) FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 0
 
@@ -97,7 +97,7 @@ DETACH at_kid
 
 # the call lists the three changes rows of kid as kid holds them
 query IIT
-SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 5	6	{tables_inserted_into=[1]}
 6	7	{tables_inserted_into=[1]}

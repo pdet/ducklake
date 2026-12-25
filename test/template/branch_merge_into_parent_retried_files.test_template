@@ -50,7 +50,7 @@ statement ok con1
 BEGIN
 
 query III con1
-SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 5	6	1
 6	7	0
@@ -124,7 +124,7 @@ statement ok con1
 BEGIN
 
 query III con1
-SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 5	7	1
 6	8	0
