@@ -307,7 +307,7 @@ statement ok rest_db:rest_server_con
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_other (
     METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'other')
 
-# two transactions of the client are open ahead of that, one wrote a row and one read the changes of t
+# three transactions of the client are open ahead of that, one wrote a row, one read the changes of t, one wrote a file
 statement ok
 BEGIN
 
@@ -321,6 +321,12 @@ query I con1
 SELECT list(i ORDER BY i) FROM dev.table_changes('t', 0, 2)
 ----
 [1, 2, 3]
+
+statement ok con2
+BEGIN
+
+statement ok con2
+COPY dev.t TO '{TEST_DIR}/{BASE_TEST_NAME}.parquet'
 
 statement ok rest_db:rest_server_con
 SELECT * FROM ducklake_rest_serve('rest_lake_other', prefix := 'rest_lake_dev',
@@ -353,6 +359,15 @@ FROM ducklake_table_info('dev')
 The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
 
 statement ok con1
+ROLLBACK
+
+# the third is refused to add its file, whose field ids are held against the next column id of the served table
+statement error con2
+CALL ducklake_add_data_files('dev', 't', '{TEST_DIR}/{BASE_TEST_NAME}.parquet')
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+statement ok con2
 ROLLBACK
 
 # a DELETE that finds no row of other is refused, and so is a statement that reads the columns of t alone
