@@ -217,6 +217,9 @@ static void AddSnapshotData(DuckLakeRESTRequest &request, const RESTSnapshotIncl
 
 RESTSnapshotData DuckLakeRESTEndpoints::GetLatestSnapshot(DuckLakeRESTRequest &request,
                                                           const RESTGetLatestSnapshotRequest &parameters) {
+	if (!parameters.catalog_token.empty()) {
+		request.VerifyCatalogToken(parameters.catalog_token);
+	}
 	RESTSnapshotData result;
 	result.snapshot = request.transaction->GetSnapshot();
 	AddSnapshotData(request, parameters, result);
@@ -225,6 +228,9 @@ RESTSnapshotData DuckLakeRESTEndpoints::GetLatestSnapshot(DuckLakeRESTRequest &r
 
 RESTSnapshotData DuckLakeRESTEndpoints::GetSnapshotAt(DuckLakeRESTRequest &request,
                                                       const RESTGetSnapshotAtRequest &parameters) {
+	if (!parameters.catalog_token.empty()) {
+		request.VerifyCatalogToken(parameters.catalog_token);
+	}
 	Value value;
 	if (parameters.unit == "version") {
 		idx_t snapshot_id;

@@ -1108,6 +1108,8 @@ struct RESTSnapshotIncludes {
 	optional_idx cached_metadata_version;
 	//! The next file id of the snapshot of the latest statistics the client has loaded. If the snapshot has a
 	optional_idx cached_data_version;
+	//! The `catalog_token` that `config` returned, absent for `main`.
+	string catalog_token;
 };
 
 struct RESTConfigRequest {

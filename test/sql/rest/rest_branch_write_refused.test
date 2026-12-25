@@ -312,33 +312,62 @@ statement ok rest_db:rest_server_con
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_other (
     METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'other')
 
+# two transactions of the client are open ahead of that, one wrote a row and one read the changes of t
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (7)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM dev.table_changes('t', 0, 2)
+----
+[1, 2, 3]
+
 statement ok rest_db:rest_server_con
 SELECT * FROM ducklake_rest_serve('rest_lake_other', prefix := 'rest_lake_dev',
     port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
 
-# a DELETE that finds no row of other is refused, and so are a scan at a version, the changes, the sizes and a commit
+# the first is refused its commit, the second a version, the columns at a version it knows, the changes and the sizes
+statement error
+COMMIT
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+statement error con1
+DESCRIBE FROM dev.t AT (VERSION => 4)
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+statement error con1
+DESCRIBE FROM dev.t AT (VERSION => 0)
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+statement error con1
+FROM dev.table_changes('t', 0, 2)
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+statement error con1
+FROM ducklake_table_info('dev')
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+statement ok con1
+ROLLBACK
+
+# a DELETE that finds no row of other is refused, and so is a statement that reads the columns of t alone
 statement error
 DELETE FROM dev.t WHERE i = 6
 ----
 The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
 
 statement error
-FROM dev.t AT (VERSION => 1)
-----
-The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
-
-statement error
-FROM dev.table_changes('t', 0, 2)
-----
-The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
-
-statement error
-FROM ducklake_table_info('dev')
-----
-The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
-
-statement error
-INSERT INTO dev.t VALUES (7)
+DESCRIBE dev.t
 ----
 The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
 

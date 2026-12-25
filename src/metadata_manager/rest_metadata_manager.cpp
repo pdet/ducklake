@@ -172,6 +172,7 @@ RESTSnapshotData RESTMetadataManager::GetSnapshotData(DuckLakeSnapshot snapshot,
 	request.value = to_string(snapshot.snapshot_id);
 	request.include_catalog = include_catalog;
 	request.include_stats = include_stats;
+	request.catalog_token = GetClient().CatalogToken();
 	return GetClient().GetSnapshotAt(request);
 }
 
@@ -179,6 +180,7 @@ unique_ptr<DuckLakeSnapshot> RESTMetadataManager::GetSnapshot() {
 	// the catalog and statistics of a new snapshot come along, which saves a round-trip to load them
 	auto &client = GetClient();
 	RESTGetLatestSnapshotRequest request;
+	request.catalog_token = client.CatalogToken();
 	idx_t loaded_metadata_version = client.loaded_metadata_version;
 	idx_t loaded_data_version = client.loaded_data_version;
 	if (loaded_metadata_version == DConstants::INVALID_INDEX) {
@@ -230,6 +232,7 @@ unique_ptr<DuckLakeSnapshot> RESTMetadataManager::GetSnapshot(BoundAtClause &at_
 		break;
 	}
 	request.newest_snapshot_id = newest_snapshot_id;
+	request.catalog_token = GetClient().CatalogToken();
 	auto response = GetClient().GetSnapshotAt(request);
 	return make_uniq<DuckLakeSnapshot>(response.snapshot);
 }

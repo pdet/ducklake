@@ -105,25 +105,23 @@ first (`__ducklake_metadata_<name>` if the first names none). A DuckLake on a Du
 
 A client attaches such a catalog with the same branch. It names the branch once, in `config`. A catalog at a branch
 fails a `config` that names another branch or none, and returns the name of its branch and a `catalog_token`, which the
-client sends with its scans, requests for changes and commits. A catalog at `main` returns neither and an older server
-the name alone, and a client that named a branch does not connect without both. So a client that names no branch
-connects to a catalog at `main` only. A branch that no catalog is served at is read through a catalog at `main` by its
-name, as long as its head is a snapshot of `main`.
+client sends with its reads of a snapshot, scans, requests for changes and commits. A catalog at `main` returns neither
+and an older server the name alone, and a client that named a branch does not connect without both. So a client that
+names no branch connects to a catalog at `main` only. A branch that no catalog is served at is read through a catalog at
+`main` by its name, as long as its head is a snapshot of `main`.
 
-A catalog at a branch differs from a catalog at `main` in this. It takes the commits of a DuckLake attached at a branch
-that add data files, add delete files and end data files, and a client at a branch is writable as such an attachment is.
-A commit fails with a `400` unless it carries the `catalog_token` of the catalog. It starts from the fork of the branch
-or from a snapshot of the branch and fails with a `400` when it names an older snapshot, and its conflicts are those
-with the later commits of the branch. A schema change, an option and the creation or the drop of a branch fail with a
-`501`, every other change fails the commit with a `409`, and `compact`, which a client at a branch does not send, fails
-with a `501`. The files of a served branch are merged and rewritten by running the maintenance functions on an
-attachment at the branch of the DuckLake that the server serves. A catalog at a branch that is attached read only fails
-every commit with a `400`: one at a snapshot, one with `READ_ONLY`, which on a DuckDB file attaches only in a database
-that holds no writable attachment of the DuckLake, or one whose metadata catalog reads at READ COMMITTED.
-`snapshots/latest` and `snapshots/at` return no statistics and `scan` answers no aggregate, as the statistics of the
-tables are those of `main`. The tables `files`, `insertions` and `deletions` end with the columns of the members that
-only a catalog at a branch sets (see [Arrow](#arrow)). The inlined rows of a `scan` and of `insertions` have no end
-snapshot.
+A catalog at a branch differs from a catalog at `main` in this. It takes commits that add data files, add delete files
+or end data files, and a client at a branch is writable. A commit fails with a `400` unless it carries the
+`catalog_token` of the catalog. It starts from the fork of the branch or from a snapshot of the branch and fails with a
+`400` when it names an older snapshot, and its conflicts are those with the later commits of the branch. A schema
+change, an option and the creation or the drop of a branch fail with a `501`, every other change fails the commit with a
+`409`, and `compact`, which a client at a branch does not send, fails with a `501`. The files of a served branch are
+merged and rewritten by running the maintenance functions on an attachment at the branch of the DuckLake that the server
+serves. A catalog at a branch that is attached read only fails every commit with a `400`: one at a snapshot, one with
+`READ_ONLY`, or one whose metadata catalog reads at READ COMMITTED. `snapshots/latest` and `snapshots/at` return no
+statistics and `scan` answers no aggregate, as the statistics of the tables are those of `main`. The tables `files`,
+`insertions` and `deletions` end with the columns of the members that only a catalog at a branch sets (see
+[Arrow](#arrow)). The inlined rows of a `scan` and of `insertions` have no end snapshot.
 
 The commits of `main` and of a branch wait in two queues and meet at the id counters, where the commit that comes later
 is retried with the retry settings of its client (see [Commit scheduling](#commit-scheduling)). With the default retry
@@ -140,17 +138,17 @@ request under its prefix fails with a `501` until it is attached at the branch i
 dropped, merged or reset fails every request under its prefix, with a `400` in place of an answer, and a branch that was
 reset or created again is another branch. Such a prefix is stopped with `ducklake_rest_stop`, and the other branch is
 served under a prefix of its own: clients that are attached to a prefix keep what they loaded for its branch. Once
-another branch or another DuckLake is served under the prefix, the scans, requests for changes and commits of a client
-at the former branch, and the further pages of its file lists, fail with a `400`, as their `catalog_token` is not the
-one of the catalog, and the client has to attach again. The lists of snapshots, branches and schemas carry no token and
-are answered for the catalog that is served. An older server ignores the token. A client at `main` sends no token: its
-reads are answered for the other catalog, and its commits fail with a `400` if that is at a branch. A DuckLake keeps its
-token when it is attached again, served by another process or moved to another metadata database. A copy of it with a
-data path of its own has another token. A backup that is put back and a copy at the same data path have its token where
-a branch of the same name has the same id. A rebase ends its branch as a reset does and the rebased branch is another
-branch: behind a rebase the head read, a scan and a commit under the prefix fail as behind a reset, with a `400` in
-place of an answer, and `snapshots/at` by the name of the branch fails with a `501` where no snapshot tag answers for
-the name.
+another branch or another DuckLake is served under the prefix, the reads of a snapshot, scans, requests for changes and
+commits of a client at the former branch, and the further pages of its file lists, fail with a `400`, as their
+`catalog_token` is not the one of the catalog, and the client has to attach again. The lists of snapshots and branches
+and the options carry no token and are answered for the catalog that is served. An older server ignores the token. A
+client at `main` sends no token: its reads are answered for the other catalog, and its commits and the further pages of
+its file lists fail with a `400` if that is at a branch. A DuckLake keeps its token when it is attached again, served by
+another process or moved to another metadata database. A copy of it with a data path of its own has another token. A
+backup that is put back and a copy at the same data path have its token where a branch of the same name has the same id.
+A rebase ends its branch as a reset does and the rebased branch is another branch: behind a rebase the head read, a scan
+and a commit under the prefix fail as behind a reset, with a `400` in place of an answer, and `snapshots/at` by the name
+of the branch fails with a `501` where no snapshot tag answers for the name.
 
 Branches are merged, rebased and reset on the served DuckLake. A client of a catalog at `main` creates and drops
 branches with `ducklake_create_branch` and `ducklake_drop_branch`. They are changes of its transaction and travel in its
@@ -346,7 +344,7 @@ Response:
 | `overrides` | object of `string` (default `{}`) | Properties that the client uses instead of its own values, e.g. `prefix`. |
 | `endpoints` | list of `string` (default `[]`) | The requests that the server supports. |
 | `branch_name` | `string` (optional) | The name of the branch that the catalog is attached at, absent for `main`. A client that named a branch does not connect unless the response has it. |
-| `catalog_token` | `string` (optional) | Identifies the DuckLake and the branch that the catalog is attached at, absent for `main`. A client returns it with every scan, request for changes and commit. |
+| `catalog_token` | `string` (optional) | Identifies the DuckLake and the branch that the catalog is attached at, absent for `main`. A client returns it with every read of a snapshot, scan, request for changes and commit. |
 
 ### `get_latest_snapshot`
 
@@ -365,6 +363,7 @@ Parameters in the URL (the other fields of the request are the JSON body):
 | `include_stats` | query | `bool` | Return the table statistics of the snapshot. |
 | `cached_metadata_version` | query | `uint64` | The schema version of the latest catalog the client has loaded. If the snapshot has a different schema version, its catalog is returned. |
 | `cached_data_version` | query | `uint64` | The next file id of the snapshot of the latest statistics the client has loaded. If the snapshot has a different next file id, its statistics are returned. |
+| `catalog_token` | query | `string` | The `catalog_token` that `config` returned, absent for `main`. The request fails with a `400` if another DuckLake or branch is served under the prefix by now. |
 
 Request: no body.
 
@@ -397,6 +396,7 @@ Parameters in the URL (the other fields of the request are the JSON body):
 | `include_stats` | query | `bool` | Return the table statistics of the snapshot. |
 | `cached_metadata_version` | query | `uint64` | The schema version of the latest catalog the client has loaded. If the snapshot has a different schema version, its catalog is returned. |
 | `cached_data_version` | query | `uint64` | The next file id of the snapshot of the latest statistics the client has loaded. If the snapshot has a different next file id, its statistics are returned. |
+| `catalog_token` | query | `string` | The `catalog_token` that `config` returned, absent for `main`. The request fails with a `400` if another DuckLake or branch is served under the prefix by now. |
 | `unit` | query | [`AtUnit`](#atunit) | The unit of the value of the `AT` clause. |
 | `value` | query | `string` | The snapshot id or the name of a snapshot tag or branch (for `version`), or the timestamp (for `timestamp`). |
 | `bound` | query | [`SnapshotBound`](#snapshotbound) | Whether a timestamp finds the last snapshot before or the first snapshot after it. |
@@ -1670,6 +1670,7 @@ What a request for a snapshot returns besides the snapshot.
 | `include_stats` | `bool` (default `false`) | Return the table statistics of the snapshot. |
 | `cached_metadata_version` | `uint64` (optional) | The schema version of the latest catalog the client has loaded. If the snapshot has a different schema version, its catalog is returned. |
 | `cached_data_version` | `uint64` (optional) | The next file id of the snapshot of the latest statistics the client has loaded. If the snapshot has a different next file id, its statistics are returned. |
+| `catalog_token` | `string` (optional) | The `catalog_token` that `config` returned, absent for `main`. The request fails with a `400` if another DuckLake or branch is served under the prefix by now. |
 
 ### `SnapshotInfo`
 

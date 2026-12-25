@@ -49,7 +49,7 @@ operation Config {
         branch_name: String
 
         /// Identifies the DuckLake and the branch that the catalog is attached at, absent for `main`.
-        /// A client returns it with every scan, request for changes and commit.
+        /// A client returns it with every read of a snapshot, scan, request for changes and commit.
         catalog_token: String
     }
 }
@@ -123,6 +123,11 @@ structure SnapshotIncludes {
     /// different next file id, its statistics are returned.
     @httpQuery("cached_data_version")
     cached_data_version: UInt64
+
+    /// The `catalog_token` that `config` returned, absent for `main`.
+    /// The request fails with a `400` if another DuckLake or branch is served under the prefix by now.
+    @httpQuery("catalog_token")
+    catalog_token: String
 }
 
 /// A snapshot with its catalog and statistics.

@@ -189,9 +189,15 @@ SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')
 ----
 3
 
-# a client of main is attached, then the prefix of main is served at dev and the prefix of dev at main
+# a client of main is attached and the client at dev writes a row, then each prefix is served at the other catalog
 statement ok
 ATTACH 'ducklake:rest:{rest_server}' AS main_client
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.t VALUES (4)
 
 statement ok
 SET VARIABLE rest_port_value = regexp_extract('{rest_server}', ':([0-9]+)/', 1)
@@ -210,8 +216,8 @@ INSERT INTO main_client.t VALUES (4)
 ----
 The DuckLake REST server serves another DuckLake or branch under "rest_lake" than the one this client is attached to: detach the catalog and attach it again
 
-statement error
-INSERT INTO dev.t VALUES (4)
+statement error con1
+COMMIT
 ----
 The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
 
