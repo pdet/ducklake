@@ -661,6 +661,8 @@ struct DuckLakeBranchMerge {
 	//! The answers of the call for the branch and for the one that reads further
 	DuckLakeBranchAnswers answers;
 	DuckLakeBranchAnswers further_answers;
+	//! The tables these answers leave out of the snapshots of the source, those that take main
+	set<TableIndex> left_out_tables;
 	//! Whether a commit attempt plans the merge with the answers its call applied
 	bool commit_attempt = false;
 	//! What the snapshots changed by the branch they are listed under, kept where the plan collects conflicts
@@ -684,11 +686,6 @@ struct DuckLakeBranchMerge {
 			}
 		}
 		return tables;
-	}
-
-	//! The tables the answers of the call leave out of the merge, those that take main
-	set<TableIndex> LeftOutTables() const {
-		return TablesWithAnswer(DuckLakeMergeAnswer::MAIN);
 	}
 
 	//! Whether a snapshot of the source lies above those the branch reads

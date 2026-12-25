@@ -1539,6 +1539,26 @@ set<TableIndex> SnapshotTables(const MergeSideSnapshot &snapshot, const Transact
 	return tables;
 }
 
+//! The tables a merge leaves out of the rows it moves, commits of two branches there can have different answers
+set<TableIndex> LeftOutTables(const DuckLakeBranchMerge &merge, const vector<MergeSideSnapshot> &own) {
+	auto result = merge.TablesWithAnswer(DuckLakeMergeAnswer::MAIN);
+	set<TableIndex> left_out;
+	set<TableIndex> kept;
+	for (auto &snapshot : own) {
+		for (auto &table_id : SnapshotTables(snapshot, MergedSnapshotChanges(snapshot))) {
+			bool takes_main = merge.TakesAnswer(snapshot.snapshot_id, table_id, DuckLakeMergeAnswer::MAIN);
+			(takes_main ? left_out : kept).insert(table_id);
+		}
+	}
+	for (auto &table_id : kept) {
+		if (left_out.find(table_id) == left_out.end()) {
+			// the branch with the answer changed the table in other commits alone
+			result.erase(table_id);
+		}
+	}
+	return result;
+}
+
 //! Whether a snapshot of a merged branch changed a view, a schema or a macro
 bool ChangesOtherEntries(const MergeSideSnapshot &snapshot) {
 	auto &changes = snapshot.changes;
@@ -2150,7 +2170,6 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	// a call with answers collects every conflict as the list does, the tables that take main are left out
 	bool answered = !merge.answers.empty() || !merge.further_answers.empty();
 	bool collect = merge.collect_conflicts || answered;
-	auto left_out = merge.LeftOutTables();
 	const auto &called = merges.empty() ? merge : merges[0];
 	if (merge.snapshot_offset == 0) {
 		return;
@@ -2181,6 +2200,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		side.changes = SnapshotChangeInformation::ParseChangesMade(snapshot.changes_made);
 		own.push_back(std::move(side));
 	}
+	merge.left_out_tables = LeftOutTables(merge, own);
+	const auto &left_out = merge.left_out_tables;
 	bool wrote_texts = false;
 	for (const auto &side : own) {
 		const auto &changes = side.changes;
@@ -3391,7 +3412,7 @@ string DuckLakeTransactionState::DropBranchFilesSql(const DuckLakeBranchFiles &f
 
 string DuckLakeTransactionState::LeftOutTablesSql(const DuckLakeBranchMerge &merge,
                                                   const DuckLakeCommitContext &context) const {
-	auto left_out = merge.LeftOutTables();
+	const auto &left_out = merge.left_out_tables;
 	if (left_out.empty()) {
 		return string();
 	}
@@ -4643,7 +4664,7 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 		altered_tables.insert(snapshot_changes.altered_tables.begin(), snapshot_changes.altered_tables.end());
 	}
 	auto table_ids = altered_tables;
-	auto left_out = merge.LeftOutTables();
+	const auto &left_out = merge.left_out_tables;
 	// an end of a file main rewrote counts for the written files it ends
 	set<DataFileIndex> followed_ends;
 	for (const auto &rewrite : merge.rewrites) {

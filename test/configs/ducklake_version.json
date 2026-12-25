@@ -1331,7 +1331,8 @@
         "test/sql/branches/branch_merge_resolve_below_apart.test",
         "test/sql/branches/branch_merge_resolve_below_merged_file.test",
         "test/sql/branches/branch_rebase_resolve_below_shared_rules.test",
-        "test/sql/branches/branch_merge_resolve_below_siblings.test"
+        "test/sql/branches/branch_merge_resolve_below_siblings.test",
+        "test/sql/branches/branch_rebase_resolve_below_own_row.test"
       ]
     }
   ]
