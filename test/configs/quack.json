@@ -713,6 +713,7 @@
       "paths": [
         "test/sql/branches/branch_cherry_pick_beside_source_inlined.test",
         "test/sql/branches/branch_cherry_pick_range_inlined.test",
+        "test/sql/branches/branch_cherry_pick_range_inlined_plans.test",
         "test/sql/branches/branch_write_inlined_cherry_pick_source.test"
       ]
     },
