@@ -91,7 +91,7 @@ SELECT list(table_name ORDER BY table_id) FROM ducklake_table_info('lake')
 ----
 [t_old, t_new, T, C, t_next]
 
-# snapshot 12 does the same to three columns beside a row and their other properties and renames the table
+# snapshot 12 does the same to three columns beside two rows and their other properties and renames the table
 statement ok
 CREATE TABLE lake.r (a INTEGER NOT NULL, b INTEGER, c INTEGER DEFAULT 5)
 
@@ -103,6 +103,9 @@ BEGIN
 
 statement ok
 INSERT INTO lake.r VALUES (4, 5, 6)
+
+statement ok
+UPDATE lake.r SET b = 20 WHERE a = 1
 
 statement ok
 ALTER TABLE lake.r RENAME COLUMN a TO d
@@ -131,7 +134,7 @@ COMMIT
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 12
 ----
-created_table:"main"."q",inserted_into_table:7,altered_table:7
+created_table:"main"."q",inserted_into_table:7,deleted_from_table:7,altered_table:7
 
 # a table made since under the old name is in the way of the call as of a typed ALTER, the call undoes nothing
 statement ok
@@ -148,7 +151,7 @@ Catalog Error: Could not rename "q" to "r": another entry with this name already
 query III
 SELECT * FROM lake.q ORDER BY d
 ----
-1	2	3
+1	20	3
 4	5	6
 7	8	9
 
@@ -158,7 +161,7 @@ ALTER TABLE lake.r RENAME TO r_since
 query TTIII
 CALL ducklake_revert('lake', 12)
 ----
-main	q	0	0	1
+main	q	0	1	1
 
 query III
 SELECT * FROM lake.r ORDER BY a
