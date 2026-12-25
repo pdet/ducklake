@@ -337,7 +337,7 @@ statement ok con3
 COMMIT
 
 # in a new transaction it lands whole
-query TTIII rowsort con1
+query TTIII rowsort
 CALL ducklake_revert('lake', 36, end_snapshot => 37)
 ----
 main	p	0	0	4
