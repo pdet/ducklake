@@ -2216,6 +2216,9 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 	AddChangeInfo(commit_state, changes_made, changes.tables_flushed_inlined, "inline_flush");
 	for (auto &commit : picked_commits) {
 		AddPickedChangeInfo(changes_made, commit, changes);
+		for (auto &later : commit.range) {
+			AddPickedChangeInfo(changes_made, later, changes);
+		}
 	}
 	bool has_compaction = !changes.tables_merge_adjacent.empty() || !changes.tables_rewrite_delete.empty();
 	if (has_compaction && !changes_made.empty()) {
