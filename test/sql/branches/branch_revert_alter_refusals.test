@@ -107,14 +107,17 @@ CALL ducklake_revert('lake', {snapshot})
 
 endloop
 
-# snapshot 13 renames a column, a later ALTER of the table holds its revert back until a statement takes it back
+# snapshot 14 renames a column, a later ALTER of the table holds its revert back until a statement takes it back
 statement ok
 CREATE TABLE lake.r (i INTEGER, v VARCHAR DEFAULT {'k': now()}::VARCHAR)
 
 statement ok
+ALTER TABLE lake.r SET SORTED BY (v)
+
+statement ok
 ALTER TABLE lake.r RENAME COLUMN i TO j
 
-foreach since default column name
+foreach since default column key name
 
 onlyif since=default
 statement ok
@@ -124,12 +127,16 @@ onlyif since=column
 statement ok
 ALTER TABLE lake.r ADD COLUMN i INTEGER
 
+onlyif since=key
+statement ok
+ALTER TABLE lake.r SET SORTED BY (j)
+
 onlyif since=name
 statement ok
 ALTER TABLE lake.r RENAME TO R
 
 statement error
-CALL ducklake_revert('lake', 13)
+CALL ducklake_revert('lake', 14)
 ----
 was altered since, undo that first or alter the table by a statement
 
@@ -141,6 +148,10 @@ onlyif since=column
 statement ok
 ALTER TABLE lake.r DROP COLUMN i
 
+onlyif since=key
+statement ok
+ALTER TABLE lake.r SET SORTED BY (v)
+
 onlyif since=name
 statement ok
 ALTER TABLE lake.R RENAME TO r
@@ -148,25 +159,25 @@ ALTER TABLE lake.R RENAME TO r
 endloop
 
 query TTIII
-CALL ducklake_revert('lake', 13)
+CALL ducklake_revert('lake', 14)
 ----
 main	r	0	0	0
 
-# snapshot 21 drops the table, which has no ALTER to undo any more
+# snapshot 24 drops the table, which has no ALTER to undo any more
 statement ok
 DROP TABLE lake.r
 
 statement error
-CALL ducklake_revert('lake', 13)
+CALL ducklake_revert('lake', 14)
 ----
-Invalid Input Error: Cannot revert snapshot 13 of branch "main": table 6 does not exist on the attached branch
+Invalid Input Error: Cannot revert snapshot 14 of branch "main": table 6 does not exist on the attached branch
 
 statement error
-CALL ducklake_revert('lake', 21)
+CALL ducklake_revert('lake', 24)
 ----
-it holds the change dropped_table:6, CREATE TABLE .. AS FROM .. AT (VERSION => 20) writes its rows again
+it holds the change dropped_table:6, CREATE TABLE .. AS FROM .. AT (VERSION => 23) writes its rows again
 
-# snapshot 23 comments on a view, which is no table
+# snapshot 26 comments on a view, which is no table
 statement ok
 CREATE VIEW lake.w AS SELECT 1 AS i
 
@@ -174,11 +185,11 @@ statement ok
 COMMENT ON VIEW lake.w IS 'a view'
 
 statement error
-CALL ducklake_revert('lake', 23)
+CALL ducklake_revert('lake', 26)
 ----
-it holds the change altered_view:7, only inserts, updates and deletes of rows, renamed columns, NOT NULL, defaults and
+it holds the change altered_view:12, only inserts, updates and deletes of rows, renamed columns, NOT NULL, defaults and
 
-# snapshot 24 alters the other table of snapshot 11, the exchanged names are told ahead of it
+# snapshot 27 alters the other table of snapshot 11, the exchanged names are told ahead of it
 statement ok
 COMMENT ON TABLE lake.t IS 'later'
 
