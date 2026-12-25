@@ -720,11 +720,11 @@ public:
 	                                  const DuckLakeBranchChain &chain);
 	//! Formats a column set as a SQL list of (table_id, column_id) rows
 	static string WriteColumnIdPairs(const map<TableIndex, set<FieldIndex>> &columns);
-	//! Rewrite the bounds of committed files and tables written while a widened column was FLOAT
+	//! Rewrite the bounds of committed files, on main those of tables too, written while a widened column was FLOAT
 	static string WriteFloatWidenedStats(const map<TableIndex, set<FieldIndex>> &widened_columns,
 	                                     const map<TableIndex, set<FieldIndex>> &cleared_columns, idx_t next_file_id,
 	                                     const DuckLakeBranchChain &chain);
-	//! Clear the bounds of added files of the columns retyped to a finer timestamp unit, and of their tables
+	//! Clear the bounds of added files of the columns retyped to a finer timestamp unit, on main of their tables too
 	static string WriteRefinedTimestampStats(const map<TableIndex, set<FieldIndex>> &refined_columns,
 	                                         idx_t next_file_id, const DuckLakeBranchChain &chain);
 	static string WriteExpiredColumnTags(const vector<DuckLakeDroppedColumn> &dropped_columns, bool row_visibility,

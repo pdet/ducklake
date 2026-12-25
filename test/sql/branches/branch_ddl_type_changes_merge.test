@@ -1,0 +1,98 @@
+# name: test/sql/branches/branch_ddl_type_changes_merge.test
+# description: files main wrote or added since the fork have right bounds in the types a rebase or a merge brings
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (f FLOAT, kept TIMESTAMP_S, s STRUCT(ts TIMESTAMP_S, tz TIMESTAMPTZ))
+
+foreach step fork rebase merge
+
+# main writes a file and adds one whose timestamps are finer than its columns
+statement ok
+INSERT INTO dl.t VALUES (0.1, '2026-01-01', {'ts': '2026-01-01', 'tz': '2026-01-01 00:00:00+00'})
+
+statement ok
+COPY (SELECT 0.1::FLOAT AS f, TIMESTAMP '2026-01-01' AS kept,
+    {'ts': TIMESTAMP '2026-01-01 00:00:00.25', 'tz': TIMESTAMPTZ_NS '2026-01-01 00:00:00.000000001+00'} AS s)
+TO '{DATA_PATH}/{BASE_TEST_NAME}_{step}.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}_{step}.parquet')
+
+# the bounds that DuckDB 2.0.1 stores for these files
+onlyif step=fork
+statement ok
+UPDATE meta.ducklake_file_column_stats SET min_value = '0.1', max_value = '0.1' WHERE column_id = 1
+
+onlyif step=fork
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+skipif step=fork
+statement ok
+CALL ducklake_{step}_branch('dl', 'dev')
+
+skipif step=merge
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+onlyif step=fork
+statement ok
+ALTER TABLE dev.t ALTER COLUMN f TYPE DOUBLE
+
+onlyif step=fork
+statement ok
+ALTER TABLE dev.t ALTER COLUMN s TYPE STRUCT(ts TIMESTAMP, tz TIMESTAMPTZ_NS)
+
+# a FLOAT of 0.1 is above the DOUBLE of 0.1, and only the added half of the rows has a fraction of a second
+skipif step=merge
+query III
+SELECT count(*) = (SELECT count(*) FROM dev.t WHERE f > 0.1),
+       count(*) = 2 * (SELECT count(*) FROM dev.t WHERE s.ts > '2026-01-01'),
+       count(*) = 2 * (SELECT count(*) FROM dev.t WHERE s.tz > '2026-01-01 00:00:00+00')
+FROM dev.t
+----
+true	true	true
+
+# main reads the same files with the types it has
+skipif step=merge
+query I
+SELECT count(*) = (SELECT count(*) FROM dl.t WHERE f = 0.1::FLOAT) FROM dl.t
+----
+true
+
+skipif step=merge
+statement ok
+DETACH dev
+
+endloop
+
+query III
+SELECT (SELECT count(*) FROM dl.t WHERE f > 0.1), (SELECT count(*) FROM dl.t WHERE s.ts > '2026-01-01'),
+       (SELECT count(*) FROM dl.t WHERE s.tz > '2026-01-01 00:00:00+00')
+----
+6	3	3
+
+# an added file has no bounds for the timestamps that got finer, every other bound stays
+query II
+SELECT data_file_id, column_id FROM meta.ducklake_file_column_stats WHERE max_value IS NULL ORDER BY ALL
+----
+2	4
+2	5
+4	4
+4	5
+7	4
+7	5

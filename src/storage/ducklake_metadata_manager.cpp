@@ -2315,6 +2315,27 @@ static string SQLStringOrNull(const string &str) {
 	return SQLString::ToString(str);
 }
 
+//! Clears the bounds of the files added since the fork in the columns that had more than one timestamp type
+static string ClearRefinedTimestampBoundsSql(const DuckLakeBranchMerge &merge, const set<TableIndex> &altered_tables) {
+	if (altered_tables.empty()) {
+		return string();
+	}
+	return StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.ducklake_file_column_stats SET min_value = NULL, max_value = NULL
+WHERE data_file_id IN (
+    SELECT data_file_id FROM {METADATA_CATALOG}.ducklake_data_file
+    WHERE table_id IN (%s) AND mapping_id IS NOT NULL AND data_file_id >= (
+        SELECT next_file_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu AND snapshot_id = %llu
+    )
+) AND (table_id, column_id) IN (
+    SELECT table_id, column_id FROM {METADATA_CATALOG}.ducklake_column WHERE column_type LIKE 'timestamp%%'
+    GROUP BY table_id, column_id HAVING COUNT(DISTINCT column_type) > 1
+);
+)",
+	                          GenerateIDList(altered_tables), merge.branch.parent_id.GetIndex(),
+	                          merge.branch.parent_branch_snapshot.GetIndex());
+}
+
 string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &merge,
                                                   const DuckLakeInlinedTables &inlined_tables) {
 	auto source = merge.branch.branch_id;
@@ -2325,8 +2346,11 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 		// a replayed drop of a table ends the files the table holds where it lands, not those the branch saw
 		auto chain = merge.rebase ? DuckLakeBranchChain::ForkOfMain(merge.moved_to, fork + merge.snapshot_offset)
 		                          : DuckLakeBranchChain::OfBranch(merge.moved_to);
+		set<TableIndex> altered_tables;
 		for (auto &snapshot : merge.snapshots) {
-			auto dropped_tables = SnapshotChangeInformation::ParseChangesMade(snapshot.changes_made).dropped_tables;
+			auto changes = SnapshotChangeInformation::ParseChangesMade(snapshot.changes_made);
+			altered_tables.insert(changes.altered_tables.begin(), changes.altered_tables.end());
+			auto &dropped_tables = changes.dropped_tables;
 			if (dropped_tables.empty()) {
 				continue;
 			}
@@ -2338,6 +2362,7 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 			replayed_drops += FileEndEvents(chain, "ducklake_file_visibility", "data_file_id", "table_id", table_ids,
 			                                to_string(snapshot.snapshot));
 		}
+		result += ClearRefinedTimestampBoundsSql(merge, altered_tables);
 	}
 	for (auto &table : inlined_tables.deletion_tables) {
 		result += StringUtil::Format("UPDATE {METADATA_CATALOG}.%s SET branch_id = %llu%s WHERE branch_id = %llu;\n",
@@ -7463,19 +7488,13 @@ string DuckLakeMetadataManager::WriteColumnIdPairs(const map<TableIndex, set<Fie
 	return StringUtil::Join(pairs, ", ");
 }
 
-//! Rewrites the bounds of the files below next_file_id that match file_filter, and of the tables holding such a file
+//! Rewrites the bounds of the files below next_file_id that match file_filter, on main those of their tables too
 static string RewriteColumnStatsBoundsSql(const map<TableIndex, set<FieldIndex>> &columns, const string &bounds,
                                           idx_t next_file_id, const DuckLakeBranchChain &chain,
                                           const string &file_filter = string()) {
 	auto column_pairs = DuckLakeMetadataManager::WriteColumnIdPairs(columns);
 	if (column_pairs.empty()) {
 		return string();
-	}
-	if (chain.OnBranch()) {
-		// the bounds of a file are one row for every lineage that reads it
-		// LCOV_EXCL_START
-		DuckLakeCatalog::ThrowUnsupportedOnBranch("type changes that rewrite file statistics");
-		// LCOV_EXCL_STOP
 	}
 	string file_condition;
 	string table_condition;
@@ -7484,12 +7503,16 @@ static string RewriteColumnStatsBoundsSql(const map<TableIndex, set<FieldIndex>>
 		file_condition = StringUtil::Format(" AND data_file_id IN (SELECT data_file_id %s)", files);
 		table_condition = StringUtil::Format(" AND table_id IN (SELECT table_id %s)", files);
 	}
-	return StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_file_column_stats SET %s "
-	                          "WHERE (table_id, column_id) IN (%s) AND data_file_id < %d%s;",
-	                          bounds, column_pairs, next_file_id, file_condition) +
-	       StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_table_column_stats SET %s "
-	                          "WHERE (table_id, column_id) IN (%s)%s;",
-	                          bounds, column_pairs, table_condition);
+	auto query = StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_file_column_stats SET %s "
+	                                "WHERE (table_id, column_id) IN (%s) AND data_file_id < %d%s;",
+	                                bounds, column_pairs, next_file_id, file_condition);
+	if (chain.OnBranch()) {
+		// the bounds of a file hold for every lineage that reads it, those of the table are main's
+		return query;
+	}
+	return query + StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_table_column_stats SET %s "
+	                                  "WHERE (table_id, column_id) IN (%s)%s;",
+	                                  bounds, column_pairs, table_condition);
 }
 
 string DuckLakeMetadataManager::WriteFloatWidenedStats(const map<TableIndex, set<FieldIndex>> &widened_columns,

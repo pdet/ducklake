@@ -1757,6 +1757,8 @@
         "test/sql/branches/branch_ddl_alter_inherited.test",
         "test/sql/branches/branch_ddl_alter_fields.test",
         "test/sql/branches/branch_ddl_type_changes.test",
+        "test/sql/branches/branch_ddl_type_change_bounds.test",
+        "test/sql/branches/branch_ddl_type_changes_merge.test",
         "test/sql/branches/branch_ddl_specs_defaults.test",
         "test/sql/branches/branch_ddl_column_ids.test",
         "test/sql/branches/branch_ddl_no_table_stats.test",

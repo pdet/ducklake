@@ -36,18 +36,8 @@ CALL ducklake_create_tag('dl', 'v1')
 statement ok
 CREATE TABLE dl.w (i INTEGER) WITH (data_inlining_row_limit = 10)
 
-# the columns of the table b have bounds that a type change can move
-statement ok
-BEGIN
-
-statement ok
-CREATE TABLE dl.b (f FLOAT, ts TIMESTAMP_S, s STRUCT(f FLOAT, ts TIMESTAMP_S))
-
 statement ok
 INSERT INTO dl.w VALUES (1)
-
-statement ok
-COMMIT
 
 # dev forks from main at its head
 statement ok
@@ -59,43 +49,6 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 
 # the state of the lake is recorded here and after every statement the attach refuses
 include test/template/branch_lake_state.test_template
-
-# a type change that rewrites the bounds of the files every lineage reads, refused by the statement and not by a commit
-statement ok
-SET VARIABLE changes = ['f TYPE DOUBLE', 'ts TYPE TIMESTAMP', 's TYPE STRUCT(f DOUBLE, ts TIMESTAMP_S)',
-    's TYPE STRUCT(f FLOAT, ts TIMESTAMP_NS)']
-
-foreach change <variable:changes>
-
-statement ok
-BEGIN
-
-statement error
-ALTER TABLE dev.b ALTER COLUMN {change}
-----
-A DuckLake attached at a branch does not support type changes that rewrite file statistics yet: replace the table with CREATE OR REPLACE TABLE ... AS
-
-statement ok
-ROLLBACK
-
-include test/template/branch_lake_state.test_template
-
-endloop
-
-# the way out that the text names
-statement ok
-BEGIN
-
-statement ok
-CREATE OR REPLACE TABLE dev.b AS SELECT * REPLACE (f::DOUBLE AS f) FROM dev.b
-
-query T
-SELECT column_type FROM (DESCRIBE dev.b) WHERE column_name = 'f'
-----
-DOUBLE
-
-statement ok
-ROLLBACK
 
 # options, the text ends in the way out
 statement error
@@ -522,7 +475,7 @@ include test/template/branch_lake_state.test_template
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
-39	1
+35	1
 
 # a refused statement leaves the attach writable, the commit message lands in the changes row of the branch
 statement ok
