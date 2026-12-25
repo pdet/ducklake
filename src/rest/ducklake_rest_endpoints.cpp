@@ -107,6 +107,7 @@ static void SplitIntoPages(DuckLakeRESTRequest &request, TableIndex table_id, ve
 	}
 	auto plan = make_shared_ptr<DuckLakeRESTPlan>();
 	plan->prefix = request.prefix;
+	plan->catalog_token = request.catalog->GetCatalogToken(*request.transaction);
 	plan->table_id = table_id.index;
 	plan->page_size = page_size;
 	plan->known_mappings = known_mappings;
@@ -478,6 +479,7 @@ static shared_ptr<DuckLakeRESTPlan> GetPlanOfPage(DuckLakeRESTRequest &request, 
 	if (page_index >= plan->page_count) {
 		throw CatalogException("The page \"%s\" does not exist: its index is out of range", page_token);
 	}
+	request.VerifyCatalogToken(plan->catalog_token);
 	return plan;
 }
 

@@ -722,6 +722,22 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake/tables/2/scan
 ----
 404	Catalog
 
+# while the prefix of dev serves another branch it refuses the page
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_feature', prefix := 'rest_lake_dev',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/2/scan',
+    '{"page_token": "' || getvariable('page') || '"}')
+----
+400	The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_dev',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
 # the tokens of dev and of its branch
 statement ok
 SET VARIABLE token_value = (SELECT (response->'$.catalog_token')::VARCHAR

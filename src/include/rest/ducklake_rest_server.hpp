@@ -129,6 +129,7 @@ public:
 struct DuckLakeRESTPlan {
 	//! The catalog and the table of the scan
 	string prefix;
+	string catalog_token;
 	idx_t table_id = 0;
 	//! The number of entries of a page
 	idx_t page_size = 1;
