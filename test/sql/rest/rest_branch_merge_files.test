@@ -1,0 +1,125 @@
+# name: test/sql/rest/rest_branch_merge_files.test
+# description: For a merge of a REST client the server writes delete files of the branch again, a failed one leaves none
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT unnest([1, 2, 3]) AS i
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS lake
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+include test/template/rest_branch_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev deletes twice from the file of main and twice from its own, a delete file holds the snapshots of both deletions
+statement ok
+INSERT INTO dev.t VALUES (10), (11), (12)
+
+foreach row 1 2 10 11
+
+statement ok
+DELETE FROM dev.t WHERE i = {row}
+
+endloop
+
+# the client knows the statistics of t ahead of the merge
+query II
+SELECT count(*), max(i) FROM lake.t
+----
+3	3
+
+# the delete file that the server writes as the last one cannot be read
+statement ok rest_db:rest_server_con
+SET VARIABLE last_path = (SELECT '{TEST_DIR}/{BASE_TEST_NAME}_rest_files/main/t/' || path
+    FROM __ducklake_metadata_rest_lake.ducklake_delete_file ORDER BY delete_file_id DESC LIMIT 1)
+
+set variable last_file <variable:rest_server_con:last_path>
+
+statement ok
+CREATE TABLE last_content AS SELECT content FROM read_blob('{last_file}')
+
+statement ok
+COPY (SELECT 'no Parquet'::BLOB) TO '{last_file}' (FORMAT BLOB)
+
+statement ok
+CREATE TABLE files_before AS SELECT file FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')
+
+statement error
+CALL ducklake_merge_branch('lake', 'dev')
+----
+too small to be a Parquet file
+
+# the server removed the file that it had written, main and dev are as they were
+query III
+SELECT (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**') WHERE file NOT IN (FROM files_before)),
+    (SELECT max(snapshot_id) FROM ducklake_snapshots('lake')),
+    (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('lake'))
+----
+0	2	[main, dev]
+
+statement ok
+COPY (FROM last_content) TO '{last_file}' (FORMAT BLOB)
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('lake', 'dev')
+----
+2	3	0
+3	4	1
+4	5	0
+5	6	1
+6	7	0
+
+# each deletion stands at the snapshot of main that it landed as
+query II
+SELECT snapshot_id, i FROM ducklake_table_deletions('lake', 'main', 't', 3, 7) ORDER BY ALL
+----
+4	1
+5	2
+6	10
+7	11
+
+# the client reads main with the statistics of the merged rows
+query II
+SELECT max(i), (SELECT count(*) FROM lake.t WHERE i > 3) FROM lake.t
+----
+12	1
+
+# the server scheduled the files that it wrote again and the two of the first deletions, main is read without them
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_cleanup_old_files('rest_lake', cleanup_all => true)
+----
+4
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[3, 12]
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake
+
+include test/template/rest_teardown.test_template
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake_dev
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS direct (METADATA_CATALOG 'meta')
+
+include test/template/branch_write_invariants.test_template
