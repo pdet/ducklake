@@ -1,0 +1,211 @@
+# name: test/sql/branches/branch_merge_beside_kept.test
+# description: branches that share the commits a reset kept stand beside one another
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# kid and late continue from the first and the second commit of dev, a reset of dev keeps the first
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev', version => 3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'late', from_branch => 'dev', version => 4)
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+foreach branch,value dev,20 kid,30 late,40
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_{branch}.t VALUES ({value})
+
+statement ok
+DETACH at_{branch}
+
+endloop
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	kid	1	3
+3	late	1	4
+4	dev	1	3
+
+# dev and kid read the first commit alone, late the second one too
+statement error
+CALL ducklake_merge_branch('dl', 'late', into_branch => 'dev')
+----
+Cannot merge branch "late" into "dev" yet, it continues from snapshot 4 of the commits a reset kept, which "dev" reads up to snapshot 3
+
+statement error
+CALL ducklake_rebase_branch('dl', 'late', onto_branch => 'kid')
+----
+Cannot rebase branch "late" onto "kid" yet, it continues from snapshot 4 of the commits a reset kept, which "kid" reads up to snapshot 3
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid', dry_run => true, into_branch => 'late')
+ORDER BY branch_name, source_snapshot
+----
+4	6	kid	{tables_inserted_into=[1]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+ORDER BY branch_name, source_snapshot
+----
+4	5	kid	{tables_inserted_into=[1]}	{}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+3	late	1	4
+4	dev	1	3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.t
+----
+[1, 2, 3, 10, 20, 30]	[0, 1, 2, 3, 5, 6]
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 3)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 4)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 5))
+----
+[1, 2, 3, 10]	[1, 2, 3, 10, 20]	[1, 2, 3, 10, 20, 30]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('at_dev', 'main', 't', 3, 5) ORDER BY ALL
+----
+3	3	insert	10
+4	5	insert	20
+5	6	insert	30
+
+statement ok
+DETACH at_dev
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+# late takes the commits of dev behind its own and the one it shares with dev once
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => true, onto_branch => 'late')
+ORDER BY branch_name, source_snapshot
+----
+4	6	dev	{tables_inserted_into=[1]}	{}	NULL
+5	7	dev	{tables_inserted_into=[1]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev', into_branch => 'late')
+ORDER BY branch_name, source_snapshot
+----
+4	6	dev	{tables_inserted_into=[1]}	{}	NULL
+5	7	dev	{tables_inserted_into=[1]}	{}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+3	late	1	4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_late.t
+----
+[1, 2, 3, 10, 11, 20, 30, 40]	[0, 1, 2, 3, 4, 5, 6, 7]
+
+query TTTTT
+SELECT (SELECT list(i ORDER BY i) FROM at_late.t AT (VERSION => 3)),
+    (SELECT list(i ORDER BY i) FROM at_late.t AT (VERSION => 4)),
+    (SELECT list(i ORDER BY i) FROM at_late.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM at_late.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM at_late.t AT (VERSION => 7))
+----
+[1, 2, 3, 10]	[1, 2, 3, 10, 11]	[1, 2, 3, 10, 11, 40]	[1, 2, 3, 10, 11, 20, 40]	[1, 2, 3, 10, 11, 20, 30, 40]
+
+statement ok
+DETACH at_late
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'late')
+ORDER BY branch_name, source_snapshot
+----
+3	9	late	{tables_inserted_into=[1]}	{}	NULL
+4	10	late	{tables_inserted_into=[1]}	{}	NULL
+5	11	late	{tables_inserted_into=[1]}	{}	NULL
+6	12	late	{tables_inserted_into=[1]}	{}	NULL
+7	13	late	{tables_inserted_into=[1]}	{}	NULL
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 10, 11, 20, 30, 40]	[0, 1, 2, 3, 4, 5, 6, 7]
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

@@ -1,0 +1,182 @@
+# name: test/sql/branches/branch_merge_beside_answers.test
+# description: conflicts with a branch beside it take the answers of a merge or a rebase
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# one deletes from t and u and inserts into v, two inserts into t and deletes from v, main inserted into u ahead of two
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+foreach table t u v
+
+statement ok
+INSERT INTO dl.{table} VALUES (1), (2), (3)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_one.t WHERE i = 1
+
+statement ok
+DELETE FROM at_one.u WHERE i = 1
+
+statement ok
+INSERT INTO at_one.v VALUES (10)
+
+statement ok
+DETACH at_one
+
+statement ok
+INSERT INTO dl.u VALUES (4)
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_two.t VALUES (20)
+
+statement ok
+DELETE FROM at_two.v WHERE i = 1
+
+query TTTTIIIII
+SELECT branch_name, table_name, answers, tables_in_same_snapshots, first_source_snapshot, main_snapshot,
+    left_out_snapshots, left_out_data_files, left_out_delete_files
+FROM ducklake_merge_conflicts('dl', 'one', into_branch => 'two') ORDER BY ALL
+----
+one	t	[main, both]	[]	7	9	1	0	1
+one	u	[main, both]	[]	8	8	1	0	1
+one	v	[main, both]	[]	9	10	1	1	0
+
+statement error
+CALL ducklake_merge_branch('dl', 'one', into_branch => 'two')
+----
+attempting to merge branch "one" - but its snapshot 7 meets snapshot 9 of branch "two" - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+statement error
+CALL ducklake_merge_branch('dl', 'one', into_branch => 'two', resolve_tables => MAP {1: 'both', 3: 'main'})
+----
+attempting to merge branch "one" - but its snapshot 8 meets snapshot 8 of branch "two" - attempting to delete from table with index "2" - but another transaction has inserted into it
+
+# a rebase takes them for the commits that move
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'one',
+    dry_run => true, onto_branch => 'two',
+    resolve_tables => MAP {1: 'both', 2: 'main', 3: 'both'})
+ORDER BY branch_name, source_snapshot
+----
+7	11	one	{tables_deleted_from=[1]}	{both=[1]}	NULL
+8	12	one	{}	{main=[2]}	NULL
+9	13	one	{tables_inserted_into=[3]}	{both=[3]}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'one', onto_branch => 'two',
+    resolve_tables => MAP {1: 'both', 2: 'main', 3: 'both'})
+ORDER BY branch_name, source_snapshot
+----
+7	11	one	{tables_deleted_from=[1]}	{both=[1]}	NULL
+8	12	one	{}	{main=[2]}	NULL
+9	13	one	{tables_inserted_into=[3]}	{both=[3]}	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM at_one.t),
+    (SELECT list(i ORDER BY i) FROM at_one.u),
+    (SELECT list(i ORDER BY i) FROM at_one.v)
+----
+[2, 3, 20]	[1, 2, 3, 4]	[2, 3, 10]
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM at_two.t),
+    (SELECT list(i ORDER BY i) FROM at_two.u),
+    (SELECT list(i ORDER BY i) FROM at_two.v)
+----
+[1, 2, 3, 20]	[1, 2, 3, 4]	[2, 3]
+
+statement ok
+DETACH at_one
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+# nothing is in doubt any more
+query TTTTIIIII
+SELECT branch_name, table_name, answers, tables_in_same_snapshots, first_source_snapshot, main_snapshot,
+    left_out_snapshots, left_out_data_files, left_out_delete_files
+FROM ducklake_merge_conflicts('dl', 'one', into_branch => 'two') ORDER BY ALL
+----
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'one', into_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+11	12	one	{tables_deleted_from=[1]}	{}	NULL
+12	13	one	{}	{}	NULL
+13	14	one	{tables_inserted_into=[3]}	{}	NULL
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM at_two.t),
+    (SELECT list(i ORDER BY i) FROM at_two.u),
+    (SELECT list(i ORDER BY i) FROM at_two.v)
+----
+[2, 3, 20]	[1, 2, 3, 4]	[2, 3, 10]
+
+statement ok
+DETACH at_two
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'two')
+ORDER BY branch_name, source_snapshot
+----
+9	12	two	{tables_inserted_into=[1]}	{}	NULL
+10	13	two	{tables_deleted_from=[3]}	{}	NULL
+11	14	two	{branches_created=[one]}	{}	NULL
+12	15	two	{tables_deleted_from=[1]}	{}	NULL
+13	16	two	{}	{}	NULL
+14	17	two	{tables_inserted_into=[3]}	{}	NULL
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t),
+    (SELECT list(i ORDER BY i) FROM dl.u),
+    (SELECT list(i ORDER BY i) FROM dl.v)
+----
+[2, 3, 20]	[1, 2, 3, 4]	[2, 3, 10]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

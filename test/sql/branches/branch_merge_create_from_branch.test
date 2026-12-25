@@ -172,11 +172,11 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 ----
 8	timed	0	11
 
-# kid holds no commit, so timed continues from main and is merged there
-statement error
-CALL ducklake_merge_branch('dl', 'timed', into_branch => 'kid')
+# kid holds no commit, so timed continues from main beside it and is merged into either
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'timed', into_branch => 'kid', dry_run => true)
 ----
-Cannot merge branch "timed" into "kid", it continues from "main" and is merged there with into_branch => 'main'
+0
 
 query I
 SELECT count(*) FROM ducklake_merge_branch('dl', 'timed', into_branch => 'MAIN', dry_run => true)

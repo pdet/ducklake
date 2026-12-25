@@ -1,0 +1,142 @@
+# name: test/sql/branches/branch_merge_beside_between.test
+# description: what main did between the creation of two branches holds for the one that lands on the other
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.gone (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+statement ok
+INSERT INTO dl.t VALUES (5), (6)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+INSERT INTO dl.u VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_one.t WHERE i = 2
+
+statement ok
+INSERT INTO at_one.u VALUES (10)
+
+statement ok
+INSERT INTO at_one.gone VALUES (10)
+
+statement ok
+DETACH at_one
+
+# main rewrites the file one deleted from and makes a table ahead of two
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+CREATE TABLE dl.new (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_two.new VALUES (20)
+
+# what main does behind the snapshot two continues from is no matter
+statement ok
+DROP TABLE dl.gone
+
+statement ok
+ALTER TABLE dl.u ADD COLUMN j INTEGER
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	one	0	7
+2	two	0	10
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'one', dry_run => true, into_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+8	12	one	{tables_deleted_from=[1]}	{}	NULL
+9	13	one	{tables_inserted_into=[2]}	{}	NULL
+10	14	one	{tables_inserted_into=[3]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'one', into_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+8	12	one	{tables_deleted_from=[1]}	{}	NULL
+9	13	one	{tables_inserted_into=[2]}	{}	NULL
+10	14	one	{tables_inserted_into=[3]}	{}	NULL
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM at_two.t),
+    (SELECT list(i ORDER BY i) FROM at_two.u),
+    (SELECT list(i ORDER BY i) FROM at_two.gone),
+    (SELECT list(i ORDER BY i) FROM at_two.new)
+----
+[3, 4, 5, 6]	[1, 2, 10]	[10]	[20]
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 11)),
+    (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 12)),
+    (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 13)),
+    (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 14))
+----
+[2, 3, 4, 5, 6]	[3, 4, 5, 6]	[3, 4, 5, 6]	[3, 4, 5, 6]
+
+query III
+SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file ORDER BY ALL
+----
+0	1	NULL
+7	1	NULL
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH at_two
+
+# main meets it with two
+statement error
+CALL ducklake_merge_branch('dl', 'two')
+----
+attempting to insert into table with index "2" - but another transaction has altered it

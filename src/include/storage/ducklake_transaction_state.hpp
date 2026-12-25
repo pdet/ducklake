@@ -371,6 +371,9 @@ public:
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
 	//! The newest snapshot row of each parent other than main, read for a new, a merged and a rebased branch
 	map<idx_t, unique_ptr<DuckLakeSnapshot>> ParentHeads(const DuckLakeCommitContext &context) const;
+	//! Sets the head of each target without a snapshot of its own to the one it continues from
+	void ReadInheritedHeads(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches,
+	                        map<idx_t, unique_ptr<DuckLakeSnapshot>> &heads) const;
 	//! The branches this commit creates, rebases or, with a merged one, moves under a parent, in the order of the calls
 	vector<reference<const DuckLakeBranchInfo>> BranchesUnder(idx_t parent_id) const;
 	//! The next snapshot of each named parent of such a branch, behind those a merge lands on it
@@ -417,6 +420,10 @@ public:
 	                               const vector<DuckLakeMergedSnapshot> &snapshots);
 	//! Fails for a branch whose parent this transaction resets or drops, no branch with a name is under it then
 	void CheckMergeTarget(const DuckLakeBranchMerge &merge) const;
+	//! The head of a target without a snapshot of its own, none for a target above the branch
+	static unique_ptr<DuckLakeSnapshot> InheritedHead(const vector<DuckLakeBranchInfo> &branches,
+	                                                  const DuckLakeBranchInfo &branch, idx_t target_id,
+	                                                  const std::function<unique_ptr<QueryResult>(string)> &executor);
 	//! Fails for a merged or rebased branch that continues from a snapshot its parent does not hold
 	[[noreturn]] static void ThrowMergeForkMissing(const DuckLakeBranchMerge &merge, const string &parent);
 	//! The snapshots this commit takes over from the branches it merges

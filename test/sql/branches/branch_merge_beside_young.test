@@ -1,0 +1,278 @@
+# name: test/sql/branches/branch_merge_beside_young.test
+# description: a branch meets one beside it that holds no commit of its own
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'one')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_one.t VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'one')
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+CALL ducklake_create_branch('dl', 'three')
+
+statement ok
+INSERT INTO dl.t VALUES (5)
+
+statement ok
+DETACH at_one
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	one	0	2
+2	low	0	2
+3	kid	1	3
+4	two	0	6
+5	three	0	7
+
+# one continues from the snapshot of main that two continues from
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'one', dry_run => true, onto_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+3	7	one	{tables_inserted_into=[1]}	{}	NULL
+4	8	one	{branches_created=[kid]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'one', onto_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+3	7	one	{tables_inserted_into=[1]}	{}	NULL
+4	8	one	{branches_created=[kid]}	{}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	low	0	2
+4	two	0	6
+5	three	0	7
+6	one	0	6
+7	kid	6	7
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_one.t
+----
+[1, 2, 3, 4, 10]	[0, 1, 2, 4, 3]
+
+statement ok
+DETACH at_one
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'two')
+----
+0
+
+# the first commits of two are those of one, kid moves with them
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'one', dry_run => true, into_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+7	7	one	{tables_inserted_into=[1]}	{}	NULL
+8	8	one	{}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'one', into_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+7	7	one	{tables_inserted_into=[1]}	{}	NULL
+8	8	one	{}	{}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	low	0	2
+4	two	0	6
+5	three	0	7
+8	kid	4	7
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_two.t
+----
+[1, 2, 3, 4, 10]	[0, 1, 2, 4, 3]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.t
+----
+[1, 2, 3, 4, 10]	[0, 1, 2, 4, 3]
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 8))
+----
+[1, 2, 3, 4]	[1, 2, 3, 4, 10]	[1, 2, 3, 4, 10]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('at_two', 'main', 't', 6, 8) ORDER BY ALL
+----
+6	4	insert	4
+7	3	insert	10
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH at_two
+
+statement ok
+DETACH at_kid
+
+# a branch without a commit of its own lands nothing, it continues from where the other one stands
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'low', dry_run => true, into_branch => 'three')
+ORDER BY branch_name, source_snapshot
+----
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'low', onto_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	two	0	6
+5	three	0	7
+8	kid	4	7
+9	low	4	9
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_low.t
+----
+[1, 2, 3, 4, 10]	[0, 1, 2, 4, 3]
+
+statement ok
+DETACH at_low
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'low', into_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+
+# three was created behind two, so two goes there
+statement error
+CALL ducklake_rebase_branch('dl', 'three', onto_branch => 'two')
+----
+Cannot rebase branch "three" onto "two", it continues from snapshot 7 of "main", which "two" reads up to snapshot 6: rebase "two" onto "main" first
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'two', onto_branch => 'three')
+ORDER BY branch_name, source_snapshot
+----
+7	8	two	{tables_inserted_into=[1]}	{}	NULL
+8	9	two	{}	{}	NULL
+9	10	two	{branches_created=[kid]}	{}	NULL
+10	11	two	{branches_created=[low]}	{}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+5	three	0	7
+10	two	0	7
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'two')
+ORDER BY branch_name, source_snapshot
+----
+8	16	two	{tables_inserted_into=[1]}	{}	NULL
+9	17	two	{}	{}	NULL
+10	18	two	{}	{}	NULL
+11	19	two	{}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'three')
+ORDER BY branch_name, source_snapshot
+----
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4, 5, 10]	[0, 1, 2, 4, 5, 3]
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

@@ -1,0 +1,187 @@
+# name: test/sql/branches/branch_merge_beside_tags.test
+# description: the tags of a branch name its commits on the branch beside it, one name stands once
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_one.t VALUES (10)
+
+statement ok
+CALL ducklake_create_tag('at_one', 'first', version => 3)
+
+statement ok
+INSERT INTO at_one.t VALUES (11)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'one')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (12)
+
+statement ok
+CALL ducklake_create_tag('at_kid', 'of_kid', version => 6)
+
+statement ok
+DETACH at_kid
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+CALL ducklake_create_tag('dl', 'between', version => 5)
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_two.t VALUES (20)
+
+statement ok
+CALL ducklake_create_tag('at_two', 'of_two', version => 7)
+
+statement ok
+DETACH at_one
+
+# main takes the name behind two
+statement ok
+CALL ducklake_create_tag('dl', 'first', version => 2)
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'one', dry_run => true, into_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+6	12	kid	{tables_inserted_into=[1]}	{}	NULL
+7	13	kid	{tags_created=[of_kid]}	{}	NULL
+3	9	one	{tables_inserted_into=[1]}	{}	NULL
+4	10	one	{tags_created=[first]}	{}	NULL
+5	11	one	{tables_inserted_into=[1]}	{}	NULL
+6	12	one	{branches_created=[kid]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'one', into_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+6	12	kid	{tables_inserted_into=[1]}	{}	NULL
+7	13	kid	{tags_created=[of_kid]}	{}	NULL
+3	9	one	{tables_inserted_into=[1]}	{}	NULL
+4	10	one	{tags_created=[first]}	{}	NULL
+5	11	one	{tables_inserted_into=[1]}	{}	NULL
+6	12	one	{branches_created=[kid]}	{}	NULL
+
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('at_two') ORDER BY ALL
+----
+between	5	6
+first	9	10
+of_two	7	8
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 'first')), (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 'of_two'))
+----
+[1, 2, 3, 4, 10, 20]	[1, 2, 3, 4, 20]
+
+# the tag of a branch below names its commit where it stands now
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query TI
+SELECT tag_name, snapshot_id FROM ducklake_tags('at_kid') WHERE tag_name = 'of_kid'
+----
+of_kid	12
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 'of_kid')
+----
+[1, 2, 3, 4, 10, 11, 12, 20]
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_two
+
+statement error
+CALL ducklake_merge_branch('dl', 'two')
+----
+attempting to create tag with name first - but another transaction has created a tag with this name already
+
+# a name that two or main ahead of it holds
+foreach name between of_two first
+
+statement ok
+CALL ducklake_create_branch('dl', 'by_{name}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'by_{name}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_{name}.t VALUES (30)
+
+statement ok
+CALL ducklake_create_tag('at_{name}', '{name}', version => 3)
+
+statement ok
+DETACH at_{name}
+
+statement error
+CALL ducklake_merge_branch('dl', 'by_{name}', into_branch => 'two')
+----
+of branch "two" - attempting to create tag with name
+
+statement error
+CALL ducklake_rebase_branch('dl', 'by_{name}', onto_branch => 'two')
+----
+of branch "two" - attempting to create tag with name
+
+endloop
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	two	0	6
+5	by_between	0	2
+6	by_of_two	0	2
+7	by_first	0	2

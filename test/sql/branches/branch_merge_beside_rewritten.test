@@ -1,0 +1,186 @@
+# name: test/sql/branches/branch_merge_beside_rewritten.test
+# description: a branch follows a rewrite that main made ahead of the branch beside it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main deletes a row of each table and rewrites it, one deletes the two others of all and of all_inlined
+foreach table all part behind
+
+statement ok
+CREATE TABLE dl.{table} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{table} VALUES (1), (2), (3)
+
+statement ok
+DELETE FROM dl.{table} WHERE i = 1
+
+endloop
+
+statement ok
+CREATE TABLE dl.all_inlined (i INTEGER)
+
+statement ok
+INSERT INTO dl.all_inlined VALUES (1), (2), (3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM inlining.all_inlined WHERE i = 1
+
+statement ok
+DETACH inlining
+
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+CALL ducklake_create_branch('dl', 'other')
+
+foreach table all all_inlined part
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', '{table}', delete_threshold => 0)
+----
+1	1
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'other', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table all all_inlined
+
+statement ok
+DELETE FROM at_one.{table}
+
+endloop
+
+statement ok
+DELETE FROM at_one.behind WHERE i = 2
+
+statement ok
+DELETE FROM at_other.part WHERE i = 2
+
+statement ok
+DETACH at_one
+
+statement ok
+DETACH at_other
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+# two deletes from a file the rewrite wrote, main rewrites another table behind two
+statement ok
+DELETE FROM at_two.part WHERE i = 3
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 'behind', delete_threshold => 0)
+----
+1	1
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	one	0	12
+2	other	0	13
+3	two	0	17
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM at_two.all),
+    (SELECT list(i ORDER BY i) FROM at_two.all_inlined),
+    (SELECT list(i ORDER BY i) FROM at_two.part),
+    (SELECT list(i ORDER BY i) FROM at_two.behind)
+----
+[2, 3]	[2, 3]	[2]	[2, 3]
+
+statement error
+CALL ducklake_merge_branch('dl', 'other', into_branch => 'two')
+----
+attempting to merge branch "other" - but its snapshot 14 meets snapshot 17 of branch "two" - attempting to delete from file with index "2" - but another transaction has deleted from it
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'one', dry_run => true, into_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+13	19	one	{tables_deleted_from=[1]}	{}	NULL
+14	20	one	{tables_deleted_from=[4]}	{}	NULL
+15	21	one	{tables_deleted_from=[3]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'one', into_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+13	19	one	{tables_deleted_from=[1]}	{}	NULL
+14	20	one	{tables_deleted_from=[4]}	{}	NULL
+15	21	one	{tables_deleted_from=[3]}	{}	NULL
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM at_two.all),
+    (SELECT list(i ORDER BY i) FROM at_two.all_inlined),
+    (SELECT list(i ORDER BY i) FROM at_two.part),
+    (SELECT list(i ORDER BY i) FROM at_two.behind)
+----
+NULL	NULL	[2]	[3]
+
+query TI
+SELECT table_name, count(*) FROM (FROM ducklake_table_info('dl')) tables JOIN meta.ducklake_file_visibility ends USING (table_id) WHERE ends.is_delete AND ends.branch_id > 0 GROUP BY ALL ORDER BY ALL
+----
+all	1
+all_inlined	1
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH at_two
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'two')
+ORDER BY branch_name, source_snapshot
+----
+18	21	two	{tables_deleted_from=[2]}	{}	NULL
+19	22	two	{tables_deleted_from=[1]}	{}	NULL
+20	23	two	{tables_deleted_from=[4]}	{}	NULL
+21	24	two	{tables_deleted_from=[3]}	{}	NULL
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.all),
+    (SELECT list(i ORDER BY i) FROM dl.all_inlined),
+    (SELECT list(i ORDER BY i) FROM dl.part),
+    (SELECT list(i ORDER BY i) FROM dl.behind)
+----
+NULL	NULL	[2]	[3]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

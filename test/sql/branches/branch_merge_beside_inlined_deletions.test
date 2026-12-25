@@ -1,0 +1,140 @@
+# name: test/sql/branches/branch_merge_beside_inlined_deletions.test
+# description: inlined deletions of main ahead of both branches, between them and behind them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main deletes 1 ahead of the branches (f), 2 between them (b) and 3 behind them (l), each branch deletes 4
+foreach state n f b l fb fl bl fbl
+
+statement ok
+CREATE TABLE dl.t_{state} (i INTEGER)
+
+statement ok
+INSERT INTO dl.t_{state} FROM range(1, 7)
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+foreach state f fb fl fbl
+
+statement ok
+DELETE FROM inlining.t_{state} WHERE i = 1
+
+endloop
+
+foreach state n f b l fb fl bl fbl
+
+statement ok
+CALL ducklake_create_branch('dl', 'by_{state}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{state} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'by_{state}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_{state}.t_{state} WHERE i = 4
+
+statement ok
+DETACH at_{state}
+
+endloop
+
+foreach state b fb bl fbl
+
+statement ok
+DELETE FROM inlining.t_{state} WHERE i = 2
+
+endloop
+
+statement ok
+CREATE TABLE dl.own (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_two.own VALUES (1)
+
+foreach state l fl bl fbl
+
+statement ok
+DELETE FROM inlining.t_{state} WHERE i = 3
+
+endloop
+
+statement ok
+DETACH inlining
+
+# two reads the deletions between the branches
+foreach state b fb bl fbl
+
+statement error
+CALL ducklake_merge_branch('dl', 'by_{state}', into_branch => 'two')
+----
+of branch "two" - attempting to delete from file with index
+
+statement error
+CALL ducklake_rebase_branch('dl', 'by_{state}', onto_branch => 'two')
+----
+of branch "two" - attempting to delete from file with index
+
+endloop
+
+foreach state n f l fl
+
+statement ok
+CALL ducklake_merge_branch('dl', 'by_{state}', into_branch => 'two')
+
+endloop
+
+query TTTTTTTT
+SELECT (SELECT list(i ORDER BY i) FROM at_two.t_n),
+    (SELECT list(i ORDER BY i) FROM at_two.t_f),
+    (SELECT list(i ORDER BY i) FROM at_two.t_l),
+    (SELECT list(i ORDER BY i) FROM at_two.t_fl),
+    (SELECT list(i ORDER BY i) FROM at_two.t_b),
+    (SELECT list(i ORDER BY i) FROM at_two.t_fb),
+    (SELECT list(i ORDER BY i) FROM at_two.t_bl),
+    (SELECT list(i ORDER BY i) FROM at_two.t_fbl)
+----
+[1, 2, 3, 5, 6]	[2, 3, 5, 6]	[1, 2, 3, 5, 6]	[2, 3, 5, 6]	[1, 3, 4, 5, 6]	[3, 4, 5, 6]	[1, 3, 4, 5, 6]	[3, 4, 5, 6]
+
+query TTTTTTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t_n),
+    (SELECT list(i ORDER BY i) FROM dl.t_f),
+    (SELECT list(i ORDER BY i) FROM dl.t_l),
+    (SELECT list(i ORDER BY i) FROM dl.t_fl),
+    (SELECT list(i ORDER BY i) FROM dl.t_b),
+    (SELECT list(i ORDER BY i) FROM dl.t_fb),
+    (SELECT list(i ORDER BY i) FROM dl.t_bl),
+    (SELECT list(i ORDER BY i) FROM dl.t_fbl)
+----
+[1, 2, 3, 4, 5, 6]	[2, 3, 4, 5, 6]	[1, 2, 4, 5, 6]	[2, 4, 5, 6]	[1, 3, 4, 5, 6]	[3, 4, 5, 6]	[1, 4, 5, 6]	[4, 5, 6]
+
+# main meets the later ones with two
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'two', dry_run => true) WHERE conflict LIKE '%attempting to delete from file with index%'
+----
+2
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

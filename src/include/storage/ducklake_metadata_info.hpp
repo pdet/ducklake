@@ -618,18 +618,20 @@ struct DuckLakeMergedTableChanges {
 	map<TableIndex, idx_t> delete_files;
 };
 
-//! A branch that a commit merges into the branch it continues from, or rebases onto the head of that branch
+//! A branch that a commit merges into another branch, or rebases onto the head of that branch
 struct DuckLakeBranchMerge {
-	//! The branch, its parent fields name the target and the snapshot of it that the source continues from
+	//! The branch, its parent fields name the target and the snapshot the source continues from
 	DuckLakeBranchInfo branch;
 	//! The name of the target
 	string target_name;
-	//! The rows the merge replays, all that the branch reads above the one it lands on
+	//! The rows the target reads
+	DuckLakeBranchChain target_rows = DuckLakeBranchChain::Main();
+	//! The row that holds the snapshot the source continues from, that of the target or one it reads as well
+	idx_t fork_branch = 0;
+	//! The rows the merge replays, all that the branch reads and the target does not
 	DuckLakeBranchChain source = DuckLakeBranchChain::Main();
 	//! The name of the branch a merge passes, of several the one next to the target
 	string passed_branch;
-	//! The rows read behind the fork, those of the source and those it continues from
-	DuckLakeBranchChain read_rows = DuckLakeBranchChain::Main();
 	//! The snapshot the commits of the source begin behind
 	idx_t source_fork = 0;
 	//! Whether the commit rebases the branch

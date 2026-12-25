@@ -87,9 +87,9 @@ CALL ducklake_rebase_branch('dl', 'kid')
 Cannot rebase branch "kid" onto "main", it continues from "dev" and is rebased there with onto_branch => 'dev'
 
 statement error
-CALL ducklake_rebase_branch('dl', 'kid', onto_branch => 'sib')
+CALL ducklake_rebase_branch('dl', 'kid', onto_branch => 'nobody')
 ----
-Cannot rebase branch "kid" onto "sib", it continues from "dev" and is rebased there with onto_branch => 'dev'
+Cannot rebase branch "kid" onto "nobody", it continues from "dev" and is rebased there with onto_branch => 'dev'
 
 statement error
 CALL ducklake_rebase_branch('dl', 'kid', onto_branch => '')
@@ -209,9 +209,9 @@ statement ok
 DETACH at_old
 
 statement error
-CALL ducklake_rebase_branch('dl', 'old', onto_branch => 'dev')
+CALL ducklake_rebase_branch('dl', 'old', onto_branch => 'nobody')
 ----
-Cannot rebase branch "old" onto "dev", it continues from "main" and is rebased there with onto_branch => 'main'
+Cannot rebase branch "old" onto "nobody", it continues from "main" and is rebased there with onto_branch => 'main'
 
 query I
 SELECT count(*) FROM ducklake_rebase_branch('dl', 'old', onto_branch => 'MAIN')

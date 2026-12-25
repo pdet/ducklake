@@ -1,0 +1,176 @@
+# name: test/sql/branches/branch_merge_beside_conflict.test
+# description: what a branch changed meets the commits of the branch beside it and those of main that this one reads
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# each branch deletes from a table of its own, main deletes from u ahead of two and from v behind it
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+foreach table,branch t,by_t u,by_u v,by_v
+
+statement ok
+INSERT INTO dl.{table} VALUES (1), (2), (3), (4)
+
+endloop
+
+foreach table,branch t,by_t u,by_u v,by_v
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM {branch}.{table} WHERE i = 1
+
+statement ok
+DETACH {branch}
+
+endloop
+
+statement ok
+DELETE FROM dl.u WHERE i = 2
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_two.t WHERE i = 2
+
+statement ok
+DELETE FROM dl.v WHERE i = 2
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	by_t	0	6
+2	by_u	0	7
+3	by_v	0	8
+4	two	0	10
+
+# a commit of two
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'by_t', dry_run => true, into_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+7	12	by_t	{tables_deleted_from=[1]}	{}	snapshot 11 of branch "two" - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_merge_branch('dl', 'by_t', into_branch => 'two')
+----
+attempting to merge branch "by_t" - but its snapshot 7 meets snapshot 11 of branch "two" - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_rebase_branch('dl', 'by_t', onto_branch => 'two')
+----
+attempting to rebase branch "by_t" - but its snapshot 7 meets snapshot 11 of branch "two" - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+# a commit of main that two reads
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'by_u', dry_run => true, into_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+8	12	by_u	{tables_deleted_from=[2]}	{}	snapshot 10 of branch "two" - attempting to delete from file with index "1" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_merge_branch('dl', 'by_u', into_branch => 'two')
+----
+attempting to merge branch "by_u" - but its snapshot 8 meets snapshot 10 of branch "two" - attempting to delete from file with index "1" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_rebase_branch('dl', 'by_u', onto_branch => 'two')
+----
+attempting to rebase branch "by_u" - but its snapshot 8 meets snapshot 10 of branch "two" - attempting to delete from file with index "1" - but another transaction has deleted from it
+
+query TTTII
+SELECT branch_name, table_name, answers, first_source_snapshot, main_snapshot FROM ducklake_merge_conflicts('dl', 'by_u', into_branch => 'two')
+----
+by_u	u	[main]	8	10
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	by_t	0	6
+2	by_u	0	7
+3	by_v	0	8
+4	two	0	10
+
+# a commit of main behind it is no matter of two, main meets it with two
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'by_v', into_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+9	12	by_v	{tables_deleted_from=[3]}	{}	NULL
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM at_two.t),
+    (SELECT list(i ORDER BY i) FROM at_two.u),
+    (SELECT list(i ORDER BY i) FROM at_two.v)
+----
+[1, 3, 4]	[1, 3, 4]	[2, 3, 4]
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t),
+    (SELECT list(i ORDER BY i) FROM dl.u),
+    (SELECT list(i ORDER BY i) FROM dl.v)
+----
+[1, 2, 3, 4]	[1, 3, 4]	[1, 3, 4]
+
+statement error
+CALL ducklake_merge_branch('dl', 'two')
+----
+attempting to merge branch "two" - but its snapshot 12 meets snapshot 12 of main - attempting to delete from file with index "2" - but another transaction has deleted from it
+
+# low reads the deletion of two
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'two')
+
+statement error
+CALL ducklake_merge_branch('dl', 'by_t', into_branch => 'low')
+----
+attempting to merge branch "by_t" - but its snapshot 7 meets snapshot 11 of branch "low" - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	by_t	0	6
+2	by_u	0	7
+4	two	0	10
+5	low	4	12
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

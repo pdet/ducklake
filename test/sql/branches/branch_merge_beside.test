@@ -1,0 +1,169 @@
+# name: test/sql/branches/branch_merge_beside.test
+# description: a branch is merged into a branch that continues from main as it does
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# one continues from main ahead of the insert of 4, two behind it
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_one.t VALUES (10)
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_one.t VALUES (11)
+
+statement ok
+INSERT INTO at_two.t VALUES (20)
+
+statement ok
+DETACH at_one
+
+statement ok
+INSERT INTO dl.t VALUES (5)
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	one	0	2
+2	two	0	4
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'one', dry_run => true, into_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+3	6	one	{tables_inserted_into=[1]}	{}	NULL
+4	7	one	{tables_inserted_into=[1]}	{}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	one	0	2
+2	two	0	4
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'one', into_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+3	6	one	{tables_inserted_into=[1]}	{}	NULL
+4	7	one	{tables_inserted_into=[1]}	{}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	two	0	4
+
+# an attach of two goes on, main keeps what it has
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_two.t
+----
+[1, 2, 3, 4, 10, 11, 20]	[0, 1, 2, 4, 3, 5, 6]
+
+query TTTTT
+SELECT (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 2)),
+    (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 4)),
+    (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 7))
+----
+[1, 2, 3]	[1, 2, 3, 4]	[1, 2, 3, 4, 20]	[1, 2, 3, 4, 10, 20]	[1, 2, 3, 4, 10, 11, 20]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('at_two', 'main', 't', 4, 7) ORDER BY ALL
+----
+4	4	insert	4
+5	6	insert	20
+6	3	insert	10
+7	5	insert	11
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4, 5]	[0, 1, 2, 4, 7]
+
+# the snapshot of main that records the merge
+query TTTT
+SELECT changes_made LIKE '%merged_branch:"one"%', changes_made LIKE '%dropped_branch:"one"%', changes_made LIKE '%merged_branch:"two"%', changes_made LIKE '%created_branch%'
+FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 7
+----
+true	false	false	false
+
+statement ok
+INSERT INTO at_two.t VALUES (21)
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH at_two
+
+# the commits of one land on main with those of two
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'two')
+ORDER BY branch_name, source_snapshot
+----
+5	8	two	{tables_inserted_into=[1]}	{}	NULL
+6	9	two	{tables_inserted_into=[1]}	{}	NULL
+7	10	two	{tables_inserted_into=[1]}	{}	NULL
+8	11	two	{tables_inserted_into=[1]}	{}	NULL
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4, 5, 10, 11, 20, 21]	[0, 1, 2, 4, 7, 3, 5, 6, 8]
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+9
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

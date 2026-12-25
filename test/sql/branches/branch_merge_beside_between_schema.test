@@ -1,0 +1,111 @@
+# name: test/sql/branches/branch_merge_beside_between_schema.test
+# description: a branch that changed a table which main altered or dropped ahead of the other branch is refused there
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.altered (i INTEGER)
+
+statement ok
+CREATE TABLE dl.dropped (i INTEGER)
+
+statement ok
+CREATE TABLE dl.renamed (i INTEGER)
+
+foreach table altered dropped renamed
+
+statement ok
+INSERT INTO dl.{table} VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'by_{table}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{table} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'by_{table}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_{table}.{table} VALUES (10)
+
+statement ok
+DETACH at_{table}
+
+endloop
+
+statement ok
+ALTER TABLE dl.altered ADD COLUMN j INTEGER
+
+statement ok
+DROP TABLE dl.dropped
+
+statement ok
+ALTER TABLE dl.renamed RENAME TO new_name
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement error
+CALL ducklake_merge_branch('dl', 'by_altered', into_branch => 'two')
+----
+of branch "two" - attempting to insert into table with index "1" - but another transaction has altered it
+
+statement error
+CALL ducklake_rebase_branch('dl', 'by_dropped', onto_branch => 'two')
+----
+of branch "two" - attempting to insert into table with index "2" - but another transaction has dropped it
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	by_altered	0	4
+2	by_dropped	0	6
+3	by_renamed	0	8
+4	two	0	12
+
+# a new name of main is no conflict with rows
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'by_renamed', into_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+9	13	by_renamed	{tables_inserted_into=[3]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'by_altered', into_branch => 'two', resolve_tables => MAP {1: 'main'})
+ORDER BY branch_name, source_snapshot
+----
+5	14	by_altered	{}	{main=[1]}	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+FROM at_two.altered ORDER BY i
+----
+1	NULL
+2	NULL
+3	NULL
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_two.new_name
+----
+[1, 2, 3, 10]	[0, 1, 2, 3]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

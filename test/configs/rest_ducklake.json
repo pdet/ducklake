@@ -1079,7 +1079,8 @@
         "test/sql/branches/postgres_branch_merge_resolve_held_call.test",
         "test/sql/branches/postgres_branch_merge_resolve_held_listing.test",
         "test/sql/branches/postgres_branch_merge_resolve_below_held.test",
-        "test/sql/branches/postgres_branch_merge_past_parent_held.test"
+        "test/sql/branches/postgres_branch_merge_past_parent_held.test",
+        "test/sql/branches/postgres_branch_merge_beside_held.test"
       ]
     },
     {
@@ -1938,7 +1939,33 @@
         "test/sql/branches/branch_merge_past_parent_words.test",
         "test/sql/branches/branch_merge_past_parent_young.test",
         "test/sql/branches/branch_merge_past_parent_later.test",
-        "test/sql/branches/branch_merge_past_parent_tag_names.test"
+        "test/sql/branches/branch_merge_past_parent_tag_names.test",
+        "test/sql/branches/branch_merge_beside.test",
+        "test/sql/branches/branch_merge_beside_answers.test",
+        "test/sql/branches/branch_merge_beside_answers_main.test",
+        "test/sql/branches/branch_merge_beside_between.test",
+        "test/sql/branches/branch_merge_beside_between_schema.test",
+        "test/sql/branches/branch_merge_beside_both_refused.test",
+        "test/sql/branches/branch_merge_beside_child_conflict.test",
+        "test/sql/branches/branch_merge_beside_children.test",
+        "test/sql/branches/branch_merge_beside_conflict.test",
+        "test/sql/branches/branch_merge_beside_dated.test",
+        "test/sql/branches/branch_merge_beside_expired.test",
+        "test/sql/branches/branch_merge_beside_files.test",
+        "test/sql/branches/branch_merge_beside_hand_rows.test",
+        "test/sql/branches/branch_merge_beside_inlined_deletions.test",
+        "test/sql/branches/branch_merge_beside_kept.test",
+        "test/sql/branches/branch_merge_beside_later_rows.test",
+        "test/sql/branches/branch_merge_beside_nested.test",
+        "test/sql/branches/branch_merge_beside_reset.test",
+        "test/sql/branches/branch_merge_beside_retried.test",
+        "test/sql/branches/branch_merge_beside_rewritten.test",
+        "test/sql/branches/branch_merge_beside_shared.test",
+        "test/sql/branches/branch_merge_beside_tags.test",
+        "test/sql/branches/branch_merge_beside_words.test",
+        "test/sql/branches/branch_merge_beside_young.test",
+        "test/sql/branches/branch_merge_resolve_unread_rows.test",
+        "test/sql/branches/branch_rebase_beside.test"
       ]
     }
   ]

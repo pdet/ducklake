@@ -1,0 +1,120 @@
+# name: test/sql/branches/branch_merge_beside_answers_main.test
+# description: an answer main leaves out what a branch did to a table the branch beside it changed too
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.u VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_one.t WHERE i = 1
+
+statement ok
+INSERT INTO at_one.u VALUES (10)
+
+statement ok
+DETACH at_one
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_two.t VALUES (20)
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'one', dry_run => true, into_branch => 'two', resolve_tables => MAP {1: 'main'})
+ORDER BY branch_name, source_snapshot
+----
+5	8	one	{}	{main=[1]}	NULL
+6	9	one	{tables_inserted_into=[2]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'one', into_branch => 'two', resolve_tables => MAP {1: 'main'})
+ORDER BY branch_name, source_snapshot
+----
+5	8	one	{}	{main=[1]}	NULL
+6	9	one	{tables_inserted_into=[2]}	{}	NULL
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_two.t),
+    (SELECT list(i ORDER BY i) FROM at_two.u)
+----
+[1, 2, 3, 4, 20]	[1, 2, 3, 10]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('at_two', 'main', 't', 6, 9) ORDER BY ALL
+----
+6	3	insert	4
+7	4	insert	20
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('at_two', 'main', 'u', 6, 9) ORDER BY ALL
+----
+9	3	insert	10
+
+query II
+SELECT snapshot_id, branch_id FROM meta.ducklake_snapshot_changes WHERE changes_made LIKE '%resolved_main:1%' ORDER BY ALL
+----
+8	0
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH at_two
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'two')
+ORDER BY branch_name, source_snapshot
+----
+7	9	two	{tables_inserted_into=[1]}	{}	NULL
+8	10	two	{}	{}	NULL
+9	11	two	{tables_inserted_into=[2]}	{}	NULL
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t),
+    (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[1, 2, 3, 4, 20]	[1, 2, 3, 10]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

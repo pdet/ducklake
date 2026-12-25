@@ -1,0 +1,158 @@
+# name: test/sql/branches/branch_merge_resolve_unread_rows.test
+# description: both ends a file that holds rows from behind the snapshot a branch continues from, where its target does not read them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+foreach value 3 4 5 6
+
+statement ok
+INSERT INTO dl.t VALUES ({value})
+
+endloop
+
+# one file holds the rows of the snapshots 3 to 7, each branch reads those of snapshot 3 alone
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 't')
+----
+5	1
+
+foreach branch one two dev
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 3)
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.u VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+foreach branch two dev
+
+statement ok
+INSERT INTO at_{branch}.t VALUES (20)
+
+endloop
+
+foreach branch one kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET VARIABLE file = (SELECT data_file FROM ducklake_list_files('at_{branch}', 't'))
+
+statement ok
+CALL ducklake_remove_data_files('at_{branch}', 't', [getvariable('file')])
+
+statement ok
+DETACH at_{branch}
+
+endloop
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	one	0	3
+2	two	0	3
+3	dev	0	3
+4	kid	3	4
+
+# two continues from the snapshot one continues from, main stands behind it
+statement error
+CALL ducklake_merge_branch('dl', 'one', into_branch => 'two')
+----
+attempting to merge branch "one" - but its snapshot 4 meets snapshot 4 of branch "two" - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'one', dry_run => true, onto_branch => 'two', resolve_tables => MAP {1: 'both'})
+ORDER BY branch_name, source_snapshot
+----
+4	5	one	{tables_deleted_from=[1]}	{both=[1]}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'one', into_branch => 'two', resolve_tables => MAP {1: 'both'})
+ORDER BY branch_name, source_snapshot
+----
+4	5	one	{tables_deleted_from=[1]}	{both=[1]}	NULL
+
+# dev reads main up to snapshot 3, the snapshots of its own begin at the numbers of the later rows
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', resolve_tables => MAP {1: 'both'})
+ORDER BY branch_name, source_snapshot
+----
+5	7	kid	{tables_deleted_from=[1]}	{both=[1]}	NULL
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_two.t),
+    (SELECT list(i ORDER BY i) FROM at_two.u)
+----
+[20]	NULL
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t),
+    (SELECT list(i ORDER BY i) FROM at_dev.u)
+----
+[20]	[10]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH at_two
+
+statement ok
+DETACH at_dev
+
+# main reads them all
+foreach branch two dev
+
+statement error
+CALL ducklake_merge_branch('dl', '{branch}', resolve_tables => MAP {1: 'both'})
+----
+holds rows main added since snapshot 3
+
+endloop
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t),
+    (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[1, 2, 3, 4, 5, 6]	NULL

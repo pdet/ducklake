@@ -2699,9 +2699,43 @@ void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> 
 	state->dropped_branches.push_back(committed);
 }
 
+//! Fails for a merge or a rebase onto a branch that reads less of the last row both share than the called one does
+static void CheckSharedRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch,
+                           const DuckLakeBranchInfo &beside, const string &call) {
+	auto rows = DuckLakeBranchChain::Resolve(branches, branch.branch_id);
+	auto beside_rows = DuckLakeBranchChain::Resolve(branches, beside.branch_id);
+	auto shared = rows.SharedRows(beside_rows);
+	auto row_of = [&](const DuckLakeBranchSegment &segment) -> const DuckLakeBranchInfo & {
+		return *DuckLakeBranchChain::FindBranch(branches, segment.branch_id);
+	};
+	for (idx_t i = shared; i + 1 < rows.Segments().size(); i++) {
+		if (i == 0 || !row_of(rows.Segments()[i]).name.empty()) {
+			// the branch is merged into the one with the name first, or into main
+			return;
+		}
+	}
+	auto fork = rows.SegmentCap(shared - 1).GetIndex();
+	auto cap = beside_rows.SegmentCap(shared - 1).GetIndex();
+	auto &row = row_of(rows.Segments()[shared - 1]);
+	if (row.branch_id != 0 && row.name.empty()) {
+		throw NotImplementedException("Cannot %s yet, it continues from snapshot %d of the commits a reset kept, which "
+		                              "\"%s\" reads up to snapshot %d",
+		                              call, fork, beside.name, cap);
+	}
+	auto behind = shared;
+	while (row_of(beside_rows.Segments()[behind]).name.empty()) {
+		behind++;
+	}
+	auto holder = row.branch_id == 0 ? "main" : row.name;
+	throw InvalidInputException("Cannot %s, it continues from snapshot %d of \"%s\", which \"%s\" reads up to snapshot "
+	                            "%d: rebase \"%s\" onto \"%s\" first",
+	                            call, fork, holder, beside.name, cap, row_of(beside_rows.Segments()[behind]).name,
+	                            holder);
+}
+
 //! Fails for a merge or a rebase that lands on another branch than its call names, a call without a name lands on main
-static void CheckIntoBranch(const DuckLakeBranchInfo &branch, const DuckLakeBranchInfo &target,
-                            const string &into_branch, bool rebase) {
+static void CheckIntoBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch,
+                            const DuckLakeBranchInfo &target, const string &into_branch, bool rebase) {
 	string named = into_branch.empty() ? "main" : into_branch;
 	auto target_name = target.branch_id == 0 ? "main" : target.name;
 	if (StringUtil::CIEquals(named, target_name)) {
@@ -2710,6 +2744,23 @@ static void CheckIntoBranch(const DuckLakeBranchInfo &branch, const DuckLakeBran
 	auto kept = target.branch_id == branch.parent_id.GetIndex() ? "" : " through the commits a reset kept";
 	auto verb = DuckLakeBranchMerge::Verb(rebase);
 	auto word = rebase ? "onto" : "into";
+	auto other = DuckLakeBranchChain::FindBranch(branches, named);
+	if (other && DuckLakeBranchChain::ContinuesFrom(branches, *other, branch.branch_id)) {
+		// the branch that continues from this one directly takes those below it along
+		auto below = other;
+		for (auto above = other; above->branch_id != branch.branch_id;
+		     above = DuckLakeBranchChain::FindNamedParent(branches, *above)) {
+			below = above;
+		}
+		throw InvalidInputException("Cannot %s branch \"%s\" %s \"%s\", which continues from it: rebase \"%s\" onto "
+		                            "\"%s\" to take its later commits",
+		                            verb, branch.name, word, other->name, below->name, branch.name);
+	}
+	if (other && other->branch_id != branch.branch_id &&
+	    !DuckLakeBranchChain::ContinuesFrom(branches, branch, other->branch_id)) {
+		CheckSharedRow(branches, branch, *other,
+		               StringUtil::Format("%s branch \"%s\" %s \"%s\"", verb, branch.name, word, other->name));
+	}
 	auto past = rebase || target.branch_id == 0 ? "" : ", or past it with into_branch => 'main'";
 	throw InvalidInputException("Cannot %s branch \"%s\" %s \"%s\", it continues from \"%s\"%s and is %sd there "
 	                            "with %s_branch => %s%s",
@@ -2733,8 +2784,7 @@ vector<DuckLakeBranchMerge> DuckLakeTransaction::ReplayBranch(ClientContext &con
 	auto &committed = LoadCommittedBranch(name, rebase ? "rebased" : "merged", branches);
 	// the branch the call lands on is checked where the first listing held it with a name
 	auto listed = committed;
-	auto target = rebase ? DuckLakeBranchChain::FindNamedParent(branches, committed)
-	                     : DuckLakeBranchChain::FindTarget(branches, committed, into_branch);
+	auto target = DuckLakeBranchChain::FindTarget(branches, committed, into_branch, rebase);
 	bool parent_named = target;
 	if (parent_named) {
 		listed.parent_id = target->branch_id;
@@ -2789,6 +2839,12 @@ vector<DuckLakeBranchMerge> DuckLakeTransaction::ReplayCommittedBranch(
 		throw InvalidInputException("Cannot %s branch \"%s\", this transaction %ss it already", verb, committed.name,
 		                            DuckLakeBranchMerge::Verb(!rebase));
 	}
+	if (target && !DuckLakeBranchChain::ContinuesFrom(branches, committed, target->branch_id) &&
+	    DuckLakeBranchChain::FindBranch(state->dropped_branches, target->branch_id)) {
+		throw InvalidInputException("Cannot %s branch \"%s\" %s \"%s\", this transaction %s it", verb, committed.name,
+		                            rebase ? "onto" : "into", target->name,
+		                            state->ResetsBranch(target->branch_id) ? "reset" : "dropped");
+	}
 	vector<DuckLakeBranchInfo> remaining;
 	for (auto &row : branches) {
 		// a branch this transaction drops does not move with the others
@@ -2806,7 +2862,7 @@ vector<DuckLakeBranchMerge> DuckLakeTransaction::ReplayCommittedBranch(
 		}
 		state->CheckMergeTarget(moved);
 	}
-	CheckIntoBranch(committed, *target, into_branch, rebase);
+	CheckIntoBranch(remaining, committed, *target, into_branch, rebase);
 	for (auto &answer : answers.moved_along) {
 		bool moves_along = false;
 		for (auto &moved : merges) {
@@ -2850,6 +2906,13 @@ vector<DuckLakeBranchMerge> DuckLakeTransaction::ReplayCommittedBranch(
 		auto result = GetMetadataManager().Query(DuckLakeMetadataManager::NewestOwnSnapshotRowQuery(target_id));
 		result->ThrowIfError("Failed to get the newest snapshot of a branch from DuckLake: ");
 		auto parent_head = DuckLakeMetadataManager::ParseSnapshot(*result);
+		if (!parent_head) {
+			// a target without a snapshot of its own ends at the one it continues from, unless it stands above
+			auto executor = [&](string query) {
+				return GetMetadataManager().Query(std::move(query));
+			};
+			parent_head = DuckLakeTransactionState::InheritedHead(branches, committed, target_id, executor);
+		}
 		if (!parent_head) {
 			DuckLakeTransactionState::ThrowMergeForkMissing(merge, merge.Target());
 		}

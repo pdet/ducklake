@@ -1,0 +1,212 @@
+# name: test/sql/branches/branch_merge_beside_reset.test
+# description: the commits a reset of a branch kept land with it on the branch beside it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.own (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.t VALUES (4), (5), (6)
+
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_one.t VALUES (10), (11)
+
+statement ok
+DELETE FROM at_one.t WHERE i = 1
+
+statement ok
+DELETE FROM at_one.t WHERE i = 4
+
+statement ok
+DETACH at_one
+
+# main and two change another table
+statement ok
+INSERT INTO dl.own VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_two.own VALUES (2)
+
+# one gives up the second deletion and goes on
+statement ok
+CALL ducklake_reset_branch('dl', 'one', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_one.t WHERE i = 10
+
+statement ok
+DETACH at_one
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	4
+2	two	0	6
+3	one	1	6
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'one', dry_run => true, into_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+5	8	one	{tables_inserted_into=[1]}	{}	NULL
+6	9	one	{tables_deleted_from=[1]}	{}	NULL
+7	10	one	{tables_deleted_from=[1]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'one', onto_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+5	8	one	{tables_inserted_into=[1]}	{}	NULL
+6	9	one	{tables_deleted_from=[1]}	{}	NULL
+7	10	one	{tables_deleted_from=[1]}	{}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	two	0	6
+4	one	2	7
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_one.t
+----
+[2, 3, 4, 5, 6, 11]	[1, 2, 3, 4, 5, 7]
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM at_one.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FROM at_one.t AT (VERSION => 8)),
+    (SELECT list(i ORDER BY i) FROM at_one.t AT (VERSION => 9)),
+    (SELECT list(i ORDER BY i) FROM at_one.t AT (VERSION => 10))
+----
+[1, 2, 3, 4, 5, 6]	[1, 2, 3, 4, 5, 6, 10, 11]	[2, 3, 4, 5, 6, 10, 11]	[2, 3, 4, 5, 6, 11]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('at_one', 'main', 't', 7, 10) ORDER BY ALL
+----
+8	6	insert	10
+8	7	insert	11
+9	0	delete	1
+10	6	delete	10
+
+statement ok
+DETACH at_one
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+# another reset and the merge, the kept commits stand behind those of two
+statement ok
+CALL ducklake_reset_branch('dl', 'one', version => 9)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_one.t WHERE i = 5
+
+statement ok
+DETACH at_one
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'one', into_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+8	9	one	{tables_inserted_into=[1]}	{}	NULL
+9	10	one	{tables_deleted_from=[1]}	{}	NULL
+10	11	one	{tables_deleted_from=[1]}	{}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	two	0	6
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_two.t
+----
+[2, 3, 4, 6, 10, 11]	[1, 2, 3, 5, 6, 7]
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 8)),
+    (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 9)),
+    (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 10))
+----
+[1, 2, 3, 4, 5, 6]	[1, 2, 3, 4, 5, 6]	[1, 2, 3, 4, 5, 6, 10, 11]	[2, 3, 4, 5, 6, 10, 11]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH at_two
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'two')
+ORDER BY branch_name, source_snapshot
+----
+7	12	two	{tables_inserted_into=[2]}	{}	NULL
+8	13	two	{branches_created=[one]}	{}	NULL
+9	14	two	{tables_inserted_into=[1]}	{}	NULL
+10	15	two	{tables_deleted_from=[1]}	{}	NULL
+11	16	two	{tables_deleted_from=[1]}	{}	NULL
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t),
+    (SELECT list(i ORDER BY i) FROM dl.own)
+----
+[2, 3, 4, 6, 10, 11]	[1, 2]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

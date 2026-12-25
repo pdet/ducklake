@@ -175,11 +175,11 @@ UPDATE meta.ducklake_branch SET parent_id = 3 WHERE branch_id = 2
 statement ok
 CALL ducklake_create_branch('dl', 'other3')
 
-# the attempt that lists the row under side, whose newest snapshot it did not read, ends the merge
+# the attempt that lists the row under side does not find dev for it, which ends the merge
 statement error con1
 COMMIT
 ----
-Corrupt DuckLake - branch "kid" continues from snapshot 3, which branch "side" does not hold
+attempting to merge branch with name kid - but another transaction has dropped, merged, rebased or reset the branch it lands on
 
 # by hand the row of kid names dev again, no changes row moved
 statement ok
@@ -208,9 +208,14 @@ UPDATE meta.ducklake_branch SET parent_id = 0 WHERE branch_id = 2
 statement ok
 CALL ducklake_create_branch('dl', 'other4')
 
-# the attempt that lists the row under main merges kid into main
-statement ok con1
+# the attempt that lists the row under main does not merge kid there, a call that names no branch does
+statement error con1
 COMMIT
+----
+attempting to merge branch with name kid - but another transaction has dropped, merged, rebased or reset the branch it lands on
+
+statement ok
+CALL ducklake_merge_branch('dl', 'kid')
 
 # the row of kid is gone
 query IIII

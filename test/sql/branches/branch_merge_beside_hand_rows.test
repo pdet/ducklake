@@ -1,0 +1,134 @@
+# name: test/sql/branches/branch_merge_beside_hand_rows.test
+# description: the metadata names a snapshot for the branch to land on that is not there
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_one.t VALUES (10)
+
+statement ok
+DETACH at_one
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	one	0	2
+2	two	0	4
+
+include test/template/branch_write_invariants.test_template
+
+# main holds no snapshot 99, and lost the one behind the first two to an expiry
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [3])
+----
+[3]
+
+foreach fork 99 3
+
+statement ok
+UPDATE meta.ducklake_branch SET parent_branch_snapshot = {fork} WHERE branch_name = 'two'
+
+foreach call merge_branch('dl','one',into_branch=>'two') merge_branch('dl','one',into_branch=>'two',dry_run=>true) rebase_branch('dl','one',onto_branch=>'two')
+
+statement error
+CALL ducklake_{call}
+----
+<REGEX>:.*Corrupt DuckLake - snapshot (99|3), which branch "two" continues from, is gone.*
+
+endloop
+
+endloop
+
+# the rows of the branches name each other or nothing
+statement ok
+UPDATE meta.ducklake_branch SET parent_branch_snapshot = 4, parent_id = 77 WHERE branch_name = 'two'
+
+statement error
+CALL ducklake_merge_branch('dl', 'one', into_branch => 'two')
+----
+Corrupt DuckLake - branch 77 in the chain of branch 2 does not exist
+
+statement ok
+UPDATE meta.ducklake_branch SET parent_id = branch_id WHERE branch_name = 'two'
+
+statement error
+CALL ducklake_rebase_branch('dl', 'one', onto_branch => 'two')
+----
+Corrupt DuckLake - the parents of branch 2 form a cycle
+
+# two shares no snapshot with one, main has lost its name
+statement ok
+UPDATE meta.ducklake_branch SET parent_id = NULL, parent_branch_snapshot = NULL WHERE branch_name = 'two'
+
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = NULL WHERE branch_id = 0
+
+statement error
+CALL ducklake_merge_branch('dl', 'one', into_branch => 'two')
+----
+Cannot merge branch "one" into "two", it continues from "main" and is merged there with into_branch => 'main'
+
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = 'main' WHERE branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_branch SET parent_id = 0, parent_branch_snapshot = 4 WHERE branch_name = 'two'
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'one', dry_run => true, onto_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+3	5	one	{tables_inserted_into=[1]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'one', into_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+3	5	one	{tables_inserted_into=[1]}	{}	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_two.t
+----
+[1, 2, 3, 4, 10]	[0, 1, 2, 4, 3]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

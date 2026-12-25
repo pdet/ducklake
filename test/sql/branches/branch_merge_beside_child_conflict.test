@@ -1,0 +1,142 @@
+# name: test/sql/branches/branch_merge_beside_child_conflict.test
+# description: a commit of a branch below meets the branch its parent lands on
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# low deletes from t, two inserts into it
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.own (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_one.own VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'one')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_low.t WHERE i = 1
+
+statement ok
+DETACH at_one
+
+statement ok
+DETACH at_low
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_two.t VALUES (4)
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	one	0	3
+2	low	1	4
+3	two	0	5
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'one', dry_run => true, into_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+5	8	low	{tables_deleted_from=[1]}	{}	snapshot 6 of branch "two" - attempting to delete from table with index "1" - but another transaction has inserted into it
+4	7	one	{tables_inserted_into=[2]}	{}	NULL
+5	8	one	{branches_created=[low]}	{}	NULL
+
+statement error
+CALL ducklake_merge_branch('dl', 'one', into_branch => 'two')
+----
+attempting to rebase branch "low" - but its snapshot 5 meets snapshot 6 of branch "two" - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+statement error
+CALL ducklake_rebase_branch('dl', 'one', onto_branch => 'two')
+----
+attempting to rebase branch "low" - but its snapshot 5 meets snapshot 6 of branch "two" - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	one	0	3
+2	low	1	4
+3	two	0	5
+
+query TTTTIIIII
+SELECT branch_name, table_name, answers, tables_in_same_snapshots, first_source_snapshot, main_snapshot,
+    left_out_snapshots, left_out_data_files, left_out_delete_files
+FROM ducklake_merge_conflicts('dl', 'one', into_branch => 'two') ORDER BY ALL
+----
+low	t	[main, both]	[]	5	6	1	0	1
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'one', into_branch => 'two', resolve_branches => MAP {'low': MAP {1: 'both'}})
+ORDER BY branch_name, source_snapshot
+----
+5	8	low	{tables_deleted_from=[1]}	{both=[1]}	NULL
+4	7	one	{tables_inserted_into=[2]}	{}	NULL
+5	8	one	{branches_created=[low]}	{}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	two	0	5
+4	low	3	7
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_low.t),
+    (SELECT list(i ORDER BY i) FROM at_low.own)
+----
+[2, 3, 4]	[10]
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_two.t),
+    (SELECT list(i ORDER BY i) FROM at_two.own)
+----
+[1, 2, 3, 4]	[10]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

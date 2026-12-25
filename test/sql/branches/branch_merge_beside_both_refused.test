@@ -1,0 +1,121 @@
+# name: test/sql/branches/branch_merge_beside_both_refused.test
+# description: both is refused for a file that main changed between the creation of two branches
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.u VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.v VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_one.t WHERE i = 1
+
+statement ok
+DELETE FROM at_one.u WHERE i = 1
+
+statement ok
+DELETE FROM at_one.v WHERE i = 1
+
+statement ok
+DETACH at_one
+
+# main writes a delete file for t, ends the file of u and deletes inline from that of v, then two is created
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+statement ok
+DELETE FROM dl.u
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'v')
+
+statement ok
+DELETE FROM dl.v WHERE i = 2
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+query IIT
+SELECT table_id, data_file_id, answers FROM ducklake_merge_conflicts('dl', 'one', into_branch => 'two') ORDER BY ALL
+----
+1	0	[main]
+2	1	[main]
+3	2	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'one', into_branch => 'two',
+    resolve_tables => MAP {1: 'both', 2: 'main', 3: 'main'})
+----
+Cannot merge branch "one" yet, table 1 cannot take both: branch "two" holds a delete file added since snapshot 6 on data file 0, which snapshot 7 of the branch deleted from
+
+statement error
+CALL ducklake_rebase_branch('dl', 'one', onto_branch => 'two',
+    resolve_tables => MAP {1: 'main', 2: 'both', 3: 'main'})
+----
+Cannot rebase branch "one" yet, table 2 cannot take both: branch "two" holds the end of data file 1 since snapshot 6, which snapshot 8 of the branch deleted from
+
+statement error
+CALL ducklake_merge_branch('dl', 'one', into_branch => 'two',
+    resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both'})
+----
+Cannot merge branch "one" yet, table 3 cannot take both: branch "two" holds an inlined deletion made since snapshot 6 on data file 2, which snapshot 9 of the branch deleted from
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'one', into_branch => 'two',
+    resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main'})
+ORDER BY branch_name, source_snapshot
+----
+7	11	one	{}	{main=[1]}	NULL
+8	12	one	{}	{main=[2]}	NULL
+9	13	one	{}	{main=[3]}	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM at_two.t),
+    (SELECT list(i ORDER BY i) FROM at_two.u),
+    (SELECT list(i ORDER BY i) FROM at_two.v)
+----
+[1, 3]	NULL	[1, 3]
+
+statement ok
+DETACH at_two
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

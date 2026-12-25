@@ -300,7 +300,8 @@
         "test/sql/branches/postgres_branch_merge_resolve_held_call.test",
         "test/sql/branches/postgres_branch_merge_resolve_held_listing.test",
         "test/sql/branches/postgres_branch_merge_resolve_below_held.test",
-        "test/sql/branches/postgres_branch_merge_past_parent_held.test"
+        "test/sql/branches/postgres_branch_merge_past_parent_held.test",
+        "test/sql/branches/postgres_branch_merge_beside_held.test"
       ]
     },
     {
@@ -475,7 +476,8 @@
         "test/sql/retry/deletion_vector_commit_retry_memory_limit.test_slow",
         "test/sql/branches/branch_merge_resolve_reset_concurrent.test",
         "test/sql/branches/branch_merge_resolve_below_retried.test",
-        "test/sql/branches/branch_merge_past_parent_retried.test"
+        "test/sql/branches/branch_merge_past_parent_retried.test",
+        "test/sql/branches/branch_merge_beside_retried.test"
       ]
     }
   ]

@@ -1,0 +1,137 @@
+# name: test/sql/branches/branch_merge_beside_later_rows.test
+# description: both is refused for a branch below that ended a file with rows the branch beside its parent reads
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.own (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO at_dev.t VALUES (4), (5), (6)
+
+# the merged file holds the rows of both snapshots, one continues from the first of them
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('at_dev', 't')
+----
+2	1
+
+statement ok
+CALL ducklake_create_branch('dl', 'one', from_branch => 'dev', version => 3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'two', from_branch => 'dev')
+
+statement ok
+DETACH at_dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_one.own VALUES (1)
+
+statement ok
+DETACH at_one
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'one')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET VARIABLE file = (SELECT data_file FROM ducklake_list_files('at_kid', 't'))
+
+statement ok
+CALL ducklake_remove_data_files('at_kid', 't', [getvariable('file')])
+
+statement ok
+DETACH at_kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_two.t VALUES (20)
+
+statement ok
+DETACH at_two
+
+# the end of the file would take the rows 4 to 6 of two, which kid never read
+query TTTTIIIII
+SELECT branch_name, table_name, answers, tables_in_same_snapshots, first_source_snapshot, main_snapshot,
+    left_out_snapshots, left_out_data_files, left_out_delete_files
+FROM ducklake_merge_conflicts('dl', 'one', into_branch => 'two') ORDER BY ALL
+----
+kid	t	[main]	[]	5	4	1	0	0
+
+statement error
+CALL ducklake_merge_branch('dl', 'one', into_branch => 'two', resolve_branches => MAP {'kid': MAP {1: 'both'}})
+----
+Cannot merge branch "one" yet, table 1 of branch "kid" cannot take both: data file 2 holds rows added since snapshot 3 that branch "two" reads, and snapshot 5 of the branch ended the file
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'one', into_branch => 'two', resolve_branches => MAP {'kid': MAP {1: 'main'}})
+ORDER BY branch_name, source_snapshot
+----
+5	9	kid	{}	{main=[1]}	NULL
+4	8	one	{tables_inserted_into=[2]}	{}	NULL
+5	9	one	{branches_created=[kid]}	{}	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_two.t),
+    (SELECT list(i ORDER BY i) FROM at_two.own)
+----
+[1, 2, 3, 4, 5, 6, 20]	[1]
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_kid.t),
+    (SELECT list(i ORDER BY i) FROM at_kid.own)
+----
+[1, 2, 3, 4, 5, 6, 20]	[1]
+
+statement ok
+DETACH at_two
+
+statement ok
+DETACH at_kid
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

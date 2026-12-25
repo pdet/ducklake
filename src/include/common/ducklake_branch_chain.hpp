@@ -50,12 +50,17 @@ public:
 	//! The nearest named ancestor or main, if its parents reach one
 	static optional_ptr<const DuckLakeBranchInfo> FindNamedParent(const vector<DuckLakeBranchInfo> &branches,
 	                                                              const DuckLakeBranchInfo &branch);
-	//! The branch above that holds the name, the nearest named one when none does
+	//! Whether the branch continues from the row with the id, directly or through other rows
+	static bool ContinuesFrom(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch,
+	                          idx_t branch_id);
+	//! The branch with the name that takes the commits of a merge or a rebase, the nearest one above when none does
 	static optional_ptr<const DuckLakeBranchInfo> FindTarget(const vector<DuckLakeBranchInfo> &branches,
-	                                                         const DuckLakeBranchInfo &branch, const string &name);
-	//! The named branch above that has the id, the nearest one when none does
+	                                                         const DuckLakeBranchInfo &branch, const string &name,
+	                                                         bool rebase);
+	//! The same for the id of the target
 	static optional_ptr<const DuckLakeBranchInfo> FindTarget(const vector<DuckLakeBranchInfo> &branches,
-	                                                         const DuckLakeBranchInfo &branch, idx_t target_id);
+	                                                         const DuckLakeBranchInfo &branch, idx_t target_id,
+	                                                         bool rebase);
 	//! The branch with the id, if any
 	static optional_ptr<const DuckLakeBranchInfo> FindBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                                         idx_t branch_id);
@@ -74,8 +79,12 @@ public:
 	bool OnBranch() const;
 	//! The chain of the last branch alone, as far as this chain reads it
 	DuckLakeBranchChain OwnSegment() const;
-	//! The chain above one of its branches, the rows a merge into that branch replays
-	DuckLakeBranchChain Above(idx_t branch_id) const;
+	//! The number of leading rows that both chains share
+	idx_t SharedRows(const DuckLakeBranchChain &other) const;
+	//! The rows behind the shared ones, those a merge into the branch of the other chain replays
+	DuckLakeBranchChain Beyond(const DuckLakeBranchChain &other) const;
+	//! The rows from the one that holds the snapshot on
+	DuckLakeBranchChain From(idx_t snapshot_id) const;
 	//! The snapshot of its parent the attached branch forks at, unset for a chain of one segment
 	optional_idx ForkSnapshot() const;
 	//! The segments from the root to the attached branch

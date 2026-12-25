@@ -1,0 +1,300 @@
+# Merges and rebases onto a branch beside that commits or moves behind their listing, needs level and the listing gate
+
+# the other thread works through an attach of its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_SCHEMA '{schema}')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+foreach scene 1 2 3 4
+
+statement ok
+CALL ducklake_create_branch('dl', 'one{scene}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (METADATA_SCHEMA '{schema}', BRANCH 'one{scene}',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_one.t VALUES (10)
+
+statement ok
+DETACH at_one
+
+endloop
+
+# main goes on, the branches to land on hold no commit but two4
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+foreach scene 1 2 3 4
+
+statement ok
+CALL ducklake_create_branch('dl', 'two{scene}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two{scene} (METADATA_SCHEMA '{schema}', BRANCH 'two{scene}',
+    DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+statement ok
+INSERT INTO at_two4.t VALUES (20)
+
+# two1 takes its first commit behind the listing of an attempt, one1 lands on top of it
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL ducklake_merge_branch('dl', 'one1', into_branch => 'two1')
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_1.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_1.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+INSERT INTO at_two1.t VALUES (21)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# one2 is rebased onto the first commit of two2 in the same way
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL ducklake_rebase_branch('dl', 'one2', onto_branch => 'two2')
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_2.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_2.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_2.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_2.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+INSERT INTO at_two2.t VALUES (22)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# the first commit of two3 deletes from the table that one3 inserted into
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL ducklake_merge_branch('dl', 'one3', into_branch => 'two3')
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_3.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_3.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=0
+statement error
+COMMIT
+----
+of branch "two3" - attempting to insert into table with index "1" - but another transaction has deleted from it
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_3.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_3.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+DELETE FROM at_two3.t WHERE i = 1
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# a call lists the branches, then two4 is rebased, which leaves the rows of the listing
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL ducklake_merge_branch('dl', 'one4', into_branch => 'two4')
+
+onlyif threadid=0
+statement error
+COMMIT
+----
+attempting to merge branch with name one4 - but another transaction has dropped, merged, rebased or reset the branch it lands on
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_rebase_branch('other', 'two4')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+foreach scene 1 2 3
+
+statement ok
+DETACH at_two{scene}
+
+endloop
+
+statement ok
+DETACH at_two4
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+3	one3	0	4
+4	one4	0	5
+5	two1	0	7
+6	two2	0	8
+7	two3	0	9
+9	one2	6	9
+10	two4	0	13
+
+foreach name two1 one2 two2 one3 two3 one4 two4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{name} (METADATA_SCHEMA '{schema}', BRANCH '{name}')
+
+endloop
+
+query IIIIIII
+SELECT (SELECT list(i ORDER BY i) FROM at_two1.t), (SELECT list(i ORDER BY i) FROM at_one2.t),
+    (SELECT list(i ORDER BY i) FROM at_two2.t), (SELECT list(i ORDER BY i) FROM at_one3.t),
+    (SELECT list(i ORDER BY i) FROM at_two3.t), (SELECT list(i ORDER BY i) FROM at_one4.t),
+    (SELECT list(i ORDER BY i) FROM at_two4.t)
+----
+[1, 2, 3, 10, 21]	[1, 2, 3, 10, 22]	[1, 2, 3, 22]	[1, 2, 10]	[2, 3]	[1, 2, 10]	[1, 2, 3, 20]
+
+foreach name two1 one2 two2 one3 two3 one4 two4
+
+statement ok
+DETACH at_{name}
+
+endloop
+
+statement ok
+DETACH other

@@ -1762,21 +1762,21 @@ DuckLakeBranchMerge DuckLakeMetadataManager::NewBranchMerge(const vector<DuckLak
 	// a branch without a snapshot of its own ends at the snapshot it continues from
 	merge.head = branch.parent_branch_snapshot.GetIndex();
 	merge.target_name = target->name;
-	merge.source = chain.Above(target->branch_id);
-	merge.read_rows = merge.source;
+	merge.target_rows = DuckLakeBranchChain::Resolve(branches, target->branch_id);
+	merge.source = chain.Beyond(merge.target_rows);
 	for (auto &rows : merge.source.Segments()) {
 		auto &row = *DuckLakeBranchChain::FindBranch(branches, rows.branch_id);
 		if (merge.passed_branch.empty() && row.branch_id != branch.branch_id) {
 			merge.passed_branch = row.name;
 		}
 	}
-	// the commits a reset kept and those of a passed branch lie on other rows, the oldest continues from the target
+	// the commits a reset kept and those of a passed branch lie on other rows, the target reads the fork of the oldest
 	auto &oldest = *DuckLakeBranchChain::FindBranch(branches, merge.source.Segments()[0].branch_id);
-	merge.branch.parent_id = oldest.parent_id;
+	merge.branch.parent_id = target->branch_id;
 	merge.branch.parent_branch_snapshot = oldest.parent_branch_snapshot;
+	merge.fork_branch = oldest.parent_id.GetIndex();
 	merge.source_fork = oldest.parent_branch_snapshot.GetIndex();
-	// by default the rows move to the branch the source continues from
-	merge.moved_to = oldest.parent_id.GetIndex();
+	merge.moved_to = target->branch_id;
 	return merge;
 }
 
@@ -1845,8 +1845,6 @@ vector<DuckLakeBranchMerge> DuckLakeMetadataManager::NewBranchMerges(const vecto
 			}
 		}
 		moved.source = DuckLakeBranchChain({rows});
-		moved.read_rows =
-		    DuckLakeBranchChain::Resolve(branches, row.branch_id).Above(called.branch.parent_id.GetIndex());
 		merges.push_back(std::move(moved));
 	};
 	bool shares_commits = false;
@@ -2174,10 +2172,10 @@ string DuckLakeMetadataManager::SnapshotRecordQuery(idx_t branch_id, idx_t snaps
 	                          branch_id, snapshot_id);
 }
 
-string DuckLakeMetadataManager::SnapshotFileIdsQuery(idx_t branch_id, idx_t after_snapshot) {
+string DuckLakeMetadataManager::SnapshotFileIdsQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot) {
 	return StringUtil::Format("SELECT snapshot_id, next_file_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE "
-	                          "branch_id = %llu AND snapshot_id > %llu ORDER BY snapshot_id;",
-	                          branch_id, after_snapshot);
+	                          "%s AND snapshot_id > %llu ORDER BY snapshot_id;",
+	                          ChainConjunct(rows, "", "snapshot_id"), after_snapshot);
 }
 
 string DuckLakeMetadataManager::MergedDatedDataFilesQuery(const DuckLakeBranchChain &rows) {
@@ -2247,10 +2245,12 @@ vector<DuckLakeMergedDataFile> DuckLakeMetadataManager::ReadMergedDatedDataFiles
 }
 
 string DuckLakeMetadataManager::MergedVersionRowsQuery(const string &table, const string &id_column,
-                                                       const DuckLakeBranchChain &rows, idx_t target, idx_t fork) {
+                                                       const DuckLakeBranchChain &rows,
+                                                       const DuckLakeBranchChain &target_rows, idx_t fork) {
 	return StringUtil::Format("SELECT %s, begin_snapshot, branch_id FROM {METADATA_CATALOG}.%s WHERE %s OR "
-	                          "(branch_id = %llu AND begin_snapshot > %llu);",
-	                          id_column, table, ChainConjunct(rows, "", "begin_snapshot"), target, fork);
+	                          "(%s AND begin_snapshot > %llu);",
+	                          id_column, table, ChainConjunct(rows, "", "begin_snapshot"),
+	                          ChainConjunct(target_rows, "", "begin_snapshot"), fork);
 }
 
 string DuckLakeMetadataManager::MergedNotNullColumnsQuery(const DuckLakeBranchChain &rows) {
@@ -2412,8 +2412,8 @@ DuckLakeMergedRewrite DuckLakeMetadataManager::ReadRewriteFiles(QueryResult &res
 	return rewrite;
 }
 
-string DuckLakeMetadataManager::EndedLaterRowFilesQuery(const DuckLakeBranchChain &rows,
-                                                        const DuckLakeBranchChain &read_rows, idx_t after_snapshot) {
+string DuckLakeMetadataManager::EndedLaterRowFilesQuery(const DuckLakeBranchChain &rows, idx_t added_by,
+                                                        idx_t after_snapshot) {
 	return StringUtil::Format(R"(
 SELECT ended.data_file_id, ended.snapshot_id
 FROM {METADATA_CATALOG}.ducklake_file_visibility ended
@@ -2421,9 +2421,8 @@ JOIN {METADATA_CATALOG}.ducklake_file_visibility added
     ON added.data_file_id = ended.data_file_id AND added.is_delete = FALSE
 JOIN {METADATA_CATALOG}.ducklake_data_file file ON file.data_file_id = ended.data_file_id
 WHERE %s AND ended.is_delete = TRUE AND ended.snapshot_id > %llu
-  AND NOT %s AND file.partial_max > %llu;)",
-	                          ChainConjunct(rows, "ended", "snapshot_id"), after_snapshot,
-	                          ChainConjunct(read_rows, "added", "snapshot_id"), after_snapshot);
+  AND added.branch_id = %llu AND file.partial_max > %llu;)",
+	                          ChainConjunct(rows, "ended", "snapshot_id"), after_snapshot, added_by, after_snapshot);
 }
 
 string DuckLakeMetadataManager::MergedInlinedFileChangesQuery(const Identifier &deletion_table,

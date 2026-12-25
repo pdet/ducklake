@@ -64,34 +64,77 @@ optional_ptr<const DuckLakeBranchInfo> DuckLakeBranchChain::FindNamedParent(cons
 	return nullptr;
 }
 
-//! The first named branch above that fits, the nearest one when none does
+bool DuckLakeBranchChain::ContinuesFrom(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch,
+                                        idx_t branch_id) {
+	optional_ptr<const DuckLakeBranchInfo> row = &branch;
+	for (idx_t step = 0; step < branches.size() && row && row->parent_id.IsValid(); step++) {
+		if (row->parent_id.GetIndex() == branch_id) {
+			return true;
+		}
+		row = FindBranch(branches, row->parent_id.GetIndex());
+	}
+	return false;
+}
+
+//! Whether the commits of a branch can land on one it does not continue from
+static bool CanLandBeside(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch,
+                          const DuckLakeBranchInfo &target) {
+	auto rows = DuckLakeBranchChain::Resolve(branches, branch.branch_id);
+	auto target_rows = DuckLakeBranchChain::Resolve(branches, target.branch_id);
+	auto shared = rows.SharedRows(target_rows);
+	if (shared == 0 || shared == rows.Segments().size()) {
+		return false;
+	}
+	// the target reads the last row they share at least as far as the branch does
+	auto fork = rows.SegmentCap(shared - 1).GetIndex();
+	auto target_cap = target_rows.SegmentCap(shared - 1);
+	if (target_cap.IsValid() && target_cap.GetIndex() < fork) {
+		return false;
+	}
+	// a branch with a name on the way would lose the commits below it to the target
+	auto landing_rows = rows.Beyond(target_rows);
+	for (auto &landing : landing_rows.Segments()) {
+		if (landing.branch_id != branch.branch_id &&
+		    !DuckLakeBranchChain::FindBranch(branches, landing.branch_id)->name.empty()) {
+			return false;
+		}
+	}
+	return true;
+}
+
 template <class FITS>
-static optional_ptr<const DuckLakeBranchInfo> FindAbove(const vector<DuckLakeBranchInfo> &branches,
-                                                        const DuckLakeBranchInfo &branch, FITS fits) {
+static optional_ptr<const DuckLakeBranchInfo> FindFitting(const vector<DuckLakeBranchInfo> &branches,
+                                                          const DuckLakeBranchInfo &branch, bool rebase, FITS fits) {
 	auto nearest = DuckLakeBranchChain::FindNamedParent(branches, branch);
 	auto target = nearest;
 	for (idx_t step = 0; step < branches.size() && target; step++) {
 		if (fits(*target)) {
 			return target;
 		}
-		target = DuckLakeBranchChain::FindNamedParent(branches, *target);
+		target = rebase ? nullptr : DuckLakeBranchChain::FindNamedParent(branches, *target);
+	}
+	for (auto &beside : branches) {
+		if (nearest && !beside.name.empty() && fits(beside) && CanLandBeside(branches, branch, beside)) {
+			return &beside;
+		}
 	}
 	return nearest;
 }
 
 optional_ptr<const DuckLakeBranchInfo> DuckLakeBranchChain::FindTarget(const vector<DuckLakeBranchInfo> &branches,
                                                                        const DuckLakeBranchInfo &branch,
-                                                                       const string &name) {
-	return FindAbove(branches, branch, [&](const DuckLakeBranchInfo &above) {
+                                                                       const string &name, bool rebase) {
+	return FindFitting(branches, branch, rebase, [&](const DuckLakeBranchInfo &target) {
 		// main is the branch without a parent, whatever name its row holds
-		return StringUtil::CIEquals(above.branch_id == 0 ? "main" : above.name, name);
+		return StringUtil::CIEquals(target.branch_id == 0 ? "main" : target.name, name);
 	});
 }
 
 optional_ptr<const DuckLakeBranchInfo> DuckLakeBranchChain::FindTarget(const vector<DuckLakeBranchInfo> &branches,
                                                                        const DuckLakeBranchInfo &branch,
-                                                                       idx_t target_id) {
-	return FindAbove(branches, branch, [&](const DuckLakeBranchInfo &above) { return above.branch_id == target_id; });
+                                                                       idx_t target_id, bool rebase) {
+	return FindFitting(branches, branch, rebase,
+	                   [&](const DuckLakeBranchInfo &target) { return target.branch_id == target_id; });
 }
 
 DuckLakeBranchChain DuckLakeBranchChain::Resolve(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id) {
@@ -127,11 +170,7 @@ DuckLakeBranchChain DuckLakeBranchChain::Resolve(const vector<DuckLakeBranchInfo
 
 bool DuckLakeBranchChain::SharedSnapshot(const DuckLakeBranchChain &left, const DuckLakeBranchChain &right,
                                          optional_idx &snapshot_id) {
-	idx_t common = 0;
-	while (common < left.segments.size() && common < right.segments.size() &&
-	       left.segments[common].branch_id == right.segments[common].branch_id) {
-		common++;
-	}
+	auto common = left.SharedRows(right);
 	if (common == 0) {
 		return false;
 	}
@@ -173,15 +212,27 @@ DuckLakeBranchChain DuckLakeBranchChain::OwnSegment() const {
 	return DuckLakeBranchChain({segments.back()});
 }
 
-DuckLakeBranchChain DuckLakeBranchChain::Above(idx_t branch_id) const {
-	vector<DuckLakeBranchSegment> above;
+idx_t DuckLakeBranchChain::SharedRows(const DuckLakeBranchChain &other) const {
+	idx_t shared = 0;
+	while (shared < segments.size() && shared < other.segments.size() &&
+	       segments[shared].branch_id == other.segments[shared].branch_id) {
+		shared++;
+	}
+	return shared;
+}
+
+DuckLakeBranchChain DuckLakeBranchChain::Beyond(const DuckLakeBranchChain &other) const {
+	return DuckLakeBranchChain(vector<DuckLakeBranchSegment>(segments.begin() + SharedRows(other), segments.end()));
+}
+
+DuckLakeBranchChain DuckLakeBranchChain::From(idx_t snapshot_id) const {
+	vector<DuckLakeBranchSegment> rows;
 	for (auto &segment : segments) {
-		above.push_back(segment);
-		if (segment.branch_id == branch_id) {
-			above.clear();
+		if (!segment.last_snapshot.IsValid() || snapshot_id <= segment.last_snapshot.GetIndex()) {
+			rows.push_back(segment);
 		}
 	}
-	return DuckLakeBranchChain(std::move(above));
+	return DuckLakeBranchChain(std::move(rows));
 }
 
 optional_idx DuckLakeBranchChain::ForkSnapshot() const {

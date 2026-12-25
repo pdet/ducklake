@@ -85,7 +85,7 @@ endloop
 statement error
 CALL ducklake_merge_branch('dl', 'dev', into_branch => 'kid')
 ----
-Cannot merge branch "dev" into "kid", it continues from "main" and is merged there with into_branch => 'main'
+Cannot merge branch "dev" into "kid", which continues from it: rebase "kid" onto "dev" to take its later commits
 
 statement error
 CALL ducklake_merge_branch('dl', 'low', into_branch => '')
