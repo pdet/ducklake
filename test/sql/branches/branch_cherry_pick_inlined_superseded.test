@@ -200,11 +200,11 @@ FROM later.renamed UNION ALL FROM later.dropped
 
 # older forks where both rows of swapped lie in a data file
 statement ok
-CREATE TABLE lake.swapped (a INTEGER, b INTEGER, s STRUCT(x INTEGER, l INTEGER[], m MAP(INTEGER, INTEGER)))
+CREATE TABLE lake.swapped (a INTEGER, b INTEGER, s STRUCT(x INTEGER, l INTEGER[], m MAP(INTEGER, VARCHAR)))
 
 statement ok
-INSERT INTO lake.swapped VALUES (1, 2, {'x': NULL, 'l': [2], 'm': MAP {1: 2}}),
-    (2, 1, {'x': 1, 'l': [2], 'm': MAP {1: 2}})
+INSERT INTO lake.swapped VALUES (1, 2, {'x': NULL, 'l': [2], 'm': MAP {1: 'b'}}),
+    (2, 1, {'x': 1, 'l': [2], 'm': MAP {1: 'b'}})
 
 statement ok
 CALL ducklake_flush_inlined_data('lake', table_name => 'swapped')
@@ -227,7 +227,7 @@ statement ok
 COMMIT
 
 statement ok
-UPDATE lake.swapped SET a = 1, b = 2, s = {'z': 1, 'l': [2], 'm': MAP {1: 2}}
+UPDATE lake.swapped SET a = 1, b = 2, s = {'z': 1, 'l': [2], 'm': MAP {1: 'b'}}
 
 statement ok
 BEGIN
@@ -245,8 +245,8 @@ COMMIT
 query IIT
 FROM lake.swapped
 ----
-2	1	{'x': 1, 'l': [2], 'm': {1=2}}
-2	1	{'x': 1, 'l': [2], 'm': {1=2}}
+2	1	{'x': 1, 'l': [2], 'm': {1=b}}
+2	1	{'x': 1, 'l': [2], 'm': {1=b}}
 
 statement ok
 SET VARIABLE back = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
@@ -296,8 +296,8 @@ main	swapped	0	1	0
 query IIT
 FROM older.swapped ORDER BY a
 ----
-1	2	{'x': NULL, 'l': [2], 'm': {1=2}}
-5	1	{'x': 1, 'l': [2], 'm': {1=2}}
+1	2	{'x': NULL, 'l': [2], 'm': {1=b}}
+5	1	{'x': 1, 'l': [2], 'm': {1=b}}
 
 # the commit of files and one of younger land beside the table of the third name, which older does not read
 query TTIII
@@ -334,16 +334,19 @@ INSERT INTO bare.swapped VALUES (2, 2)
 statement ok
 SET VARIABLE bare = (SELECT max(snapshot_id) FROM bare.snapshots())
 
-# each type by hand gives a field of s a child too many or too few, the call names the field
-foreach field,type m,list l,map element,list element,struct
+# a type by hand gives one field of s a child too many or too few, the call names it and the old type comes back
+foreach field,old,new m,map,list l,list,map element,int32,list element,int32,struct
 
 statement ok
-UPDATE meta.ducklake_column SET column_type = '{type}' WHERE column_name = '{field}'
+UPDATE meta.ducklake_column SET column_type = '{new}' WHERE column_name = '{field}'
 
 statement error
 CALL ducklake_cherry_pick('lake', 'bare', getvariable('bare'))
 ----
 <REGEX>:.*Column "(m.*"LIST" but 2|l.*"MAP" but 1|element.*"(LIST|STRUCT)" but 0) child columns.*
+
+statement ok
+UPDATE meta.ducklake_column SET column_type = '{old}' WHERE column_name = '{field}'
 
 endloop
 
