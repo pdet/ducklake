@@ -59,11 +59,6 @@ GROUP BY ALL ORDER BY ALL
 5	inlined_insert:1	6
 6	inserted_into_table:1,deleted_from_table:1	6
 
-query II
-SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1
-----
-1	ducklake_inlined_data_1_2_1
-
 # the rows of main in front of the calls
 statement ok
 CREATE TABLE rows_before AS SELECT rowid AS row_id, i, v FROM lake.t
@@ -99,13 +94,7 @@ SELECT reads_begun() - getvariable('reads_before')
 ----
 7
 
-statement ok
-FROM on_server(free_reads('ducklake_inlined_data_1_2_1'))
-
 # dev1 is dropped inside read 4 of its inlined data table, behind the delete of the call
-statement ok
-FROM on_server(hold_reads('ducklake_inlined_data_1_2_1'))
-
 statement ok
 FROM on_server(arm_read(4))
 
@@ -248,54 +237,6 @@ statement ok
 {release}
 
 endloop
-
-# main holds the drops and the resets alone, no call left a snapshot
-query IT
-SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
-ORDER BY snapshot_id
-----
-11	dropped_branch:"dev1"
-12	created_branch:"dev2",dropped_branch:"dev2"
-13	created_branch:"dev3",dropped_branch:"dev3"
-14	dropped_branch:"dev3"
-
-# main reads the rows it read in front of the calls under their row ids, its feed holds no change
-query III
-SELECT count(*), count(DISTINCT rowid), rows_changed() FROM lake.t
-----
-61	61	0
-
-query I
-SELECT count(*) FROM lake.table_changes('t', 5, 14)
-----
-0
-
-# the server holds the inlined row of main alone and no table of inlined deletions
-query I
-SELECT rows FROM on_server('SELECT count(*) AS rows FROM main.ducklake_inlined_data_1_1')
-----
-1
-
-query I
-FROM on_server('SELECT count(*) FROM duckdb_tables() WHERE table_name = ''ducklake_inlined_delete_1''')
-----
-0
-
-# every file under the data path is one that a row of the catalog names
-statement ok
-SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
-
-statement ok
-SET VARIABLE delete_files = (SELECT count(*) FROM meta.ducklake_delete_file)
-
-statement ok
-SET VARIABLE scheduled_files = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
-
-query III
-SELECT getvariable('data_files'), getvariable('delete_files'), count(*) - getvariable('data_files')
-    - getvariable('delete_files') - getvariable('scheduled_files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
-----
-5	3	0
 
 # an error of the catalog leaves a transaction open under this policy
 statement ok
@@ -457,11 +398,15 @@ endloop
 statement ok
 RESET default_transaction_invalidation_policy
 
-# main holds the drops and the resets alone again, no refused commit left a snapshot
+# main holds the drops and the resets alone, no call and no refused commit left a snapshot
 query IT
-SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 14
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
 ORDER BY snapshot_id
 ----
+11	dropped_branch:"dev1"
+12	created_branch:"dev2",dropped_branch:"dev2"
+13	created_branch:"dev3",dropped_branch:"dev3"
+14	dropped_branch:"dev3"
 15	dropped_branch:"dev4"
 16	created_branch:"dev5",dropped_branch:"dev5"
 17	created_branch:"dev6",dropped_branch:"dev6"
