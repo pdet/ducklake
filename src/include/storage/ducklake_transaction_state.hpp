@@ -520,6 +520,8 @@ public:
 	//! The files of the transaction belong to a client, which removes them itself if the commit fails
 	//! Its commit starts from the snapshot of the client, so even the first attempt checks for conflicts
 	bool files_owned_by_client = false;
+	//! The commit reads the metadata in a later transaction than the statements, so its first attempt checks as well
+	bool released_metadata_transaction = false;
 	//! What is known about the publication of the commit, also after it failed
 	DuckLakeCommitOutcome commit_outcome = DuckLakeCommitOutcome::NOT_PUBLISHED;
 

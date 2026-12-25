@@ -1,0 +1,80 @@
+# name: test/sql/rewrite_data_files/test_rewrite_beside_alter.test
+# description: A rewrite lands behind an ALTER and a flush of another attach that end while the rewrite writes its files
+# group: [rewrite_data_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/test_rewrite_beside_alter', METADATA_CATALOG 'meta')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/test_rewrite_beside_alter', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t FROM range(100)
+
+statement ok
+DELETE FROM lake.t WHERE i > 1
+
+# the sort of the rewrite says in the log that it has begun, then each row sleeps for a second
+statement ok
+ALTER TABLE lake.t SET SORTED BY (CASE WHEN write_log('rewrite begun', return_value := true) THEN COALESCE(sleep_ms(1000), i) END)
+
+statement ok
+CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('lake', 't', delete_threshold => 0)
+----
+1	1
+
+onlyif threadid=1
+query I
+WITH RECURSIVE gate(done, i, z) AS (
+	SELECT false, 0, sleep_ms(0)
+	UNION ALL
+	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'rewrite begun'), i + 1, sleep_ms(10)
+	FROM gate
+	WHERE NOT done AND i < 2000
+)
+SELECT count(*) FROM gate WHERE done
+----
+1
+
+onlyif threadid=1
+statement ok
+ALTER TABLE other.t ADD COLUMN c INTEGER DEFAULT 5
+
+# where the ALTER keeps the empty inlined data table of the old schema version, the flush drops it
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('other')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT i, c FROM lake.t ORDER BY i
+----
+0	5
+1	5
+
+# the rewrite left one file without deletes
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('lake', 't')
+----
+1	0
