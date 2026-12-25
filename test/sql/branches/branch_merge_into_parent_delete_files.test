@@ -137,7 +137,8 @@ include test/template/branch_lake_state.test_template
 
 # the file of kid would have to date the deletions of dev, the dry run counts it as written again
 query IITI
-SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+SELECT source_snapshot, snapshot, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
 ----
 11	13	NULL	1
 12	14	NULL	1
@@ -147,7 +148,7 @@ SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_
 
 # the commit of the merge refuses that file
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 <REGEX>:.*Cannot merge branch "kid", its delete file \S+ holds no snapshot ids for the deletions branch "dev" made on its data file before the fork.*
 
@@ -171,7 +172,8 @@ DELETE FROM meta.ducklake_delete_file WHERE delete_file_id = 900
 
 # the snapshots of kid land behind snapshot 12 of dev, the merge writes the three files that hold dates again
 query IITI
-SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 11	13	NULL	1
 12	14	NULL	1
@@ -316,19 +318,19 @@ DELETE FROM at_sib.t WHERE i = 12
 
 # the file that stands in on data file 2 is found by a date it holds above snapshot 13 alone
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'dated')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'dated', into_branch => 'dev')
 ----
 Transaction conflict - attempting to merge branch "dated" - but its snapshot 14 meets snapshot 14 of branch "dev" - attempting to delete from file with index "2" - but another transaction has deleted from it
 
 # the delete file without dates on data file 5 is found by its event above snapshot 13 alone
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'event')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'event', into_branch => 'dev')
 ----
 Transaction conflict - attempting to merge branch "event" - but its snapshot 14 meets snapshot 16 of branch "dev" - attempting to delete from file with index "5" - but another transaction has deleted from it
 
 # dev and ended both ended data file 6 above snapshot 13
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'ended')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'ended', into_branch => 'dev')
 ----
 Transaction conflict - attempting to merge branch "ended" - but its snapshot 14 meets snapshot 17 of branch "dev" - attempting to delete from file with index "6" - but another transaction has deleted from it
 
@@ -337,7 +339,7 @@ statement ok
 UPDATE meta.ducklake_delete_file SET partial_max = 10 WHERE delete_file_id = 13
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'sib')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'sib', into_branch => 'dev')
 ----
 Transaction conflict - attempting to merge branch "sib" - but its snapshot 11 meets snapshot 20 of branch "dev" - attempting to delete from file with index "2" - but another transaction has deleted from it
 

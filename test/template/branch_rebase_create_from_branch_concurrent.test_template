@@ -233,7 +233,7 @@ statement ok con1
 BEGIN
 
 query II con1
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 12	13
 
@@ -274,7 +274,7 @@ statement ok
 BEGIN
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 14	15
 
@@ -318,7 +318,7 @@ statement ok
 DETACH at_kid
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 16	17
 
