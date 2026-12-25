@@ -360,7 +360,11 @@ No snapshot found at version 99 of branch "dev"
 statement ok
 COMMIT
 
-# a merge of the branch behind a range of its transaction is refused when it is called, as behind a pick
+# side is branch 2 and continues from snapshot 17 of main, its creation is snapshot 18 of main
+statement ok
+CALL ducklake_create_branch('lake', 'side')
+
+# a merge of a branch behind a range in its transaction is refused when it is called, as behind a pick
 statement ok
 BEGIN
 
@@ -370,18 +374,18 @@ CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 4)
 main	t	2	0	0
 
 statement error
-CALL ducklake_merge_branch('lake', 'dev')
+CALL ducklake_merge_branch('lake', 'side')
 ----
-Cannot merge branch "dev", a branch is merged in a transaction of its own
+Cannot merge branch "side", a branch is merged in a transaction of its own
 
 statement ok
 ROLLBACK
 
-# main holds the rows of its seventeen snapshots and nothing of the three transactions
+# main holds the rows of its seventeen snapshots, the creation of side and nothing of the three transactions
 query II
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t)
 ----
-17	41
+18	41
 
 include test/template/branch_named_files.test_template
 
