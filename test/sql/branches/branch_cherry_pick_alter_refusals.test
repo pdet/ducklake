@@ -72,7 +72,7 @@ the columns, keys or comments of table "u" on the attached branch are not those 
 statement ok
 ALTER TABLE lake.u ALTER i DROP DEFAULT
 
-# and the comment that was left out the default behind it
+# the comment that was left out holds back the default behind it
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 6)
 ----

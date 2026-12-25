@@ -41,7 +41,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (METADATA_CATALOG 'meta', BRAN
 
 endloop
 
-# the snapshots 5 to 7 of dev: an inlined INSERT beside a comment, one behind a rename, an inlined UPDATE ahead of one
+# snapshots 5 and 6 of dev inline a row beside a comment and behind a rename, 7 inlines an UPDATE ahead of a rename
 statement ok
 BEGIN
 
