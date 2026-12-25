@@ -1186,8 +1186,9 @@ public:
 	                                        const vector<DuckLakePath> &scheduled_paths,
 	                                        const vector<idx_t> &scheduled_ids, idx_t fork, idx_t offset);
 	//! The statement that reads the version rows of tables or views a branch wrote, on the target above the fork
-	static string MergedVersionRowsQuery(const string &table, const string &id_column, const DuckLakeBranchChain &rows,
-	                                     idx_t target, idx_t fork);
+	static string MergedVersionRowsQuery(const string &kind, const DuckLakeBranchChain &rows, idx_t target, idx_t fork);
+	//! The statement that reads the names and schemas the given tables have at a snapshot of the chain
+	static string TableNamesQuery(const set<TableIndex> &tables, const DuckLakeBranchChain &chain, idx_t snapshot_id);
 	//! The statement that reads the tables in which the branch set a column that allowed NULL to NOT NULL
 	static string MergedNotNullColumnsQuery(const DuckLakeBranchChain &rows);
 	//! The statement that reads the tables whose inlined rows the branch ended
@@ -1228,8 +1229,8 @@ public:
 	static string MoveBranchSnapshotsSql(const DuckLakeBranchMerge &merge);
 	//! The statements that give it the other rows of the merged branch, the changes rows as copies
 	static string MoveBranchRowsSql(const DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables);
-	//! The statements that delete the file events of a branch for the tables a merge leaves out
-	static string LeaveOutBranchTablesSql(idx_t branch_id, const set<TableIndex> &tables);
+	//! The statements that delete what a branch wrote for the tables a merge leaves out besides their files
+	static string LeaveOutBranchTablesSql(const DuckLakeBranchMerge &merge, const set<TableIndex> &tables);
 	//! Whether the catalog holds any branch besides main, false before 2.0
 	bool HasBranches();
 	//! The resolved chain of every branch other than main, checks the attach that read no head or lost its row

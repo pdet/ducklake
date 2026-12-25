@@ -1,0 +1,189 @@
+# name: test/sql/branches/branch_merge_resolve_table_group.test
+# description: the tables that one commit of the branch altered, dropped or created take the answer main together
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 5
+foreach name orders lines stock seen alone
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1), (2)
+
+endloop
+
+# the branches continue from snapshot 10 of main
+foreach branch dev viewing dropping
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# one commit alters two tables, the next one drops the second and writes to a third
+statement ok
+BEGIN
+
+foreach name orders lines
+
+statement ok
+ALTER TABLE dev.{name} ADD COLUMN x INTEGER
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+DROP TABLE dev.lines
+
+statement ok
+INSERT INTO dev.stock VALUES (3)
+
+statement ok
+COMMIT
+
+# the new table takes the id 6, its rows are those of a table that stands alone
+statement ok
+CREATE TABLE dev.copied AS SELECT * FROM dev.alone
+
+statement ok
+DETACH dev
+
+# one commit of the other branch alters a table, makes another one and a view, the next one deletes from it
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE viewing.seen ADD COLUMN x INTEGER
+
+statement ok
+CREATE TABLE viewing.beside(i INTEGER)
+
+statement ok
+CREATE VIEW viewing.v AS SELECT x FROM viewing.seen
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM viewing.seen WHERE i = 1
+
+statement ok
+DETACH viewing
+
+statement ok
+BEGIN
+
+foreach name seen alone
+
+statement ok
+DROP TABLE dropping.{name}
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dropping
+
+# one commit of main alters two tables and gives a third a new name
+statement ok
+BEGIN
+
+foreach name orders seen
+
+statement ok
+ALTER TABLE dl.{name} ADD COLUMN m INTEGER
+
+endloop
+
+statement ok
+ALTER TABLE dl.alone RENAME TO single
+
+statement ok
+COMMIT
+
+statement ok
+CREATE VIEW dl.v AS SELECT 1 AS x
+
+# of the two tables this branch dropped the one with the new name is told first
+foreach call merge rebase
+
+query T
+SELECT conflict FROM ducklake_{call}_branch('dl', 'dropping', dry_run => true)
+----
+snapshot 14 of main - attempting to drop table with index "5" - but another transaction has renamed it
+
+endloop
+
+query ITTIII
+SELECT table_id, answers, tables_in_same_snapshots, left_out_snapshots, left_out_data_files, left_out_delete_files
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+1	[main]	[2, 3]	2	1	0
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main'})
+----
+Cannot merge branch "dev", table 2 cannot take main alone: snapshot 12 of the branch also changed table 3, which has no answer 'main'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 3: 'main'})
+----
+Cannot merge branch "dev", table 1 cannot take main alone: snapshot 11 of the branch also changed table 2, which has no answer 'main'
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main'})
+----
+11	16	{}	NULL	{main=[1, 2]}
+12	17	{}	NULL	{main=[2, 3]}
+13	18	{tables_created=[main.copied], tables_inserted_into=[6]}	NULL	{}
+
+query TTI
+SELECT (SELECT list(o) FROM dl.orders o), (SELECT list(i ORDER BY i) FROM dl.lines), (SELECT count(*) FROM dl.stock)
+----
+[{'i': 1, 'm': NULL}, {'i': 2, 'm': NULL}]	[1, 2]	2
+
+query I
+SELECT count(*) FROM dl.copied
+----
+2
+
+# a view of the same commit keeps the answer from the table and has a conflict of its own
+query TITTT
+SELECT unit, table_id, rule, main_change, answers FROM ducklake_merge_conflicts('dl', 'viewing')
+----
+table	4	attempting to alter table with index "4" - but another transaction has altered it	altered_table	[]
+other	NULL	attempting to create view "v" in schema "main" - but this view has been created by another transaction already	NULL	[]
+table	4	attempting to delete from table with index "4" - but another transaction has altered it	altered_table	[]
+
+statement error
+CALL ducklake_merge_branch('dl', 'viewing', resolve_tables => MAP {4: 'main'})
+----
+Cannot merge branch "viewing" yet, table 4 cannot take main: snapshot 11 of the branch changed a view, a schema or a macro beside it
+
+statement ok
+DETACH dl

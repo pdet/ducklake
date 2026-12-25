@@ -525,12 +525,19 @@ struct DuckLakeMergeConflict {
 	idx_t snapshots = 0;
 	//! The answers the table can take by this conflict
 	vector<string> answers;
-	//! The other tables in the same snapshots of the branch, directly or through other tables
+	//! The other tables that take main with it, for snapshots of the branch they share or for a name they took over
 	vector<TableIndex> tables_in_same_snapshots;
 	//! What main leaves out for all these tables: the snapshots that changed them and the files the branch added
 	idx_t left_out_snapshots = 0;
 	idx_t left_out_data_files = 0;
 	idx_t left_out_delete_files = 0;
+};
+
+//! The name a merged branch gave to a table, with the path of its schema
+struct DuckLakeMergedTableName {
+	SchemaIndex schema_id;
+	string schema_key;
+	Identifier name;
 };
 
 //! A branch that a commit merges into the branch it continues from, or rebases onto the head of that branch
@@ -567,6 +574,10 @@ struct DuckLakeBranchMerge {
 	//! The tables the target dropped since the fork, each with the commit that dropped it, kept for the list and
 	//! for a merge with answers
 	map<TableIndex, idx_t> dropped_tables;
+	//! The newest names of the tables the branch created or renamed, kept for the list
+	map<TableIndex, DuckLakeMergedTableName> branch_table_names;
+	//! The tables among those that take main that the branch created, altered, renamed or dropped
+	set<TableIndex> left_out_catalog_tables;
 
 	//! The tables the call gives one answer
 	set<TableIndex> TablesWithAnswer(DuckLakeMergeAnswer given) const {

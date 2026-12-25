@@ -1,0 +1,210 @@
+# name: test/sql/branches/branch_merge_resolve_created_table.test
+# description: nothing of a table of the branch that takes the answer main shows up in the lake behind the merge
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name one two
+
+statement ok
+COPY (SELECT 5 AS i, 6 AS k) TO '{DATA_PATH}/{BASE_TEST_NAME}_{name}.parquet'
+
+endloop
+
+# old takes the id 1, its keys the ids 2 and 3
+statement ok
+CREATE TABLE dl.old (i INTEGER, j INTEGER) PARTITIONED BY (i) SORTED BY (j)
+
+statement ok
+COMMENT ON TABLE dl.old IS 'main'
+
+statement ok
+COMMENT ON COLUMN dl.old.i IS 'main'
+
+statement ok
+INSERT INTO dl.old VALUES (1, 1), (1, 2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch gives new, id 4, and old columns, keys, comments, rows and files, each in a commit of its own
+statement ok
+CREATE TABLE dev.new (i INTEGER, j INTEGER) SORTED BY (j) WITH (parquet_compression = 'zstd')
+
+foreach name,file new,one old,two
+
+statement ok
+ALTER TABLE dev.{name} RESET PARTITIONED BY
+
+statement ok
+ALTER TABLE dev.{name} ADD COLUMN k INTEGER DEFAULT 3
+
+statement ok
+CALL ducklake_add_data_files('dev', '{name}', '{DATA_PATH}/{BASE_TEST_NAME}_{file}.parquet', allow_missing => true)
+
+statement ok
+ALTER TABLE dev.{name} SET PARTITIONED BY (j)
+
+statement ok
+ALTER TABLE dev.{name} SET SORTED BY (i, j)
+
+statement ok
+COMMENT ON TABLE dev.{name} IS 'dev'
+
+statement ok
+COMMENT ON COLUMN dev.{name}.i IS 'dev'
+
+statement ok
+INSERT INTO dev.{name} VALUES (7, 7, 7), (8, 8, 8)
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 7
+
+statement ok
+UPDATE dev.{name} SET k = 9 WHERE i = 8
+
+statement ok
+ALTER TABLE dev.{name} DROP COLUMN k
+
+endloop
+
+statement ok
+DETACH dev
+
+# main takes the name of the one and alters the other
+statement ok
+CREATE TABLE dl.new (i INTEGER)
+
+statement ok
+ALTER TABLE dl.old ADD COLUMN m INTEGER
+
+query ITTTIII
+SELECT DISTINCT table_id, table_name, answers, tables_in_same_snapshots, left_out_snapshots, left_out_data_files,
+    left_out_delete_files FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
+----
+1	old	[main]	[]	11	4	0
+4	new	[main]	[]	11	4	0
+
+# the rows a merge moves or a drop of the branch deletes, by the table that holds them
+statement ok
+CREATE TEMP TABLE held_before AS
+SELECT 'mapping' AS kind, table_id AS id FROM meta.ducklake_column_mapping
+UNION ALL SELECT 'name mapping', mapping_id FROM meta.ducklake_name_mapping
+UNION ALL SELECT 'option', scope_id FROM meta.ducklake_metadata WHERE scope = 'table'
+UNION ALL SELECT 'partition column', table_id FROM meta.ducklake_partition_column
+UNION ALL SELECT 'sort expression', table_id FROM meta.ducklake_sort_expression
+UNION ALL SELECT 'version', table_id FROM meta.ducklake_schema_versions
+
+query TTI
+SELECT kind, list(DISTINCT id ORDER BY id), count(*) FROM held_before GROUP BY kind ORDER BY kind
+----
+mapping	[1, 4]	2
+name mapping	[1, 6]	4
+option	[4]	1
+partition column	[1, 4]	3
+sort expression	[1, 4]	6
+version	[1, 4, 11]	11
+
+query II
+SELECT count(*), count(DISTINCT resolved) FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main', 4: 'main'})
+----
+22	2
+
+# the name mapping of a table that main holds stays as behind an expiry of its file
+query TTI
+SELECT kind, list(DISTINCT id ORDER BY id), count(*) FROM (
+    SELECT 'mapping' AS kind, table_id AS id FROM meta.ducklake_column_mapping
+    UNION ALL SELECT 'name mapping', mapping_id FROM meta.ducklake_name_mapping
+    UNION ALL SELECT 'option', scope_id FROM meta.ducklake_metadata WHERE scope = 'table'
+    UNION ALL SELECT 'partition column', table_id FROM meta.ducklake_partition_column
+    UNION ALL SELECT 'sort expression', table_id FROM meta.ducklake_sort_expression
+    UNION ALL SELECT 'version', table_id FROM meta.ducklake_schema_versions) GROUP BY kind ORDER BY kind
+----
+mapping	[1]	1
+name mapping	[6]	2
+partition column	[1]	1
+sort expression	[1]	1
+version	[1, 11]	3
+
+# no table, column, key or comment of the branch is left, and no end of one of main
+include test/template/branch_table_row_ends.test_template
+
+query TIITIIII
+FROM table_row_ends ORDER BY ALL
+----
+column	1	1	i	0	1	NULL	NULL
+column	1	2	j	0	1	NULL	NULL
+column	1	4	m	0	7	NULL	NULL
+column	11	1	i	0	6	NULL	NULL
+comment	1	0	main	0	2	NULL	NULL
+comment on column	1	1	main	0	3	NULL	NULL
+partition key	1	2	NULL	0	1	NULL	NULL
+sort key	1	3	NULL	0	1	NULL	NULL
+table	1	0	old	0	1	NULL	NULL
+table	11	0	new	0	6	NULL	NULL
+
+include test/template/branch_write_invariants.test_template
+
+# every file the branch wrote or added is scheduled for deletion, the one of main is live
+query II
+SELECT count(*), count(*) FILTER (WHERE path LIKE '%_one.parquet' OR path LIKE '%_two.parquet')
+FROM meta.ducklake_files_scheduled_for_deletion
+----
+8	2
+
+query I
+SELECT count(*) FROM meta.ducklake_data_file
+----
+1
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+query III
+FROM dl.old ORDER BY j
+----
+1	1	NULL
+1	2	NULL
+
+query I
+SELECT count(*) FROM dl.new
+----
+0
+
+query TT
+SELECT comment, (SELECT comment FROM duckdb_columns() WHERE database_name = 'dl' AND table_name = 'old'
+    AND column_name = 'i') FROM duckdb_tables() WHERE database_name = 'dl' AND table_name = 'old'
+----
+main	main
+
+# the keys main gave the table still place its rows
+statement ok
+INSERT INTO dl.old VALUES (2, 2, 2), (3, 3, 3)
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/old/i=*/*.parquet')
+----
+3
+
+statement ok
+DETACH dl

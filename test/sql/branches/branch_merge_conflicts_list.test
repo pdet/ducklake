@@ -292,23 +292,22 @@ WHERE regexp_matches(query, 'ducklake_snapshot\s+WHERE snapshot_id = 20 AND')
 ----
 1
 
-# a rule for another change than an insert, a delete or a tried delete has a row per snapshot without a table:
-# a list of the branch written by hand
+# a rule for a view, a schema or a macro has a row per snapshot without a table: a list of the branch written by hand
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:6,altered_table:1'
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:6,altered_view:77'
 WHERE branch_id = 1 AND snapshot_id = 18
 
-# a later commit of main that alters the same table, by hand: the row stays one and names the oldest commit
+# two commits of main that alter the same view, by hand: the row stays one and names the oldest commit
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',altered_table:1'
-WHERE branch_id = 0 AND snapshot_id = 22
+UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',altered_view:77'
+WHERE branch_id = 0 AND snapshot_id IN (14, 22)
 
 query TITTITTTIIITTIII
 SELECT * FROM ducklake_merge_conflicts('dl', 'dev') WHERE first_source_snapshot = 18
 ----
-other	NULL	NULL	NULL	NULL	attempting to alter table with index "1" - but another transaction has altered it	NULL	NULL	18	14	1	[]	NULL	NULL	NULL	NULL
-data file	6	main	f	4	attempting to delete from file with index "4" - but another transaction has deleted from it	NULL	NULL	18	18	1	[]	[1, 2, 3]	2	1	4
-data file	6	main	f	5	attempting to delete from file with index "5" - but another transaction has deleted from it	NULL	NULL	18	18	1	[]	[1, 2, 3]	2	1	4
+other	NULL	NULL	NULL	NULL	attempting to alter view with index "77" - but another transaction has altered it	NULL	NULL	18	14	1	[]	NULL	NULL	NULL	NULL
+data file	6	main	f	4	attempting to delete from file with index "4" - but another transaction has deleted from it	NULL	NULL	18	18	1	[]	[]	1	0	2
+data file	6	main	f	5	attempting to delete from file with index "5" - but another transaction has deleted from it	NULL	NULL	18	18	1	[]	[]	1	0	2
 
 # a snapshot of the branch that flushed inlined data, by hand: the dry run and the merge name the conflicts as before
 statement ok
@@ -322,7 +321,7 @@ SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run
 15	snapshot 16 of main - attempting to insert into table with index "4" - but another transaction has deleted from it
 16	NULL
 17	snapshot 17 of main - attempting to delete from table with index "5" - but another transaction has inserted into it
-18	snapshot 14 of main - attempting to alter table with index "1" - but another transaction has altered it
+18	snapshot 14 of main - attempting to alter view with index "77" - but another transaction has altered it
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev')

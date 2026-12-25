@@ -2154,11 +2154,19 @@ vector<DuckLakeMergedDataFile> DuckLakeMetadataManager::ReadMergedDatedDataFiles
 	return files;
 }
 
-string DuckLakeMetadataManager::MergedVersionRowsQuery(const string &table, const string &id_column,
-                                                       const DuckLakeBranchChain &rows, idx_t target, idx_t fork) {
-	return StringUtil::Format("SELECT %s, begin_snapshot, branch_id FROM {METADATA_CATALOG}.%s WHERE %s OR "
-	                          "(branch_id = %llu AND begin_snapshot > %llu);",
-	                          id_column, table, ChainConjunct(rows, "", "begin_snapshot"), target, fork);
+string DuckLakeMetadataManager::MergedVersionRowsQuery(const string &kind, const DuckLakeBranchChain &rows,
+                                                       idx_t target, idx_t fork) {
+	return StringUtil::Format("SELECT %s_id, begin_snapshot, branch_id, schema_id, %s_name FROM {METADATA_CATALOG}.%s "
+	                          "WHERE %s OR (branch_id = %llu AND begin_snapshot > %llu);",
+	                          kind, kind, RowTableName(kind), ChainConjunct(rows, "", "begin_snapshot"), target, fork);
+}
+
+string DuckLakeMetadataManager::TableNamesQuery(const set<TableIndex> &tables, const DuckLakeBranchChain &chain,
+                                                idx_t snapshot_id) {
+	return StringUtil::Format("SELECT tbl.table_id, tbl.schema_id, tbl.table_name FROM "
+	                          "{METADATA_CATALOG}.ducklake_table tbl WHERE tbl.table_id IN (%s) AND %s;",
+	                          GenerateIDList(tables),
+	                          RowVisibility(chain, "tbl", RowKind("table"), to_string(snapshot_id)));
 }
 
 string DuckLakeMetadataManager::MergedNotNullColumnsQuery(const DuckLakeBranchChain &rows) {
@@ -2402,14 +2410,56 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 	return result;
 }
 
-string DuckLakeMetadataManager::LeaveOutBranchTablesSql(idx_t branch_id, const set<TableIndex> &tables) {
+string DuckLakeMetadataManager::LeaveOutBranchTablesSql(const DuckLakeBranchMerge &merge,
+                                                        const set<TableIndex> &tables) {
+	auto own = StringUtil::Format("branch_id = %llu", merge.branch.branch_id);
 	string result;
+	auto delete_rows = [&](const string &table, const string &filter) {
+		result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s;\n", table, filter);
+	};
 	for (auto &event_table : {"ducklake_file_visibility", "ducklake_delete_file_visibility"}) {
-		result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND table_id IN (%s);\n",
-		                             event_table, branch_id, GenerateIDList(tables));
+		delete_rows(event_table, own + " AND table_id IN (" + GenerateIDList(tables) + ")");
 	}
+	if (merge.left_out_catalog_tables.empty()) {
+		return result;
+	}
+	auto table_ids = "table_id IN (" + GenerateIDList(merge.left_out_catalog_tables) + ")";
+	for (auto &key :
+	     {make_pair("partition", "ducklake_partition_column"), make_pair("sort", "ducklake_sort_expression")}) {
+		// the end of a key names the key alone, a row of main stays without the end
+		auto row_table = RowTableName(key.first);
+		auto key_id = string(key.first) + "_id";
+		auto keys = StringUtil::Format("%s IN (SELECT %s FROM {METADATA_CATALOG}.%s WHERE %s", key_id, key_id,
+		                               row_table, table_ids);
+		delete_rows(RowVisibilityTableName(key.first), own + " AND " + keys + ")");
+		delete_rows(key.second, keys + " AND " + own + ")");
+		delete_rows(row_table, own + " AND " + table_ids);
+	}
+	for (auto &kind : {"table", "column", "column_tag"}) {
+		delete_rows(RowVisibilityTableName(kind), own + " AND " + table_ids);
+		delete_rows(RowTableName(kind), own + " AND " + table_ids);
+	}
+	auto object_ids = "object_id IN (" + GenerateIDList(merge.left_out_catalog_tables) + ")";
+	delete_rows(RowVisibilityTableName("tag"), own + " AND " + object_ids);
+	delete_rows(RowTableName("tag"), own + " AND " + object_ids);
+	delete_rows("ducklake_schema_versions", own + " AND " + table_ids);
+	// the options and name mappings of a table hold no branch, they go where no branch besides the merged one has it
+	set<idx_t> merged_branches;
+	for (auto &segment : merge.source.Segments()) {
+		merged_branches.insert(segment.branch_id);
+	}
+	auto gone = " NOT IN (SELECT table_id FROM {METADATA_CATALOG}.ducklake_table WHERE branch_id NOT IN (" +
+	            GenerateIDList(merged_branches) + "))";
+	delete_rows("ducklake_metadata", StringUtil::Format("scope = 'table' AND scope_id IN (%s) AND scope_id%s",
+	                                                    GenerateIDList(merge.left_out_catalog_tables), gone));
+	auto mappings = table_ids + " AND table_id" + gone;
+	delete_rows("ducklake_name_mapping",
+	            "mapping_id IN (SELECT mapping_id FROM {METADATA_CATALOG}.ducklake_column_mapping WHERE " + mappings +
+	                ")");
+	delete_rows("ducklake_column_mapping", mappings);
 	return result;
 }
+
 bool DuckLakeMetadataManager::HasBranches() {
 	if (!transaction.GetCatalog().SupportsBranching()) {
 		// the branch table only exists from 2.0 on, the probe would abort the metadata transaction

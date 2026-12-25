@@ -1,0 +1,213 @@
+# name: test/sql/branches/branch_merge_resolve_table_names.test
+# description: a table left to main keeps its name there, a table of the branch that got the name goes with it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 8
+foreach name again one two viewed there_back moved kept three
+
+statement ok
+CREATE TABLE dl.{name} AS SELECT '{name}' AS of_main
+
+endloop
+
+# the branches continue from snapshot 8 of main
+foreach branch dev renamed dropped
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 8)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# a table dropped and created again, the new one takes the id 9, is renamed and makes room for a third with the id 10
+statement ok
+DROP TABLE dev.again
+
+statement ok
+CREATE TABLE dev.Again AS SELECT 'second' AS of_dev
+
+statement ok
+ALTER TABLE dev.again RENAME TO second
+
+statement ok
+CREATE TABLE dev.again AS SELECT 'third' AS of_dev
+
+# three tables that pass their names on in a ring, in four commits
+statement ok
+ALTER TABLE dev.one RENAME TO middle
+
+statement ok
+ALTER TABLE dev.two RENAME TO one
+
+statement ok
+ALTER TABLE dev.three RENAME TO two
+
+statement ok
+ALTER TABLE dev.middle RENAME TO three
+
+# a table that has its name again, and one whose name main gives up below
+statement ok
+ALTER TABLE dev.there_back RENAME TO there
+
+statement ok
+ALTER TABLE dev.there RENAME TO there_back
+
+statement ok
+DROP TABLE dev.moved
+
+statement ok
+CREATE TABLE dev.moved AS SELECT 'new' AS of_dev
+
+statement ok
+INSERT INTO dev.kept VALUES ('row of dev')
+
+# the other branches make a view in the place of a table
+statement ok
+ALTER TABLE renamed.viewed RENAME TO not_viewed
+
+statement ok
+DROP TABLE dropped.viewed
+
+foreach branch renamed dropped
+
+statement ok
+CREATE VIEW {branch}.viewed AS SELECT 1 AS x
+
+endloop
+
+foreach branch dev renamed dropped
+
+statement ok
+DETACH {branch}
+
+endloop
+
+# main comments on every table but the last and renames one of them
+foreach name again two viewed there_back moved
+
+statement ok
+COMMENT ON TABLE dl.{name} IS 'main'
+
+endloop
+
+statement ok
+ALTER TABLE dl.moved RENAME TO moved_main
+
+# one and the tables that dev created have no conflict of their own, moved has another name on main
+query ITTTTT
+SELECT DISTINCT table_id, table_name, branch_change, answers, tables_in_same_snapshots, left_out_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
+----
+1	again	dropped_table	[main]	[9, 10]	4
+3	two	created_table	[main]	[2, 8]	4
+5	there_back	created_table	[main]	[]	2
+6	moved_main	dropped_table	[main]	[]	1
+
+# main for a table alone would give its name to two tables, in any order of the names
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+----
+Cannot merge branch "dev", table 1 cannot take main alone: snapshot 10 of the branch gave its name to table 9, which has no answer 'main'
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 9: 'main'})
+----
+Cannot merge branch "dev", table 1 cannot take main alone: snapshot 12 of the branch gave its name to table 10, which has no answer 'main'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {3: 'main', 8: 'main'})
+----
+Cannot merge branch "dev", table 8 cannot take main alone: snapshot 16 of the branch gave its name to table 2, which has no answer 'main'
+
+# a table that got a name is no key without the table that takes it along
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {9: 'main', 10: 'main'})
+----
+Cannot merge branch "dev", resolve_tables names table 9, which has no conflict in this merge
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main', 9: 'main', 10: 'main', 2: 'main', 3: 'main', 8: 'main', 5: 'main', 6: 'main'})
+----
+9	18	{}	NULL	{main=[1]}
+10	19	{}	NULL	{main=[9]}
+11	20	{}	NULL	{main=[9]}
+12	21	{}	NULL	{main=[10]}
+13	22	{}	NULL	{main=[2]}
+14	23	{}	NULL	{main=[3]}
+15	24	{}	NULL	{main=[8]}
+16	25	{}	NULL	{main=[2]}
+17	26	{}	NULL	{main=[5]}
+18	27	{}	NULL	{main=[5]}
+19	28	{}	NULL	{main=[6]}
+20	29	{tables_created=[main.moved], tables_inserted_into=[11]}	NULL	{}
+21	30	{tables_inserted_into=[7]}	NULL	{}
+
+# each table of main has its name and the new moved of the branch the one that main gave up
+query TT
+SELECT table_name, comment FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY table_name
+----
+again	main
+kept	NULL
+moved	NULL
+moved_main	main
+one	NULL
+there_back	main
+three	NULL
+two	main
+viewed	main
+
+foreach name again one two viewed there_back three
+
+query I
+SELECT of_main = '{name}' FROM dl.{name}
+----
+true
+
+endloop
+
+query II
+SELECT (SELECT of_dev FROM dl.moved), (SELECT of_main FROM dl.moved_main)
+----
+new	moved
+
+query I
+FROM dl.kept ORDER BY of_main
+----
+kept
+row of dev
+
+# a view in the place of the table keeps the answer from it
+foreach branch renamed dropped
+
+query ITTT
+SELECT table_id, table_name, answers, tables_in_same_snapshots FROM ducklake_merge_conflicts('dl', '{branch}')
+----
+4	viewed	[]	[]
+
+statement error
+CALL ducklake_merge_branch('dl', '{branch}', resolve_tables => MAP {4: 'main'})
+----
+yet, table 4 cannot take main: snapshot 10 of the branch created a view in place of it
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

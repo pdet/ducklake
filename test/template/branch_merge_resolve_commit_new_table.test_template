@@ -299,14 +299,14 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev5', resolve_tables => MAP {2: 'mai
 31	33	{}	NULL	0	{main=[2]}
 32	34	{tables_altered=[3]}	NULL	0	{}
 
-# main alters w behind the call, which meets a rule that takes no answer: the refusal names no table
+# main alters w behind the call, which gave w no answer: the refusal names the table
 statement ok con2
 ALTER TABLE dl.w ADD COLUMN z INTEGER
 
 statement error con1
 COMMIT
 ----
-attempting to merge branch "dev5" - but its snapshot 32 meets snapshot 33 of main - attempting to alter table with index "3" - but another transaction has altered it. Run the dry run again, in a new transaction
+attempting to merge branch "dev5" - but its snapshot 32 meets snapshot 33 of main - attempting to alter table with index "3" - but another transaction has altered it. Table 3 had no conflict at the call. Run the dry run again, in a new transaction
 
 query IIT
 SELECT (SELECT count(*) FROM ducklake_branches('dl')), (SELECT id FROM dl.current_snapshot()),

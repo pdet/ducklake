@@ -116,27 +116,27 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
 6	8	{}	NULL	0	{main=[1, 2]}
 7	9	{}	NULL	0	{main=[1, 3]}
 
-# a table the branch did more to than rows takes main away from its group, a list written by hand
+# a table the branch wrote inlined rows for takes main away from its group, a list written by hand
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',altered_table:3'
+UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',inlined_insert:3'
 WHERE branch_id = 1 AND snapshot_id = 7
 
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
     resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main'})
 ----
-Cannot merge branch "dev" yet, table 1 cannot take main: snapshot 7 of the branch altered table 3, which is in the same snapshots
+Cannot merge branch "dev" yet, table 1 cannot take main: snapshot 7 of the branch inserted inlined data into table 3, which takes main with it
 
 # that refusal goes before a key without a conflict and before a key without its group
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {3: 'main'})
 ----
-Cannot merge branch "dev" yet, table 3 cannot take main: snapshot 7 of the branch altered it
+Cannot merge branch "dev" yet, table 3 cannot take main: snapshot 7 of the branch inserted inlined data into it
 
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {2: 'main'})
 ----
-Cannot merge branch "dev" yet, table 2 cannot take main: snapshot 7 of the branch altered table 3, which is in the same snapshots
+Cannot merge branch "dev" yet, table 2 cannot take main: snapshot 7 of the branch inserted inlined data into table 3, which takes main with it
 
 # a call with answers refuses a branch that flushed before it matches a conflict, a dry run without them shows its rows
 statement ok

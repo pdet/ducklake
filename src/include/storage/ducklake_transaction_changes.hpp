@@ -126,13 +126,15 @@ struct SnapshotChangeInformation {
 	set<TableIndex> tables_resolved_main;
 	set<TableIndex> tables_resolved_both;
 	set<idx_t> expired_snapshots;
+	//! The tables that got a new name, by a creation or a rename, a change list holds the name alone: read by a merge
+	set<TableIndex> renamed_tables;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
 	//! Whether a change list holds an entry that a cherry pick does not take, the first such entry is returned
 	static bool FindChangeNotPicked(const string &changes_made, string &entry);
 	//! The change list without created branches, every expired snapshot above the given one moved
 	static string MoveExpiredSnapshots(const string &changes_made, idx_t after_snapshot, idx_t offset);
-	//! The change list without the inserts, deletes and attempted deletes of rows of the given tables
-	static string WithoutRowChanges(const string &changes_made, const set<TableIndex> &tables);
+	//! The change list without every change to the given tables, a flag leaves out created_table, which names no id
+	static string WithoutTables(const string &changes_made, const set<TableIndex> &tables, bool names_left_out);
 };
 
 } // namespace duckdb
