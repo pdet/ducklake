@@ -691,10 +691,15 @@ static void VerifySupportsBranches(DuckLakeRESTRequest &request) {
 //! Fails unless the prefix still serves the DuckLake that the client is attached to
 static void VerifyServedDuckLake(DuckLakeRESTRequest &request, const RESTDuckLakeReference &ducklake) {
 	auto &catalog = *request.catalog;
+	auto &metadata_manager = request.GetMetadataManager();
 	// the transaction of a commit reads the snapshot of its client, so the head is read here
-	auto head = request.GetMetadataManager().GetSnapshot();
+	auto head = metadata_manager.GetSnapshot();
 	auto main_schema = catalog.GetEntryById(*request.transaction, *head, SchemaIndex(0));
 	auto main_schema_uuid = main_schema ? main_schema->Cast<DuckLakeSchemaEntry>().GetSchemaUUID() : string();
+	if (main_schema && !metadata_manager.IsRemote()) {
+		// the metadata can be those of another DuckLake by now, which the schema cache does not tell
+		main_schema_uuid = metadata_manager.GetFirstSchemaUUID();
+	}
 	// a copy of a DuckLake has the same uuid, so its data path counts as well, by the text that the client was told
 	if (main_schema_uuid != ducklake.main_schema_uuid || catalog.DataPath() != ducklake.data_path) {
 		throw InvalidInputException("The DuckLake REST server serves another DuckLake under \"%s\" than the one this "
@@ -1531,6 +1536,8 @@ void DuckLakeRESTCommit::ReplayBranch(const T &parameters, bool rebase) {
 	planned.head = parameters.head_snapshot_id;
 	planned.head_time = parameters.head_snapshot_time;
 	transaction.ReplayPlannedBranch(planned, [this, &parameters](const DuckLakeBranchMerge &merge) {
+		// a retry finds the metadata by name, which another DuckLake can have taken
+		VerifyServedDuckLake(request, parameters.ducklake);
 		string conflict;
 		if (merge.head != parameters.head_snapshot_id) {
 			conflict =

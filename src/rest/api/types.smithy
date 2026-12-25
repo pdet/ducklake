@@ -989,7 +989,8 @@ structure BranchInfo {
 }
 
 /// The DuckLake that a client is attached to, as the first answers to the client named it.
-/// A request that holds it fails with a `400` once another DuckLake is served under the prefix.
+/// A request that holds it fails with a `400` once another DuckLake is served under the prefix, and a commit that finds
+/// another one in a retry with a `409`.
 structure DuckLakeReference {
     /// The uuid of the schema `main`, empty if the DuckLake has no such schema.
     /// `snapshots/latest` returns it in the catalog, as the `schema_uuid` of the schema with the id `0`.

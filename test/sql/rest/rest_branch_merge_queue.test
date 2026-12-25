@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_branch_merge_queue.test
-# description: The merge of a REST client waits in the queue of the server while another DuckLake takes its name or prefix
+# description: The merge of a REST client waits at its server while another DuckLake takes the name or the prefix
 # group: [rest]
 
 require ducklake
@@ -42,14 +42,28 @@ SET VARIABLE rest_port = regexp_extract(getvariable('rest_listen_uri'), ':([0-9]
 statement ok
 ATTACH 'ducklake:rest:{rest_server}' AS client
 
-# a commit under this prefix of lake waits in the queue of the merge, which holds a commit back until two are there
+# a commit under this prefix of lake waits in the queue of the merge
 statement ok
 SELECT * FROM ducklake_rest_serve('lake', prefix := 'lake_again', port := getvariable('rest_port'))
 
+# a retry waits until other has taken the name
 statement ok
-SET ducklake_debug_rest_commit_hold = 2
+SET GLOBAL ducklake_retry_wait_ms = 4000
 
-# other takes the name lake while the merge waits, which is refused when it runs
+# other takes the name lake while the merge waits for its retry or in the queue, so the merge is refused
+foreach hold 0 2
+
+# at 2 the queue holds a commit back until two are there
+statement ok
+SET ducklake_debug_rest_commit_hold = {hold}
+
+# at 0 the first attempt of the merge fails on the row that this transaction holds
+statement ok holder
+BEGIN
+
+statement ok holder
+UPDATE __ducklake_metadata_lake.ducklake_id_counter SET next_file_id = next_file_id
+
 concurrentloop i 0 2
 
 onlyif i=0
@@ -60,7 +74,7 @@ The DuckLake REST server serves another DuckLake under "lake" than the one this 
 
 onlyif i=1
 statement ok
-SELECT sleep_ms(3000)
+SELECT sleep_ms(1000)
 
 onlyif i=1
 statement ok
@@ -83,6 +97,9 @@ SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/lake_agai
 
 endloop
 
+statement ok holder
+ROLLBACK
+
 statement ok
 DETACH lake
 
@@ -90,6 +107,8 @@ foreach name lake other
 
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{name}.db' AS {name}
+
+endloop
 
 endloop
 

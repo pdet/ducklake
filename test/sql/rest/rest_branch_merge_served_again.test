@@ -225,6 +225,15 @@ SELECT list(i ORDER BY i), (SELECT list(branch_name ORDER BY branch_id) FROM duc
 ----
 [1, 2, 3, 10]	[main]
 
+# the metadata of the server become those of another DuckLake under its attach
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_schema SET schema_uuid = uuid() WHERE schema_id = 0
+
+statement error
+CALL ducklake_merge_branch('lake', 'dev')
+----
+The DuckLake REST server serves another DuckLake under "rest_lake" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again
+
 # second is as it was
 query II rest_db:rest_server_con
 SELECT list(i ORDER BY i), (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('second')) FROM second.t

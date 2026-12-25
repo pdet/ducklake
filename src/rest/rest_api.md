@@ -162,11 +162,12 @@ With `dry_run` it returns the conflicts and does nothing else. The branch then t
 transaction (`merge_branch`, `rebase_branch`), with the id and the newest snapshot that the plan returned. The commit
 fails with a `409` if the name no longer names that branch or if the branch has another newest snapshot, also one with
 the same id that was committed at another time. Both requests name the DuckLake that the client is attached to, by the
-uuid of its schema `main` and its data path, and fail with a `400` if the prefix serves another one or a branch by then.
-A backup that is put back and a copy whose data path has the same text are not told from the DuckLake: they take the
-commit if the branch has the same newest snapshot there. A DuckLake that is attached again with another spelling of its
-data path counts as another one. Behind the commit the prefix of the branch fails as described above, also for a client
-that attaches again: it is stopped, and a rebased branch is attached and served again.
+uuid of its schema `main` and its data path, and fail with a `400` if the prefix serves another one or a branch by then,
+or with a `409` if the commit finds another one in a retry. A backup that is put back and a copy whose data path has the
+same text are not told from the DuckLake: they take the commit if the branch has the same newest snapshot there. A
+DuckLake that is attached again with another spelling of its data path counts as another one. Behind the commit the
+prefix of the branch fails as described above, also for a client that attaches again: it is stopped, and a rebased
+branch is attached and served again.
 
 ### Commit scheduling
 
@@ -1259,7 +1260,8 @@ A data file that is deleted entirely.
 ### `DuckLakeReference`
 
 The DuckLake that a client is attached to, as the first answers to the client named it.
-A request that holds it fails with a `400` once another DuckLake is served under the prefix.
+A request that holds it fails with a `400` once another DuckLake is served under the prefix, and a commit that finds
+another one in a retry with a `409`.
 
 | Field | Type | Description |
 |-------|------|-------------|
