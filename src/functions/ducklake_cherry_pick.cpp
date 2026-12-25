@@ -721,7 +721,7 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
 	}
 }
 
-//! The ALTERs that lead a table from one state to another, or none and the refusal of a change they do not cover
+//! The ALTERs from one state of a table to another, its name aside, or none and the refusal of what they do not cover
 static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commit, const DuckLakeTableEntry &from,
                                                const DuckLakeTableEntry &to, string &refusal) {
 	auto refuse = [&](const string &change, const string &statement) {
