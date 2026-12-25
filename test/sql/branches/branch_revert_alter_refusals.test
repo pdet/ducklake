@@ -20,18 +20,18 @@ CREATE TABLE lake.t (i INTEGER, s STRUCT(x INTEGER, n STRUCT(y INTEGER)), k INTE
 statement ok
 CREATE TABLE lake.c (a INTEGER, b INTEGER)
 
-# snapshots 3 to 7 add a column, drop it, change a type, add a field and set a partition key
+# snapshots 3 to 7 add a column, add a field, drop it, change a type and set a partition key
 statement ok
 ALTER TABLE lake.t ADD COLUMN a INTEGER
 
 statement ok
-ALTER TABLE lake.t DROP COLUMN a
+ALTER TABLE lake.t ADD COLUMN s.n.k INTEGER
+
+statement ok
+ALTER TABLE lake.t DROP COLUMN s.n.k
 
 statement ok
 ALTER TABLE lake.t ALTER s TYPE STRUCT(x BIGINT, n STRUCT(y INTEGER))
-
-statement ok
-ALTER TABLE lake.t ADD COLUMN s.n.k INTEGER
 
 statement ok
 ALTER TABLE lake.t SET PARTITIONED BY (i)
@@ -82,14 +82,14 @@ it added column "a" of table "t", which a revert does not undo yet, ALTER TABLE 
 statement error
 CALL ducklake_revert('lake', 4)
 ----
-<REGEX>:.*it dropped column "a" of table "t".* AT \(VERSION => 3\) write it again.*
-
-statement error
-CALL ducklake_revert('lake', 6)
-----
 it added a field of column "s" of table "t", which a revert does not undo yet, ALTER TABLE .. DROP COLUMN does
 
-foreach snapshot 5 10
+statement error
+CALL ducklake_revert('lake', 5)
+----
+<REGEX>:.*it dropped a field of column "s" of table "t".* AT \(VERSION => 4\) write it again.*
+
+foreach snapshot 6 10
 
 statement error
 CALL ducklake_revert('lake', {snapshot})
@@ -135,10 +135,18 @@ onlyif since=name
 statement ok
 ALTER TABLE lake.r RENAME TO R
 
+skipif since=name
 statement error
 CALL ducklake_revert('lake', 14)
 ----
-was altered since, undo that first or alter the table by a statement
+table "r" was altered since, undo that first or alter the table by a statement
+
+# the text names the table as it is called now
+onlyif since=name
+statement error
+CALL ducklake_revert('lake', 14)
+----
+table "R" was altered since, undo that first or alter the table by a statement
 
 onlyif since=default
 statement ok

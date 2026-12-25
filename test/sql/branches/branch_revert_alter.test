@@ -36,7 +36,7 @@ CREATE MACRO shown() AS TABLE
     FROM duckdb_tables() t JOIN duckdb_columns() c USING (database_name, table_oid) WHERE database_name = 'lake'
     ORDER BY table_oid, column_index
 
-# snapshots 5 to 11, one ALTER each
+# snapshots 5 to 11, one ALTER each, the default of snapshot 9 holds a cast of NULL beside a value
 statement ok
 ALTER TABLE lake.t RENAME COLUMN v TO w
 
@@ -50,7 +50,7 @@ statement ok
 ALTER TABLE lake.t ALTER w SET DEFAULT 'new'
 
 statement ok
-ALTER TABLE lake.t ALTER i SET DEFAULT 7
+ALTER TABLE lake.t ALTER i SET DEFAULT coalesce(NULL::INTEGER, 7)
 
 statement ok
 COMMENT ON TABLE lake.t IS NULL
@@ -61,7 +61,7 @@ COMMENT ON COLUMN lake.t.w IS 'another column'
 query TTTTTT
 FROM shown()
 ----
-main	NULL	i	7	NULL	false
+main	NULL	i	COALESCE(CAST(NULL AS INTEGER), 7)	NULL	false
 main	NULL	w	'new'	another column	true
 main	NULL	k	NULL	NULL	true
 

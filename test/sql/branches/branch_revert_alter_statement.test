@@ -29,8 +29,9 @@ ALTER TABLE lake.t ALTER i DROP NOT NULL
 statement ok
 COPY (SELECT NULL::INTEGER AS i, 'added' AS v) TO '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet'
 
+# EXPLAIN ANALYZE runs the insert below the root of the plan
 statement error
-INSERT INTO lake.t SELECT NULL, table_name FROM ducklake_revert('lake', 3)
+EXPLAIN ANALYZE INSERT INTO lake.t SELECT NULL, table_name FROM ducklake_revert('lake', 3)
 ----
 Binder Error: ducklake_revert: stands alone in its statement where it undoes an ALTER
 
