@@ -292,7 +292,7 @@ WHERE regexp_matches(query, 'ducklake_snapshot\s+WHERE snapshot_id = 20 AND')
 ----
 1
 
-# a rule for a view, a schema or a macro has a row per snapshot without a table: a list of the branch written by hand
+# a view with a conflict has a row of its own and takes main with the table: a list of the branch written by hand
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:6,altered_view:77'
 WHERE branch_id = 1 AND snapshot_id = 18
@@ -305,9 +305,9 @@ WHERE branch_id = 0 AND snapshot_id IN (14, 22)
 query TITTITTTIIITTIII
 SELECT * FROM ducklake_merge_conflicts('dl', 'dev') WHERE first_source_snapshot = 18
 ----
-other	NULL	NULL	NULL	NULL	attempting to alter view with index "77" - but another transaction has altered it	NULL	NULL	18	14	1	[]	NULL	NULL	NULL	NULL
-data file	6	main	f	4	attempting to delete from file with index "4" - but another transaction has deleted from it	NULL	NULL	18	18	1	[]	[]	1	0	2
-data file	6	main	f	5	attempting to delete from file with index "5" - but another transaction has deleted from it	NULL	NULL	18	18	1	[]	[]	1	0	2
+view	77	NULL	NULL	NULL	attempting to alter view with index "77" - but another transaction has altered it	altered_view	altered_view	18	14	1	[main]	[6]	1	0	2
+data file	6	main	f	4	attempting to delete from file with index "4" - but another transaction has deleted from it	NULL	NULL	18	18	1	[main]	[77]	1	0	2
+data file	6	main	f	5	attempting to delete from file with index "5" - but another transaction has deleted from it	NULL	NULL	18	18	1	[main]	[77]	1	0	2
 
 # a snapshot of the branch that flushed inlined data, by hand: the dry run and the merge name the conflicts as before
 statement ok

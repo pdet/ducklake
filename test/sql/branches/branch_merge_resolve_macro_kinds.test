@@ -1,0 +1,181 @@
+# name: test/sql/branches/branch_merge_resolve_macro_kinds.test
+# description: a merge gives a macro of another writer the kind that the catalog loads it with
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+# the tables take the ids 1 to 4, the macros 5 to 9 and a table that calls the last one the id 10
+foreach name first second third fourth
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+statement ok
+CREATE MACRO dl.rows_first() AS TABLE SELECT 1 AS y
+
+statement ok
+CREATE MACRO dl.scalar_first() AS 1
+
+statement ok
+CREATE MACRO dl.other_rows() AS TABLE SELECT 1 AS y
+
+statement ok
+CREATE MACRO dl.other_type() AS 1
+
+statement ok
+CREATE MACRO dl.called() AS 1
+
+statement ok
+CREATE TABLE dl.calling (i INTEGER DEFAULT main.called())
+
+# another writer leaves the dialect empty or writes it in capitals and adds implementations of the other kind, those in
+# front are of a type or of a dialect DuckDB lacks, two more macros have no implementation for DuckDB
+statement ok
+UPDATE meta.ducklake_macro_impl SET dialect = '' WHERE macro_id = 5
+
+statement ok
+UPDATE meta.ducklake_macro_impl SET impl_id = 1, dialect = 'DuckDB' WHERE macro_id = 6
+
+statement ok
+UPDATE meta.ducklake_macro_impl SET dialect = 'spark' WHERE macro_id = 7
+
+statement ok
+UPDATE meta.ducklake_macro_impl SET type = 'aggregate' WHERE macro_id = 8
+
+statement ok
+INSERT INTO meta.ducklake_macro_impl VALUES (5, -1, 'duckdb', '2', 'window'), (5, 1, 'duckdb', '2', 'scalar'),
+    (6, 0, 'spark', 'SELECT 2', 'table'), (6, 2, 'duckdb', 'SELECT 2', 'table')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+query TT
+SELECT function_name, function_type FROM duckdb_functions() WHERE database_name = 'dl' ORDER BY ALL ASC
+----
+called	macro
+other_rows	table_macro
+other_type	macro
+rows_first	table_macro
+scalar_first	macro
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# a scalar macro of each name beside the change of a table, with the ids 11 to 14, the tables 15 to 18 call them
+foreach table_name,macro_name first,rows_first second,scalar_first third,other_rows fourth,other_type
+
+statement ok
+BEGIN
+
+statement ok
+COMMENT ON TABLE dev.{table_name} IS 'dev'
+
+statement ok
+CREATE OR REPLACE MACRO dev.{macro_name}() AS 100
+
+statement ok
+COMMIT
+
+endloop
+
+foreach macro_name rows_first scalar_first other_rows other_type
+
+statement ok
+CREATE TABLE dev.calls_{macro_name} (i INTEGER DEFAULT main.{macro_name}())
+
+endloop
+
+# a table macro with the id 19 takes the name of a scalar one, another writer adds a scalar implementation to it
+statement ok
+ALTER TABLE dev.calling ALTER COLUMN i DROP DEFAULT
+
+statement ok
+DROP MACRO dev.called
+
+statement ok
+BEGIN
+
+statement ok
+COMMENT ON TABLE dev.calling IS 'dev'
+
+statement ok
+CREATE MACRO dev.called() AS TABLE SELECT 100 AS y
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO meta.ducklake_macro_impl VALUES (19, 1, 'duckdb', '200', 'scalar')
+
+statement ok
+DETACH dev
+
+foreach name first second third fourth calling
+
+statement ok
+COMMENT ON TABLE dl.{name} IS 'main'
+
+endloop
+
+# main has a scalar macro for the second and the fourth name, its last table needs the scalar macro it calls
+query ITTT
+SELECT table_id, table_name, answers, tables_in_same_snapshots FROM ducklake_merge_conflicts('dl', 'dev')
+----
+1	first	[main]	[11, 15]
+2	second	[main]	[6, 12]
+3	third	[main]	[13, 17]
+4	fourth	[main]	[8, 14]
+10	calling	[main]	[9, 19]
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'main', 11: 'main', 15: 'main', 2: 'main', 6: 'main', 12: 'main', 3: 'main', 13: 'main', 17: 'main',
+    4: 'main', 8: 'main', 14: 'main', 10: 'main', 9: 'main', 19: 'main'})
+----
+11	17	{}	NULL	{main=[1, 11]}
+12	18	{}	NULL	{main=[2, 6, 12]}
+13	19	{}	NULL	{main=[3, 13]}
+14	20	{}	NULL	{main=[4, 8, 14]}
+15	21	{}	NULL	{main=[15]}
+16	22	{tables_created=[main.calls_scalar_first]}	NULL	{}
+17	23	{}	NULL	{main=[17]}
+18	24	{tables_created=[main.calls_other_type]}	NULL	{}
+19	25	{}	NULL	{main=[10]}
+20	26	{}	NULL	{main=[9]}
+21	27	{}	NULL	{main=[10, 19]}
+
+foreach name calls_scalar_first calling
+
+statement ok
+INSERT INTO dl.{name} DEFAULT VALUES
+
+endloop
+
+query IIII
+SELECT i, dl.scalar_first(), dl.called(), (SELECT y FROM dl.rows_first()) FROM dl.calls_scalar_first JOIN dl.calling
+    USING (i)
+----
+1	1	1	1
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

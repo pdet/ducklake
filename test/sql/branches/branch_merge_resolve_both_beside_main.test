@@ -1,0 +1,123 @@
+# name: test/sql/branches/branch_merge_resolve_both_beside_main.test
+# description: a table takes both in a merge only where no view or macro that takes main needs it to take main too
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 3, the view 4
+foreach name beside calls alone
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1), (2)
+
+endloop
+
+statement ok
+CREATE VIEW dl.v AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# one commit changes a table, the view and the macro with the id 5
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.beside WHERE i = 1
+
+statement ok
+COMMENT ON VIEW dev.v IS 'dev'
+
+statement ok
+CREATE MACRO dev.m() AS 100
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dev.calls ALTER COLUMN i SET DEFAULT main.m()
+
+foreach name calls alone
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 1
+
+endloop
+
+statement ok
+DETACH dev
+
+foreach name beside calls alone
+
+statement ok
+INSERT INTO dl.{name} VALUES (3)
+
+endloop
+
+statement ok
+COMMENT ON VIEW dl.v IS 'main'
+
+query TITTT
+SELECT unit, table_id, table_name, answers, tables_in_same_snapshots FROM ducklake_merge_conflicts('dl', 'dev')
+----
+table	1	beside	[main, both]	[2, 4, 5]
+view	4	v	[main]	[1, 2, 5]
+table	2	calls	[main, both]	[]
+table	3	alone	[main, both]	[]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'both', 2: 'main', 3: 'both', 4: 'main', 5: 'main'})
+----
+Cannot merge branch "dev", view 4 cannot take main alone: snapshot 8 of the branch also changed table 1, which has no answer 'main'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'main', 2: 'both', 3: 'both', 4: 'main', 5: 'main'})
+----
+Cannot merge branch "dev", macro 5 cannot take main alone: main has no macro of its name for table 2, which has no answer 'main'
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'main', 2: 'main', 3: 'both', 4: 'main', 5: 'main'})
+----
+8	13	{}	NULL	{main=[1, 4, 5]}
+9	14	{}	NULL	{main=[2]}
+10	15	{}	NULL	{main=[2]}
+11	16	{tables_deleted_from=[3]}	NULL	{both=[3]}
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.beside), (SELECT list(i ORDER BY i) FROM dl.calls),
+    (SELECT list(i ORDER BY i) FROM dl.alone), (SELECT comment FROM duckdb_views() WHERE view_name = 'v')
+----
+[1, 2, 3]	[1, 2, 3]	[2, 3]	main
+
+statement ok
+INSERT INTO dl.calls DEFAULT VALUES
+
+query II
+SELECT count(*), count(i) FROM dl.calls
+----
+4	3
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

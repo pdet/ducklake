@@ -1,0 +1,165 @@
+# name: test/sql/branches/branch_merge_resolve_macro_places.test
+# description: a macro that takes main takes along what the branch put in its place since, not its schema
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+# the schema takes the id 1, the macros 2 to 5 and the tables 6 and 7
+statement ok
+CREATE SCHEMA dl.s
+
+foreach name replaced remade s.below
+
+statement ok
+CREATE MACRO dl.{name}(x) AS x + 1
+
+endloop
+
+statement ok
+CREATE MACRO dl.of_rows(x) AS TABLE SELECT x + 1 AS y
+
+foreach name first second
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name dev schemas
+
+statement ok
+CALL ducklake_create_branch('dl', '{name}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}')
+
+endloop
+
+# the macro 8 replaces one of main and goes too
+statement ok
+CREATE OR REPLACE MACRO dev.replaced(x) AS x + 100
+
+statement ok
+DROP MACRO dev.replaced
+
+# the macro 9 comes and goes, 10 is made beside a comment
+statement ok
+DROP MACRO dev.remade
+
+statement ok
+CREATE MACRO dev.remade(x) AS x + 100
+
+statement ok
+DROP MACRO dev.remade
+
+statement ok
+BEGIN
+
+statement ok
+CREATE MACRO dev.remade(x) AS x + 200
+
+statement ok
+COMMENT ON TABLE dev.first IS 'dev'
+
+statement ok
+COMMIT
+
+# a table macro is dropped beside a comment, 11 is made in its place
+statement ok
+BEGIN
+
+statement ok
+DROP MACRO TABLE dev.of_rows
+
+statement ok
+COMMENT ON TABLE dev.second IS 'dev'
+
+statement ok
+COMMIT
+
+statement ok
+CREATE MACRO dev.of_rows(x) AS TABLE SELECT x + 100 AS y
+
+# the other branch drops a macro and then its schema
+statement ok
+DROP MACRO schemas.s.below
+
+statement ok
+DROP SCHEMA schemas.s
+
+foreach name dev schemas
+
+statement ok
+DETACH {name}
+
+endloop
+
+foreach name first second
+
+statement ok
+COMMENT ON TABLE dl.{name} IS 'main'
+
+endloop
+
+statement ok
+CREATE TABLE dl.calls (i INTEGER DEFAULT main.replaced(1), j INTEGER DEFAULT s.below(1))
+
+query TITTTT
+SELECT unit, table_id, table_name, branch_change, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
+----
+macro	2	replaced	dropped_scalar_macro	[main]	[8]
+table	6	first	altered_table	[main]	[3, 9, 10]
+table	7	second	altered_table	[main]	[5, 11]
+
+query TITTTT
+SELECT unit, table_id, table_name, branch_change, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', 'schemas')
+----
+macro	4	below	dropped_scalar_macro	[]	[]
+
+statement error
+CALL ducklake_merge_branch('dl', 'schemas', resolve_tables => MAP {4: 'main'})
+----
+Cannot merge branch "schemas" yet, macro 4 cannot take main: snapshot 10 of the branch dropped the schema that holds it
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {2: 'main', 8: 'main', 6: 'main', 10: 'main', 3: 'main', 9: 'main', 7: 'main', 5: 'main', 11: 'main'})
+----
+8	13	{}	NULL	{main=[2, 8]}
+9	14	{}	NULL	{main=[8]}
+10	15	{}	NULL	{main=[3]}
+11	16	{}	NULL	{main=[9]}
+12	17	{}	NULL	{main=[9]}
+13	18	{}	NULL	{main=[6, 10]}
+14	19	{}	NULL	{main=[5, 7]}
+15	20	{}	NULL	{main=[11]}
+
+query III
+SELECT dl.replaced(1), dl.remade(1), (SELECT y FROM dl.of_rows(1))
+----
+2	2	2
+
+statement ok
+INSERT INTO dl.calls DEFAULT VALUES
+
+query II
+FROM dl.calls
+----
+2	2
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

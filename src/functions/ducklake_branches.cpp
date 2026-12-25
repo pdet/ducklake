@@ -311,27 +311,22 @@ static unique_ptr<FunctionData> MergeConflictsBind(ClientContext &context, Table
 	return std::move(result);
 }
 
-static const char *MergeConflictUnitName(DuckLakeMergeConflictUnit unit) {
-	switch (unit) {
-	case DuckLakeMergeConflictUnit::TABLE:
-		return "table";
-	case DuckLakeMergeConflictUnit::DATA_FILE:
-		return "data file";
-	default:
-		return "other";
-	}
-}
-
-//! The table as main names it at the snapshot of the transaction, or named it last before the commit that dropped it
-static optional_ptr<CatalogEntry> FindConflictTable(DuckLakeTransaction &transaction, const DuckLakeBranchMerge &merge,
-                                                    TableIndex table_id) {
-	if (!table_id.IsValid()) {
+//! The table, view or macro as main names it at the snapshot of the transaction, or named it last before its drop
+static optional_ptr<CatalogEntry> FindConflictEntry(DuckLakeTransaction &transaction, const DuckLakeBranchMerge &merge,
+                                                    const DuckLakeMergeConflict &conflict) {
+	auto entry_id = conflict.table_id;
+	if (!entry_id.IsValid()) {
 		return nullptr;
 	}
 	auto &catalog = transaction.GetCatalog();
-	auto entry = catalog.GetEntryById(transaction, transaction.GetSnapshot(), table_id);
-	auto dropped = merge.dropped_tables.find(table_id);
-	if (entry || dropped == merge.dropped_tables.end()) {
+	auto find_entry = [&](const DuckLakeSnapshot &snapshot) {
+		return conflict.unit == DuckLakeMergeConflictUnit::MACRO
+		           ? catalog.GetEntryById(transaction, snapshot, MacroIndex(entry_id.index))
+		           : catalog.GetEntryById(transaction, snapshot, entry_id);
+	};
+	auto entry = find_entry(transaction.GetSnapshot());
+	auto dropped = merge.dropped_entries.find(entry_id);
+	if (entry || dropped == merge.dropped_entries.end()) {
 		return entry;
 	}
 	BoundAtClause before_drop("version", Value::BIGINT(NumericCast<int64_t>(dropped->second - 1)));
@@ -342,7 +337,7 @@ static optional_ptr<CatalogEntry> FindConflictTable(DuckLakeTransaction &transac
 		// main expired the snapshot before the drop
 		return nullptr;
 	}
-	return catalog.GetEntryById(transaction, named_last, table_id);
+	return find_entry(named_last);
 }
 
 template <class T>
@@ -361,29 +356,29 @@ static void MergeConflictsExecute(ClientContext &context, TableFunctionInput &da
 		state.executed = true;
 		auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
 		auto merge = transaction.MergeConflicts(data.name);
-		// the rows of a table share one lookup of its names
-		map<TableIndex, optional_ptr<CatalogEntry>> tables;
+		// the rows of an entry share one lookup of its names
+		map<TableIndex, optional_ptr<CatalogEntry>> entries;
 		for (auto &conflict : merge.conflicts) {
-			auto named = tables.find(conflict.table_id);
-			if (named == tables.end()) {
-				auto found = FindConflictTable(transaction, merge, conflict.table_id);
-				named = tables.emplace(conflict.table_id, found).first;
+			auto named = entries.find(conflict.table_id);
+			if (named == entries.end()) {
+				auto found = FindConflictEntry(transaction, merge, conflict);
+				named = entries.emplace(conflict.table_id, found).first;
 			}
-			auto table = named->second;
+			auto entry = named->second;
 			Value schema_name(LogicalType::VARCHAR);
 			Value table_name(LogicalType::VARCHAR);
-			auto branch_name = merge.branch_table_names.find(conflict.table_id);
-			if (table) {
-				schema_name = Value(table->ParentSchema().GetSchemaName());
-				table_name = Value(table->name);
-			} else if (branch_name != merge.branch_table_names.end()) {
+			auto branch_name = merge.branch_names.find(conflict.table_id);
+			if (entry) {
+				schema_name = Value(entry->ParentSchema().GetSchemaName());
+				table_name = Value(entry->name);
+			} else if (branch_name != merge.branch_names.end()) {
 				auto &named_by_branch = branch_name->second;
 				auto schema_path = StringsToIdentifiers(DuckLakeUtil::ParseQuotedList(named_by_branch.schema_key, '.'));
 				schema_name = Value(QualifiedName::FromPath(std::move(schema_path)).ToString());
 				table_name = Value(named_by_branch.name);
 			}
 			vector<Value> row;
-			row.emplace_back(MergeConflictUnitName(conflict.unit));
+			row.emplace_back(DuckLakeMergeConflict::UnitName(conflict.unit));
 			row.push_back(BigintOrNull(conflict.table_id));
 			row.push_back(std::move(schema_name));
 			row.push_back(std::move(table_name));
@@ -401,7 +396,7 @@ static void MergeConflictsExecute(ClientContext &context, TableFunctionInput &da
 			}
 			row.push_back(Value::LIST(LogicalType::VARCHAR, std::move(answers)));
 			if (conflict.unit == DuckLakeMergeConflictUnit::OTHER) {
-				// no table is left out by a conflict without one
+				// nothing is left out by a conflict without a table, a view or a macro
 				row.emplace_back(LogicalType::LIST(LogicalType::BIGINT));
 				row.insert(row.end(), 3, Value(LogicalType::BIGINT));
 			} else {

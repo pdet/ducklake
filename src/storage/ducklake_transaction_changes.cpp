@@ -282,26 +282,32 @@ string SnapshotChangeInformation::MoveExpiredSnapshots(const string &changes_mad
 	return result;
 }
 
-//! Whether an entry of a change list is a change to one of the tables
-static bool ChangesOneOf(const ParsedChange &entry, const set<TableIndex> &tables) {
-	for (auto &change : TABLE_CHANGES) {
-		if (change.type == entry.change_type) {
-			// tables and views take their ids from one series
-			return tables.find(TableIndex(StringUtil::ToUnsigned(entry.change_value))) != tables.end();
+//! Whether a change is left out with the given tables, views and macros
+static bool IsLeftOut(const ParsedChange &change, const set<TableIndex> &entries, bool names_left_out) {
+	bool names_id =
+	    change.change_type == ChangeType::DROPPED_SCALAR_MACRO || change.change_type == ChangeType::DROPPED_TABLE_MACRO;
+	switch (change.change_type) {
+	case ChangeType::CREATED_TABLE:
+	case ChangeType::CREATED_VIEW:
+	case ChangeType::CREATED_SCALAR_MACRO:
+	case ChangeType::CREATED_TABLE_MACRO:
+		return names_left_out;
+	default:
+		for (auto &table_change : TABLE_CHANGES) {
+			names_id = names_id || table_change.type == change.change_type;
 		}
+		return names_id && entries.find(TableIndex(StringUtil::ToUnsigned(change.change_value))) != entries.end();
 	}
-	return false;
 }
 
-string SnapshotChangeInformation::WithoutTables(const string &changes_made, const set<TableIndex> &tables,
-                                                bool names_left_out) {
+string SnapshotChangeInformation::WithoutEntries(const string &changes_made, const set<TableIndex> &entries,
+                                                 bool names_left_out) {
 	string result;
 	idx_t pos = 0;
 	while (pos < changes_made.size()) {
 		auto start = pos;
-		auto entry = ParseChangeEntry(changes_made, pos);
-		bool left_out = entry.change_type == ChangeType::CREATED_TABLE ? names_left_out : ChangesOneOf(entry, tables);
-		if (!left_out) {
+		auto change = ParseChangeEntry(changes_made, pos);
+		if (!IsLeftOut(change, entries, names_left_out)) {
 			if (!result.empty()) {
 				result += ",";
 			}

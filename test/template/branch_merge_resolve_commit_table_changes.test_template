@@ -176,7 +176,7 @@ COMMIT
 ----
 attempting to merge branch "four" with answers - but table 3 cannot take both any more: snapshot 30 of main inserted into it, and the branch set NOT NULL on a column of it. Run the dry run again, in a new transaction
 
-# a rule for a view takes no answer, the refusal names no table
+# main comments on the view that five commented on, the refusal names the view
 statement ok con1
 BEGIN
 
@@ -192,7 +192,7 @@ COMMENT ON VIEW dl.v IS 'main'
 statement error con1
 COMMIT
 ----
-attempting to merge branch "five" - but its snapshot 11 meets snapshot 31 of main - attempting to alter view with index "5" - but another transaction has altered it. Run the dry run again, in a new transaction
+attempting to merge branch "five" - but its snapshot 11 meets snapshot 31 of main - attempting to alter view with index "5" - but another transaction has altered it. View 5 had no conflict at the call. Run the dry run again, in a new transaction
 
 # a drop meets the rows of main without a conflict, a comment behind the call keeps the table and names it
 statement ok con1
@@ -226,6 +226,27 @@ query TT
 SELECT (SELECT list(i ORDER BY i) FROM dl.k), (SELECT list(i ORDER BY i) FROM dl.w)
 ----
 [2]	[2, NULL]
+
+# with an answer for the view five lands, also where main renames the view behind the call
+statement ok con1
+BEGIN
+
+query IT con1
+SELECT source_snapshot, resolved FROM ducklake_merge_branch('dl', 'five', resolve_tables => MAP {1: 'main', 5: 'main'})
+----
+10	{main=[1]}
+11	{main=[5]}
+
+statement ok con2
+ALTER VIEW dl.v RENAME TO v_main
+
+statement ok con1
+COMMIT
+
+query TT
+SELECT view_name, comment FROM duckdb_views() WHERE database_name = 'dl' AND NOT internal
+----
+v_main	main
 
 statement ok
 DETACH dl

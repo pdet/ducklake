@@ -192,18 +192,30 @@ FROM dl.kept ORDER BY of_main
 kept
 row of dev
 
-# a view in the place of the table keeps the answer from it
-foreach branch renamed dropped
+# a view that got the name goes with the table too
+foreach branch,view renamed,12 dropped,13
 
 query ITTT
-SELECT table_id, table_name, answers, tables_in_same_snapshots FROM ducklake_merge_conflicts('dl', '{branch}')
+SELECT table_id, table_name, answers, tables_in_same_snapshots = [{view}]
+FROM ducklake_merge_conflicts('dl', '{branch}')
 ----
-4	viewed	[]	[]
+4	viewed	[main]	true
 
 statement error
 CALL ducklake_merge_branch('dl', '{branch}', resolve_tables => MAP {4: 'main'})
 ----
-yet, table 4 cannot take main: snapshot 10 of the branch created a view in place of it
+cannot take main alone: snapshot 10 of the branch gave its name to view
+
+query IT
+SELECT count(*), list(resolved['main'] ORDER BY source_snapshot) = [[4], [{view}]]
+FROM ducklake_merge_branch('dl', '{branch}', resolve_tables => MAP {4: 'main', {view}: 'main'})
+----
+2	true
+
+query TI
+SELECT of_main, (SELECT count(*) FROM duckdb_views() WHERE database_name = 'dl' AND NOT internal) FROM dl.viewed
+----
+viewed	0
 
 endloop
 

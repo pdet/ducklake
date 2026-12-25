@@ -1,0 +1,209 @@
+# name: test/sql/branches/branch_merge_resolve_commit_names.test
+# description: a merge lists the conflict of a name the branch gave at an entry of the commit that gave it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE SCHEMA dl.s
+
+foreach name t u
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name v w
+
+statement ok
+CREATE VIEW dl.{name} AS SELECT 1 AS i
+
+endloop
+
+foreach name dev rows_only
+
+statement ok
+CALL ducklake_create_branch('dl', '{name}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}')
+
+endloop
+
+# one commit makes a scalar macro and a table macro of one name in both schemas
+statement ok
+BEGIN
+
+foreach schema main s
+
+statement ok
+CREATE MACRO dev.{schema}.k(x) AS x + 100
+
+statement ok
+CREATE MACRO dev.{schema}.k(x) AS TABLE SELECT x + 100 AS y
+
+endloop
+
+statement ok
+COMMIT
+
+# the view takes back a name beside the rename of an older table
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.t RENAME TO renamed
+
+statement ok
+ALTER VIEW dev.v RENAME TO passed
+
+statement ok
+ALTER VIEW dev.passed RENAME TO kept
+
+statement ok
+COMMIT
+
+# an expiry removes a view that was made beside a new name of a table and dropped since, and the first of two new names
+# of another view
+statement ok
+BEGIN
+
+statement ok
+CREATE VIEW dev.gone AS SELECT 2 AS i
+
+statement ok
+ALTER TABLE dev.u RENAME TO beside
+
+statement ok
+COMMIT
+
+statement ok
+DROP VIEW dev.gone
+
+statement ok
+COMMENT ON TABLE dev.beside IS 'dev'
+
+statement ok
+ALTER VIEW dev.w RENAME TO first_name
+
+statement ok
+ALTER VIEW dev.first_name RENAME TO last_name
+
+statement ok
+CALL ducklake_expire_snapshots('dev', versions => [8, 9, 11])
+
+# the other branch makes no scalar macro, an expiry removes a view it made alone
+statement ok
+CREATE VIEW rows_only.gone AS SELECT 2 AS i
+
+statement ok
+DROP VIEW rows_only.gone
+
+statement ok
+CREATE MACRO rows_only.s.k(x) AS TABLE SELECT x + 100 AS y
+
+statement ok
+CALL ducklake_expire_snapshots('rows_only', versions => [7, 8])
+
+foreach name dev rows_only
+
+statement ok
+DETACH {name}
+
+endloop
+
+statement ok
+CREATE MACRO dl.main.k(x) AS x + 200
+
+statement ok
+CREATE MACRO dl.s.k(x) AS TABLE SELECT x + 200 AS y
+
+foreach name passed gone
+
+statement ok
+CREATE VIEW dl.{name} AS SELECT 3 AS i
+
+endloop
+
+statement ok
+COMMENT ON VIEW dl.w IS 'main'
+
+statement ok
+SET VARIABLE scalar_macros = (SELECT list(macro_id) FROM meta.ducklake_macro_impl WHERE type = 'scalar')
+
+statement ok
+SET VARIABLE named_macros = (SELECT list(macro_id) FROM meta.ducklake_macro
+    WHERE branch_id = 1 AND (schema_id = 0) = list_contains(getvariable('scalar_macros'), macro_id))
+
+query TTTTTII
+SELECT unit, schema_name, table_name, branch_change, answers, list_contains(getvariable('named_macros'), table_id),
+    len(tables_in_same_snapshots)
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+macro	main	k	created_scalar_macro	[main]	1	3
+macro	s	k	created_table_macro	[main]	1	3
+table	main	u	created_view	[main]	0	0
+view	main	v	created_view	[main]	0	1
+view	main	w	created_view	[main]	0	0
+
+statement ok
+SET VARIABLE answers = (SELECT map_from_entries(list((entry_id, 'main'))) FROM
+    (SELECT DISTINCT unnest(list_append(tables_in_same_snapshots, table_id)) AS entry_id
+    FROM ducklake_merge_conflicts('dl', 'dev')))
+
+# the name that no row holds any more stays in the list of its snapshot
+query IITTI
+SELECT source_snapshot, snapshot, changes, conflict, len(resolved['main'])
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => getvariable('answers'))
+----
+6	13	{}	NULL	4
+7	14	{}	NULL	2
+8	15	{}	NULL	1
+9	16	{views_dropped=[10]}	NULL	NULL
+10	17	{}	NULL	1
+11	18	{views_created=[main.first_name]}	NULL	NULL
+12	19	{}	NULL	1
+13	20	{snapshots_expired=[8, 9, 11]}	NULL	NULL
+
+query TTT
+SELECT schema_name, function_name, function_type FROM duckdb_functions() WHERE database_name = 'dl' ORDER BY ALL ASC
+----
+main	k	macro
+s	k	table_macro
+
+query II
+SELECT dl.main.k(1), (SELECT y FROM dl.s.k(1))
+----
+201	201
+
+query TT
+SELECT table_name, table_type FROM information_schema.tables WHERE table_catalog = 'dl' ORDER BY ALL ASC
+----
+gone	VIEW
+passed	VIEW
+t	BASE TABLE
+u	BASE TABLE
+v	VIEW
+w	VIEW
+
+query TTTTT
+SELECT unit, table_name, branch_change, rule, answers FROM ducklake_merge_conflicts('dl', 'rows_only') ORDER BY ALL ASC
+----
+macro	k	created_table_macro	attempting to create table "k" in schema "s" - but this table_macro has been created by another transaction already	[main]
+other	NULL	NULL	attempting to create view "gone" in schema "main" - but this view has been created by another transaction already	[]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

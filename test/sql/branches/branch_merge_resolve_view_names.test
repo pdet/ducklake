@@ -1,0 +1,200 @@
+# name: test/sql/branches/branch_merge_resolve_view_names.test
+# description: a view left to main keeps its name and its schema there, what the branch did in the same commits goes too
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the schemas take the ids 1 and 2, the views 3 to 8, a table the id 9 and a macro the id 10
+foreach name apart lost
+
+statement ok
+CREATE SCHEMA dl.{name}
+
+endloop
+
+foreach name main.by_table main.by_view main.beside main.with_schema apart.held main.alone
+
+statement ok
+CREATE VIEW dl.{name} AS SELECT 'fork' AS side
+
+endloop
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE MACRO dl.m(x) AS x + 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# a table takes the name of a dropped view, with the id 11, and a view that of a renamed one, with the id 12
+statement ok
+DROP VIEW dev.by_table
+
+statement ok
+CREATE TABLE dev.by_table AS SELECT 'dev' AS side
+
+statement ok
+ALTER VIEW dev.by_view RENAME TO given_up
+
+statement ok
+CREATE VIEW dev.by_view AS SELECT 'dev' AS side
+
+# one commit changes a view, a table and a macro, whose new id is 13
+statement ok
+BEGIN
+
+statement ok
+COMMENT ON VIEW dev.beside IS 'dev'
+
+statement ok
+INSERT INTO dev.t VALUES (1)
+
+statement ok
+CREATE OR REPLACE MACRO dev.m(x) AS x + 100
+
+statement ok
+COMMIT
+
+# one makes a schema beside the change of a view, one drops the schema of a view
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA dev.fresh
+
+statement ok
+COMMENT ON VIEW dev.with_schema IS 'dev'
+
+statement ok
+COMMIT
+
+statement ok
+DROP VIEW dev.apart.held
+
+statement ok
+DROP SCHEMA dev.apart
+
+# a view in a schema that main drops below, with the id 15, and a view that main leaves as it is
+statement ok
+CREATE VIEW dev.lost.v AS SELECT 'dev' AS side
+
+statement ok
+COMMENT ON VIEW dev.alone IS 'dev'
+
+statement ok
+DETACH dev
+
+foreach name main.by_table main.by_view main.beside main.with_schema apart.held
+
+statement ok
+COMMENT ON VIEW dl.{name} IS 'main'
+
+endloop
+
+statement ok
+DROP SCHEMA dl.lost
+
+query TITTTTI
+SELECT unit, table_id, schema_name, table_name, answers, tables_in_same_snapshots, left_out_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+view	3	main	by_table	[main]	[11]	2
+view	4	main	by_view	[main]	[12]	2
+view	5	main	beside	[main]	[9, 10, 13]	1
+view	6	main	with_schema	[]	[]	1
+view	7	apart	held	[]	[]	1
+view	15	lost	v	[main]	[]	1
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {3: 'main'})
+----
+Cannot merge branch "dev", view 3 cannot take main alone: snapshot 12 of the branch gave its name to table 11, which has no answer 'main'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {5: 'main', 9: 'main'})
+----
+Cannot merge branch "dev", view 5 cannot take main alone: snapshot 15 of the branch also changed macro 10, which has no answer 'main'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {6: 'main'})
+----
+Cannot merge branch "dev" yet, view 6 cannot take main: snapshot 16 of the branch changed a schema beside it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {7: 'main'})
+----
+Cannot merge branch "dev" yet, view 7 cannot take main: snapshot 18 of the branch dropped the schema that holds it
+
+# the two views that cannot take main keep the merge from landing, a reset to the commit in front is the way out
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 15)
+
+# a macro behind the reset takes the id 16
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE MACRO dev.late(x) AS x + 100
+
+statement ok
+DETACH dev
+
+statement ok
+CREATE MACRO dl.late(x) AS x + 200
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {3: 'main', 11: 'main', 4: 'main', 12: 'main', 5: 'main', 9: 'main', 10: 'main', 13: 'main',
+    16: 'main'})
+----
+11	20	{}	NULL	{main=[3]}
+12	21	{}	NULL	{main=[11]}
+13	22	{}	NULL	{main=[4]}
+14	23	{}	NULL	{main=[12]}
+15	24	{}	NULL	{main=[5, 9, 10, 13]}
+16	25	{}	NULL	{main=[16]}
+
+query TTT
+SELECT schema_name, view_name, comment FROM duckdb_views() WHERE database_name = 'dl' AND NOT internal ORDER BY ALL
+----
+apart	held	main
+main	alone	NULL
+main	beside	main
+main	by_table	main
+main	by_view	main
+main	with_schema	main
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM duckdb_tables() WHERE database_name = 'dl'), dl.m(1),
+    dl.late(1)
+----
+0	1	2	201
+
+include test/template/branch_catalog_row_ends.test_template
+
+query II
+SELECT count(*), count(*) FILTER (WHERE branch_id <> 0 OR ended_by <> 0) FROM catalog_row_ends
+----
+16	0
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

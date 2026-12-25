@@ -1,0 +1,192 @@
+# name: test/sql/branches/branch_merge_resolve_macros.test
+# description: a macro that the branch and main both changed is left to main, what the branch wrote for it goes
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the scalar macros take the ids 1 to 4, the table macros 5 and 6
+foreach name replaced dropped called untouched
+
+statement ok
+CREATE MACRO dl.{name}(x) AS x + 1
+
+endloop
+
+foreach name rows_replaced rows_dropped
+
+statement ok
+CREATE MACRO dl.{name}(x) AS TABLE SELECT x + 1 AS y
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# each statement is a commit of its own, the new macros of the branch take the ids 7 to 10 and its table the id 11
+statement ok
+CREATE OR REPLACE MACRO dev.replaced(x) AS x + 100, (x, y) AS x + y + 100
+
+statement ok
+CREATE OR REPLACE MACRO dev.rows_replaced(x) AS TABLE SELECT x + 100 AS y
+
+statement ok
+CREATE MACRO dev.made(x) AS x + 100
+
+statement ok
+CREATE MACRO dev.rows_made(x) AS TABLE SELECT x + 100 AS y
+
+statement ok
+CREATE TABLE dev.calls (i INTEGER, j INTEGER DEFAULT main.replaced(1), k INTEGER DEFAULT main.made(1))
+
+foreach name dropped called
+
+statement ok
+DROP MACRO dev.{name}
+
+endloop
+
+statement ok
+DROP MACRO TABLE dev.rows_dropped
+
+statement ok
+CREATE OR REPLACE MACRO dev.untouched(x) AS x + 100
+
+statement ok
+DETACH dev
+
+statement ok
+CREATE OR REPLACE MACRO dl.replaced(x) AS x + 200
+
+statement ok
+CREATE OR REPLACE MACRO dl.rows_replaced(x) AS TABLE SELECT x + 200 AS y
+
+statement ok
+CREATE MACRO dl.made(x) AS x + 200
+
+statement ok
+CREATE MACRO dl.rows_made(x) AS TABLE SELECT x + 200 AS y
+
+statement ok
+CREATE OR REPLACE MACRO dl.dropped(x) AS x + 200
+
+statement ok
+CREATE TABLE dl.of_main (i INTEGER, j INTEGER DEFAULT main.called(1))
+
+statement ok
+DROP MACRO TABLE dl.rows_dropped
+
+query TITTTTTTI
+SELECT unit, table_id, schema_name, table_name, branch_change, main_change, answers, tables_in_same_snapshots,
+    left_out_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+macro	1	main	replaced	dropped_scalar_macro	dropped_scalar_macro	[main]	[7]	1
+macro	7	main	replaced	created_scalar_macro	created_scalar_macro	[main]	[1]	1
+macro	5	main	rows_replaced	dropped_table_macro	dropped_table_macro	[main]	[8]	1
+macro	8	main	rows_replaced	created_table_macro	created_table_macro	[main]	[5]	1
+macro	9	main	made	created_scalar_macro	created_scalar_macro	[main]	[]	1
+macro	10	main	rows_made	created_table_macro	created_table_macro	[main]	[]	1
+macro	2	main	dropped	dropped_scalar_macro	dropped_scalar_macro	[main]	[]	1
+macro	3	main	called	dropped_scalar_macro	created_table	[main]	[]	1
+macro	6	main	rows_dropped	dropped_table_macro	dropped_table_macro	[main]	[]	1
+
+query IT
+SELECT first_source_snapshot, rule FROM ducklake_merge_conflicts('dl', 'dev')
+----
+7	attempting to drop macro with index "1" - but another transaction has dropped it already
+7	attempting to create scalar "replaced" in schema "main" - but this scalar_macro has been created by another transaction already
+8	attempting to drop macro with index "5" - but another transaction has dropped it already
+8	attempting to create table "rows_replaced" in schema "main" - but this table_macro has been created by another transaction already
+9	attempting to create scalar "made" in schema "main" - but this scalar_macro has been created by another transaction already
+10	attempting to create table "rows_made" in schema "main" - but this table_macro has been created by another transaction already
+12	attempting to drop macro with index "2" - but another transaction has dropped it already
+13	Cannot drop macro "called" because the default of column "j" of table "of_main" calls it
+14	attempting to drop macro with index "6" - but another transaction has dropped it already
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+Cannot merge branch "dev", macro 1 cannot take main alone: snapshot 7 of the branch also changed macro 7, which has no answer 'main'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {5: 'both'})
+----
+Cannot merge branch "dev", macro 5 cannot take both: a view or a macro has no rows of both sides
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'main', 7: 'main', 5: 'main', 8: 'main', 9: 'main', 10: 'main', 2: 'main', 3: 'main', 6: 'main'})
+----
+7	15	{}	NULL	{main=[1, 7]}
+8	16	{}	NULL	{main=[5, 8]}
+9	17	{}	NULL	{main=[9]}
+10	18	{}	NULL	{main=[10]}
+11	19	{tables_created=[main.calls]}	NULL	{}
+12	20	{}	NULL	{main=[2]}
+13	21	{}	NULL	{main=[3]}
+14	22	{}	NULL	{main=[6]}
+15	23	{scalar_macros_created=[main.untouched], scalar_macros_dropped=[4]}	NULL	{}
+
+# main has its own macros and that of the branch which had no conflict, the table of the branch calls those of main
+query IIIIIII
+SELECT dl.replaced(1), dl.dropped(1), dl.called(1), dl.untouched(1), dl.made(1), (SELECT y FROM dl.rows_replaced(1)),
+    (SELECT y FROM dl.rows_made(1))
+----
+201	201	2	101	201	201	201
+
+foreach name calls of_main
+
+statement ok
+INSERT INTO dl.{name} (i) VALUES (1)
+
+endloop
+
+query IIII
+SELECT c.*, o.j FROM dl.calls c, dl.of_main o
+----
+1	201	201	2
+
+query TT
+SELECT function_name, function_type FROM duckdb_functions() WHERE database_name = 'dl' ORDER BY function_name
+----
+called	macro
+dropped	macro
+made	macro
+replaced	macro
+rows_made	table_macro
+rows_replaced	table_macro
+untouched	macro
+
+# no row of the branch is left, and no text or parameter of a macro that is gone
+include test/template/branch_catalog_row_ends.test_template
+
+query II
+SELECT count(*), count(*) FILTER (WHERE branch_id <> 0 OR ended_by <> 0) FROM catalog_row_ends
+----
+13	0
+
+include test/template/branch_child_ids.test_template
+
+query TTT
+SELECT macro_bodies, macro_parameters, (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro) FROM child_ids
+----
+[1, 2, 3, 4, 5, 6, 12, 13, 14, 15, 16, 17]	[1, 2, 3, 4, 5, 6, 12, 13, 14, 15, 16, 17]	[1, 2, 3, 4, 5, 6, 12, 13, 14, 15, 16, 17]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

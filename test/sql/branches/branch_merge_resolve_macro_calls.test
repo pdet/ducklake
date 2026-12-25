@@ -1,0 +1,171 @@
+# name: test/sql/branches/branch_merge_resolve_macro_calls.test
+# description: a macro of the branch that goes with a table left to main takes along the tables that call it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the macro takes the id 1, the tables 2 to 7
+statement ok
+CREATE MACRO dl.remade(x) AS x + 1
+
+foreach name first second defaulted sorted third beside
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# a macro with the id 8 made beside a row of the first table, two tables of main and a new one with the id 10 call it
+statement ok
+BEGIN
+
+statement ok
+CREATE MACRO dev.fresh(x) AS x + 100
+
+statement ok
+INSERT INTO dev.first VALUES (1, 1)
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dev.defaulted ALTER COLUMN j SET DEFAULT main.fresh(1)
+
+statement ok
+ALTER TABLE dev.sorted SET SORTED BY (fresh(i))
+
+statement ok
+CREATE TABLE dev.made (i INTEGER, j INTEGER DEFAULT main.fresh(1))
+
+# a macro dropped beside a row of the last table and made again with the id 11 beside a row of the second table
+statement ok
+BEGIN
+
+statement ok
+DROP MACRO dev.remade
+
+statement ok
+INSERT INTO dev.beside VALUES (1, 1)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+CREATE MACRO dev.remade(x) AS x + 100
+
+statement ok
+INSERT INTO dev.second VALUES (1, 1)
+
+statement ok
+COMMIT
+
+# a macro with the id 12 that no table calls, made beside a row of the third table
+statement ok
+BEGIN
+
+statement ok
+CREATE MACRO dev.unused(x := 7) AS x + 100
+
+statement ok
+INSERT INTO dev.third VALUES (1, 1)
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dev
+
+foreach name first second third
+
+statement ok
+COMMENT ON TABLE dl.{name} IS 'main'
+
+endloop
+
+# only the three tables have a conflict, without the macro of the branch no table of it can call the name
+query TITTTI
+SELECT unit, table_id, table_name, answers, tables_in_same_snapshots, left_out_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+table	2	first	[main]	[4, 5, 8, 10]	4
+table	3	second	[main]	[1, 7, 11]	2
+table	6	third	[main]	[12]	1
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {2: 'main', 8: 'main'})
+----
+Cannot merge branch "dev", macro 8 cannot take main alone: main has no macro of its name for table 4, which has no answer 'main'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {2: 'main', 8: 'main', 4: 'main', 5: 'main', 10: 'main', 3: 'main', 11: 'main'})
+----
+Cannot merge branch "dev", macro 11 cannot take main alone: snapshot 12 of the branch dropped the macro main has under its name, macro 1, which has no answer 'main'
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {2: 'main', 8: 'main', 4: 'main', 5: 'main', 10: 'main', 3: 'main', 11: 'main', 1: 'main', 7: 'main',
+    6: 'main', 12: 'main'})
+----
+8	12	{}	NULL	{main=[2, 8]}
+9	13	{}	NULL	{main=[4]}
+10	14	{}	NULL	{main=[5]}
+11	15	{}	NULL	{main=[10]}
+12	16	{}	NULL	{main=[1, 7]}
+13	17	{}	NULL	{main=[3, 11]}
+14	18	{}	NULL	{main=[6, 12]}
+
+# the macro of main stands and no table calls another
+query II
+SELECT dl.main.remade(1), count(*) FROM duckdb_functions() WHERE database_name = 'dl'
+----
+2	1
+
+foreach name first second defaulted sorted third beside
+
+statement ok
+INSERT INTO dl.{name} (i) VALUES (1)
+
+endloop
+
+query TT
+SELECT table_name, list(column_default) FROM duckdb_columns() WHERE database_name = 'dl' GROUP BY ALL ORDER BY ALL
+----
+beside	[NULL, NULL]
+defaulted	[NULL, NULL]
+first	[NULL, NULL]
+second	[NULL, NULL]
+sorted	[NULL, NULL]
+third	[NULL, NULL]
+
+include test/template/branch_child_ids.test_template
+
+query TTT
+SELECT sort_keys, macro_bodies, macro_parameters FROM child_ids
+----
+NULL	[1]	[1]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

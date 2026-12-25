@@ -2161,12 +2161,35 @@ string DuckLakeMetadataManager::MergedVersionRowsQuery(const string &kind, const
 	                          kind, kind, RowTableName(kind), ChainConjunct(rows, "", "begin_snapshot"), target, fork);
 }
 
-string DuckLakeMetadataManager::TableNamesQuery(const set<TableIndex> &tables, const DuckLakeBranchChain &chain,
-                                                idx_t snapshot_id) {
-	return StringUtil::Format("SELECT tbl.table_id, tbl.schema_id, tbl.table_name FROM "
-	                          "{METADATA_CATALOG}.ducklake_table tbl WHERE tbl.table_id IN (%s) AND %s;",
-	                          GenerateIDList(tables),
-	                          RowVisibility(chain, "tbl", RowKind("table"), to_string(snapshot_id)));
+//! The kind a catalog loads the macro "entry" with, by its first implementation for DuckDB, else its first known one
+static constexpr const char *MACRO_KIND = R"(COALESCE((
+    SELECT impl.type FROM {METADATA_CATALOG}.ducklake_macro_impl impl
+    WHERE impl.macro_id = entry.macro_id AND impl.type IN ('scalar', 'table')
+    ORDER BY CASE WHEN LOWER(impl.dialect) IN ('', 'duckdb') THEN 0 ELSE 1 END ASC, impl.impl_id ASC
+    LIMIT 1), 'scalar'))";
+
+//! The statement that reads the macros a filter keeps with their kinds and the snapshots that made them
+static string FilteredMacrosQuery(const string &filter) {
+	return StringUtil::Format(R"(
+SELECT entry.macro_id, entry.schema_id, entry.macro_name, %s, entry.begin_snapshot
+FROM {METADATA_CATALOG}.ducklake_macro entry WHERE %s;)",
+	                          MACRO_KIND, filter);
+}
+
+string DuckLakeMetadataManager::MergedMacrosQuery(const DuckLakeBranchChain &rows) {
+	return FilteredMacrosQuery(ChainConjunct(rows, "entry", "begin_snapshot"));
+}
+
+string DuckLakeMetadataManager::MacrosQuery(const DuckLakeBranchChain &chain, idx_t snapshot_id) {
+	return FilteredMacrosQuery(RowVisibility(chain, "entry", RowKind("macro"), to_string(snapshot_id)));
+}
+
+string DuckLakeMetadataManager::EntryNamesQuery(const string &kind, const set<TableIndex> &entries,
+                                                const DuckLakeBranchChain &chain, idx_t snapshot_id) {
+	return StringUtil::Format("SELECT entry.%s_id, entry.schema_id, entry.%s_name FROM {METADATA_CATALOG}.%s entry "
+	                          "WHERE entry.%s_id IN (%s) AND %s;",
+	                          kind, kind, RowTableName(kind), kind, GenerateIDList(entries),
+	                          RowVisibility(chain, "entry", RowKind(kind), to_string(snapshot_id)));
 }
 
 string DuckLakeMetadataManager::MergedNotNullColumnsQuery(const DuckLakeBranchChain &rows) {
@@ -2231,12 +2254,12 @@ map<SchemaIndex, string> DuckLakeMetadataManager::LoadSchemaKeys() {
 string DuckLakeMetadataManager::MergedScalarMacrosQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot,
                                                         const set<MacroIndex> &dropped_macros) {
 	return StringUtil::Format(R"(
-SELECT macro_id, schema_id, macro_name, begin_snapshot FROM {METADATA_CATALOG}.ducklake_macro
-WHERE macro_id IN (SELECT macro_id FROM {METADATA_CATALOG}.ducklake_macro_impl WHERE type = 'scalar')
-  AND (macro_id IN (%s) OR (%s AND begin_snapshot > %llu))
-ORDER BY begin_snapshot DESC;)",
-	                          GenerateIDList(dropped_macros), ChainConjunct(rows, "", "begin_snapshot"),
-	                          after_snapshot);
+SELECT entry.macro_id, entry.schema_id, entry.macro_name, entry.begin_snapshot
+FROM {METADATA_CATALOG}.ducklake_macro entry
+WHERE (entry.macro_id IN (%s) OR (%s AND entry.begin_snapshot > %llu)) AND %s = 'scalar'
+ORDER BY entry.begin_snapshot DESC;)",
+	                          GenerateIDList(dropped_macros), ChainConjunct(rows, "entry", "begin_snapshot"),
+	                          after_snapshot, MACRO_KIND);
 }
 
 string DuckLakeMetadataManager::MergedFileChangesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot,
@@ -2398,7 +2421,7 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 		// the copies list no created branch, an expired snapshot is named by its id behind the move
 		auto changes_made =
 		    SnapshotChangeInformation::MoveExpiredSnapshots(snapshot.changes_made, fork, merge.snapshot_offset);
-		// the copy of a snapshot still names the tables the merge leaves out
+		// the copy of a snapshot still names what the merge leaves out
 		if (changes_made == snapshot.changes_made && snapshot.resolved_main.empty()) {
 			continue;
 		}
@@ -2457,6 +2480,34 @@ string DuckLakeMetadataManager::LeaveOutBranchTablesSql(const DuckLakeBranchMerg
 	            "mapping_id IN (SELECT mapping_id FROM {METADATA_CATALOG}.ducklake_column_mapping WHERE " + mappings +
 	                ")");
 	delete_rows("ducklake_column_mapping", mappings);
+	return result;
+}
+
+string DuckLakeMetadataManager::LeaveOutBranchViewsAndMacrosSql(const DuckLakeBranchMerge &merge) {
+	auto own = StringUtil::Format("branch_id = %llu", merge.branch.branch_id);
+	string result;
+	auto delete_rows = [&](const string &table, const string &filter) {
+		result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s;\n", table, filter);
+	};
+	auto delete_own_rows = [&](const string &kind, const string &id_column, const set<TableIndex> &entries) {
+		auto filter = StringUtil::Format("%s AND %s IN (%s)", own, id_column, GenerateIDList(entries));
+		delete_rows(RowVisibilityTableName(kind), filter);
+		delete_rows(RowTableName(kind), filter);
+	};
+	if (!merge.left_out_views.empty()) {
+		delete_own_rows("view", "view_id", merge.left_out_views);
+		delete_own_rows("view_column_tag", "view_id", merge.left_out_views);
+		delete_own_rows("tag", "object_id", merge.left_out_views);
+	}
+	if (!merge.left_out_macros.empty()) {
+		delete_own_rows("macro", "macro_id", merge.left_out_macros);
+		// the text of a macro holds no branch, it goes where no row of the macro is left
+		auto gone = StringUtil::Format("macro_id IN (%s) AND macro_id NOT IN (SELECT macro_id FROM "
+		                               "{METADATA_CATALOG}.ducklake_macro)",
+		                               GenerateIDList(merge.left_out_macros));
+		delete_rows("ducklake_macro_impl", gone);
+		delete_rows("ducklake_macro_parameters", gone);
+	}
 	return result;
 }
 

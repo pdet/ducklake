@@ -70,15 +70,12 @@ CREATE TABLE dev.copied AS SELECT * FROM dev.alone
 statement ok
 DETACH dev
 
-# one commit of the other branch alters a table, makes another one and a view, the next one deletes from it
+# one commit of the other branch alters a table and makes a view with the id 7, the next one deletes from the table
 statement ok
 BEGIN
 
 statement ok
 ALTER TABLE viewing.seen ADD COLUMN x INTEGER
-
-statement ok
-CREATE TABLE viewing.beside(i INTEGER)
 
 statement ok
 CREATE VIEW viewing.v AS SELECT x FROM viewing.seen
@@ -163,7 +160,8 @@ SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merg
 13	18	{tables_created=[main.copied], tables_inserted_into=[6]}	NULL	{}
 
 query TTI
-SELECT (SELECT list(o) FROM dl.orders o), (SELECT list(i ORDER BY i) FROM dl.lines), (SELECT count(*) FROM dl.stock)
+SELECT (SELECT list(o ORDER BY o.i) FROM dl.orders o), (SELECT list(i ORDER BY i) FROM dl.lines),
+    (SELECT count(*) FROM dl.stock)
 ----
 [{'i': 1, 'm': NULL}, {'i': 2, 'm': NULL}]	[1, 2]	2
 
@@ -172,18 +170,35 @@ SELECT count(*) FROM dl.copied
 ----
 2
 
-# a view of the same commit keeps the answer from the table and has a conflict of its own
+# a view of the same commit takes main with the table and has a conflict of its own
 query TITTT
 SELECT unit, table_id, rule, main_change, answers FROM ducklake_merge_conflicts('dl', 'viewing')
 ----
-table	4	attempting to alter table with index "4" - but another transaction has altered it	altered_table	[]
-other	NULL	attempting to create view "v" in schema "main" - but this view has been created by another transaction already	NULL	[]
-table	4	attempting to delete from table with index "4" - but another transaction has altered it	altered_table	[]
+table	4	attempting to alter table with index "4" - but another transaction has altered it	altered_table	[main]
+view	7	attempting to create view "v" in schema "main" - but this view has been created by another transaction already	created_view	[main]
+table	4	attempting to delete from table with index "4" - but another transaction has altered it	altered_table	[main]
 
 statement error
 CALL ducklake_merge_branch('dl', 'viewing', resolve_tables => MAP {4: 'main'})
 ----
-Cannot merge branch "viewing" yet, table 4 cannot take main: snapshot 11 of the branch changed a view, a schema or a macro beside it
+Cannot merge branch "viewing", table 4 cannot take main alone: snapshot 11 of the branch also changed view 7, which has no answer 'main'
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'viewing',
+    resolve_tables => MAP {4: 'main', 7: 'main'})
+----
+11	20	{}	NULL	{main=[4, 7]}
+12	21	{}	NULL	{main=[4]}
+
+query II
+SELECT (SELECT count(*) FROM dl.seen), (SELECT x FROM dl.v)
+----
+2	1
+
+query I
+SELECT count(*) FROM meta.ducklake_view
+----
+1
 
 statement ok
 DETACH dl

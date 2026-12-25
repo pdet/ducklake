@@ -23,6 +23,7 @@
 #include "common/ducklake_snapshot.hpp"
 #include "storage/ducklake_inlined_data.hpp"
 #include "duckdb/parser/parsed_expression.hpp"
+#include "duckdb/common/enums/catalog_type.hpp"
 #include "duckdb/common/enums/order_type.hpp"
 
 namespace duckdb {
@@ -421,11 +422,11 @@ struct DuckLakeMergedSnapshot {
 	string changes_made;
 	//! The first commit of the target since the fork that the snapshot cannot follow, empty without one
 	string conflict;
-	//! The table that conflict stands on without an answer, unset for a rule that no answer of a call reaches
-	TableIndex conflict_table;
+	//! The table, view or macro that conflict stands on without an answer, empty for a rule that no answer reaches
+	string conflict_entry;
 	//! The files the snapshot added that the merge writes again, those that hold snapshot ids and those that name one
 	idx_t rewritten_files = 0;
-	//! The tables the snapshot changed that the answers of the call leave out of the merge
+	//! The tables, views and macros the snapshot changed that the answers of the call leave out of the merge
 	set<TableIndex> resolved_main;
 	//! The tables the snapshot changed whose rules on rows the answers of the call pass
 	set<TableIndex> resolved_both;
@@ -499,13 +500,28 @@ struct DuckLakeMergeCall {
 	idx_t head = 0;
 };
 
-//! What a conflict of a merge is about: a table, a data file, or neither of them
-enum class DuckLakeMergeConflictUnit : uint8_t { TABLE, DATA_FILE, OTHER };
+//! What a conflict of a merge is about
+enum class DuckLakeMergeConflictUnit : uint8_t { TABLE, DATA_FILE, VIEW, MACRO, OTHER };
 
 //! A rule that sets snapshots of a merged branch against commits of the target, one per unit and rule
 struct DuckLakeMergeConflict {
+	static const char *UnitName(DuckLakeMergeConflictUnit unit) {
+		switch (unit) {
+		case DuckLakeMergeConflictUnit::TABLE:
+			return "table";
+		case DuckLakeMergeConflictUnit::DATA_FILE:
+			return "data file";
+		case DuckLakeMergeConflictUnit::VIEW:
+			return "view";
+		case DuckLakeMergeConflictUnit::MACRO:
+			return "macro";
+		default:
+			return "other";
+		}
+	}
+
 	DuckLakeMergeConflictUnit unit = DuckLakeMergeConflictUnit::OTHER;
-	//! The table of the rule or of the data file, and the data file
+	//! The table, view or macro of the rule or the table of the data file, and the data file
 	TableIndex table_id;
 	DataFileIndex data_file_id;
 	//! The text of the rule as the conflict of a snapshot names it
@@ -523,18 +539,19 @@ struct DuckLakeMergeConflict {
 	//! The snapshots of the branch that show it, oldest first, and how many they are
 	vector<idx_t> source_snapshots;
 	idx_t snapshots = 0;
-	//! The answers the table can take by this conflict
+	//! The answers its table, view or macro can take by this conflict
 	vector<string> answers;
-	//! The other tables that take main with it, for snapshots of the branch they share or for a name they took over
+	//! The others that take main with it, for snapshots of the branch they share, a name they took over or a call
 	vector<TableIndex> tables_in_same_snapshots;
-	//! What main leaves out for all these tables: the snapshots that changed them and the files the branch added
+	//! What main leaves out for all of these: the snapshots that changed them and the files the branch added
 	idx_t left_out_snapshots = 0;
 	idx_t left_out_data_files = 0;
 	idx_t left_out_delete_files = 0;
 };
 
-//! The name a merged branch gave to a table, with the path of its schema
-struct DuckLakeMergedTableName {
+//! The name a merged branch gave to a table, a view or a macro, with the path of its schema
+struct DuckLakeMergedEntryName {
+	CatalogType type = CatalogType::INVALID;
 	SchemaIndex schema_id;
 	string schema_key;
 	Identifier name;
@@ -563,7 +580,7 @@ struct DuckLakeBranchMerge {
 	vector<DuckLakeMergedDeleteFile> delete_files;
 	//! The data files of the branch that hold snapshot ids
 	vector<DuckLakeMergedDataFile> data_files;
-	//! The answers of the call by table: the plan leaves out the tables that take main and matches the conflicts
+	//! The answers of the call by id: the plan leaves out what takes main and matches the conflicts
 	map<TableIndex, DuckLakeMergeAnswer> answers;
 	//! Whether a commit attempt plans the merge with the answers its call applied
 	bool commit_attempt = false;
@@ -571,28 +588,26 @@ struct DuckLakeBranchMerge {
 	bool collect_conflicts = false;
 	//! The conflicts the plan kept, in the order they are listed
 	vector<DuckLakeMergeConflict> conflicts;
-	//! The tables the target dropped since the fork, each with the commit that dropped it, kept for the list and
-	//! for a merge with answers
-	map<TableIndex, idx_t> dropped_tables;
-	//! The newest names of the tables the branch created or renamed, kept for the list
-	map<TableIndex, DuckLakeMergedTableName> branch_table_names;
-	//! The tables among those that take main that the branch created, altered, renamed or dropped
+	//! The entries the target dropped since the fork, each with its commit, kept for the list and for the answers
+	map<TableIndex, idx_t> dropped_entries;
+	//! The newest names of the tables, views and macros the branch created or renamed, kept for the list
+	map<TableIndex, DuckLakeMergedEntryName> branch_names;
+	//! The tables, the views and the macros that take main, set by the plan
+	set<TableIndex> left_out_tables;
+	set<TableIndex> left_out_views;
+	set<TableIndex> left_out_macros;
+	//! The tables that take main that the branch created, altered, renamed or dropped
 	set<TableIndex> left_out_catalog_tables;
 
-	//! The tables the call gives one answer
-	set<TableIndex> TablesWithAnswer(DuckLakeMergeAnswer given) const {
-		set<TableIndex> tables;
+	//! The tables, views and macros the call gives one answer
+	set<TableIndex> EntriesWithAnswer(DuckLakeMergeAnswer given) const {
+		set<TableIndex> entries;
 		for (const auto &answer : answers) {
 			if (answer.second == given) {
-				tables.insert(answer.first);
+				entries.insert(answer.first);
 			}
 		}
-		return tables;
-	}
-
-	//! The tables the answers of the call leave out of the merge, those that take main
-	set<TableIndex> LeftOutTables() const {
-		return TablesWithAnswer(DuckLakeMergeAnswer::MAIN);
+		return entries;
 	}
 
 	//! The verb that names the operation in the texts of its refusals
