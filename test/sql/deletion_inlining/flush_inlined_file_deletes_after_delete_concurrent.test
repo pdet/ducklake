@@ -61,7 +61,7 @@ SELECT change_type, COUNT(*) FROM ducklake_table_changes('lake', 'main', 'c', ge
 ----
 delete	11
 
-# a flush leaves out the rows that another connection deletes after the snapshot of its transaction
+# a flush leaves out the deletes that another connection commits after the snapshot of its transaction
 statement ok
 CREATE TABLE lake.d AS SELECT i FROM range(100) t(i)
 
@@ -99,3 +99,43 @@ query II
 SELECT COUNT(*), MAX(i) FROM lake.d
 ----
 59	79
+
+# the delete file of a transaction keeps a deletion that was inlined when another connection flushes it
+statement ok
+CREATE TABLE lake.e AS SELECT i FROM range(100) t(i)
+
+statement ok
+DELETE FROM lake.e WHERE i = 0
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM lake.e WHERE i BETWEEN 1 AND 20
+
+statement ok con2
+CALL ducklake_flush_inlined_data('lake', table_name => 'e')
+
+query II con1
+SELECT COUNT(*), MIN(i) FROM lake.e
+----
+79	21
+
+# the next delete replaces the delete file of the transaction
+statement ok con1
+DELETE FROM lake.e WHERE i BETWEEN 21 AND 40
+
+query II con1
+SELECT COUNT(*), MIN(i) FROM lake.e
+----
+59	41
+
+statement error con1
+COMMIT
+----
+conflict
+
+query II
+SELECT COUNT(*), MIN(i) FROM lake.e
+----
+99	1
