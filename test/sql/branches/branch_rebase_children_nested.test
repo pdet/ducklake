@@ -97,7 +97,7 @@ DELETE FROM at_up.t WHERE i = 2
 # a rebase of top lands on up, so low meets the deletion of up
 query TIIT
 SELECT branch_name, source_snapshot, snapshot, conflict
-FROM ducklake_rebase_branch('dl', 'top', dry_run => true)
+FROM ducklake_rebase_branch('dl', 'top', onto_branch => 'up', dry_run => true)
 ----
 top	5	8	NULL
 top	6	9	NULL
@@ -109,7 +109,7 @@ statement ok
 BEGIN
 
 statement error
-CALL ducklake_rebase_branch('dl', 'top')
+CALL ducklake_rebase_branch('dl', 'top', onto_branch => 'up')
 ----
 attempting to rebase branch "low" - but its snapshot 6 meets snapshot 7 of branch "up"
 

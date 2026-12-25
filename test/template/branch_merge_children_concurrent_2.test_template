@@ -48,8 +48,17 @@ SELECT count(*) FROM ducklake_merge_branch('dl', 'top_{action}') WHERE branch_na
 ----
 2
 
+onlyif action=rebase
 statement ok
-CALL ducklake_{action}_branch('dl', 'kid_{action}')
+CALL ducklake_rebase_branch('dl', 'kid_rebase', onto_branch => 'top_{action}')
+
+onlyif action=merge
+statement ok
+CALL ducklake_merge_branch('dl', 'kid_merge', into_branch => 'top_{action}')
+
+onlyif action=drop
+statement ok
+CALL ducklake_drop_branch('dl', 'kid_drop')
 
 statement ok con_merge
 COMMIT
@@ -103,8 +112,17 @@ foreach action rebase merge drop
 statement ok con_writer
 BEGIN
 
+onlyif action=rebase
 statement ok con_writer
-CALL ducklake_{action}_branch('dl', 'kid_late_{action}')
+CALL ducklake_rebase_branch('dl', 'kid_late_rebase', onto_branch => 'top_late_{action}')
+
+onlyif action=merge
+statement ok con_writer
+CALL ducklake_merge_branch('dl', 'kid_late_merge', into_branch => 'top_late_{action}')
+
+onlyif action=drop
+statement ok con_writer
+CALL ducklake_drop_branch('dl', 'kid_late_drop')
 
 statement ok
 CALL ducklake_merge_branch('dl', 'top_late_{action}')
@@ -251,7 +269,7 @@ statement ok con_merge
 BEGIN
 
 query TI con_merge
-SELECT branch_name, count(*) FROM ducklake_merge_branch('dl', 'mid') GROUP BY ALL ORDER BY ALL
+SELECT branch_name, count(*) FROM ducklake_merge_branch('dl', 'mid', into_branch => 'above') GROUP BY ALL ORDER BY ALL
 ----
 mid	3
 under	2
@@ -347,7 +365,7 @@ SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_f
 c	2	1
 
 statement ok
-CALL ducklake_merge_branch('dl', 'last')
+CALL ducklake_merge_branch('dl', 'last', into_branch => 'into')
 
 # leaf moved onto into and reads both files, its delete from one of them stays and the merge of the files ends
 statement ok

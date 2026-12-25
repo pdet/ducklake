@@ -127,7 +127,7 @@ statement ok
 DETACH at_dev
 
 query II
-SELECT count(*), count(conflict) FROM ducklake_merge_branch('dl', 'kid')
+SELECT count(*), count(conflict) FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 2	0
 

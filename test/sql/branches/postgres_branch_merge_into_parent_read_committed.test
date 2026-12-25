@@ -196,7 +196,7 @@ concurrentloop threadid 0 2
 
 onlyif threadid=0
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 9	10
 
@@ -258,7 +258,7 @@ concurrentloop threadid 0 2
 
 onlyif threadid=0
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 12	13
 
@@ -334,7 +334,7 @@ concurrentloop threadid 0 2
 # the batch fails on the snapshot of main the reset took, the next attempt lists the row of dev without its name
 onlyif threadid=0
 statement error
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 attempting to merge branch with name kid - but another transaction has removed the branch it continues from
 

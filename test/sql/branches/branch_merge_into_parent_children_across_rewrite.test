@@ -66,7 +66,7 @@ CALL ducklake_rewrite_data_files('at_top', 't', delete_threshold => 0)
 
 query IITIT
 SELECT source_snapshot, snapshot, branch_name, rewritten_files, conflict
-FROM ducklake_rebase_branch('dl', 'dev', dry_run => true) ORDER BY branch_name, source_snapshot
+FROM ducklake_rebase_branch('dl', 'dev', onto_branch => 'top', dry_run => true) ORDER BY branch_name, source_snapshot
 ----
 4	6	dev	1	NULL
 5	7	dev	0	NULL
@@ -75,7 +75,7 @@ FROM ducklake_rebase_branch('dl', 'dev', dry_run => true) ORDER BY branch_name, 
 
 query IITIT
 SELECT source_snapshot, snapshot, branch_name, rewritten_files, conflict
-FROM ducklake_merge_branch('dl', 'dev') ORDER BY branch_name, source_snapshot
+FROM ducklake_merge_branch('dl', 'dev', into_branch => 'top') ORDER BY branch_name, source_snapshot
 ----
 4	6	dev	1	NULL
 5	7	dev	0	NULL

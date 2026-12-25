@@ -391,9 +391,14 @@ SELECT branch_name, source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 
 other	17	19
 kid	18	20
 
-# kid itself has a way to the head of other
+# kid itself has a way to the head of other, a call names it
+statement error
+CALL ducklake_rebase_branch('dl', 'kid')
+----
+it continues from "other" through the commits a reset kept and is rebased there with onto_branch => 'other'
+
 query II
-SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'kid', dry_run => true)
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'other', dry_run => true)
 ----
 18	18
 

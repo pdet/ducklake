@@ -72,7 +72,8 @@ include test/template/branch_lake_state.test_template
 
 # the snapshots of kid land behind snapshot 5 of dev, the numbers are those of dev
 query IITTI
-SELECT source_snapshot, snapshot, changes, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 5	6	{tables_inserted_into=[1]}	NULL	0
 6	7	{tables_deleted_from=[1]}	NULL	0

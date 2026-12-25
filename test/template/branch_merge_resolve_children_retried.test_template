@@ -157,7 +157,7 @@ statement ok con_merge
 CALL ducklake_merge_branch('dl', 'dev7', resolve_tables => MAP {7: 'main'})
 
 statement ok
-CALL ducklake_merge_branch('dl', 'kid7')
+CALL ducklake_merge_branch('dl', 'kid7', into_branch => 'dev7')
 
 statement error con_merge
 COMMIT
