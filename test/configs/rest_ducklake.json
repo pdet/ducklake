@@ -2147,6 +2147,8 @@
         "test/sql/branches/branch_merge_reset_shared_delete_file_readers.test",
         "test/sql/branches/branch_merge_reset_shared_delete_file_retried.test",
         "test/sql/branches/branch_merge_reset_shared_delete_file_rewritten.test",
+        "test/sql/branches/branch_merge_reset_shared_rewrite_deletion.test",
+        "test/sql/branches/branch_merge_reset_shared_rewrite_own_deletion.test",
         "test/sql/branches/branch_merge_reset_shared_delete_file_two_rows.test",
         "test/sql/branches/branch_merge_reset_shared_delete_file_unread.test",
         "test/sql/branches/branch_merge_inlined_rename.test",

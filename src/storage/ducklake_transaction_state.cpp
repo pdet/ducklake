@@ -2654,6 +2654,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		    .files.emplace(file, TableIndex(row.GetValue<idx_t>(2)));
 		if (row.IsNull(3)) {
 			own_ended_files.emplace(file, row.GetValue<idx_t>(1));
+			// a rewrite lists no deletion, the file it ended is on the target where a reset kept it
+			own_deleted_tables.insert(TableIndex(row.GetValue<idx_t>(2)));
 		}
 	}
 	for (const auto &file : merge.delete_files) {
