@@ -105,7 +105,8 @@ first (`__ducklake_metadata_<name>` if the first names none). A DuckLake on a Du
 
 A client attaches such a catalog with the same branch. It names the branch once, in `config`. A catalog at a branch
 fails a `config` that names another branch or none, and returns the name of its branch and a `catalog_token`, which the
-client sends with its scans, requests for changes and commits. A catalog at `main` returns neither, and a client that
+client sends with its scans, requests for changes and commits. An older server returns the name alone and takes no
+commits at a branch, so a client without a token sends none. A catalog at `main` returns neither, and a client that
 named a branch does not connect without the name. So a client that names no branch connects to a catalog at `main` only.
 A branch that no catalog is served at is read through a catalog at `main` by its name, as long as its head is a snapshot
 of `main`.

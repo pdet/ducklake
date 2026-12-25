@@ -1193,6 +1193,12 @@ void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLak
 	context.TryGetCurrentSetting("ducklake_rest_group_commit", group_commit);
 	RESTCommitTransactionResponse response;
 	try {
+		if (flush_transaction.GetCatalog().OnBranch() && request.catalog_token.empty()) {
+			// LCOV_EXCL_START: a server of this version returns the token of a branch
+			throw NotImplementedException("The DuckLake REST server is older than this client and takes no commits at "
+			                              "a branch: update the server");
+			// LCOV_EXCL_STOP
+		}
 		response = group_commit ? GetClient().GroupCommitTransaction(request) : GetClient().CommitTransaction(request);
 	} catch (std::exception &ex) {
 		if (ErrorData(ex).Type() == ExceptionType::IO) {
