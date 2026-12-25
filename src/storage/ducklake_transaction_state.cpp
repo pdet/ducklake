@@ -1222,6 +1222,8 @@ struct MergeSideSnapshot {
 	//! The change list as the catalog holds it
 	string changes_made;
 	SnapshotChangeInformation changes;
+	//! The names of older commits of main whose rows a cherry picked revert can have brought back, with their tables
+	map<string, set<TableIndex>> restored_snapshots;
 	//! The tables and views a version row was written for
 	set<TableIndex> renamed_tables;
 	set<TableIndex> renamed_views;
@@ -1233,6 +1235,14 @@ struct MergeSideSnapshot {
 	//! Whether the other side deleted from or compacted a table this snapshot deleted from
 	bool deleted_by_others = false;
 	bool compacted_by_others = false;
+};
+
+//! A table that a revert brought rows back to, which any snapshot of main ahead of the reverted one can have written
+struct RestoredTable {
+	//! The snapshot of the branch that picked the revert, none where main holds it
+	optional_ptr<MergeSideSnapshot> pick;
+	TableIndex table_id;
+	idx_t reverted_snapshot;
 };
 
 //! The snapshot of a side that a row with the given snapshot counts for, the list is ordered by id
@@ -1267,12 +1277,14 @@ void CheckPickedConflicts(const MergeSideSnapshot &snapshot, const MergeSideSnap
 			ConflictCheck(*deleted_tables, "delete from table", {{tables, conflict_action}});
 		}
 	};
+	const char *made_change = "made this change, which the branch cherry picked";
+	auto &other_picked = other.changes.picked_snapshots;
 	// a commit of main that the snapshot picked made the change, also where that commit is a cherry pick itself
 	auto picked_other = changes.picked_snapshots.find(other.name);
-	if (picked_other != changes.picked_snapshots.end()) {
-		check(picked_other->second, "made this change, which the branch cherry picked");
+	if (picked_other != changes.picked_snapshots.end() && other_picked.count(other.name) == 0) {
+		check(picked_other->second, made_change);
 	}
-	for (auto &picked : other.changes.picked_snapshots) {
+	for (auto &picked : other_picked) {
 		auto own = changes.picked_snapshots.find(picked.first);
 		bool both_picked = own != changes.picked_snapshots.end();
 		set<TableIndex> tables;
@@ -1282,7 +1294,14 @@ void CheckPickedConflicts(const MergeSideSnapshot &snapshot, const MergeSideSnap
 				tables.insert(table_id);
 			}
 		}
-		check(tables, "cherry picked this change already");
+		// a revert names no commit of a branch, an older commit of main names itself where its rows stand again
+		bool made_by_other = picked.first == other.name || StringUtil::ToUnsigned(other_picked.rbegin()->first) == 0;
+		check(tables, made_by_other ? made_change : "cherry picked this change already");
+		auto restored = snapshot.restored_snapshots.find(picked.first);
+		if (restored != snapshot.restored_snapshots.end()) {
+			ConflictCheck(restored->second, "insert into table",
+			              {{picked.second, "written rows that the cherry picked revert may have brought back"}});
+		}
 	}
 }
 
@@ -1715,11 +1734,22 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	// a snapshot that was cherry picked from a third branch has a new name behind a merge or a rebase of that branch
 	set<idx_t> picked_branches;
 	map<string, vector<reference<MergeSideSnapshot>>> picks;
+	vector<RestoredTable> restored_tables;
+	bool holds_picks = false;
 	for (auto side : {&own, &others}) {
 		for (auto &snapshot : *side) {
 			for (auto &picked : snapshot.changes.picked_snapshots) {
 				picked_branches.insert(StringUtil::ToUnsigned(picked.first));
 				picks[picked.first].push_back(snapshot);
+				holds_picks |= side == &own;
+				if (!StringUtil::StartsWith(picked.first, "-")) {
+					continue;
+				}
+				// a revert takes back a snapshot of main, which its name gives behind the branch
+				auto reverted_snapshot = StringUtil::ToUnsigned(picked.first.substr(picked.first.find('.') + 1));
+				for (auto &table_id : picked.second) {
+					restored_tables.push_back({side == &own ? &snapshot : nullptr, table_id, reverted_snapshot});
+				}
 			}
 		}
 	}
@@ -1736,6 +1766,34 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				auto &picked_snapshots = pick.changes.picked_snapshots;
 				auto &tables = picked_snapshots[old_name];
 				picked_snapshots[new_name].insert(tables.begin(), tables.end());
+			}
+		}
+	}
+	// the snapshots of main up to the fork whose rows a revert can have brought back
+	vector<MergeSideSnapshot> restored_others;
+	if (holds_picks && !restored_tables.empty()) {
+		auto earlier_rows = read(DuckLakeMetadataManager::BranchChangesQuery(target_rows, 0, fork),
+		                         "the snapshot changes of main up to the fork");
+		for (auto &snapshot : DuckLakeMetadataManager::ReadMergedSnapshots(*earlier_rows, 0)) {
+			MergeSideSnapshot side;
+			side.snapshot_id = snapshot.source_snapshot;
+			side.name = PickedSnapshotName(target, side.snapshot_id);
+			auto changes = SnapshotChangeInformation::ParseChangesMade(snapshot.changes_made);
+			// a pick of the snapshot names the tables it inserted into, a snapshot with inlined rows is not picked
+			changes.picked_snapshots[side.name] = changes.inserted_tables;
+			for (auto &restored : restored_tables) {
+				if (side.snapshot_id >= restored.reverted_snapshot) {
+					continue;
+				}
+				auto &names = restored.pick ? restored.pick->restored_snapshots : side.changes.picked_snapshots;
+				for (auto &picked : changes.picked_snapshots) {
+					if (picked.second.count(restored.table_id) > 0) {
+						names[picked.first].insert(restored.table_id);
+					}
+				}
+			}
+			if (!side.changes.picked_snapshots.empty()) {
+				restored_others.push_back(std::move(side));
 			}
 		}
 	}
@@ -1885,6 +1943,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			picked_others.push_back(other);
 		}
 	}
+	// of the older commits that a list ties to the snapshot the newest is named
+	named_others.insert(named_others.end(), restored_others.rbegin(), restored_others.rend());
 	bool conflicts = false;
 	for (idx_t i = 0; i < own.size(); i++) {
 		auto &snapshot = own[i];
