@@ -100,7 +100,8 @@ statement ok
 ALTER TABLE dl.t ADD COLUMN f INTEGER
 
 query IITT
-SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_branch('dl', 'dev') ORDER BY ALL
+SELECT source_snapshot, snapshot, conflict, branch_name
+FROM ducklake_merge_branch('dl', 'dev', into_branch => 'base') ORDER BY ALL
 ----
 6	7	NULL	dev
 7	8	NULL	dev
@@ -179,7 +180,8 @@ DETACH at_base
 
 # kid follows, its rows join the tables base has by now
 query IITT
-SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_branch('dl', 'kid') ORDER BY ALL
+SELECT source_snapshot, snapshot, conflict, branch_name
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'base') ORDER BY ALL
 ----
 9	12	NULL	kid
 10	13	NULL	kid

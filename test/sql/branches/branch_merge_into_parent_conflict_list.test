@@ -1,0 +1,123 @@
+# name: test/sql/branches/branch_merge_into_parent_conflict_list.test
+# description: the list of conflicts names the branch a merge lands on as the merge does
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 and u table 2, dev and kid inline what they write
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+# kid continues from snapshot 4 of dev and deletes from t at its snapshot 5
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 2
+
+statement ok
+INSERT INTO at_kid.u VALUES (20)
+
+# a call without the name stands for main
+statement error
+CALL ducklake_merge_conflicts('dl', 'kid')
+----
+Cannot merge branch "kid" into "main", it continues from "dev" and is merged there with into_branch => 'dev'
+
+statement error
+CALL ducklake_merge_conflicts('dl', 'kid', into_branch => 'main')
+----
+Cannot merge branch "kid" into "main", it continues from "dev" and is merged there with into_branch => 'dev'
+
+statement error
+CALL ducklake_merge_conflicts('dl', 'dev', into_branch => 'kid')
+----
+Cannot merge branch "dev" into "kid", it continues from "main" and is merged there with into_branch => 'main'
+
+statement error
+CALL ducklake_merge_conflicts('dl', 'kid', into_branch => '')
+----
+The into_branch option cannot be empty
+
+# dev has only the record of the created branch behind the fork, nothing conflicts
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'kid', into_branch => 'dev')
+----
+0
+
+# dev inserts into t at its snapshot 6
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+query TTTTTII
+SELECT table_name, rule, branch_change, main_change, answers, first_source_snapshot, main_snapshot
+FROM ducklake_merge_conflicts('dl', 'kid', into_branch => 'DEV')
+----
+t	attempting to delete from table with index "1" - but another transaction has inserted into it	inlined_delete	inlined_insert	[main, both]	5	6
+
+# main reads nothing of it
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev', into_branch => 'main')
+----
+0
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', resolve_tables => MAP {1: 'both'}) ORDER BY ALL
+----
+5	7	{inlined_delete=[1]}	{both=[1]}	NULL
+6	8	{inlined_insert=[2]}	{}	NULL
+
+query T
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 3, 10, 11]
+
+query I
+SELECT i FROM at_dev.u
+----
+20
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+statement ok
+DETACH at_kid
+
+statement ok
+DETACH at_dev
+
+# no id stands twice, no counter lies below an id in use and no record falls along a lineage
+include test/template/branch_write_invariants.test_template

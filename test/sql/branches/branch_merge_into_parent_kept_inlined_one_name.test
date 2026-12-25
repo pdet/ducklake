@@ -70,7 +70,7 @@ FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY ALL
 3	5	ducklake_inlined_data_1_2_3	2
 
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 4	5	NULL
 5	6	NULL

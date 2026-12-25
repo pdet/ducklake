@@ -89,7 +89,7 @@ FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY ALL
 
 # dev recorded the creation of kid as its snapshot 5, the commits land one snapshot above their own
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 5	6	NULL
 6	7	NULL
@@ -173,7 +173,7 @@ statement ok
 INSERT INTO at_dev.t VALUES (11, 1)
 
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'late')
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'late', into_branch => 'dev')
 ----
 11	13	NULL
 12	14	NULL

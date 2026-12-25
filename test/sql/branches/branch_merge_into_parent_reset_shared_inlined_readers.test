@@ -94,7 +94,8 @@ DETACH at_base
 
 # base gets a table for the rows 10 and 11
 query IITT
-SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_branch('dl', 'kid') ORDER BY ALL
+SELECT source_snapshot, snapshot, conflict, branch_name
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'base') ORDER BY ALL
 ----
 5	7	NULL	kid
 6	8	NULL	dev
@@ -145,7 +146,8 @@ DETACH at_base
 
 # the row 12 joins them, late still reads the table of the row 13
 query IITT
-SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_branch('dl', 'mid') ORDER BY ALL
+SELECT source_snapshot, snapshot, conflict, branch_name
+FROM ducklake_merge_branch('dl', 'mid', into_branch => 'base') ORDER BY ALL
 ----
 9	10	NULL	mid
 10	11	NULL	mid
@@ -223,13 +225,15 @@ statement ok
 DETACH at_late
 
 query IITT
-SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_branch('dl', 'late') ORDER BY ALL
+SELECT source_snapshot, snapshot, conflict, branch_name
+FROM ducklake_merge_branch('dl', 'late', into_branch => 'base') ORDER BY ALL
 ----
 12	13	NULL	late
 13	14	NULL	late
 
 query IITT
-SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_branch('dl', 'dev') ORDER BY ALL
+SELECT source_snapshot, snapshot, conflict, branch_name
+FROM ducklake_merge_branch('dl', 'dev', into_branch => 'base') ORDER BY ALL
 ----
 8	15	NULL	dev
 

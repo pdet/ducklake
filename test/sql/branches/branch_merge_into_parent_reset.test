@@ -351,7 +351,7 @@ statement ok
 CALL ducklake_reset_branch('dl', 'undone', version => 24)
 
 query III
-SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'undone')
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'undone', into_branch => 'side')
 ----
 23	24	0
 24	25	1
@@ -395,7 +395,7 @@ statement ok
 DETACH at_twice
 
 query III
-SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'twice')
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'twice', into_branch => 'side')
 ----
 26	27	0
 27	28	0
