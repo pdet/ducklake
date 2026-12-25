@@ -1,0 +1,176 @@
+# name: test/sql/rest/rest_branch_merge_served_again.test
+# description: A REST client merges a branch only into the DuckLake that it attached, whatever its prefix serves by then
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_port = regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT
+
+# second is another DuckLake with the data path of the first, dev has the same id and the same newest snapshot in both
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_second.db' AS second (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files')
+
+foreach lake,file rest_lake,rest_server second,second
+
+statement ok rest_db:rest_server_con
+CALL {lake}.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE {lake}.t AS SELECT unnest([1, 2, 3]) AS i
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('{lake}', 'dev')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{file}.db' AS {lake}_dev (
+    METADATA_CATALOG '__ducklake_metadata_{lake}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+INSERT INTO {lake}_dev.t VALUES (10)
+
+endloop
+
+statement ok rest_db:rest_server_con
+CREATE TABLE second.more (i INTEGER)
+
+# the client has a data path of its own, the server compares the one that it returned
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS lake (DATA_PATH '{TEST_DIR}/./{BASE_TEST_NAME}_rest_files')
+
+# the prefix serves second between the call and the COMMIT
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('lake', 'dev')
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('second', prefix := 'rest_lake', port := getvariable('rest_port'))
+
+statement error
+COMMIT
+----
+The DuckLake REST server serves another DuckLake under "rest_lake" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again
+
+# a client that reads a table of second is refused as well
+query I
+SELECT count(*) FROM lake.more
+----
+0
+
+statement error
+CALL ducklake_merge_branch('lake', 'dev')
+----
+The DuckLake REST server serves another DuckLake under "rest_lake" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again
+
+# the prefix serves the branch itself between the call and the COMMIT
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake', port := getvariable('rest_port'))
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('lake', 'dev')
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_dev', prefix := 'rest_lake', port := getvariable('rest_port'))
+
+statement error
+COMMIT
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake" than the one this client is attached to: detach the catalog and attach it again
+
+statement error
+CALL ducklake_merge_branch('lake', 'dev')
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake" than the one this client is attached to: detach the catalog and attach it again
+
+# the served name is attached over other files, as a copy is, and then with another text for the data path
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake', port := getvariable('rest_port'))
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake_dev
+
+foreach directory copy .
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('lake', 'dev')
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (
+    DATA_PATH '{TEST_DIR}/{directory}/{BASE_TEST_NAME}_rest_files', OVERRIDE_DATA_PATH true)
+
+statement error
+COMMIT
+----
+The DuckLake REST server serves another DuckLake under "rest_lake" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again
+
+# a client that attaches now is answered
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS attached_again
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('attached_again', 'dev', dry_run => true)
+----
+2	3
+
+statement ok
+DETACH attached_again
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake
+
+endloop
+
+# the metadata moves to another database between the call and the COMMIT, the branch lands there
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('lake', 'dev')
+
+statement ok rest_db:rest_server_con
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_moved.db' AS moved
+
+statement ok rest_db:rest_server_con
+COPY FROM DATABASE __ducklake_metadata_rest_lake TO moved
+
+statement ok rest_db:rest_server_con
+DETACH moved
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_moved.db' AS rest_lake
+
+statement ok
+COMMIT
+
+query II
+SELECT list(i ORDER BY i), (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('lake')) FROM lake.t
+----
+[1, 2, 3, 10]	[main]
+
+# second is as it was
+query II rest_db:rest_server_con
+SELECT list(i ORDER BY i), (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('second')) FROM second.t
+----
+[1, 2, 3]	[main, dev]
+
+statement ok
+DETACH lake
+
+include test/template/rest_teardown.test_template

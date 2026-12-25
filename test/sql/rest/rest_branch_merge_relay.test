@@ -1,0 +1,86 @@
+# name: test/sql/rest/rest_branch_merge_relay.test
+# description: A server that relays another one passes the plan, the rebase and the merge of a branch on to it
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT unnest([1, 2, 3]) AS i
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_dev (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake_dev.t VALUES (10)
+
+# the lake of the relay is a client of the first server
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+# the uuid of the schema main and the data path of the DuckLake, which the relay has from the first server
+statement ok
+SET VARIABLE ducklake_value = (SELECT json_object('main_schema_uuid', schema_uuid, 'data_path', tag.value)
+    FROM (SELECT response->>'$.catalog.schemas[0].schema_uuid' AS schema_uuid
+          FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest?include_catalog=true', '')),
+         (SELECT unnest(from_json(response->'$.tags', '[{"key": "VARCHAR", "value": "VARCHAR"}]')) AS tag
+          FROM ducklake_rest_request('{relay_server}', 'GET', '/v1/metadata', ''))
+    WHERE tag.key = 'data_path')
+
+set variable ducklake <variable:ducklake_value>
+
+query II
+SELECT status, response FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/branches/merge-plan',
+    '{"branch_name": "dev", "ducklake": {ducklake}}')
+----
+200	{"branch":{"branch_id":1,"branch_name":"dev","parent_id":0,"parent_branch_snapshot":1},"head_snapshot_id":2,"snapshots":[{"source_snapshot_id":2,"snapshot_id":3,"changes_made":"inserted_into_table:1","conflict":"","rewritten_files":0}]}
+
+statement ok
+CREATE MACRO replay(request, id, head) AS TABLE
+SELECT status, replace(response->>'$.error.message', chr(10), ' ') AS message
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+    json_object('requests', [json_object(request, json_object('branch_name', 'dev', 'branch_id', id,
+        'head_snapshot_id', head, 'ducklake', '{ducklake}'::JSON))]))
+
+query II
+FROM replay('rebase_branch', 1, 2)
+----
+200	NULL
+
+# the first server refuses another newest snapshot of the branch, the relay answers its text
+query II
+FROM replay('merge_branch', 2, 2)
+----
+409	Failed to commit: Failed to commit: Failed to commit DuckLake transaction. Transaction conflict - attempting to merge branch with name dev - but another transaction has moved its head from snapshot 2 to 3 since the call: call it again
+
+query II
+FROM replay('merge_branch', 2, 3)
+----
+200	NULL
+
+query II rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake.t), list(changes ORDER BY snapshot_id)
+FROM ducklake_snapshots('rest_lake') WHERE snapshot_id > 2
+----
+[1, 2, 3, 10]	[{branches_created=[dev], branches_dropped=[dev]}, {tables_inserted_into=[1]}, {branches_merged=[dev]}]
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+include test/template/rest_teardown.test_template

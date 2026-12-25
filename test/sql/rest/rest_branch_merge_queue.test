@@ -1,0 +1,139 @@
+# name: test/sql/rest/rest_branch_merge_queue.test
+# description: The merge of a REST client waits in the queue of the server while another DuckLake takes its name or prefix
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+# the server stands in the database of the test, where a statement runs while a commit waits
+foreach name lake other
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{name}.db' AS {name} (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{name}_files',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE {name}.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('{name}', 'dev')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{name}.db' AS {name}_dev (
+    METADATA_CATALOG '__ducklake_metadata_{name}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO {name}_dev.t VALUES (10)
+
+statement ok
+DETACH {name}_dev
+
+endloop
+
+statement ok
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+
+set variable rest_server <variable:rest_listen_uri>
+
+statement ok
+SET VARIABLE rest_port = regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client
+
+# a commit under this prefix of lake waits in the queue of the merge, which holds a commit back until two are there
+statement ok
+SELECT * FROM ducklake_rest_serve('lake', prefix := 'lake_again', port := getvariable('rest_port'))
+
+statement ok
+SET ducklake_debug_rest_commit_hold = 2
+
+# other takes the name lake while the merge waits, which is refused when it runs
+concurrentloop i 0 2
+
+onlyif i=0
+statement error
+CALL ducklake_merge_branch('client', 'dev')
+----
+The DuckLake REST server serves another DuckLake under "lake" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again
+
+onlyif i=1
+statement ok
+SELECT sleep_ms(3000)
+
+onlyif i=1
+statement ok
+DETACH lake
+
+onlyif i=1
+statement ok
+DETACH other
+
+onlyif i=1
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS lake
+
+onlyif i=1
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/lake_again/transactions/commit',
+    '{"requests": [{"drop_branch": {"branch_name": "none", "branch_id": 9}}]}')
+----
+409
+
+endloop
+
+statement ok
+DETACH lake
+
+foreach name lake other
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{name}.db' AS {name}
+
+endloop
+
+# other takes the prefix while the merge waits, which lands in lake. A dry run does not wait behind the merge
+concurrentloop i 0 2
+
+onlyif i=0
+statement ok
+CALL ducklake_merge_branch('client', 'dev')
+
+onlyif i=1
+statement ok
+SELECT sleep_ms(3000)
+
+onlyif i=1
+query I
+SELECT count(*) FROM ducklake_merge_branch('client', 'dev', dry_run => true)
+----
+1
+
+onlyif i=1
+statement ok
+SELECT * FROM ducklake_rest_serve('other', prefix := 'lake', port := getvariable('rest_port'))
+
+onlyif i=1
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/lake_again/transactions/commit',
+    '{"requests": [{"drop_branch": {"branch_name": "none", "branch_id": 9}}]}')
+----
+409
+
+endloop
+
+statement ok
+SET ducklake_debug_rest_commit_hold = 0
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM lake.t), (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('lake')),
+    (SELECT list(i ORDER BY i) FROM other.t), (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('other'))
+----
+[1, 10]	[main]	[1]	[main, dev]
+
+statement ok
+DETACH client
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))
