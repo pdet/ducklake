@@ -59,7 +59,7 @@ statement ok con1
 BEGIN
 
 query II con1
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 5	6
 
@@ -137,7 +137,7 @@ statement ok con2
 DELETE FROM at_dev.t WHERE i = 12
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 8	9
 
@@ -186,7 +186,7 @@ statement ok con2
 DELETE FROM at_dev.t WHERE i = 3
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 11	12
 
@@ -227,7 +227,7 @@ statement ok con1
 BEGIN
 
 query II con1
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 13	14
 
@@ -289,7 +289,7 @@ statement ok
 CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 16	17
 17	18
@@ -337,7 +337,7 @@ statement ok con1
 BEGIN
 
 query II con1
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 20	21
 
@@ -400,7 +400,7 @@ CALL ducklake_cherry_pick('dl', 'kid', 24)
 main	t	1	0	0
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 24	25
 
@@ -437,7 +437,7 @@ statement ok con1
 BEGIN
 
 query I con1
-SELECT count(*) FROM ducklake_merge_branch('dl', 'kid')
+SELECT count(*) FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 0
 
@@ -465,7 +465,7 @@ statement ok con2
 INSERT INTO dl.t VALUES (4)
 
 query I
-SELECT count(*) FROM ducklake_merge_branch('dl', 'kid')
+SELECT count(*) FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 0
 
@@ -518,7 +518,7 @@ statement ok con1
 CALL ducklake_create_tag('at_dev', 'd1')
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 30	31
 31	32

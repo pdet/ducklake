@@ -91,7 +91,8 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 
 # kid lands on dev, the nearest row below it that holds a name, behind the snapshot its creation left there
 query IITT
-SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+SELECT source_snapshot, snapshot, changes, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
 ----
 5	6	{tables_inserted_into=[1]}	NULL
 6	7	{tables_deleted_from=[1]}	NULL
@@ -105,7 +106,7 @@ statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 3)
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
 ----
 Cannot merge branch "kid" yet, it continues from the commits a reset kept and not from main
 
@@ -117,7 +118,7 @@ statement ok
 BEGIN
 
 query I
-SELECT count(*) FROM ducklake_merge_branch('dl', 'kid')
+SELECT count(*) FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 3
 
@@ -130,7 +131,7 @@ statement ok
 ROLLBACK
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 5	6
 6	7
@@ -249,7 +250,7 @@ statement ok
 UPDATE meta.ducklake_snapshot SET branch_id = 99 WHERE branch_id = 5
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'low')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'low', into_branch => 'side')
 ----
 Corrupt DuckLake - branch "low" continues from snapshot 15, which branch "side" does not hold
 
@@ -257,7 +258,7 @@ statement ok
 UPDATE meta.ducklake_snapshot SET branch_id = 5 WHERE branch_id = 99
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'low')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'low', into_branch => 'side')
 ----
 16	17
 
@@ -304,7 +305,7 @@ CALL ducklake_reset_branch('dl', 'kept', version => 21)
 
 # the delete file holds deletions of two snapshots, so the merge writes it again
 query III
-SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'kept')
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'kept', into_branch => 'side')
 ----
 18	19	0
 19	20	1

@@ -72,7 +72,7 @@ concurrentloop threadid 0 2
 # the branch the rebase lands on lost its name, the call is told so ahead of the conflict
 onlyif threadid=0
 statement error
-SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
 ----
 attempting to rebase branch with name kid - but another transaction has removed the branch it continues from
 
@@ -147,7 +147,7 @@ concurrentloop threadid 0 2
 # the call finds no head or no fork on dev, lists the branches again and is told the drop of kid, no corrupt catalog
 onlyif threadid=0
 statement error
-SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
 ----
 attempting to rebase branch with name kid - but another transaction has dropped, merged, rebased or reset it already
 

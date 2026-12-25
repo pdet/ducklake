@@ -224,7 +224,7 @@ statement ok
 DETACH at_low
 
 query TII
-SELECT branch_name, source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'kid')
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
 ----
 kid	14	18
 kid	15	19
@@ -255,13 +255,13 @@ SELECT (SELECT list(i ORDER BY i) FROM at_low.t), (SELECT list(i ORDER BY i) FRO
 
 # the branches merge upwards as before, every row arrives once
 statement ok
-CALL ducklake_merge_branch('dl', 'low')
+CALL ducklake_merge_branch('dl', 'low', into_branch => 'kid')
 
 statement ok
-CALL ducklake_merge_branch('dl', 'sib')
+CALL ducklake_merge_branch('dl', 'sib', into_branch => 'dev')
 
 statement ok
-CALL ducklake_merge_branch('dl', 'kid')
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 
 statement ok
 CALL ducklake_merge_branch('dl', 'dev')

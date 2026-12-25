@@ -55,7 +55,7 @@ statement ok con1
 BEGIN
 
 query II con1
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'k1')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'k1', into_branch => 'dev')
 ----
 5	7
 
@@ -104,14 +104,14 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('at_dev', versions => [7, 8])
 
 skipif catalog=sqlite
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'k2')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'k2', into_branch => 'dev')
 ----
 9	10
 
 # a SQLite catalog takes one writer and the open expiry holds it, there the merge ends and k2 stands
 onlyif catalog=sqlite
 statement error
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'k2')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'k2', into_branch => 'dev')
 ----
 Failed to flush changes into DuckLake: database is locked
 
@@ -130,7 +130,7 @@ ORDER BY snapshot_id
 # on SQLite the expiry lands with what its call took, then the merge lands above it
 onlyif catalog=sqlite
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'k2')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'k2', into_branch => 'dev')
 ----
 9	11
 
@@ -169,7 +169,7 @@ statement ok con1
 BEGIN
 
 query II con1
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'k3')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'k3', into_branch => 'dev')
 ----
 12	15
 
@@ -225,7 +225,7 @@ SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_f
 t	2	1
 
 query IIT
-SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'k4')
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'k4', into_branch => 'dev')
 ----
 17	20	{tables_inserted_into=[1]}
 18	21	{branches_created=[g]}
@@ -269,7 +269,7 @@ SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_fil
 t	1	1
 
 query III
-SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'k5')
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'k5', into_branch => 'dev')
 ----
 23	24	1
 
@@ -320,7 +320,7 @@ statement ok con1
 BEGIN
 
 query III con1
-SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'k6')
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'k6', into_branch => 'dev')
 ----
 25	26	1
 26	27	0
@@ -384,7 +384,7 @@ statement ok con1
 BEGIN
 
 query III con1
-SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'k7')
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'k7', into_branch => 'dev')
 ----
 29	30	0
 30	31	1
@@ -468,7 +468,7 @@ SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_fil
 t	2	1
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'k8')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'k8', into_branch => 'dev')
 ----
 36	37
 37	38

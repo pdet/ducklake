@@ -66,7 +66,7 @@ WHERE CASE WHEN counter.n >= 2 THEN error('the listing fails') ELSE true END
 
 # the call reads no newest snapshot of dev and lists again, that listing fails and the call keeps its refusal
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 Corrupt DuckLake - branch "kid" continues from snapshot 3, which branch "dev" does not hold
 
@@ -87,7 +87,7 @@ UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE branch_id = 99
 
 # with the table and the rows back the call plans
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
 ----
 4	5
 
