@@ -602,7 +602,7 @@ private:
 	                                         idx_t newest_snapshot_id, bool dry_run, bool changes_made, bool rebase);
 	//! Fails when this transaction merges or rebases the branch already
 	void CheckNotReplayed(const DuckLakeBranchInfo &committed, bool rebase) const;
-	//! Checks what this transaction reads of main, plans the replay unless a server did and queues it
+	//! Checks the read of main, plans the replay unless a server did and queues it unless it is a dry run
 	DuckLakeBranchMerge PlanReplay(DuckLakeBranchMerge merge, const DuckLakeSnapshot &target_head,
 	                               idx_t newest_snapshot_id, bool dry_run, bool changes_made);
 	//! Lists the branch for the commit, which merges or rebases it and does nothing else
