@@ -1083,8 +1083,7 @@ void RESTMetadataManager::AddDeletes(const TransactionChangeInformation &transac
 		request.dropped_files = GetDroppedFiles(entry.first);
 	}
 	for (auto &table_id : transaction.GetTablesDeleteAttempted()) {
-		// deletes from tables created by the transaction cannot conflict with other transactions
-		if (dropped_tables.find(table_id) != dropped_tables.end() || IsTransactionLocal(table_id)) {
+		if (dropped_tables.find(table_id) != dropped_tables.end()) {
 			continue;
 		}
 		auto &request = AddRequest<RESTDeleteDataRequest>(requests);
