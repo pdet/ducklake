@@ -2672,16 +2672,32 @@ void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> 
 	state->dropped_branches.push_back(committed);
 }
 
-vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &name, bool dry_run, bool changes_made) {
-	return ReplayBranch(name, dry_run, changes_made, false);
+vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &name, const string &into_branch,
+                                                                bool dry_run, bool changes_made) {
+	return ReplayBranch(name, dry_run, changes_made, false, into_branch);
 }
 
 vector<DuckLakeMergedSnapshot> DuckLakeTransaction::RebaseBranch(const string &name, bool dry_run, bool changes_made) {
 	return ReplayBranch(name, dry_run, changes_made, true);
 }
 
+//! Fails for a merge that lands on another branch than its call names, an empty name stands for main
+static void CheckMergeTarget(const DuckLakeBranchInfo &branch, const DuckLakeBranchInfo &target,
+                             const string &into_branch) {
+	bool into_main = target.branch_id == 0;
+	if (into_main ? into_branch.empty() : StringUtil::CIEquals(into_branch, target.name)) {
+		return;
+	}
+	auto target_name = into_main ? "main" : target.name;
+	auto kept = target.branch_id == branch.parent_id.GetIndex() ? "" : " through the commits a reset kept";
+	throw InvalidInputException("Cannot merge branch \"%s\" into \"%s\", it continues from \"%s\"%s and is merged "
+	                            "there with into_branch => %s",
+	                            branch.name, into_branch.empty() ? "main" : into_branch, target_name, kept,
+	                            SQLString::ToString(target_name));
+}
+
 vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &name, bool dry_run, bool changes_made,
-                                                                 bool rebase) {
+                                                                 bool rebase, const string &into_branch) {
 	// an attach at a snapshot name takes the tag lock to resolve the name
 	auto target_head = GetSnapshot();
 	auto newest_snapshot_id = GetNewestVisibleSnapshotId();
@@ -2695,6 +2711,10 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &n
 	}
 	vector<DuckLakeBranchInfo> branches;
 	auto &committed = LoadCommittedBranch(name, rebase ? "rebased" : "merged", branches);
+	auto target = DuckLakeBranchChain::FindNamedParent(branches, committed);
+	if (!rebase && target) {
+		CheckMergeTarget(committed, *target, into_branch);
+	}
 	try {
 		return MergeCommittedBranch(branches, committed, target_head, newest_snapshot_id, dry_run, changes_made,
 		                            rebase);
@@ -2708,7 +2728,6 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &n
 			if (DuckLakeTransactionState::TryListBranches(executor, rows)) {
 				// the branch a merge lands on is checked where the first listing held it with a name
 				auto listed = committed;
-				auto target = DuckLakeBranchChain::FindNamedParent(branches, committed);
 				bool parent_named = !rebase && target;
 				if (parent_named) {
 					listed.parent_id = target->branch_id;

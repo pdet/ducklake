@@ -69,13 +69,13 @@ SELECT source_snapshot FROM ducklake_merge_branch('dl', 'dev')
 Cannot merge branch "dev", branch "kid" continues from it
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 Cannot merge branch "kid", branch "gk" continues from it
 
 # the commits of gk land on kid behind the snapshot its creation left there, the merge is snapshot 6 of main
 query IIT
-SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'gk')
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'gk', into_branch => 'kid')
 ----
 5	6	{tables_inserted_into=[1]}
 6	7	{tables_inserted_into=[1]}
@@ -90,7 +90,7 @@ ORDER BY ALL
 
 # kid lands on dev with the commits of gk and the snapshot the creation of gk left, the merge is snapshot 7 of main
 query IIT
-SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 4	5	{tables_inserted_into=[1]}
 5	6	{branches_created=[gk]}
@@ -274,7 +274,7 @@ CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_
 
 # the delete file of kid is written again and lands on dev
 query IITI
-SELECT source_snapshot, snapshot, changes, rewritten_files FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot, changes, rewritten_files FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 18	19	{tables_deleted_from=[1]}	1
 19	20	{tables_deleted_from=[1]}	0
@@ -435,7 +435,7 @@ DETACH at_kid
 
 # gk lands on kid, the record of the merge stands under kid
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'gk')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'gk', into_branch => 'kid')
 ----
 27	28
 
@@ -525,13 +525,13 @@ statement ok
 DETACH at_kid
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'gk')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'gk', into_branch => 'kid')
 ----
 31	32
 
 # kid lands on dev with its rewrite and the delete of gk, its delete file that holds snapshot ids is written again
 query IITI
-SELECT source_snapshot, snapshot, changes, rewritten_files FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot, changes, rewritten_files FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 27	28	{tables_inserted_into=[1]}	0
 28	29	{tables_deleted_from=[1]}	1

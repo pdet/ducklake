@@ -65,7 +65,7 @@ DETACH at_side
 # with the rows the functions wrote the commit of kid is planned behind snapshot 4 of dev
 query IITTI
 SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
-FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
 ----
 4	5	{tables_inserted_into=[1]}	NULL	0
 
@@ -76,7 +76,7 @@ statement ok
 UPDATE meta.ducklake_snapshot_changes SET branch_id = 99 WHERE branch_id = 1 AND snapshot_id = 4
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 Cannot merge branch "kid", branch "dev" holds no changes row for 1 of its 1 snapshots since snapshot 3, which the branch continues from, so what they changed cannot be compared with the branch
 
@@ -88,7 +88,7 @@ statement ok
 UPDATE meta.ducklake_snapshot SET branch_id = 99 WHERE branch_id = 1
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 Corrupt DuckLake - branch "kid" continues from snapshot 3, which branch "dev" does not hold
 
@@ -109,7 +109,7 @@ statement ok
 UPDATE meta.ducklake_branch SET parent_id = 2 WHERE branch_id = 2
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'kid')
 ----
 Corrupt DuckLake - the parents of branch 2 form a cycle
 
@@ -118,7 +118,7 @@ statement ok
 UPDATE meta.ducklake_branch SET parent_id = 3 WHERE branch_id = 2
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'side')
 ----
 Corrupt DuckLake - snapshot 3, which branch "kid" continues from, is gone
 
@@ -139,7 +139,7 @@ statement ok
 UPDATE meta.ducklake_branch SET parent_id = 1 WHERE branch_id = 3
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'side')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'side', into_branch => 'dev')
 ----
 Corrupt DuckLake - branch "side" continues from snapshot 5, which branch "dev" does not hold
 
@@ -152,7 +152,8 @@ INSERT INTO meta.ducklake_table (table_id, table_uuid, begin_snapshot, schema_id
     branch_id) VALUES (1, uuid(), 4, 0, 'renamed', 't/', true, 2), (1, uuid(), 4, 0, 'renamed', 't/', true, 1)
 
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
 ----
 4	5	snapshot 4 of branch "dev" - attempting to rename table with index "1" - but another transaction has renamed it
 
@@ -169,7 +170,7 @@ UPDATE meta.ducklake_snapshot_changes SET changes_made = 'created_view:"main"."a
 WHERE branch_id = 2 AND snapshot_id = 4
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 Cannot merge branch "kid" yet, branch "dev" has committed since snapshot 3, which the branch continues from, and the view "above" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
 
@@ -197,7 +198,8 @@ INSERT INTO meta.ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_i
     expires_at) VALUES ('held', 2, 0, 2, 4, NULL)
 
 query IITTI
-SELECT source_snapshot, snapshot, changes, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 4	5	{tables_inserted_into=[1]}	NULL	0
 
@@ -240,7 +242,8 @@ CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_
 
 # the commit of still keeps its number on dev and no file is counted to write again
 query IITTI
-SELECT source_snapshot, snapshot, changes, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'still')
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'still', into_branch => 'dev')
 ----
 6	6	{tables_deleted_from=[1]}	NULL	0
 

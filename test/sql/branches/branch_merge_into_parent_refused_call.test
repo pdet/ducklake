@@ -60,7 +60,7 @@ statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
 ----
 4	5
 
@@ -86,7 +86,7 @@ statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 attempting to merge branch "kid" - but its snapshot 4 meets snapshot 5 of branch "dev" - attempting to insert into table
 
@@ -110,7 +110,7 @@ statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
 ----
 Cannot merge branch "kid", branch "dev" holds no changes row for 1 of its 2 snapshots since snapshot 3
 
@@ -137,7 +137,7 @@ statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 Corrupt DuckLake - branch "kid" continues from snapshot 3, which branch "dev" does not hold
 
