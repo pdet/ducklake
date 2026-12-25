@@ -399,7 +399,7 @@ snapshot 5 of branch "sib": it holds the change created_branch:"dev", only inser
 statement error
 CALL ducklake_cherry_pick('dev', 'main', 17)
 ----
-snapshot 17 of branch "main": it holds the change altered_table:2, only inserts, updates and deletes of rows
+snapshot 17 of branch "main": it added column "c" of table "u", which a cherry pick does not take yet
 
 # main stored the row of its snapshot 19 inlined, a catalog that commits each statement picks no such commit yet
 statement ok

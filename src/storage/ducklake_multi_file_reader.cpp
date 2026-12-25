@@ -549,12 +549,16 @@ static vector<unique_ptr<DuckLakeFieldId>> FieldIdsFromRows(const map<idx_t, Duc
 
 bool DuckLakeMultiFileReader::GetInlinedTableColumns(DuckLakeFunctionInfo &read_info, optional_idx schema_version,
                                                      idx_t registrar, vector<MultiFileColumnDefinition> &columns) {
-	if (read_info.chain && schema_version.IsValid()) {
+	if (read_info.chain && (schema_version.IsValid() || read_info.runs_alters)) {
 		// the attached branch may not read the version, and the number of a table of main names a version of main
 		auto chain = registrar == 0 ? DuckLakeBranchChain::Main() : *read_info.chain;
 		auto transaction = read_info.GetTransaction();
-		auto rows = transaction->GetMetadataManager().GetTableColumnRowsAtVersion(read_info.table.GetTableId(),
-		                                                                          schema_version.GetIndex(), chain);
+		auto &metadata_manager = transaction->GetMetadataManager();
+		auto table_id = read_info.table.GetTableId();
+		// a current table has the columns at the snapshot, the table entry stands ahead of the ALTERs of the call
+		auto rows = schema_version.IsValid()
+		                ? metadata_manager.GetTableColumnRowsAtVersion(table_id, schema_version.GetIndex(), chain)
+		                : metadata_manager.GetTableColumnRows(table_id, read_info.snapshot, *read_info.chain);
 		columns = {RowIdColumn(), SnapshotIdColumn()};
 		for (auto &field_id : FieldIdsFromRows(rows)) {
 			columns.push_back(CreateColumnFromFieldId(*field_id, true));

@@ -408,7 +408,7 @@ CALL ducklake_rebase_branch('lake', 'late')
 statement error
 CALL ducklake_cherry_pick('tgt', 'late', 6, end_snapshot => 7)
 ----
-<REGEX>:.*snapshot 6 of branch "late".*created_branch:"dev", only inserts, updates and deletes of rows are picked\n
+<REGEX>:.*snapshot 6 of branch "late".*created_branch:"dev", only inserts, updates and deletes of rows are picked, and renamed columns, NOT NULL, defaults and comments of tables\n
 
 # the two refusals changed neither main nor tgt
 query ITT

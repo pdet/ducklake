@@ -234,17 +234,17 @@ ORDER BY snapshot_id
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 13)
 ----
-<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 13 of branch "dev": it holds the change expired_snapshot:7, only inserts, updates and deletes of rows are picked\n
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 13 of branch "dev": it holds the change expired_snapshot:7, only inserts, updates and deletes of rows are picked, and renamed columns, NOT NULL, defaults and comments of tables\n
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 14)
 ----
-<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 14 of branch "dev": it holds the change expired_snapshot:8, only inserts, updates and deletes of rows are picked\n
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 14 of branch "dev": it holds the change expired_snapshot:8, only inserts, updates and deletes of rows are picked, and renamed columns, NOT NULL, defaults and comments of tables\n
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 15)
 ----
-<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 15 of branch "dev": it holds the change expired_snapshot:10, only inserts, updates and deletes of rows are picked\n
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 15 of branch "dev": it holds the change expired_snapshot:10, only inserts, updates and deletes of rows are picked, and renamed columns, NOT NULL, defaults and comments of tables\n
 
 # the commit above them is picked
 query TTIII

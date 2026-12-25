@@ -158,7 +158,7 @@ SELECT rowid, id, part, s FROM dev.p ORDER BY id
 statement error
 CALL ducklake_cherry_pick('dev', 'main', 9)
 ----
-snapshot 9 of branch "main": it holds the change altered_table:1, only inserts, updates and deletes of rows
+snapshot 9 of branch "main": it changed the partition key, the sort key or the name of a column in the sort key of table "t", which a cherry pick does not take yet
 
 # dev wrote a file per pick through its own writer, no name map, t without a partition and p under the one it holds
 query IIIT

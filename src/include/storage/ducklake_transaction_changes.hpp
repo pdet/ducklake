@@ -121,8 +121,8 @@ struct SnapshotChangeInformation {
 	case_insensitive_set_t merged_branches;
 	set<idx_t> expired_snapshots;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
-	//! Finds the first entry a pick or a revert does not take, the flags let those of inlined rows and of ALTERs pass
-	static bool FindChangeNotPicked(const string &changes_made, bool inlined_rows, bool alters, string &entry);
+	//! Finds the first entry a pick or a revert does not take, the flag lets those of inlined rows pass
+	static bool FindChangeNotPicked(const string &changes_made, bool inlined_rows, string &entry);
 	//! The change list without created branches, every expired snapshot above the given one moved
 	static string MoveExpiredSnapshots(const string &changes_made, idx_t after_snapshot, idx_t offset);
 };

@@ -519,7 +519,7 @@ Invalid Input Error: Cannot cherry pick snapshot 12 of branch "dev": it holds th
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 11, end_snapshot => 13)
 ----
-<REGEX>:.*snapshot 12 of branch "dev".*merge_adjacent:1, only inserts, updates and deletes of rows are picked\n
+<REGEX>:.*snapshot 12 of branch "dev".*merge_adjacent:1, only inserts, updates and deletes of rows are picked, and renamed columns, NOT NULL, defaults and comments of tables\n
 
 # so does the commit of an expiry, of two such commits the first of the range is named
 statement error
@@ -560,36 +560,22 @@ CALL ducklake_cherry_pick('tgt', 'main', 9, end_snapshot => 12)
 ----
 Cannot cherry pick snapshot 10 of branch "main": it holds the change created_branch:"side", only inserts
 
-# so do an ALTER and a flush of main, each the first commit of its range
+# so do a dropped table behind an ALTER and a flush of main
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 11, end_snapshot => 12)
 ----
-Cannot cherry pick snapshot 11 of branch "main": it holds the change altered_table:2, only inserts
+Cannot cherry pick snapshot 12 of branch "main": it holds the change dropped_table:3, only inserts
 
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 15, end_snapshot => 16)
 ----
 Cannot cherry pick snapshot 15 of branch "main": it holds the change inline_flush:2, only inserts
 
-# an inlined insert ahead of that flush is taken, on Quack it is the first commit of the range that is not
-statement ok
-SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('lake'))
-
-foreach catalog <variable:catalog_type>
-
-skipif catalog=quack
+# that flush is told ahead of an inlined insert before it, also on Quack, which takes neither
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 14, end_snapshot => 16)
 ----
 Cannot cherry pick snapshot 15 of branch "main": it holds the change inline_flush:2, only inserts
-
-onlyif catalog=quack
-statement error
-CALL ducklake_cherry_pick('tgt', 'main', 14, end_snapshot => 16)
-----
-snapshot 14 of branch "main": it holds the change inlined_insert:2, a commit with inlined rows is not picked on this
-
-endloop
 
 # a commit whose list is empty or NULL refuses the range as its first commit, as its last and between two that hold rows
 statement error
