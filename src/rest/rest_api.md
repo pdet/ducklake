@@ -158,22 +158,22 @@ branch in the transaction that creates or drops the branch, until that transacti
 
 A client of a catalog at `main` merges and rebases a branch with `ducklake_merge_branch` and `ducklake_rebase_branch`.
 The call asks the server for the plan (`POST /v1/branches/merge-plan`), returns its snapshots and fails on a conflict.
-With `dry_run` it returns the conflicts and does nothing else. The branch then travels alone in the commit of the
+With `dry_run` it returns the conflicts and does nothing else. Without it the branch travels alone in the commit of the
 transaction (`merge_branch`, `rebase_branch`), with the id and the newest snapshot that the plan returned. The commit
 fails with a `409` if the name no longer names that branch or if the branch has another newest snapshot, also one with
-the same id that was committed at another time. Both requests name the DuckLake that the client is attached to, by the
-uuid of its schema `main` and its data path, and fail with a `400` if the prefix serves another one or a branch by then,
-or with a `409` if the commit finds another one in a retry. A backup that is put back and a copy whose data path has the
-same text are not told from the DuckLake: they take the commit if the branch has the same newest snapshot there. A
-DuckLake that is attached again with another spelling of its data path counts as another one. Behind the commit the
-prefix of the branch fails as described above, also for a client that attaches again: it is stopped, and a rebased
-branch is attached and served again.
+the same id that was committed at another time. The plan and the commit name the DuckLake that the client is attached
+to, by the uuid of its schema `main` and its data path, and fail with a `400` if the prefix serves another one or a
+branch by then, or with a `409` if the commit finds another one in a retry. A backup that is put back, a copy whose data
+path has the same text and any copy that a commit finds in a retry are not told from the DuckLake: they take the commit
+if the branch has the same newest snapshot there. A DuckLake that is attached again with another spelling of its data
+path counts as another one. Behind the commit the prefix of the branch fails as described above, also for a client that
+attaches again: it is stopped, and a rebased branch is attached and served again.
 
 ### Commit scheduling
 
 The requests of `commit_transaction` and `group_commit_transaction` for the same attached catalog wait in one queue within the server process and run one at a time. The queue is shared across URL prefixes and listeners that serve that catalog. The metadata transaction of a commit starts when it is its turn, so it sees earlier publications.
 
-The commit at the front of the queue runs next. A `commit_transaction` runs alone and publishes a snapshot of its own. One that merges or rebases a branch also plans it and writes the files that it changes, while the commits behind it wait. A `group_commit_transaction` that only appends rows or files runs together with the other such requests in the queue, also those behind requests that cannot join: they are published as one snapshot. A group has at most 256 requests. Its requests came in through the same listener and prefix, which was served at the same [branch](#branches) when each came in, and ask for the same response format (Arrow or JSON). Requests that differ in one of these wait for a group of their own. The responses of a group return the same snapshot, which has the commit information of the first of its requests. Conflicts of a group are checked against the oldest snapshot that one of its transactions started from. If the group cannot commit, its commits run one by one.
+The commit at the front of the queue runs next. A `commit_transaction` runs alone and publishes a snapshot of its own. One that merges or rebases a branch also makes the plan again and writes the files that it changes, while the commits behind it wait. A `group_commit_transaction` that only appends rows or files runs together with the other such requests in the queue, also those behind requests that cannot join: they are published as one snapshot. A group has at most 256 requests. Its requests came in through the same listener and prefix, which was served at the same [branch](#branches) when each came in, and ask for the same response format (Arrow or JSON). Requests that differ in one of these wait for a group of their own. The responses of a group return the same snapshot, which has the commit information of the first of its requests. Conflicts of a group are checked against the oldest snapshot that one of its transactions started from. If the group cannot commit, its commits run one by one.
 
 A commit that was published is never run again. If the server fails after the publication, for example while it builds the response, the request fails with an IO error that says that the transaction was committed.
 
