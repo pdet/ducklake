@@ -41,6 +41,3 @@ FROM dl.t ORDER BY i
 ----
 1
 2
-
-statement ok
-DETACH dl
