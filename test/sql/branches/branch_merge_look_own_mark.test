@@ -59,7 +59,7 @@ ALTER TABLE meta.ducklake_delete_file RENAME TO delete_file_rows
 
 statement ok
 CREATE VIEW meta.ducklake_delete_file AS
-SELECT * REPLACE (CASE WHEN contains(current_query(), 'ORDER BY file.delete_file_id;')
+SELECT * REPLACE (CASE WHEN contains(current_query(), 'ORDER BY file.delete_file_id ASC;')
     THEN CAST('row read probe' AS INTEGER)::VARCHAR ELSE format END AS format)
 FROM meta.delete_file_rows
 
