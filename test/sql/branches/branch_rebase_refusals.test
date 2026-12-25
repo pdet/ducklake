@@ -130,7 +130,7 @@ CALL ducklake_rebase_branch('dl', 'dev')
 Not implemented Error: Cannot rebase branch "dev" yet, branch "kid" continues from it
 
 statement error
-CALL ducklake_rebase_branch('dl', 'kid')
+CALL ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
 ----
 Corrupt DuckLake - branch "kid" continues from snapshot 4, which branch "dev" does not hold
 

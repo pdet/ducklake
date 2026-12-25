@@ -201,7 +201,7 @@ concurrentloop threadid 0 2
 # the row of the branch the rebase lands on lost its name, the commit of the call is told so
 onlyif threadid=0
 statement error
-SELECT source_snapshot FROM ducklake_rebase_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
 ----
 attempting to rebase branch with name kid - but another transaction has removed the branch it continues from
 

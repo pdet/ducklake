@@ -2677,23 +2677,26 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 	return ReplayBranch(name, dry_run, changes_made, false, into_branch);
 }
 
-vector<DuckLakeMergedSnapshot> DuckLakeTransaction::RebaseBranch(const string &name, bool dry_run, bool changes_made) {
-	return ReplayBranch(name, dry_run, changes_made, true, string());
+vector<DuckLakeMergedSnapshot> DuckLakeTransaction::RebaseBranch(const string &name, const string &onto_branch,
+                                                                 bool dry_run, bool changes_made) {
+	return ReplayBranch(name, dry_run, changes_made, true, onto_branch);
 }
 
-//! Fails for a merge that lands on another branch than its call names, an empty name stands for main
+//! Fails for a merge or a rebase that lands on another branch than its call names, an empty name stands for main
 static void CheckIntoBranch(const DuckLakeBranchInfo &branch, const DuckLakeBranchInfo &target,
-                            const string &into_branch) {
+                            const string &into_branch, bool rebase) {
 	bool into_main = target.branch_id == 0;
 	if (into_main ? into_branch.empty() : StringUtil::CIEquals(into_branch, target.name)) {
 		return;
 	}
 	auto target_name = into_main ? "main" : target.name;
 	auto kept = target.branch_id == branch.parent_id.GetIndex() ? "" : " through the commits a reset kept";
-	throw InvalidInputException("Cannot merge branch \"%s\" into \"%s\", it continues from \"%s\"%s and is merged "
-	                            "there with into_branch => %s",
-	                            branch.name, into_branch.empty() ? "main" : into_branch, target_name, kept,
-	                            SQLString::ToString(target_name));
+	auto verb = DuckLakeBranchMerge::Verb(rebase);
+	auto word = rebase ? "onto" : "into";
+	throw InvalidInputException("Cannot %s branch \"%s\" %s \"%s\", it continues from \"%s\"%s and is %sd there "
+	                            "with %s_branch => %s",
+	                            verb, branch.name, word, into_branch.empty() ? "main" : into_branch, target_name, kept,
+	                            verb, word, SQLString::ToString(target_name));
 }
 
 vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &name, bool dry_run, bool changes_made,
@@ -2774,8 +2777,8 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		                              verb, committed.name);
 	}
 	auto target = DuckLakeBranchChain::FindNamedParent(branches, committed);
-	if (!rebase && target) {
-		CheckIntoBranch(committed, *target, into_branch);
+	if (target) {
+		CheckIntoBranch(committed, *target, into_branch, rebase);
 	}
 	auto merge = GetMetadataManager().LoadBranchMerge(branches, committed);
 	merge.rebase = rebase;

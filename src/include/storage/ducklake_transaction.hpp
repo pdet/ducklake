@@ -432,8 +432,9 @@ public:
 	//! The snapshots a merge of the branch gives into_branch, empty for main, the commit merges unless it is a dry run
 	vector<DuckLakeMergedSnapshot> MergeBranch(const string &name, const string &into_branch, bool dry_run,
 	                                           bool changes_made);
-	//! The snapshots a rebase of the branch moves above the head of its parent, a dry run leaves the branch as it is
-	vector<DuckLakeMergedSnapshot> RebaseBranch(const string &name, bool dry_run, bool changes_made);
+	//! The snapshots a rebase of the branch moves above the head of onto_branch, empty for main, a dry run moves none
+	vector<DuckLakeMergedSnapshot> RebaseBranch(const string &name, const string &onto_branch, bool dry_run,
+	                                            bool changes_made);
 	//! Whether the transaction changed or is to change anything besides the branches it merges or rebases
 	bool ChangesMadeBesidesMerges() const;
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates

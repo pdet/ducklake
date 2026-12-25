@@ -214,7 +214,7 @@ statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 statement error
-SELECT source_snapshot FROM ducklake_rebase_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
 ----
 attempting to rebase branch "kid" - but its snapshot 4 meets snapshot 5 of branch "dev" - attempting to insert into table
 

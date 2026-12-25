@@ -144,7 +144,7 @@ struct DuckLakeMergeBranchData : public TableFunctionData {
 
 	DuckLakeCatalog &catalog;
 	string name;
-	//! The branch the call merges into, empty for main
+	//! The branch the call merges into or rebases onto, empty for main
 	string into_branch;
 	bool dry_run = false;
 	//! Whether the transaction held another change when the statement was bound
@@ -208,7 +208,9 @@ static unique_ptr<FunctionData> MergeBranchBind(ClientContext &context, TableFun
 
 static unique_ptr<FunctionData> RebaseBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
-	return ReplayBranchBind(context, input, return_types, names, true);
+	auto result = ReplayBranchBind(context, input, return_types, names, true);
+	result->Cast<DuckLakeMergeBranchData>().into_branch = BranchFromOption(input, "onto_branch");
+	return result;
 }
 
 static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
@@ -218,7 +220,7 @@ static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_
 		state.executed = true;
 		auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
 		auto snapshots = data.rebase
-		                     ? transaction.RebaseBranch(data.name, data.dry_run, data.changes_made)
+		                     ? transaction.RebaseBranch(data.name, data.into_branch, data.dry_run, data.changes_made)
 		                     : transaction.MergeBranch(data.name, data.into_branch, data.dry_run, data.changes_made);
 		for (auto &snapshot : snapshots) {
 			vector<Value> row;
@@ -348,6 +350,7 @@ DuckLakeMergeBranchFunction::DuckLakeMergeBranchFunction()
 DuckLakeRebaseBranchFunction::DuckLakeRebaseBranchFunction()
     : TableFunction("ducklake_rebase_branch", ReplayBranchSignature(), MergeBranchExecute, RebaseBranchBind,
                     DuckLakeRunOnceState::Init) {
+	GetSignature().ExtendTypedKwargs([](TypedKwargs &options) { options.Add("onto_branch", LogicalType::VARCHAR); });
 }
 
 DuckLakeBranchesFunction::DuckLakeBranchesFunction() : DuckLakeBaseMetadataFunction("ducklake_branches", BranchesBind) {
