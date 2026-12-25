@@ -79,7 +79,7 @@ CALL ducklake_create_branch('rest_lake', 'next')
 
 # until then it ends at the snapshot of main that it continues from
 query I rest_db:rest_server_con
-SELECT response->>'$.head_snapshot_time' = snapshot_time::VARCHAR
+SELECT (response->>'$.head_snapshot_time')::TIMESTAMPTZ = snapshot_time
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/branches/merge-plan',
     '{"branch_name": "next", "ducklake": {ducklake}}')
 JOIN ducklake_snapshots('rest_lake') ON snapshot_id = (response->>'$.head_snapshot_id')::BIGINT
