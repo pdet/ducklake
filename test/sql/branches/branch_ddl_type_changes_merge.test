@@ -59,20 +59,23 @@ ALTER TABLE dev.t ALTER COLUMN s TYPE STRUCT(ts TIMESTAMP, tz TIMESTAMPTZ_NS)
 
 # a FLOAT of 0.1 is above the DOUBLE of 0.1, and only the added half of the rows has a fraction of a second
 skipif step=merge
-query III
-SELECT count(*) = (SELECT count(*) FROM dev.t WHERE f > 0.1),
+query IIII
+SELECT count(*) = CASE '{step}' WHEN 'fork' THEN 2 ELSE 4 END,
+       count(*) = (SELECT count(*) FROM dev.t WHERE f > 0.1),
        count(*) = 2 * (SELECT count(*) FROM dev.t WHERE s.ts > '2026-01-01'),
        count(*) = 2 * (SELECT count(*) FROM dev.t WHERE s.tz > '2026-01-01 00:00:00+00')
 FROM dev.t
 ----
-true	true	true
+true	true	true	true
 
 # main reads the same files with the types it has
 skipif step=merge
-query I
-SELECT count(*) = (SELECT count(*) FROM dl.t WHERE f = 0.1::FLOAT) FROM dl.t
+query II
+SELECT count(*) = CASE '{step}' WHEN 'fork' THEN 2 ELSE 4 END,
+       count(*) = (SELECT count(*) FROM dl.t WHERE f = 0.1::FLOAT)
+FROM dl.t
 ----
-true
+true	true
 
 skipif step=merge
 statement ok
