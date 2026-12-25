@@ -1517,7 +1517,7 @@ auto UnitAndRule(const DuckLakeMergeConflict &conflict) {
 	return std::tie(conflict.unit, conflict.table_id, conflict.data_file_id, conflict.rule_order, conflict.rule);
 }
 
-//! Leaves one conflict per unit and rule: its first snapshot, its oldest commit and how many snapshots show it
+//! Leaves the conflict of the first snapshot per unit and rule and counts the snapshots that show it
 void GroupMergeConflicts(vector<DuckLakeMergeConflict> &conflicts) {
 	// the snapshots that show a rule on a unit stand together, oldest first
 	std::stable_sort(conflicts.begin(), conflicts.end(),
@@ -1533,7 +1533,6 @@ void GroupMergeConflicts(vector<DuckLakeMergeConflict> &conflicts) {
 			continue;
 		}
 		auto &row = rows.back();
-		row.main_snapshot = MinValue(row.main_snapshot, conflict.main_snapshot);
 		row.source_snapshots.push_back(conflict.first_source_snapshot);
 		row.snapshots++;
 	}
