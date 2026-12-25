@@ -88,6 +88,17 @@ CALL ducklake_create_tag('dl', 'x', version => TIMESTAMPTZ '2020-01-01 00:00:00+
 ----
 The version option must be a snapshot id or a tag name, timestamp takes a timestamp
 
+# a release typed without its letter is not read as a snapshot id
+statement error
+CALL ducklake_create_branch('dl', 'x', version => 1.0)
+----
+The version option must be a whole number or a tag name, got "1.0"
+
+statement error
+CALL ducklake_reset_branch('dl', 'fix', version => '1.0')
+----
+The version option must be a whole number or a tag name, got "1.0"
+
 # the name of a branch is no tag, a reset takes it no more than a creation does
 statement error
 CALL ducklake_reset_branch('dl', 'fix', version => 'main')
