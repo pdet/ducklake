@@ -90,7 +90,7 @@ CALL ducklake_merge_branch('lake', 'dev')
 ----
 The DuckLake REST server serves another DuckLake under "rest_lake" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again
 
-# the prefix serves copied between the call and the COMMIT, which lands nothing that the call did not tell
+# the prefix serves copied between the call and the COMMIT, which lands nothing that the call did not show
 statement ok rest_db:rest_server_con
 SELECT * FROM ducklake_rest_serve('rest_lake', port := getvariable('rest_port'))
 
@@ -239,6 +239,37 @@ query II rest_db:rest_server_con
 SELECT list(i ORDER BY i), (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('second')) FROM second.t
 ----
 [1, 2, 3, 4]	[main, dev]
+
+statement ok
+DETACH lake
+
+# a DuckLake without its schema main answers a client that attaches it as well, the row is what a drop of main writes
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_bare.db' AS bare (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files')
+
+statement ok rest_db:rest_server_con
+CREATE SCHEMA bare.s
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_bare.ducklake_schema_visibility
+    (branch_id, schema_id, row_branch_id, row_snapshot, end_snapshot) VALUES (0, 0, 0, 0, 2)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE bare.s.t (i INTEGER)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('bare', 'dev')
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('bare', prefix := 'rest_lake', port := getvariable('rest_port'))
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS lake
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('lake', 'dev')
+----
+0
 
 statement ok
 DETACH lake
