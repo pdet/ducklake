@@ -87,6 +87,29 @@ main	old	0	1	1
 statement ok
 ROLLBACK
 
+# main then removes the file by its name, a range over that commit too keeps the version of the updated row
+statement ok
+SET VARIABLE data_file = (SELECT DISTINCT filename FROM lake.old WHERE i > 3)
+
+statement ok
+CALL ducklake_remove_data_files('lake', 'old', getvariable('data_file'))
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('later', 'main', getvariable('created') + 4, end_snapshot => getvariable('created') + 6)
+----
+main	old	0	1	17
+
+query III
+SELECT rowid, i, v FROM later.old
+----
+3	3	30
+
+statement ok
+ROLLBACK
+
 query TTIII
 CALL ducklake_cherry_pick('later', 'main', getvariable('created') + 4)
 ----
