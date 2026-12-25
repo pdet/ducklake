@@ -471,6 +471,10 @@ FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dev/snapshots/latest', '
 statement ok
 SET VARIABLE token = catalog_token('dev')
 
+# this read loads the catalog of dev on the server, so a commit behind the reset looks up its table in it
+statement ok rest_db:rest_server_con
+FROM dev.t
+
 # a branch that was reset to a snapshot of main fails the scan that carries a snapshot and the commits as well
 statement ok rest_db:rest_server_con
 CALL ducklake_reset_branch('dl', 'dev', version => 1)
@@ -548,6 +552,10 @@ SET VARIABLE held_rebased = (SELECT response->>'$.snapshot'
 
 statement ok
 SET VARIABLE token = catalog_token('rebased')
+
+# this read loads the catalog of rebased ahead of the rebase
+statement ok rest_db:rest_server_con
+FROM rebased.t
 
 statement ok rest_db:rest_server_con
 CALL ducklake_rebase_branch('dl', 'rebased')
