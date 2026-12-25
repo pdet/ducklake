@@ -1,0 +1,46 @@
+# name: test/sql/default/drop_default_nested_json.test
+# description: DROP DEFAULT on columns of nested types that hold JSON
+# group: [default]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/drop_default_nested_json.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/drop_default_nested_json')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, s STRUCT(x JSON), l JSON[], m MAP(VARCHAR, JSON), j JSON DEFAULT '{}')
+
+foreach column s l m j
+
+statement ok
+ALTER TABLE dl.t ALTER {column} DROP DEFAULT
+
+endloop
+
+statement ok
+INSERT INTO dl.t (i) VALUES (1)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/drop_default_nested_json')
+
+query IIIII
+FROM dl.t
+----
+1	NULL	NULL	NULL	NULL
+
+# no default is left, also on the column of the type JSON
+query I
+SELECT count(*) FROM duckdb_columns() WHERE database_name = 'dl' AND column_default IS NOT NULL
+----
+0

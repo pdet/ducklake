@@ -45,6 +45,9 @@ CREATE MACRO variant_type(v VARIANT) AS typeof(v)
 statement ok
 CREATE MACRO geometry_len(g GEOMETRY('OGC:CRS84')[]) AS len(g)
 
+statement ok
+CREATE MACRO json_default(s := NULL::STRUCT(x JSON)) AS typeof(s)
+
 query IIIIII
 SELECT list_len(['a', 'b']), struct_get({'i': 3}), map_get(MAP {'a': 1}), list_default(), null_default(), json_len(['{}']::JSON[])
 ----
@@ -56,10 +59,10 @@ SELECT v FROM list_rows([1, 2]) ORDER BY v
 1
 2
 
-query II
-SELECT variant_type(NULL), geometry_len(['POINT (1 2)'::GEOMETRY])
+query III
+SELECT variant_type(NULL), geometry_len(['POINT (1 2)'::GEOMETRY]), json_default()
 ----
-VARIANT	1
+VARIANT	1	STRUCT(x JSON)
 
 statement ok
 USE memory
@@ -84,10 +87,10 @@ SELECT v FROM list_rows([1, 2]) ORDER BY v
 1
 2
 
-query II
-SELECT variant_type(NULL), geometry_len(['POINT (1 2)'::GEOMETRY])
+query III
+SELECT variant_type(NULL), geometry_len(['POINT (1 2)'::GEOMETRY]), json_default()
 ----
-VARIANT	1
+VARIANT	1	STRUCT(x JSON)
 
 # DuckLake 1.0 cannot store them
 statement ok

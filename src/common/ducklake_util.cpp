@@ -907,7 +907,7 @@ bool DuckLakeUtil::TryGetLiteralValue(const ParsedExpression &expr, Value &resul
 		return false;
 	}
 	auto target_type = UnboundType::TryDefaultBind(cast.TargetType());
-	if (target_type.id() == LogicalTypeId::INVALID || target_type.id() == LogicalTypeId::UNBOUND) {
+	if (target_type.id() == LogicalTypeId::INVALID || TypeVisitor::Contains(target_type, LogicalTypeId::UNBOUND)) {
 		return false;
 	}
 	auto literal = cast.Child().Cast<ConstantExpression>().GetLiteral().ToValue();

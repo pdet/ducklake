@@ -43,10 +43,9 @@ DuckLakeFieldId::DuckLakeFieldId(DuckLakeColumnData column_data_p, Identifier na
 	}
 }
 
-static unique_ptr<ParsedExpression> ExtractDefaultExpression(optional_ptr<const ParsedExpression> default_expr,
-                                                             const LogicalType &type) {
+static unique_ptr<ParsedExpression> ExtractDefaultExpression(optional_ptr<const ParsedExpression> default_expr) {
 	if (!default_expr) {
-		return ConstantExpression::FromValue(Value(type));
+		return nullptr;
 	}
 	if (default_expr->HasSubquery()) {
 		throw NotImplementedException("Expressions with subqueries are not yet supported as default expressions");
@@ -183,7 +182,7 @@ unique_ptr<DuckLakeFieldId> DuckLakeFieldId::Rename(const DuckLakeFieldId &field
 unique_ptr<DuckLakeFieldId> DuckLakeFieldId::SetDefault(const DuckLakeFieldId &field_id,
                                                         optional_ptr<const ParsedExpression> default_expr) {
 	auto result = field_id.Copy();
-	result->column_data.default_value = ExtractDefaultExpression(default_expr, field_id.Type());
+	result->column_data.default_value = ExtractDefaultExpression(default_expr);
 	return result;
 }
 
