@@ -39,7 +39,7 @@ statement ok
 CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
 
 query I
-SELECT count(*) FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+SELECT count(*) FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
 ----
 0
 
@@ -65,7 +65,7 @@ include test/template/branch_lake_state.test_template
 # the snapshots of kid land behind snapshot 5 of dev, the numbers are those of dev
 query IITTI
 SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
-FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
 ----
 5	6	{tables_inserted_into=[1]}	NULL	0
 6	7	{tables_deleted_from=[1]}	NULL	0
@@ -77,7 +77,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_three (DATA_PATH '{DATA_PATH}/{BAS
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, SNAPSHOT_VERSION 3)
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('at_three', 'kid', dry_run => true)
+SELECT source_snapshot FROM ducklake_merge_branch('at_three', 'kid', into_branch => 'dev', dry_run => true)
 ----
 Cannot merge branch "kid" on a DuckLake attached at snapshot 3, a merge is planned at the head of main, snapshot 4
 
@@ -96,7 +96,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, READ_ONLY)
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
 ----
 5	6
 6	7
@@ -129,7 +129,8 @@ statement ok
 DELETE FROM at_dev.t WHERE i = 10
 
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
 ----
 5	8	snapshot 6 of branch "dev" - attempting to insert into table with index "1" - but another transaction has deleted from it
 6	9	snapshot 6 of branch "dev" - attempting to delete from file with index "0" - but another transaction has deleted from it
@@ -140,7 +141,8 @@ statement ok
 UPDATE meta.ducklake_snapshot SET next_file_id = next_file_id + 100 WHERE branch_id = 1 AND snapshot_id = 4
 
 query IT
-SELECT snapshot, conflict FROM ducklake_merge_branch('dl', 'kid', dry_run => true) WHERE source_snapshot = 6
+SELECT snapshot, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true) WHERE source_snapshot = 6
 ----
 9	snapshot 6 of branch "dev" - attempting to delete from file with index "0" - but another transaction has deleted from it
 
@@ -175,7 +177,8 @@ SELECT snapshot_id, partial_max FROM dev_delete_file_events JOIN meta.ducklake_d
 6	9
 
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'late', dry_run => true)
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'late', into_branch => 'dev', dry_run => true)
 ----
 8	10	snapshot 9 of branch "dev" - attempting to delete from file with index "0" - but another transaction has deleted from it
 
@@ -184,7 +187,7 @@ statement ok
 UPDATE meta.ducklake_snapshot SET next_file_id = next_file_id + 100 WHERE branch_id = 1 AND snapshot_id = 7
 
 query IT
-SELECT snapshot, conflict FROM ducklake_merge_branch('dl', 'late', dry_run => true)
+SELECT snapshot, conflict FROM ducklake_merge_branch('dl', 'late', into_branch => 'dev', dry_run => true)
 ----
 10	snapshot 9 of branch "dev" - attempting to delete from file with index "0" - but another transaction has deleted from it
 
@@ -196,7 +199,7 @@ statement ok
 CALL ducklake_expire_snapshots('at_dev', versions => [5])
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
 ----
 5	11
 6	12
@@ -207,7 +210,7 @@ statement ok
 UPDATE meta.ducklake_delete_file SET partial_max = 7 WHERE data_file_id = 0 AND partial_max = 9
 
 query IT
-SELECT snapshot, conflict FROM ducklake_merge_branch('dl', 'late', dry_run => true)
+SELECT snapshot, conflict FROM ducklake_merge_branch('dl', 'late', into_branch => 'dev', dry_run => true)
 ----
 11	snapshot 10 of branch "dev" - attempting to delete from file with index "0" - but another transaction has deleted from it
 
@@ -236,7 +239,7 @@ DETACH at_rewritten
 
 query IITTI
 SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
-FROM ducklake_merge_branch('dl', 'rewritten', dry_run => true)
+FROM ducklake_merge_branch('dl', 'rewritten', into_branch => 'dev', dry_run => true)
 ----
 11	12	{tables_inserted_into=[1]}	NULL	0
 12	13	{tables_deleted_from=[1]}	NULL	0
@@ -279,7 +282,8 @@ statement ok
 DETACH at_tagged
 
 query IITT
-SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'tagged', dry_run => true)
+SELECT source_snapshot, snapshot, changes, conflict
+FROM ducklake_merge_branch('dl', 'tagged', into_branch => 'dev', dry_run => true)
 ----
 12	13	{tables_inserted_into=[1]}	NULL
 13	14	{tags_created=[mark]}	NULL
@@ -289,7 +293,8 @@ statement ok
 CALL ducklake_create_tag('at_dev', 'mark')
 
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'tagged', dry_run => true)
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'tagged', into_branch => 'dev', dry_run => true)
 ----
 12	14	NULL
 13	15	snapshot 13 of branch "dev" - attempting to create tag with name mark - but another transaction has created a tag with this name already
@@ -300,18 +305,18 @@ INSERT INTO meta.ducklake_branch VALUES (7, 'bare', 0, 2), (8, 'orphan', 7, 2), 
     (10, 'adrift', 1, NULL)
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'orphan', dry_run => true)
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'orphan', into_branch => 'bare', dry_run => true)
 ----
 Corrupt DuckLake - branch "orphan" continues from snapshot 2, which branch "bare" does not hold
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'far', dry_run => true)
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'far', into_branch => 'dev', dry_run => true)
 ----
 Corrupt DuckLake - branch "far" continues from snapshot 99, which branch "dev" does not hold
 
 # adrift names dev and no snapshot it continues from, its chain does not resolve
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'adrift', dry_run => true)
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'adrift', into_branch => 'dev', dry_run => true)
 ----
 Corrupt DuckLake - branch 10 has a parent but no parent snapshot
 
@@ -326,7 +331,7 @@ statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 2)
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
 ----
 Cannot merge branch "kid" yet, it continues from the commits a reset kept and not from main
 
@@ -334,7 +339,7 @@ statement ok
 ROLLBACK
 
 query I
-SELECT count(*) FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+SELECT count(*) FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
 ----
 3
 
@@ -343,7 +348,7 @@ statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 2)
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
 ----
 Cannot merge branch "kid" yet, it continues from the commits a reset kept and not from main
 

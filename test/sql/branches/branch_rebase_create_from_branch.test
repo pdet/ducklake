@@ -70,7 +70,7 @@ kid	4	7
 
 # a branch that continues from dev is planned at the head of dev, its snapshot 4
 query II
-SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'kid', dry_run => true)
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev', dry_run => true)
 ----
 4	5
 
@@ -82,7 +82,7 @@ statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 3)
 
 statement error
-SELECT source_snapshot FROM ducklake_rebase_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
 ----
 Not implemented Error: Cannot rebase branch "kid" yet, it continues from the commits a reset kept and not from main
 
@@ -96,7 +96,7 @@ statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 3)
 
 statement error
-SELECT source_snapshot FROM ducklake_rebase_branch('dl', 'kid', dry_run => true)
+SELECT source_snapshot FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev', dry_run => true)
 ----
 Not implemented Error: Cannot rebase branch "kid" yet, it continues from the commits a reset kept and not from main
 

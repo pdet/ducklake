@@ -92,7 +92,7 @@ SELECT branch_id, parent_id, parent_branch_snapshot, branch_name FROM meta.duckl
 4	3	5	low
 
 query TIIT
-SELECT branch_name, source_snapshot, snapshot, changes FROM ducklake_rebase_branch('dl', 'mid')
+SELECT branch_name, source_snapshot, snapshot, changes FROM ducklake_rebase_branch('dl', 'mid', onto_branch => 'up')
 ----
 mid	3	6	{tables_inserted_into=[1]}
 mid	4	7	{tables_inserted_into=[1]}

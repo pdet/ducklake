@@ -57,7 +57,7 @@ statement ok con_writer
 INSERT INTO at_dev.t VALUES (11)
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
 ----
 5	6
 6	7
@@ -71,7 +71,7 @@ statement ok con_rebase
 BEGIN
 
 query II con_rebase
-SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
 ----
 6	8
 7	9
@@ -95,7 +95,7 @@ statement ok con_rebase
 BEGIN
 
 query II con_rebase
-SELECT min(snapshot - source_snapshot), max(snapshot) FROM ducklake_rebase_branch('dl', 'kid')
+SELECT min(snapshot - source_snapshot), max(snapshot) FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
 ----
 1	12
 
@@ -135,7 +135,7 @@ SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_f
 t	2	1
 
 query I
-SELECT max(snapshot) FROM ducklake_rebase_branch('dl', 'kid')
+SELECT max(snapshot) FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
 ----
 17
 
@@ -161,7 +161,7 @@ BEGIN
 
 skipif first_attempt=current
 query I con_rebase
-SELECT max(snapshot) FROM ducklake_rebase_branch('dl', 'kid')
+SELECT max(snapshot) FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
 ----
 18
 
@@ -187,7 +187,7 @@ SELECT branch_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE bran
 
 # kid moves above the insert of dev, which its delete would meet
 statement ok
-CALL ducklake_rebase_branch('dl', 'kid')
+CALL ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
 
 # dev deletes from the data file that kid deleted from while a rebase is open, the plan of the commit meets it
 statement ok
@@ -204,7 +204,7 @@ statement ok con_rebase
 BEGIN
 
 query II con_rebase
-SELECT count(*), count(conflict) FROM ducklake_rebase_branch('dl', 'kid')
+SELECT count(*), count(conflict) FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
 ----
 4	0
 

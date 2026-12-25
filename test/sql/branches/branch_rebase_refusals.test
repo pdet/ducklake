@@ -65,6 +65,11 @@ CALL ducklake_rebase_branch('dl', 'nowhere', version => 2)
 ----
 Invalid named parameter "version" for function ducklake_rebase_branch
 
+statement error
+CALL ducklake_rebase_branch('dl', 'nowhere', into_branch => 'main')
+----
+Invalid named parameter "into_branch" for function ducklake_rebase_branch
+
 # the catalog and the branch are positional
 statement error
 CALL ducklake_rebase_branch('dl', branch_name => 'nowhere')
@@ -121,7 +126,7 @@ statement ok
 INSERT INTO meta.ducklake_branch VALUES (8, 'kid', 7, 4)
 
 statement error
-CALL ducklake_rebase_branch('dl', 'kid')
+CALL ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
 ----
 Corrupt DuckLake - branch "kid" continues from snapshot 4, which branch "dev" does not hold
 

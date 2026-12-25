@@ -72,7 +72,7 @@ foreach dry_run true false
 
 query TIITT
 SELECT branch_name, source_snapshot, snapshot, changes, conflict
-FROM ducklake_merge_branch('dl', 'top', dry_run => {dry_run})
+FROM ducklake_merge_branch('dl', 'top', into_branch => 'up', dry_run => {dry_run})
 ----
 top	4	6	{tables_inserted_into=[1]}	NULL
 top	5	7	{branches_created=[low]}	NULL

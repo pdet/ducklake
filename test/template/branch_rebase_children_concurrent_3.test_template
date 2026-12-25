@@ -36,7 +36,7 @@ statement ok con_rebase
 BEGIN
 
 query I con_rebase
-SELECT count(*) FROM ducklake_rebase_branch('dl', 'mid')
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'mid', onto_branch => 'above')
 ----
 4
 
@@ -80,7 +80,7 @@ statement ok con_rebase
 BEGIN
 
 statement ok con_rebase
-CALL ducklake_rebase_branch('dl', 'mid')
+CALL ducklake_rebase_branch('dl', 'mid', onto_branch => 'above')
 
 foreach branch above under
 
@@ -105,7 +105,7 @@ UPDATE meta.ducklake_branch SET parent_id = getvariable('above') WHERE branch_na
 
 # with their rows back the two move
 statement ok
-CALL ducklake_rebase_branch('dl', 'mid')
+CALL ducklake_rebase_branch('dl', 'mid', onto_branch => 'above')
 
 foreach branch above mid under
 

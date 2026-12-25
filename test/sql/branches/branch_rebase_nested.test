@@ -87,7 +87,7 @@ include test/template/branch_lake_state.test_template
 # the snapshots of kid land behind snapshot 7 of dev, the plan writes nothing
 query IITTI
 SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
-FROM ducklake_rebase_branch('dl', 'kid', dry_run => true)
+FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev', dry_run => true)
 ----
 5	8	{tables_inserted_into=[1]}	NULL	0
 6	9	{tables_inserted_into=[2]}	NULL	0
@@ -104,7 +104,7 @@ SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 2	1
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
 ----
 5	8
 6	9
@@ -269,7 +269,7 @@ statement ok
 INSERT INTO at_dev.t VALUES (13)
 
 query II
-SELECT min(snapshot - source_snapshot), max(snapshot) FROM ducklake_rebase_branch('dl', 'kid')
+SELECT min(snapshot - source_snapshot), max(snapshot) FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
 ----
 2	16
 
@@ -295,7 +295,7 @@ DETACH at_kid
 
 # a merge into dev and one of dev into main take the commits of kid along
 query II
-SELECT min(snapshot - source_snapshot), max(snapshot) FROM ducklake_merge_branch('dl', 'kid')
+SELECT min(snapshot - source_snapshot), max(snapshot) FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 1	17
 
