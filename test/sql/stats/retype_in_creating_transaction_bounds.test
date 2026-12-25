@@ -110,6 +110,33 @@ SELECT s.c FROM dl.u WHERE s.c < 16777219.5
 ----
 16777219.0
 
+# and for a column added to a table that the transaction creates
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+statement ok
+ALTER TABLE dl.c ADD COLUMN v INTEGER
+
+statement ok
+INSERT INTO dl.c VALUES (1, 16777219)
+
+statement ok
+ALTER TABLE dl.c ALTER COLUMN v TYPE FLOAT
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dl.c ALTER COLUMN v TYPE DOUBLE
+
+query I
+SELECT v FROM dl.c WHERE v < 16777219.5
+----
+16777219.0
+
 # a default that an earlier file of the transaction reads through FLOAT is found too
 statement ok
 CREATE TABLE dl.w (i INTEGER)
