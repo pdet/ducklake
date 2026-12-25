@@ -168,11 +168,9 @@ public:
 			throw InvalidInputException("%s: a statement runs the call once, call it in a statement of its own",
 			                            commit.FunctionName());
 		}
-		if (commit.reverts_alters && HasReadOrWriteBeside(plan.Root())) {
-			// an insert is planned for the table ahead of the ALTERs, a listing reads the catalog while they change it
-			throw BinderException("%s: not beside another read or write where it undoes an ALTER, call it in a "
-			                      "statement of its own",
-			                      commit.FunctionName());
+		if (commit.reverts_alters && !StandsAlone()) {
+			// an insert is planned for the table ahead of the ALTERs, another branch can read the catalog beside them
+			throw BinderException("%s: stands alone in its statement where it undoes an ALTER", commit.FunctionName());
 		}
 		// the steps write as they run, so the transaction commits only once the sink has recorded the call
 		DuckLakeTransaction::Get(current.GetClientContext(), catalog).BeginPick(commit.FunctionName());
@@ -184,20 +182,17 @@ public:
 	}
 
 private:
-	//! Whether an operator outside of the call scans a table, a file or a table function or inserts into a table
-	bool HasReadOrWriteBeside(const PhysicalOperator &op) const {
-		if (&op == this) {
-			return false;
-		}
-		if (op.type == PhysicalOperatorType::TABLE_SCAN || dynamic_cast<const DuckLakeInsert *>(&op)) {
-			return true;
-		}
-		for (auto &child : op.GetChildren()) {
-			if (HasReadOrWriteBeside(child.get())) {
-				return true;
+	//! Whether the plan has no branch beside the call and no insert into a DuckLake above it
+	bool StandsAlone() const {
+		reference<const PhysicalOperator> op = plan.Root();
+		while (&op.get() != this) {
+			auto inputs = op.get().GetChildren();
+			if (inputs.size() != 1 || dynamic_cast<const DuckLakeInsert *>(&op.get())) {
+				return false;
 			}
+			op = inputs[0];
 		}
-		return false;
+		return true;
 	}
 };
 

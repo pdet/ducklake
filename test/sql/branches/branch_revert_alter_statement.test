@@ -1,10 +1,12 @@
 # name: test/sql/branches/branch_revert_alter_statement.test
-# description: a revert that undoes an ALTER shares no statement with a read or a write beside it
+# description: a revert that undoes an ALTER stands alone in its statement
 # group: [branches]
 
 require ducklake
 
 require parquet
+
+require json
 
 test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 
@@ -30,36 +32,31 @@ COPY (SELECT NULL::INTEGER AS i, 'added' AS v) TO '{TEST_DIR}/{BASE_TEST_NAME}_a
 statement error
 INSERT INTO lake.t SELECT NULL, table_name FROM ducklake_revert('lake', 3)
 ----
-ducklake_revert: not beside another read or write where it undoes an ALTER, call it in a statement of its own
+Binder Error: ducklake_revert: stands alone in its statement where it undoes an ALTER
 
 statement error
 WITH written AS (INSERT INTO lake.t VALUES (NULL, 'b')) SELECT * FROM ducklake_revert('lake', 3)
 ----
-ducklake_revert: not beside another read or write where it undoes an ALTER, call it in a statement of its own
+Binder Error: ducklake_revert: stands alone in its statement where it undoes an ALTER
 
 # the ALTER would land on the new table of the name
 statement error
 CREATE OR REPLACE TABLE lake.t AS SELECT 1 AS i, table_name AS v FROM ducklake_revert('lake', 3)
 ----
-ducklake_revert: not beside another read or write where it undoes an ALTER, call it in a statement of its own
+Binder Error: ducklake_revert: stands alone in its statement where it undoes an ALTER
 
 statement error
 SELECT table_name FROM ducklake_revert('lake', 3)
 UNION ALL SELECT filename FROM ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet')
 ----
-ducklake_revert: not beside another read or write where it undoes an ALTER, call it in a statement of its own
+Binder Error: ducklake_revert: stands alone in its statement where it undoes an ALTER
 
-# a listing of the catalog would run while the ALTERs change it, also in a positional scan or a filter query
+# another branch of the plan that scans nothing would read the catalog while the ALTERs change it
 statement error
-FROM ducklake_revert('lake', 3), duckdb_tables() POSITIONAL JOIN duckdb_columns()
+SELECT (SELECT count(*) FROM ducklake_revert('lake', 3)),
+    (SELECT count(json_serialize_plan('FROM lake.t' || repeat(' ', n))) FROM (SELECT unnest([1, 2]) AS n))
 ----
-ducklake_revert: not beside another read or write where it undoes an ALTER, call it in a statement of its own
-
-statement error
-FROM ducklake_revert('lake', 3), read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet',
-    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM duckdb_tables()'}])
-----
-ducklake_revert: not beside another read or write where it undoes an ALTER, call it in a statement of its own
+Binder Error: ducklake_revert: stands alone in its statement where it undoes an ALTER
 
 # a table of the session takes the row of the call, which is the first to change the lake
 statement ok
@@ -135,6 +132,29 @@ revert snapshot 6 of branch "main": table "t" was altered since, undo that first
 
 statement ok
 ROLLBACK
+
+# where a binder error leaves a transaction open, a call that is refused for its statement leaves the row beside it
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (4, 'd')
+
+statement error
+FROM ducklake_revert('lake', 6), range(1)
+----
+Binder Error: ducklake_revert: stands alone in its statement where it undoes an ALTER
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM lake.t WHERE i = 4
+----
+1
 
 statement ok
 DETACH lake
