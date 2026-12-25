@@ -342,7 +342,7 @@ INSERT INTO dev.t VALUES (7)
 ----
 The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
 
-# the metadata of the DuckLake moves to another database, served from there the client reads and writes on
+# the metadata moves to another database, attached there by another spelling of the data path the client writes on
 statement ok rest_db:rest_server_con
 ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_moved.db' AS moved
 
@@ -356,7 +356,8 @@ statement ok rest_db:rest_server_con
 DETACH rest_lake_dev
 
 statement ok rest_db:rest_server_con
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_moved.db' AS rest_lake_dev (BRANCH 'dev')
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_moved.db' AS rest_lake_dev (BRANCH 'dev',
+    DATA_PATH '{TEST_DIR}/./{BASE_TEST_NAME}_rest_files', OVERRIDE_DATA_PATH true)
 
 statement ok rest_db:rest_server_con
 SELECT * FROM ducklake_rest_serve('rest_lake_dev',

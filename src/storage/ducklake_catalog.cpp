@@ -1649,8 +1649,9 @@ string DuckLakeCatalog::GetCatalogToken(DuckLakeTransaction &transaction) {
 	lock_guard<mutex> guard(catalog_token_lock);
 	if (OnBranch() && catalog_token.empty()) {
 		// a copy of the metadata has the same uuid, its files are in another data path
+		auto data_path = FileSystem::GetFileSystem(GetDatabase()).CanonicalizePath(DataPath());
 		catalog_token = StringUtil::Format("%llu %s %s", AttachedBranchId(),
-		                                   transaction.GetMetadataManager().GetFirstSchemaUUID(), DataPath());
+		                                   transaction.GetMetadataManager().GetFirstSchemaUUID(), data_path);
 	}
 	return catalog_token;
 }
