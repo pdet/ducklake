@@ -821,7 +821,7 @@ SELECT list(i ORDER BY i) FROM tgt.t
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2
 ----
-6	inserted_into_table:1,delete_attempted_on_table:2
+6	inserted_into_table:1,delete_attempted_on_table:2,inserted_into_table:1:1.27,inserted_into_table:1:1.30
 
 # the file of snapshot 30 numbers its row from 10^18 by hand, as a file that kept the row ids of its transaction does
 statement ok
