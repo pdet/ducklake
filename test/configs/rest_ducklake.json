@@ -862,6 +862,7 @@
         "test/sql/quack/server_default_order.test",
         "test/sql/quack/server_side_commit_cache_clear.test",
         "test/sql/quack/staged_commit_added_files.test",
+        "test/sql/quack/staged_commit_dropped_table.test",
         "test/sql/quack/staged_commit_value_lists.test",
         "test/sql/rest/rest_commit_outcome_postgres.test",
         "test/sql/retry/branch_shared_ids_recompute_row_counter_postgres.test",

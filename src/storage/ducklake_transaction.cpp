@@ -3815,6 +3815,10 @@ void DuckLakeTransaction::DropFile(TableIndex table_id, DataFileIndex data_file_
 }
 
 void DuckLakeTransaction::MarkDeleteAttempted(TableIndex table_id) {
+	if (IsTransactionLocal(table_id.index)) {
+		// deletes from a table the transaction created cannot conflict with other transactions
+		return;
+	}
 	lock_guard<mutex> guard(delete_attempted_lock);
 	state->tables_delete_attempted.insert(table_id);
 }
