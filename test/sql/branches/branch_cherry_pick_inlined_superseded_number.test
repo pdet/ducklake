@@ -143,13 +143,26 @@ FROM older.t ORDER BY a
 1	2
 8	9
 
-# older registered its table at the number 2, at which main exchanged the names, its change at 3 supersedes it
-query TI
-SELECT table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1
-----
-ducklake_inlined_data_1_2_1	2
+# older renames a by hand at the number 2 of its table, at which main exchanged the names, its change at 3 supersedes it
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_1_2_1 RENAME COLUMN a TO c
 
-# its row lands under the names of older
+statement ok
+INSERT INTO meta.ducklake_schema_versions (begin_snapshot, schema_version, table_id, branch_id) VALUES (4, 2, 1, 1)
+
+statement ok
+INSERT INTO meta.ducklake_column_visibility SELECT 1, table_id, column_id, branch_id, begin_snapshot, 4
+FROM meta.ducklake_column WHERE table_id = 1 AND begin_snapshot = 1 AND column_name = 'a'
+
+statement ok
+INSERT INTO meta.ducklake_column SELECT column_id, 4, table_id, column_order, 'c', column_type, initial_default,
+    default_value, nulls_allowed, parent_column, default_value_type, default_value_dialect, 1
+FROM meta.ducklake_column WHERE table_id = 1 AND begin_snapshot = 1 AND column_name = 'a'
+
+# main renames a as well, the row of older lands under these names
+statement ok
+ALTER TABLE lake.t RENAME COLUMN a TO c
+
 query TTIII
 CALL ducklake_cherry_pick('lake', 'older', 4)
 ----
