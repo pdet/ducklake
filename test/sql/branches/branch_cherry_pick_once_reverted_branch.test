@@ -102,34 +102,37 @@ CALL ducklake_cherry_pick('held', 'main', 11)
 ----
 Cannot cherry pick snapshot 11 of branch "main": it brings back rows that snapshot 8 deleted from table "t", which the attached branch can still hold, delete them first to cherry pick it
 
-# snapshot 13 of main picks the row of dev again and 15 brings it back, side holds it ahead of the one of snapshot 7
+# snapshot 13 of main picks the row of dev again and 16 brings it back, side holds it ahead of the one of snapshot 7
 statement ok
 DELETE FROM lake.t WHERE i > 9
 
 statement ok
-CALL ducklake_cherry_pick('lake', 'dev', 2)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CALL ducklake_cherry_pick('inlining', 'dev', 2)
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
 
 statement ok
 DELETE FROM lake.t WHERE i = 10
 
 statement ok
-CALL ducklake_revert('lake', 14)
+CALL ducklake_revert('lake', 15)
 
 statement ok
 DELETE FROM side.t WHERE i > 9
 
 statement ok
-CALL ducklake_cherry_pick('side', 'main', 15)
+CALL ducklake_cherry_pick('side', 'main', 16)
 
 statement error
 CALL ducklake_cherry_pick('side', 'main', 7)
 ----
 Cannot cherry pick snapshot 7 of branch "main": the attached branch holds it already by snapshot 5, delete the rows that snapshot inserted into table "t" first to cherry pick it again
 
-# snapshot 18 of main deletes rows of both tables, no scan reads over another chain which it deleted inline
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
-
+# snapshot 19 of main deletes rows of both tables, no scan reads over another chain which it deleted inline
 statement ok
 CREATE TABLE inlining.u AS SELECT 5 AS i
 
@@ -152,12 +155,12 @@ statement ok
 COMMIT
 
 statement ok
-CALL ducklake_revert('lake', 18)
+CALL ducklake_revert('lake', 19)
 
 statement error
-CALL ducklake_cherry_pick('late', 'main', 19)
+CALL ducklake_cherry_pick('late', 'main', 20)
 ----
-<REGEX>:.*Cannot cherry pick snapshot 19 of branch "main": it brings back rows that snapshot 18 deleted from table "u", which the attached branch can still hold\n
+<REGEX>:.*Cannot cherry pick snapshot 20 of branch "main": it brings back rows that snapshot 19 deleted from table "u", which the attached branch can still hold\n
 
 # later reads that delete itself and picks a revert of the delete behind it
 statement ok
@@ -170,13 +173,13 @@ statement ok
 DELETE FROM lake.u
 
 statement ok
-CALL ducklake_revert('lake', 21)
+CALL ducklake_revert('lake', 22)
 
 statement ok
 DELETE FROM later.u
 
 query TTIII
-CALL ducklake_cherry_pick('later', 'main', 22)
+CALL ducklake_cherry_pick('later', 'main', 23)
 ----
 main	u	1	0	0
 
@@ -200,7 +203,7 @@ CALL ducklake_cherry_pick('lake', 'dev', 4)
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 2)
 ----
-Cannot cherry pick snapshot 2 of branch "dev": the attached branch holds it already by snapshot 24, delete the rows that snapshot inserted into table "t" first to cherry pick it again
+Cannot cherry pick snapshot 2 of branch "dev": the attached branch holds it already by snapshot 25, delete the rows that snapshot inserted into table "t" first to cherry pick it again
 
 # snapshot 6 of dev stands for a revert of the delete of a row that dev reads from main
 statement ok
@@ -218,12 +221,12 @@ CALL ducklake_cherry_pick('lake', 'dev', 6)
 ----
 Cannot cherry pick snapshot 6 of branch "dev": it brings back rows that snapshot 5 deleted from table "t", which the attached branch still holds, delete them first to cherry pick it
 
-# snapshot 28 of main updates the row that snapshot 26 brought back and brings the deleted row back once more
+# snapshot 29 of main updates the row that snapshot 27 brought back and brings the deleted row back once more
 statement ok
 DELETE FROM lake.t WHERE i = 1
 
 statement ok
-CALL ducklake_revert('lake', 25)
+CALL ducklake_revert('lake', 26)
 
 statement ok
 CALL ducklake_create_branch('lake', 'last')
@@ -238,14 +241,57 @@ statement ok
 UPDATE lake.t SET i = 2 WHERE i = 1
 
 statement ok
-CALL ducklake_revert('lake', 25)
+CALL ducklake_revert('lake', 26)
 
 statement ok
 COMMIT
 
 statement error
-CALL ducklake_cherry_pick('last', 'main', 28)
+CALL ducklake_cherry_pick('last', 'main', 29)
 ----
-Cannot cherry pick snapshot 28 of branch "main": the attached branch holds it already by snapshot 26
+Cannot cherry pick snapshot 29 of branch "main": the attached branch holds it already by snapshot 27
+
+# snapshot 5 of side holds a revert of snapshot 15, which the open transaction takes back as well
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_revert('lake', 15)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'side', 5)
+----
+Cannot cherry pick snapshot 5 of branch "side": this transaction inserted its rows already
+
+statement ok
+ROLLBACK
+
+# snapshot 9 of dev stands for a revert of the delete by its snapshot 8, main picks it and brings its row back as 32
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+DELETE FROM dev.t WHERE i = 12
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',inserted_into_table:1:-1.8'
+WHERE branch_id = 1 AND snapshot_id = 9
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+
+statement ok
+DELETE FROM lake.t WHERE i = 12
+
+statement ok
+CALL ducklake_revert('lake', 31)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+Cannot cherry pick snapshot 7 of branch "dev": the attached branch holds it already by snapshot 32, delete the rows that snapshot inserted into table "t" first to cherry pick it again
 
 include test/template/branch_write_invariants.test_template

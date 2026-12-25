@@ -810,10 +810,26 @@ SELECT count(*) FROM lake.t10 WHERE id = 41
 ----
 1
 
-# a revert brings the row of an earlier pick back behind the call of another, whose commit ends
+# a revert that brings back no row of the commit behind the call of a pick stops nothing
 statement ok
+DELETE FROM lake.t10 WHERE id = 41
+
+statement ok
+SET VARIABLE deleting = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+
+statement ok con1
+BEGIN
+
+statement ok con1
 CALL ducklake_cherry_pick('lake', 'late', 15)
 
+statement ok
+CALL ducklake_revert('lake', getvariable('deleting'))
+
+statement ok con1
+COMMIT
+
+# a revert brings the row of an earlier pick back behind the call of another, whose commit ends
 statement ok
 DELETE FROM lake.t10 WHERE id = 42
 

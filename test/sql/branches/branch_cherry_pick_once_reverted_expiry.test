@@ -81,6 +81,18 @@ CALL ducklake_cherry_pick('side', 'main', 8)
 ----
 main	t	1	0	0
 
+# snapshot 11 brings the row of snapshot 8 back once more
+statement ok
+DELETE FROM lake.t WHERE i = 10
+
+statement ok
+CALL ducklake_revert('lake', 10)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 2)
+----
+Cannot cherry pick snapshot 2 of branch "dev": the attached branch can hold it already by snapshot 11, delete the rows that snapshot inserted into table "t" first to cherry pick it again
+
 statement ok
 DELETE FROM lake.t WHERE i = 10
 
@@ -97,22 +109,22 @@ CALL ducklake_cherry_pick('lake', 'dev', 2)
 ----
 Cannot cherry pick snapshot 2 of branch "dev": snapshot 8 of the attached branch can have inserted its rows already and was expired
 
-# nothing tells either whether snapshot 14 brings back a row that snapshot 8 brought back
+# nothing tells either whether snapshot 16 brings back a row that snapshot 8 brought back
 statement ok
 DELETE FROM lake.t WHERE i = 10
 
 statement ok
-CALL ducklake_revert('lake', 13)
+CALL ducklake_revert('lake', 15)
 
 statement ok
 DELETE FROM held.t
 
 statement error
-CALL ducklake_cherry_pick('held', 'main', 14)
+CALL ducklake_cherry_pick('held', 'main', 16)
 ----
-<REGEX>:.*Cannot cherry pick snapshot 14 of branch "main": it can bring back rows that snapshot 7 deleted from table "t", which the attached branch can still hold\n
+<REGEX>:.*Cannot cherry pick snapshot 16 of branch "main": it can bring back rows that snapshot 7 deleted from table "t", which the attached branch can still hold\n
 
-# snapshot 15 of main picks snapshot 3 of dev, 17 deletes its row and 18 brings it back
+# snapshot 17 of main picks snapshot 3 of dev, 19 deletes its row and 20 brings it back
 statement ok
 INSERT INTO dev.u VALUES (20)
 
@@ -126,33 +138,33 @@ statement ok
 DELETE FROM lake.u WHERE i = 20
 
 statement ok
-CALL ducklake_revert('lake', 17)
+CALL ducklake_revert('lake', 19)
 
 statement ok
-CALL ducklake_cherry_pick('side', 'main', 18)
+CALL ducklake_cherry_pick('side', 'main', 20)
 
 statement ok
 INSERT INTO lake.u VALUES (4)
 
 # an expired revert still names the commit it brought back
 statement ok
-CALL ducklake_expire_snapshots('lake', versions => [18])
+CALL ducklake_expire_snapshots('lake', versions => [20])
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 3)
 ----
-Cannot cherry pick snapshot 3 of branch "dev": snapshot 18 of the attached branch inserted its rows already and was expired
+Cannot cherry pick snapshot 3 of branch "dev": snapshot 20 of the attached branch inserted its rows already and was expired
 
-# side holds the row by its snapshot 3, main no longer tells which rows its snapshot 15 inserted
+# side holds the row by its snapshot 3, main no longer tells which rows its snapshot 17 inserted
 statement ok
-CALL ducklake_expire_snapshots('lake', versions => [15])
+CALL ducklake_expire_snapshots('lake', versions => [17])
 
 statement error
 CALL ducklake_cherry_pick('side', 'dev', 3)
 ----
 Cannot cherry pick snapshot 3 of branch "dev": the attached branch can hold it already by snapshot 3, delete the rows that snapshot inserted into table "u" first to cherry pick it again
 
-# the expired snapshot 24 brought back another row than the ones of snapshot 22, a pick of snapshot 4 of dev
+# the expired snapshot 26 brought back another row than the ones of snapshot 24, a pick of snapshot 4 of dev
 statement ok
 BEGIN
 
@@ -173,7 +185,7 @@ statement ok
 DELETE FROM lake.t WHERE i = 2
 
 statement ok
-CALL ducklake_revert('lake', 23)
+CALL ducklake_revert('lake', 25)
 
 statement ok
 BEGIN
@@ -189,12 +201,39 @@ statement ok
 COMMIT
 
 statement ok
-CALL ducklake_expire_snapshots('lake', versions => [24])
+CALL ducklake_expire_snapshots('lake', versions => [26])
 
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 4)
 ----
 main	u	1	0	0
 main	t	1	0	0
+
+# late reads that snapshot 31 deleted the row which snapshot 34 brings back, also where 31 is expired
+statement ok
+CREATE TABLE lake.v AS SELECT 1 AS i
+
+statement ok
+DELETE FROM lake.v
+
+statement ok
+INSERT INTO lake.v VALUES (2)
+
+statement ok
+CALL ducklake_create_branch('lake', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_revert('lake', 31)
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [31])
+
+query TTIII
+CALL ducklake_cherry_pick('late', 'main', 34)
+----
+main	v	1	0	0
 
 include test/template/branch_write_invariants.test_template

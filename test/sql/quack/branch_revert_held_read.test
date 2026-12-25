@@ -1044,7 +1044,7 @@ query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 34 ORDER BY snapshot_id
 ----
 35	inline_flush:15
-36	inserted_into_table:15,deleted_from_table:15,reverted_snapshot:30
+36	inserted_into_table:15,deleted_from_table:15,inserted_into_table:15:-0.30,reverted_snapshot:30
 37	deleted_from_table:5,inline_flush:5
 38	deleted_from_table:14
 39	merge_adjacent:10
