@@ -43,7 +43,7 @@ ALTER TABLE lake.t SET SORTED BY (k)
 statement ok
 ALTER TABLE lake.t RENAME COLUMN k TO l
 
-# snapshot 10 changes the case of a field name and 11 gives a column the name of another one, both beside a comment
+# snapshot 10 changes the case of a field name and 11 exchanges the names of two columns, both beside a comment
 statement ok
 BEGIN
 
@@ -70,6 +70,9 @@ ALTER TABLE lake.c RENAME COLUMN a TO old
 
 statement ok
 ALTER TABLE lake.c RENAME COLUMN b TO a
+
+statement ok
+ALTER TABLE lake.c RENAME COLUMN old TO b
 
 statement ok
 COMMIT
@@ -171,15 +174,6 @@ CALL ducklake_revert('lake', 14)
 ----
 main	r	0	0	0
 
-# snapshot 22 renamed the table, another writer can list that as an ALTER, the list is set by hand
-statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:6' WHERE snapshot_id = 22
-
-statement error
-CALL ducklake_revert('lake', 22)
-----
-it renamed table "r", which a revert does not undo yet, ALTER TABLE .. RENAME TO does
-
 # snapshot 24 drops the table, which has no ALTER to undo any more
 statement ok
 DROP TABLE lake.r
@@ -204,7 +198,7 @@ COMMENT ON VIEW lake.w IS 'a view'
 statement error
 CALL ducklake_revert('lake', 26)
 ----
-it holds the change altered_view:12, only inserts, updates and deletes of rows, renamed columns, NOT NULL, defaults and
+it holds the change altered_view:12, only inserts, updates and deletes of rows, renames, NOT NULL, defaults and comments
 
 # the list is set by hand to name the view as a table
 statement ok
@@ -213,20 +207,21 @@ UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:12' WHER
 statement error
 CALL ducklake_revert('lake', 26)
 ----
-Invalid Input Error: Cannot revert snapshot 26 of branch "main": table 12 does not exist at it or the snapshot before it
+Invalid Input Error: Cannot revert snapshot 26 of branch "main": it changed no rows
 
 # and a table that the snapshot created or dropped
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:6' WHERE snapshot_id IN (12, 24)
 
-foreach snapshot 12 24
+statement error
+CALL ducklake_revert('lake', 12)
+----
+": it created table "r", which a revert does not undo yet
 
 statement error
-CALL ducklake_revert('lake', {snapshot})
+CALL ducklake_revert('lake', 24)
 ----
-": table 6 does not exist at it or the snapshot before it
-
-endloop
+": it changed no rows
 
 # snapshot 27 alters the other table of snapshot 11, the exchanged names are told ahead of it
 statement ok
@@ -235,7 +230,7 @@ COMMENT ON TABLE lake.t IS 'later'
 statement error
 CALL ducklake_revert('lake', 11)
 ----
-another column the name of column "a" of table "c", which a revert does not undo yet, ALTER TABLE .. RENAME COLUMN does
+<REGEX>:.*it exchanged column names of table "c", .* yet, ALTER TABLE .. RENAME COLUMN does by way of a third name\n.*
 
 statement ok
 DETACH lake

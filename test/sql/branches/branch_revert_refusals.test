@@ -100,12 +100,12 @@ CALL ducklake_revert('lake', 0)
 statement error
 CALL ducklake_revert('lake', 1)
 ----
-<REGEX>:.*revert snapshot 1 of branch "main": it holds the change created_table:"main"\."t", only inserts.*reverted.*
+<REGEX>:.*revert snapshot 1 of branch "main": it created table "t", which a revert does not undo yet\n.*
 
 statement error
 CALL ducklake_revert('lake', 3)
 ----
-<REGEX>:.*revert snapshot 3 of branch "main": it holds the change created_table:"main"\."u", only inserts.*reverted.*
+<REGEX>:.*revert snapshot 3 of branch "main": it created table "u", which a revert does not undo yet\n.*
 
 statement error
 CALL ducklake_revert('lake', 4)
@@ -242,7 +242,7 @@ WHERE snapshot_id = 2
 statement error
 CALL ducklake_revert('lake', 2)
 ----
-<REGEX>:.*it holds the change , only inserts.* renamed columns, NOT NULL, defaults and comments of tables are reverted.*
+<REGEX>:.*it holds the change , only inserts.* renames, NOT NULL, defaults and comments of tables are reverted.*
 
 # a commit without a list and a list that names no table changed no rows
 statement ok

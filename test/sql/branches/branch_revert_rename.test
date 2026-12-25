@@ -1,0 +1,232 @@
+# name: test/sql/branches/branch_revert_rename.test
+# description: a revert gives renamed tables and columns their old names back in the order that frees each name
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshots 1 to 6 create a schema and five tables
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CREATE TABLE lake.t_next (i INTEGER)
+
+statement ok
+CREATE TABLE lake.t_new (i INTEGER)
+
+statement ok
+CREATE TABLE lake.c (i INTEGER)
+
+statement ok
+CREATE TABLE lake.s.t_new (i INTEGER)
+
+# snapshot 7 hands the names of three tables on, one by way of another name, a table of s goes the opposite way
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t RENAME TO t_old
+
+statement ok
+ALTER TABLE lake.t_new RENAME TO T
+
+statement ok
+ALTER TABLE lake.t_next RENAME TO t_between
+
+statement ok
+ALTER TABLE lake.t_between RENAME TO t_new
+
+statement ok
+ALTER TABLE lake.c RENAME TO C
+
+statement ok
+ALTER TABLE lake.s.t_new RENAME TO t_next
+
+statement ok
+COMMIT
+
+# one call gives all of them back in one snapshot and returns a row under the name each table had ahead of it
+query TTIII rowsort
+CALL ducklake_revert('lake', 7)
+----
+main	C	0	0	0
+main	T	0	0	0
+main	t_new	0	0	0
+main	t_old	0	0	0
+s	t_next	0	0	0
+
+query T
+SELECT list(table_name ORDER BY table_id) FROM ducklake_table_info('lake')
+----
+[t, t_next, t_new, c, t_new]
+
+# the revert is reverted by what it changed, the list is set by hand to name one of its five tables
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'created_table:"main"."c"' WHERE snapshot_id = 8
+
+query TTIII rowsort
+CALL ducklake_revert('lake', 8)
+----
+main	c	0	0	0
+main	t	0	0	0
+main	t_new	0	0	0
+main	t_next	0	0	0
+s	t_new	0	0	0
+
+query T
+SELECT list(table_name ORDER BY table_id) FROM ducklake_table_info('lake')
+----
+[t_old, t_new, T, C, t_next]
+
+# snapshot 12 does the same to three columns beside a row and their other properties and renames the table
+statement ok
+CREATE TABLE lake.r (a INTEGER NOT NULL, b INTEGER, c INTEGER DEFAULT 5)
+
+statement ok
+INSERT INTO lake.r VALUES (1, 2, 3)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.r VALUES (4, 5, 6)
+
+statement ok
+ALTER TABLE lake.r RENAME COLUMN a TO d
+
+statement ok
+ALTER TABLE lake.r RENAME COLUMN c TO A
+
+statement ok
+ALTER TABLE lake.r RENAME COLUMN b TO c
+
+statement ok
+ALTER TABLE lake.r ALTER d DROP NOT NULL
+
+statement ok
+ALTER TABLE lake.r ALTER a DROP DEFAULT
+
+statement ok
+COMMENT ON COLUMN lake.r.c IS 'the second column'
+
+statement ok
+ALTER TABLE lake.r RENAME TO q
+
+statement ok
+COMMIT
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 12
+----
+created_table:"main"."q",inserted_into_table:7,altered_table:7
+
+# a table made since under the old name is in the way of the call as of a typed ALTER, the call undoes nothing
+statement ok
+CREATE TABLE lake.r (i INTEGER)
+
+statement ok
+INSERT INTO lake.q VALUES (7, 8, 9)
+
+statement error
+CALL ducklake_revert('lake', 12)
+----
+Catalog Error: Could not rename "q" to "r": another entry with this name already exists!
+
+query III
+SELECT * FROM lake.q ORDER BY d
+----
+1	2	3
+4	5	6
+7	8	9
+
+statement ok
+ALTER TABLE lake.r RENAME TO r_since
+
+query TTIII
+CALL ducklake_revert('lake', 12)
+----
+main	q	0	0	1
+
+query III
+SELECT * FROM lake.r ORDER BY a
+----
+1	2	3
+7	8	9
+
+query TTTT
+SELECT column_name, is_nullable, column_default, comment FROM duckdb_columns()
+WHERE database_name = 'lake' AND table_name = 'r' ORDER BY column_index
+----
+a	false	NULL	NULL
+b	true	NULL	NULL
+c	true	5	NULL
+
+# snapshot 17 exchanges two names, snapshot 19 creates a table under the name of one it renames
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.r RENAME TO r_between
+
+statement ok
+ALTER TABLE lake.C RENAME TO r
+
+statement ok
+ALTER TABLE lake.r_between RENAME TO C
+
+statement ok
+COMMIT
+
+statement ok
+COMMENT ON TABLE lake.C IS 'since'
+
+statement error
+CALL ducklake_revert('lake', 17)
+----
+it exchanged table names, which a revert does not undo yet, ALTER TABLE .. RENAME TO does by way of a third name
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.r RENAME TO r_old
+
+statement ok
+CREATE TABLE lake.r (i INTEGER)
+
+statement ok
+COMMIT
+
+statement error
+CALL ducklake_revert('lake', 19)
+----
+<REGEX>:.*revert snapshot 19 of branch "main": it created table "r", which a revert does not undo yet\n.*
+
+# the list is set by hand to name a view or a macro beside a table
+foreach change created_view:"main"."v" created_scalar_macro:"main"."m"
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'created_table:"main"."q",{change}' WHERE snapshot_id = 12
+
+statement error
+CALL ducklake_revert('lake', 12)
+----
+<REGEX>:.*it holds the change created_(view:"main"."v"|scalar_macro:"main"."m"), only inserts.*
+
+endloop
+
+statement ok
+DETACH lake

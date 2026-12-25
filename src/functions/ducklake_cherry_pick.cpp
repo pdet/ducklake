@@ -721,6 +721,21 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
 	}
 }
 
+//! Puts each rename behind the one that frees its new name, false where names are exchanged
+static bool OrderRenames(vector<pair<QualifiedName, QualifiedName>> &renames) {
+	for (auto begin = renames.begin(); begin != renames.end(); begin++) {
+		auto next = std::find_if(begin, renames.end(), [&](const auto &rename) {
+			return std::none_of(begin, renames.end(),
+			                    [&](const auto &other) { return &other != &rename && other.first == rename.second; });
+		});
+		if (next == renames.end()) {
+			return false;
+		}
+		std::swap(*begin, *next);
+	}
+	return true;
+}
+
 //! The ALTERs from one state of a table to another, its name aside, or none and the refusal of what they do not cover
 static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commit, const DuckLakeTableEntry &from,
                                                const DuckLakeTableEntry &to, string &refusal) {
@@ -756,6 +771,7 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 		// a default of NULL is stored as a cast of it for some types
 		return text == "NULL" || StringUtil::StartsWith(text, "CAST(NULL AS ") ? string() : text;
 	};
+	vector<pair<QualifiedName, QualifiedName>> renames;
 	// names, types and defaults are compared as they are written, equal ones can differ in the case of a name
 	for (auto &new_column : to.GetColumns().Logical()) {
 		auto &column = from.GetColumnByFieldId(to.GetFieldId(new_column.Physical()).GetFieldIndex());
@@ -765,13 +781,14 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 			              ", ALTER TABLE .. RENAME COLUMN does for a field");
 		}
 		if (column.Name().GetIdentifierName() != new_name.GetIdentifierName()) {
-			if (from.ColumnExists(new_name) && from.GetColumn(new_name).Logical() != column.Logical()) {
+			if (from.GetSortData() && from.ColumnExists(new_name) && column.Name() != new_name) {
+				// sort keys hold column names, equal ones can mean other columns
 				return refuse(StringUtil::Format("gave another column the name of column %s", new_name),
-				              " yet, ALTER TABLE .. RENAME COLUMN does");
+				              " beside a sort key yet, ALTER TABLE does");
 			}
-			alters.push_back(make_uniq<RenameColumnInfo>(entry, column.Name(), new_name));
+			renames.emplace_back(column.Name(), new_name);
 		}
-		vector<Identifier> path {new_name};
+		vector<Identifier> path {column.Name()};
 		bool was_not_null = not_null_from.count(column.Name()) > 0;
 		bool is_not_null = not_null_to.count(new_name) > 0;
 		if (is_not_null && !was_not_null) {
@@ -785,11 +802,17 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 			alters.push_back(make_uniq<SetDefaultInfo>(entry, path, std::move(new_default)));
 		}
 		if (!Value::NotDistinctFrom(column.Comment(), new_column.Comment())) {
-			auto comment = make_uniq<SetColumnCommentInfo>(entry.qualified_name, new_name, new_column.Comment(),
+			auto comment = make_uniq<SetColumnCommentInfo>(entry.qualified_name, column.Name(), new_column.Comment(),
 			                                               entry.if_not_found);
 			comment->catalog_entry_type = CatalogType::TABLE_ENTRY;
 			alters.push_back(std::move(comment));
 		}
+	}
+	if (!OrderRenames(renames)) {
+		return refuse("exchanged column names", " yet, ALTER TABLE .. RENAME COLUMN does by way of a third name");
+	}
+	for (auto &rename : renames) {
+		alters.push_back(make_uniq<RenameColumnInfo>(entry, rename.first.Name(), rename.second.Name()));
 	}
 	if (!Value::NotDistinctFrom(from.comment, to.comment)) {
 		alters.push_back(
@@ -800,37 +823,49 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 
 //! The steps that undo the ALTERs of the commit, fails unless their tables stand as the commit left them
 static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTransaction &transaction,
-                                                      const DuckLakePickedCommit &commit,
-                                                      const set<TableIndex> &altered_tables) {
+                                                      const DuckLakePickedCommit &commit) {
 	auto &catalog = transaction.GetCatalog();
 	BoundAtClause previous("version", Value::BIGINT(NumericCast<int64_t>(commit.snapshot.snapshot_id - 1)));
 	auto previous_snapshot = transaction.GetSnapshot(&previous);
 	string refusal;
 	// an ALTER of any table that has no inverse is told ahead of what later commits did
-	vector<pair<const_reference<DuckLakeTableEntry>, vector<unique_ptr<AlterInfo>>>> table_alters;
-	for (auto &table_id : altered_tables) {
-		auto before = catalog.GetEntryById(transaction, previous_snapshot, table_id);
-		auto after = catalog.GetEntryById(transaction, commit.snapshot, table_id);
-		// an expiry of another connection can take the table between two reads of the call, the list can name a view
-		if (!before || !after || after->type != CatalogType::TABLE_ENTRY) {
+	map<string, pair<const_reference<DuckLakeTableEntry>, vector<unique_ptr<AlterInfo>>>> table_alters;
+	// the name of each of these tables at the commit and the one before it
+	vector<pair<QualifiedName, QualifiedName>> names;
+	// a renamed table is listed as a created one, so every table is compared with the one before the commit
+	for (auto &entry : catalog.GetSchemaForSnapshot(transaction, commit.snapshot).GetTableIdMap()) {
+		if (entry.second.get().type != CatalogType::TABLE_ENTRY) {
+			continue;
+		}
+		auto &after = entry.second.get().Cast<DuckLakeTableEntry>();
+		auto before = catalog.GetEntryById(transaction, previous_snapshot, entry.first);
+		if (!before) {
+			// no statement is named, a DROP TABLE loses the rows that the commit moved into the table
 			DuckLakeTransaction::ThrowCannotCherryPick(
-			    commit, StringUtil::Format("table %d does not exist at it or the snapshot before it", table_id.index));
+			    commit, StringUtil::Format("it created table %s, which a revert does not undo yet", after.name));
 		}
-		auto alters = GetAlters(commit, after->Cast<DuckLakeTableEntry>(), before->Cast<DuckLakeTableEntry>(), refusal);
-		if (before->name.GetIdentifierName() != after->name.GetIdentifierName()) {
-			refusal = StringUtil::Format(
-			    "it renamed table %s, which a revert does not undo yet, ALTER TABLE .. RENAME TO does", after->name);
-		}
+		auto alters = GetAlters(commit, after, before->Cast<DuckLakeTableEntry>(), refusal);
 		if (!refusal.empty()) {
 			DuckLakeTransaction::ThrowCannotCherryPick(commit, refusal);
 		}
+		auto name = after.ParentSchema().GetQualifiedName(after.name);
+		if (before->name.GetIdentifierName() != after.name.GetIdentifierName()) {
+			AlterEntryData rename(name, OnEntryNotFound::THROW_EXCEPTION);
+			alters.push_back(make_uniq<RenameTableInfo>(rename, before->name));
+		}
 		// a table that the commit left as it was has nothing to undo
 		if (!alters.empty()) {
-			table_alters.emplace_back(after->Cast<DuckLakeTableEntry>(), std::move(alters));
+			names.emplace_back(name, name.WithName(before->name));
+			table_alters.try_emplace(name.ToString(), after, std::move(alters));
 		}
 	}
+	if (!OrderRenames(names)) {
+		DuckLakeTransaction::ThrowCannotCherryPick(commit, "it exchanged table names, which a revert does not undo "
+		                                                   "yet, ALTER TABLE .. RENAME TO does by way of a third name");
+	}
 	vector<unique_ptr<LogicalOperator>> steps;
-	for (auto &entry : table_alters) {
+	for (auto &name : names) {
+		auto &entry = table_alters.at(name.first.ToString());
 		auto &after = entry.first.get();
 		auto &table = GetAttachedTable(transaction, commit, after.GetTableId());
 		auto later_alters = GetAlters(commit, table, after, refusal);
@@ -866,7 +901,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 			reason = StringUtil::Format("CREATE TABLE .. AS FROM .. AT (VERSION => %d) writes its rows again",
 			                            commit->snapshot.snapshot_id - 1);
 		} else if (commit->revert) {
-			reason = "only inserts, updates and deletes of rows, renamed columns, NOT NULL, defaults and comments of "
+			reason = "only inserts, updates and deletes of rows, renames, NOT NULL, defaults and comments of "
 			         "tables are reverted";
 		}
 		DuckLakeTransaction::ThrowCannotCherryPick(
@@ -875,8 +910,8 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	auto changes = SnapshotChangeInformation::ParseChangesMade(commit->changes_made);
 	// what the commit did to its tables is told ahead of what holds back its rows
 	vector<unique_ptr<LogicalOperator>> alter_steps;
-	if (!changes.altered_tables.empty()) {
-		alter_steps = PlanAlters(binder, transaction, *commit, changes.altered_tables);
+	if (!changes.altered_tables.empty() || !changes.created_tables.empty()) {
+		alter_steps = PlanAlters(binder, transaction, *commit);
 		commit->runs_alters = !alter_steps.empty();
 	}
 	// each request of a metadata catalog that commits each statement reads the commits of its moment

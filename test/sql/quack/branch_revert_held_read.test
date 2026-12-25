@@ -657,7 +657,7 @@ snapshot rows 1
 statement error
 CALL ducklake_revert('lake', 2)
 ----
-<REGEX>:.*revert snapshot 2 of branch "main": it holds the change created_table:"main"\."t2", only inserts.*reverted.*
+<REGEX>:.*revert snapshot 2 of branch "main": it created table "t2", which a revert does not undo yet\n.*
 
 # the read of the two snapshot rows of a call for snapshot 2 waits, the row of snapshot 1 goes by hand
 set variable held ducklake_snapshot
