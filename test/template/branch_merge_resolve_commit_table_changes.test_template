@@ -138,7 +138,7 @@ SELECT count(*) FROM dl.made
 ----
 0
 
-# k takes both until main alters it too
+# k takes both until main gives a column the name of the one that the branch added
 statement ok con1
 BEGIN
 
@@ -150,12 +150,12 @@ SELECT source_snapshot, resolved FROM ducklake_merge_branch('dl', 'three', resol
 12	{both=[4]}
 
 statement ok con2
-COMMENT ON TABLE dl.k IS 'main'
+ALTER TABLE dl.k ADD COLUMN y INTEGER
 
 statement error con1
 COMMIT
 ----
-attempting to merge branch "three" with answers - but table 4 cannot take both any more: snapshot 29 of main altered it. Run the dry run again, in a new transaction
+attempting to merge branch "three" with answers - but table 4 cannot take both any more: main and the branch both gave a column the name "y". Run the dry run again, in a new transaction
 
 # a row of main behind the call can hold a NULL in the column the branch made NOT NULL
 statement ok con1

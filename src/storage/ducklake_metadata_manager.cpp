@@ -2207,6 +2207,42 @@ ORDER BY col.column_order;)",
 	                          ChainConjunct(source, "added", "snapshot_id"));
 }
 
+string DuckLakeMetadataManager::BothAlteredRowsQuery(const set<TableIndex> &tables, const DuckLakeBranchChain &source,
+                                                     const DuckLakeBranchChain &target, idx_t fork, idx_t head) {
+	// what a kind of version row names of the table: a column, its parent, a comment, a name or an expression
+	struct AlteredKind {
+		const char *kind;
+		const char *table_column;
+		const char *values;
+		const char *join;
+	};
+	static constexpr AlteredKind KINDS[] = {
+	    {"column", "table_id", "r.column_id, r.parent_column, NULL, r.column_name", ""},
+	    {"column_tag", "table_id", "r.column_id, NULL, r.key, NULL", ""},
+	    {"tag", "object_id", "NULL, NULL, r.key, NULL", ""},
+	    {"partition", "table_id", "k.column_id, NULL, NULL, NULL",
+	     "LEFT JOIN {METADATA_CATALOG}.ducklake_partition_column k ON k.partition_id = r.partition_id"},
+	    {"sort", "table_id", "NULL, NULL, NULL, k.expression",
+	     "LEFT JOIN {METADATA_CATALOG}.ducklake_sort_expression k ON k.sort_id = r.sort_id AND k.dialect = 'duckdb'"}};
+	vector<string> selects;
+	for (auto &altered : KINDS) {
+		auto &kind = RowKind(altered.kind);
+		selects.push_back(StringUtil::Format(
+		    R"(
+SELECT r.%s, '%s', %s,
+       CASE WHEN %s THEN 1 ELSE 0 END, CASE WHEN %s THEN 1 ELSE 0 END, CASE WHEN %s THEN 1 ELSE 0 END,
+       CASE WHEN EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s e WHERE %s AND e.row_branch_id = r.branch_id
+                         AND e.row_snapshot = r.begin_snapshot AND %s) THEN 1 ELSE 0 END, r.begin_snapshot
+FROM {METADATA_CATALOG}.%s r %s WHERE r.%s IN (%s))",
+		    altered.table_column, altered.kind, altered.values, RowVisibility(target, "r", kind, to_string(fork)),
+		    RowVisibility(target, "r", kind, to_string(head)), ChainConjunct(source, "r", "begin_snapshot"),
+		    RowVisibilityTableName(altered.kind), KeyMatches(kind, "e", "r"),
+		    ChainConjunct(source, "e", "end_snapshot"), RowTableName(altered.kind), altered.join, altered.table_column,
+		    GenerateIDList(tables)));
+	}
+	return StringUtil::Join(selects, "\nUNION ALL") + ";";
+}
+
 string DuckLakeMetadataManager::TargetRetypedColumnsQuery(TableIndex table_id, const DuckLakeBranchChain &target,
                                                           idx_t fork, idx_t head) {
 	return StringUtil::Format(R"(

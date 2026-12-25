@@ -142,7 +142,7 @@ query ITTIII
 SELECT table_id, answers, tables_in_same_snapshots, left_out_snapshots, left_out_data_files, left_out_delete_files
 FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-1	[main]	[2, 3]	2	1	0
+1	[main, both]	[2, 3]	2	1	0
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main'})
@@ -176,7 +176,7 @@ SELECT count(*) FROM dl.copied
 query TITTT
 SELECT unit, table_id, rule, main_change, answers FROM ducklake_merge_conflicts('dl', 'viewing')
 ----
-table	4	attempting to alter table with index "4" - but another transaction has altered it	altered_table	[]
+table	4	attempting to alter table with index "4" - but another transaction has altered it	altered_table	[both]
 other	NULL	attempting to create view "v" in schema "main" - but this view has been created by another transaction already	NULL	[]
 table	4	attempting to delete from table with index "4" - but another transaction has altered it	altered_table	[both]
 

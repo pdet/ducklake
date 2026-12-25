@@ -7,7 +7,9 @@
 #include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/function/table_macro_function.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_commit_state.hpp"
@@ -248,7 +250,7 @@ constexpr TableRule DELETE_ATTEMPT_RULES[] = {
 //! The rules for a table the commit altered
 constexpr TableRule ALTER_RULES[] = {
     {&SnapshotChangeInformation::dropped_tables, "alter table", "dropped it", "dropped_table", false},
-    {&SnapshotChangeInformation::altered_tables, "alter table", "altered it", "altered_table", false}};
+    {&SnapshotChangeInformation::altered_tables, "alter table", "altered it", "altered_table", true}};
 
 //! The rules for a new NOT NULL, the rows the commit checked for NULL values do not include those others inserted
 constexpr TableRule SET_NOT_NULL_RULES[] = {{&SnapshotChangeInformation::inserted_tables, "set not null on table",
@@ -265,7 +267,7 @@ constexpr TableRule DROP_RULES[] = {
 //! The rules for a table a merged snapshot renamed
 constexpr TableRule RENAME_RULES[] = {
     {&SnapshotChangeInformation::dropped_tables, "rename table", "dropped it", "dropped_table", false},
-    {&SnapshotChangeInformation::altered_tables, "rename table", "altered it", "altered_table", false},
+    {&SnapshotChangeInformation::altered_tables, "rename table", "altered it", "altered_table", true},
     {&SnapshotChangeInformation::renamed_tables, "rename table", "renamed it", "created_table", false}};
 
 //! The rules for the names and schemas of tables and for the macros they call, each with a text of its own
@@ -1461,12 +1463,14 @@ struct MergedOtherChange {
 	const char *action;
 };
 
-//! A data file the branch deleted from or added, which keeps the answer both from its table since main changed it
+//! What keeps the answer both from a table: a data file the branch deleted from or added, or two changes of the table
 struct MergeBothObstacle {
-	//! What main holds on the file: a delete file or its end, an inlined deletion, no row any more, later rows, or a
-	//! column set NOT NULL
-	enum class Kind : uint8_t { NONE, FILE_CHANGE, INLINED_DELETION, NO_ROW, LATER_ROWS, NULL_VALUE };
+	//! What main holds on the file: a delete file or its end, an inlined deletion, no row any more, later rows or a
+	//! column set NOT NULL, or that the changes of the table contradict each other
+	enum class Kind : uint8_t { NONE, FILE_CHANGE, INLINED_DELETION, NO_ROW, LATER_ROWS, NULL_VALUE, CONTRADICTION };
 	Kind kind = Kind::NONE;
+	//! Why the changes of main and of the branch to the table contradict each other
+	string contradiction;
 	DataFileIndex data_file_id;
 	//! The column main set NOT NULL
 	string column_name;
@@ -1474,9 +1478,12 @@ struct MergeBothObstacle {
 	idx_t source_snapshot = 0;
 };
 
-//! What main holds on such a data file, as a refusal of the answer both words it
+//! Why a table cannot take the answer both, as its refusal words it
 string BothObstacleText(const MergeBothObstacle &obstacle, idx_t fork, bool ended) {
 	auto file_id = obstacle.data_file_id.index;
+	if (obstacle.kind == MergeBothObstacle::Kind::CONTRADICTION) {
+		return obstacle.contradiction;
+	}
 	if (obstacle.kind == MergeBothObstacle::Kind::NULL_VALUE) {
 		return StringUtil::Format("main set column \"%s\" NOT NULL since snapshot %d, and data file %d of the branch "
 		                          "may hold a NULL in it",
@@ -1520,6 +1527,257 @@ string BothObstacleText(const MergeBothObstacle &obstacle, idx_t fork, bool ende
 	throw InvalidInputException("Cannot merge branch \"%s\", table %d cannot take both: %s", name, table_id.index,
 	                            reason);
 }
+
+//! A partition or sort key that one side gave the table
+struct BothAlteredKey {
+	string kind;
+	idx_t side;
+	idx_t begin_snapshot;
+	optional_idx column_id;
+	//! A sort key names its columns in the text of an expression
+	string expression;
+};
+
+//! A column of a table that main and the branch both altered, with what each of them did to it, main first
+struct BothAlteredColumn {
+	//! The name at the fork, empty where a side added the column
+	string fork_name;
+	//! The name at the head of main, and the names on the branch by the snapshot each begins at
+	Identifier main_name;
+	map<idx_t, Identifier> branch_names;
+	optional_idx parent;
+	bool at_fork = false;
+	bool changed[2] = {false, false};
+	//! Whether main holds the column at its head, and whether the branch left it
+	bool kept[2] = {false, false};
+
+	bool DroppedBy(idx_t side) const {
+		return at_fork && !kept[side];
+	}
+
+	//! Whether a key names the column: main's by the name at the head, the branch's by the name at its snapshot
+	bool IsNamedBy(const BothAlteredKey &key, const Identifier &column_name) const {
+		if (key.side == 0) {
+			return main_name == column_name;
+		}
+		auto next = branch_names.upper_bound(key.begin_snapshot);
+		return next != branch_names.begin() && std::prev(next)->second == column_name;
+	}
+};
+
+//! What main and the branch each did to a table that both altered, main first
+struct BothAlteredTable {
+	static constexpr idx_t NO_COLUMN = DConstants::INVALID_INDEX;
+
+	map<idx_t, BothAlteredColumn> columns;
+	//! The names each side gave to columns, by the parent of the column
+	set<pair<idx_t, Identifier>> given_names[2];
+	set<pair<idx_t, string>> comments[2];
+	set<string> changed_keys[2];
+	vector<BothAlteredKey> new_keys;
+
+	//! Takes in a row of BothAlteredRowsQuery
+	void AddRow(const QueryResultRow &row) {
+		auto kind = row.GetValue<string>(1);
+		auto column_id = OptIdx(row, 2);
+		auto parent = OptIdx(row, 3);
+		// the name of a column or the expression of a sort key
+		string text;
+		TryReadValue(row, 5, text);
+		bool at_fork = row.GetValue<bool>(6);
+		bool at_head = row.GetValue<bool>(7);
+		bool of_branch = row.GetValue<bool>(8);
+		bool ended_by_branch = row.GetValue<bool>(9);
+		auto begin_snapshot = AsIdx(row, 10);
+		if (kind == "column") {
+			auto &column = columns[column_id.GetIndex()];
+			column.parent = parent;
+			if (at_fork) {
+				column.fork_name = text;
+			}
+			if (at_head) {
+				column.main_name = Identifier(text);
+			}
+			if (at_fork || of_branch) {
+				column.branch_names.emplace(begin_snapshot, Identifier(text));
+			}
+			column.at_fork |= at_fork;
+			column.kept[0] |= at_head;
+			column.kept[1] |= (at_fork || of_branch) && !ended_by_branch;
+		}
+		const bool brought[] = {at_head, of_branch};
+		const bool changed[] = {at_head != at_fork, of_branch || ended_by_branch};
+		for (idx_t side = 0; side < 2; side++) {
+			if (!changed[side]) {
+				continue;
+			}
+			if (kind == "column") {
+				columns[column_id.GetIndex()].changed[side] = true;
+				if (brought[side]) {
+					given_names[side].emplace(IdOrNone(parent), Identifier(text));
+				}
+			} else if (kind == "partition" || kind == "sort") {
+				changed_keys[side].insert(kind);
+				if (brought[side]) {
+					new_keys.push_back({kind, side, begin_snapshot, column_id, text});
+				}
+			} else {
+				comments[side].emplace(IdOrNone(column_id), row.GetValue<string>(4));
+			}
+		}
+	}
+
+	//! Why the changes contradict each other, empty where they do not
+	string Contradiction() const {
+		auto result = ColumnContradiction();
+		if (result.empty()) {
+			result = CommentContradiction();
+		}
+		return result.empty() ? KeyContradiction() : result;
+	}
+
+private:
+	static const char *SideName(idx_t side) {
+		return side == 0 ? "main" : "the branch";
+	}
+
+	static idx_t IdOrNone(optional_idx id) {
+		return id.IsValid() ? id.GetIndex() : NO_COLUMN;
+	}
+
+	string Path(idx_t column_id) const {
+		string result;
+		for (optional_idx id = column_id; id.IsValid(); id = columns.at(id.GetIndex()).parent) {
+			auto &name = columns.at(id.GetIndex()).fork_name;
+			result = result.empty() ? name : name + "." + result;
+		}
+		return "column \"" + result + "\"";
+	}
+
+	string ColumnContradiction() const {
+		// the parents that keep a column of main, and those main dropped one from, the table under NO_COLUMN
+		set<idx_t> keeping;
+		set<idx_t> dropped_from;
+		for (auto &entry : columns) {
+			auto &column = entry.second;
+			if (column.changed[0] && column.changed[1]) {
+				return "main and the branch both changed " + Path(entry.first);
+			}
+			auto parent = IdOrNone(column.parent);
+			for (idx_t side = 0; side < 2; side++) {
+				if (column.changed[side] && parent != NO_COLUMN && columns.at(parent).DroppedBy(1 - side)) {
+					return StringUtil::Format("%s dropped %s, to which %s added a field", SideName(1 - side),
+					                          Path(parent), SideName(side));
+				}
+			}
+			if (column.kept[0] && !column.DroppedBy(1)) {
+				keeping.insert(parent);
+			}
+			if (column.DroppedBy(0)) {
+				dropped_from.insert(parent);
+			}
+		}
+		for (auto &name : given_names[0]) {
+			if (given_names[1].find(name) != given_names[1].end()) {
+				auto field = name.first == NO_COLUMN ? "a column" : "a field of " + Path(name.first);
+				return StringUtil::Format("main and the branch both gave %s the name \"%s\"", field,
+				                          name.second.GetIdentifierName());
+			}
+		}
+		for (auto &parent : dropped_from) {
+			if (keeping.find(parent) != keeping.end()) {
+				continue;
+			}
+			if (parent == NO_COLUMN) {
+				return "main and the branch together dropped every column the table had";
+			}
+			auto &column = columns.at(parent);
+			if (!column.DroppedBy(0) && !column.DroppedBy(1)) {
+				return "main and the branch together dropped every field that " + Path(parent) + " had";
+			}
+		}
+		return string();
+	}
+
+	string CommentContradiction() const {
+		for (idx_t side = 0; side < 2; side++) {
+			auto other = 1 - side;
+			for (auto &comment : comments[side]) {
+				bool of_table = comment.first == NO_COLUMN;
+				if (!of_table && columns.at(comment.first).DroppedBy(side)) {
+					// the comment left with its column
+					continue;
+				}
+				if (!of_table && columns.at(comment.first).DroppedBy(other)) {
+					return StringUtil::Format("%s dropped %s, which %s commented on", SideName(other),
+					                          Path(comment.first), SideName(side));
+				}
+				if (comments[other].find(comment) != comments[other].end()) {
+					return "main and the branch both changed the comment of " +
+					       (of_table ? "the table" : Path(comment.first));
+				}
+			}
+		}
+		return string();
+	}
+
+	//! The columns a side changed and those that hold a field it changed
+	set<idx_t> ChangedColumns(idx_t side) const {
+		set<idx_t> result;
+		for (auto &entry : columns) {
+			if (!entry.second.changed[side]) {
+				continue;
+			}
+			for (optional_idx id = entry.first; id.IsValid(); id = columns.at(id.GetIndex()).parent) {
+				result.insert(id.GetIndex());
+			}
+		}
+		return result;
+	}
+
+	set<idx_t> KeyColumns(const BothAlteredKey &key) const {
+		set<idx_t> result;
+		if (key.column_id.IsValid()) {
+			result.insert(key.column_id.GetIndex());
+		}
+		if (key.expression.empty()) {
+			return result;
+		}
+		auto expression = Parser::GetBuiltinParser().ParseSingleExpression(key.expression);
+		ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(
+		    *expression, [&](const ColumnRefExpression &colref) {
+			    for (auto &entry : columns) {
+				    if (!entry.second.parent.IsValid() && entry.second.IsNamedBy(key, colref.GetColumnName())) {
+					    result.insert(entry.first);
+				    }
+			    }
+		    });
+		return result;
+	}
+
+	string KeyContradiction() const {
+		for (auto &kind : changed_keys[0]) {
+			if (changed_keys[1].find(kind) != changed_keys[1].end()) {
+				return StringUtil::Format("main and the branch both changed the %s key", kind);
+			}
+		}
+		const set<idx_t> changed[] = {ChangedColumns(0), ChangedColumns(1)};
+		// the rows of the keys come in no order
+		set<string> contradictions;
+		for (auto &key : new_keys) {
+			auto other = 1 - key.side;
+			for (auto &column_id : KeyColumns(key)) {
+				if (changed[other].find(column_id) != changed[other].end()) {
+					contradictions.insert(
+					    StringUtil::Format("%s %s %s, which the new %s key of %s names", SideName(other),
+					                       columns.at(column_id).DroppedBy(other) ? "dropped" : "changed",
+					                       Path(column_id), key.kind, SideName(key.side)));
+				}
+			}
+		}
+		return contradictions.empty() ? string() : *contradictions.begin();
+	}
+};
 
 //! What the snapshots of a merged branch changed by table, kept for the answers of the conflicts
 struct MergedTableChanges {
@@ -2548,6 +2806,10 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		if (answered) {
 			replayed = WithoutTables(snapshot, left_out);
 			replayed_changes = WithoutRowChanges(MergedSnapshotChanges(replayed), passed);
+			for (auto &table_id : passed) {
+				replayed_changes.altered_tables.erase(table_id);
+				replayed.changes.renamed_tables.erase(table_id);
+			}
 		}
 		auto &checked = answered ? replayed : snapshot;
 		auto &checked_changes = answered ? replayed_changes : changes;
@@ -2769,9 +3031,40 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	// the data files of main the branch ended that hold a row main added behind the fork, with the snapshot of the end
 	map<DataFileIndex, idx_t> later_row_ends;
 	bool later_row_ends_read = false;
-	// the test of the answer both for a table, on the rows of both sides whatever their lists say
+	// what each side did to the tables that both altered, read once for all that the answer both is tested for
+	map<TableIndex, BothAlteredTable> both_altered;
+	set<TableIndex> both_altered_tables;
+	for (auto &table_id : own_altered_tables) {
+		bool asked = !answered || passed.find(table_id) != passed.end();
+		if (asked && all_others.altered_tables.find(table_id) != all_others.altered_tables.end()) {
+			both_altered_tables.insert(table_id);
+		}
+	}
+	// the test of the answer both for a table, on the rows of both sides
 	auto both_obstacle = [&](TableIndex table_id) {
 		MergeBothObstacle obstacle;
+		if (both_altered_tables.find(table_id) != both_altered_tables.end()) {
+			if (both_altered.empty()) {
+				auto altered_rows = read(DuckLakeMetadataManager::BothAlteredRowsQuery(
+				                             both_altered_tables, source, target_rows, fork, target_head.snapshot_id),
+				                         "the columns, comments and keys both sides changed");
+				for (auto &row : *altered_rows) {
+					both_altered[TableIndex(AsIdx(row, 0))].AddRow(row);
+				}
+			}
+			obstacle.contradiction = both_altered[table_id].Contradiction();
+			for (auto &snapshot : own) {
+				if (obstacle.contradiction.empty() && !snapshot.lost_macros.empty() &&
+				    !describe_macro_call(table_id, snapshot.lost_macros, false).empty()) {
+					obstacle.contradiction = StringUtil::Format(
+					    "snapshot %d of the branch dropped a macro that the table of main calls", snapshot.snapshot_id);
+				}
+			}
+			if (!obstacle.contradiction.empty()) {
+				obstacle.kind = MergeBothObstacle::Kind::CONTRADICTION;
+				return obstacle;
+			}
+		}
 		if (all_others.altered_tables.find(table_id) != all_others.altered_tables.end()) {
 			auto columns = read(DuckLakeMetadataManager::TargetNotNullColumnsQuery(table_id, source, target_rows, fork,
 			                                                                       target_head.snapshot_id),
@@ -2888,8 +3181,9 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 					ended = ended || row.GetValue<idx_t>(0) == obstacle.data_file_id.index;
 				}
 			}
-			// main keeps its NOT NULL column until the user drops the constraint
-			bool yet = obstacle.kind != MergeBothObstacle::Kind::NULL_VALUE;
+			// a NOT NULL of main and a contradiction stand until the user takes a change back
+			bool yet = obstacle.kind != MergeBothObstacle::Kind::NULL_VALUE &&
+			           obstacle.kind != MergeBothObstacle::Kind::CONTRADICTION;
 			ThrowCannotTakeBoth(merge, table_id, BothObstacleText(obstacle, fork, ended), yet);
 		}
 		for (idx_t i = 0; i < own.size(); i++) {
@@ -4463,7 +4757,7 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 	set<TableIndex> changed_tables;
 	for (auto &table_id : table_ids) {
 		map<FieldIndex, LogicalType> type_by_field;
-		// but for a table main altered beside the branch, which keeps the columns of main
+		// but for a table main altered, where the branch altered it too its column stats are cleared below
 		auto altered = merge.target_altered_tables.find(table_id);
 		bool keeps_columns = altered != merge.target_altered_tables.end();
 		auto columns = context.query_metadata_with_snapshot(

@@ -114,8 +114,8 @@ SELECT DISTINCT table_id, table_name, branch_change, answers, tables_in_same_sna
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
 ----
 1	again	dropped_table	[main]	[9, 10]	4
-3	two	created_table	[main]	[2, 8]	4
-5	there_back	created_table	[main]	[]	2
+3	two	created_table	[main, both]	[2, 8]	4
+5	there_back	created_table	[main, both]	[]	2
 6	moved_main	dropped_table	[main]	[]	1
 
 # main for a table alone would give its name to two tables, in any order of the names
@@ -192,13 +192,14 @@ FROM dl.kept ORDER BY of_main
 kept
 row of dev
 
-# a view in the place of the table keeps the answer from it
-foreach branch renamed dropped
+# a view in the place of the table keeps the answer main from it
+foreach branch,answers renamed,[both] dropped,[]
 
 query ITTT
-SELECT table_id, table_name, answers, tables_in_same_snapshots FROM ducklake_merge_conflicts('dl', '{branch}')
+SELECT table_id, table_name, answers::VARCHAR = '{answers}', tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', '{branch}')
 ----
-4	viewed	[]	[]
+4	viewed	true	[]
 
 statement error
 CALL ducklake_merge_branch('dl', '{branch}', resolve_tables => MAP {4: 'main'})
@@ -206,6 +207,16 @@ CALL ducklake_merge_branch('dl', '{branch}', resolve_tables => MAP {4: 'main'})
 yet, table 4 cannot take main: snapshot 10 of the branch created a view in place of it
 
 endloop
+
+# with both the table keeps the comment of main under its new name, beside the view
+statement ok
+CALL ducklake_merge_branch('dl', 'renamed', resolve_tables => MAP {4: 'both'})
+
+query TT
+SELECT (SELECT comment FROM duckdb_tables() WHERE database_name = 'dl' AND table_name = 'not_viewed'),
+    (SELECT x FROM dl.viewed)
+----
+main	1
 
 include test/template/branch_write_invariants.test_template
 

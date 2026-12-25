@@ -1,0 +1,57 @@
+# The commit of a merge with the answer both lands behind an ALTER that main made since the call
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN d INTEGER DEFAULT 5
+
+statement ok
+INSERT INTO dev.t VALUES (2, 2)
+
+statement ok
+DETACH dev
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN m INTEGER DEFAULT 6
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+2	4
+3	5
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN late INTEGER DEFAULT 7
+
+statement ok con1
+COMMIT
+
+query IIII
+SELECT i, d, m, late FROM dl.t ORDER BY i
+----
+1	5	6	7
+2	2	6	7
+
+# the snapshots of the branch stand behind the new one of main
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	{tables_altered=[1]}
+5	{tables_altered=[1]}
+6	{tables_inserted_into=[1]}
+7	{branches_merged=[dev], tables_resolved_both=[1]}

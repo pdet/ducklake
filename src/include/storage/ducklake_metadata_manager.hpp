@@ -1195,6 +1195,9 @@ public:
 	//! added to the table and the first of these that counts a NULL or has no count
 	static string TargetNotNullColumnsQuery(TableIndex table_id, const DuckLakeBranchChain &source,
 	                                        const DuckLakeBranchChain &target, idx_t fork, idx_t head);
+	//! The version rows of the columns, comments and keys of tables, with what the source and the target did to each
+	static string BothAlteredRowsQuery(const set<TableIndex> &tables, const DuckLakeBranchChain &source,
+	                                   const DuckLakeBranchChain &target, idx_t fork, idx_t head);
 	//! The columns of a table the target gave another type since the fork, each with its older and its newer type
 	static string TargetRetypedColumnsQuery(TableIndex table_id, const DuckLakeBranchChain &target, idx_t fork,
 	                                        idx_t head);

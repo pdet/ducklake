@@ -96,7 +96,6 @@ query ITTTIII
 SELECT DISTINCT table_id, table_name, answers, tables_in_same_snapshots, left_out_snapshots, left_out_data_files,
     left_out_delete_files FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
 ----
-1	old	[main]	[]	11	4	0
 1	old	[main, both]	[]	11	4	0
 4	new	[main]	[]	11	4	0
 

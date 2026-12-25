@@ -53,7 +53,7 @@ statement ok
 ALTER TABLE dev.strict ALTER COLUMN j SET NOT NULL
 
 statement ok
-ALTER TABLE dev.altered ADD COLUMN x INTEGER
+COMMENT ON TABLE dev.altered IS 'dev'
 
 foreach name strict altered plain dropped
 
@@ -89,7 +89,7 @@ INSERT INTO dl.{name} VALUES (4, NULL)
 
 endloop
 
-# only a row change of the branch takes both answers
+# a row change of the branch takes the answer both, but not in a table whose comment both sides changed
 query ITTTT
 SELECT table_id, table_name, branch_change, main_change, answers FROM ducklake_merge_conflicts('dl', 'dev')
 ----
@@ -99,12 +99,12 @@ SELECT table_id, table_name, branch_change, main_change, answers FROM ducklake_m
 3	strict	altered_table	inserted_into_table	[main]
 4	altered	altered_table	altered_table	[main]
 3	strict	deleted_from_table	inserted_into_table	[main, both]
-4	altered	deleted_from_table	altered_table	[main, both]
-4	altered	deleted_from_table	inserted_into_table	[main, both]
+4	altered	deleted_from_table	altered_table	[main]
+4	altered	deleted_from_table	inserted_into_table	[main]
 5	plain	deleted_from_table	inserted_into_table	[main, both]
 6	dropped	deleted_from_table	inserted_into_table	[main, both]
 
-# the changes of the columns stand in the way of both answers
+# a NOT NULL beside a row of main and a comment of both sides stand in the way of the answer both
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev',
     resolve_tables => MAP {1: 'both', 2: 'main', 3: 'both', 4: 'main', 5: 'both', 6: 'both', 7: 'main'})
@@ -115,7 +115,7 @@ statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev',
     resolve_tables => MAP {1: 'both', 2: 'main', 3: 'main', 4: 'both', 5: 'both', 6: 'both', 7: 'main'})
 ----
-Cannot merge branch "dev" yet, table 4 cannot take both: snapshot 18 of main altered it
+Cannot merge branch "dev", table 4 cannot take both: main and the branch both changed the comment of the table
 
 # the table that got the name of another one that takes main has to take main too, not both
 statement error

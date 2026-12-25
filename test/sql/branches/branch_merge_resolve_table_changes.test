@@ -119,13 +119,13 @@ SELECT table_id, table_name, branch_change, main_change, answers, tables_in_same
 FROM ducklake_merge_conflicts('dl', 'dev')
 ----
 1	checked	altered_table	inserted_into_table	[main]	[]
-2	added	altered_table	altered_table	[main]	[]
+2	added	altered_table	altered_table	[main, both]	[]
 2	added	inserted_into_table	altered_table	[main, both]	[]
 2	added	deleted_from_table	altered_table	[main, both]	[]
 2	added	deleted_from_table	inserted_into_table	[main, both]	[]
 3	keyed	dropped_table	altered_table	[main]	[]
 4	twice_main	created_table	created_table	[main]	[]
-5	moved	created_table	altered_table	[main]	[]
+5	moved	created_table	altered_table	[main, both]	[]
 6	away	created_table	dropped_table	[main]	[]
 7	taken	created_table	created_table	[main]	[]
 12	fresh	created_table	created_table	[main]	[]

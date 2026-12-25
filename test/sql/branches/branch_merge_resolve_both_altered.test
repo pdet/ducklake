@@ -1,0 +1,281 @@
+# name: test/sql/branches/branch_merge_resolve_both_altered.test
+# description: a table that main and the branch each altered in another part takes the answer both
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 8
+foreach name added noted keyed moved fields halves again twice
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER, s STRUCT(i INTEGER))
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 10, {'i': 1}), (2, 20, {'i': 2})
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch writes a row in front of its change of two tables and one behind it
+foreach name added fields
+
+statement ok
+INSERT INTO dev.{name} VALUES (3, 30, {'i': 3})
+
+statement ok
+ALTER TABLE dev.{name} ADD COLUMN s.d INTEGER
+
+endloop
+
+statement ok
+ALTER TABLE dev.added ADD COLUMN e INTEGER DEFAULT 5
+
+statement ok
+INSERT INTO dev.added VALUES (4, 40, {'i': 4, 'd': 4}, 4)
+
+statement ok
+COMMENT ON COLUMN dev.noted.j IS 'of dev'
+
+statement ok
+ALTER TABLE dev.noted ALTER COLUMN i SET DATA TYPE BIGINT
+
+statement ok
+COMMENT ON COLUMN dev.noted.i IS 'wide'
+
+# the key names a new column that has the name the struct had
+statement ok
+ALTER TABLE dev.keyed RENAME COLUMN s TO r
+
+statement ok
+ALTER TABLE dev.keyed ADD COLUMN s INTEGER
+
+statement ok
+ALTER TABLE dev.keyed SET SORTED BY (s, i DESC)
+
+statement ok
+ALTER TABLE dev.moved RENAME TO moved_dev
+
+statement ok
+ALTER TABLE dev.halves DROP COLUMN i
+
+# a new column under the name of the one it takes the place of, and a column that gets two names one behind the other
+statement ok
+ALTER TABLE dev.again DROP COLUMN j
+
+statement ok
+ALTER TABLE dev.again ADD COLUMN j VARCHAR DEFAULT 'new'
+
+statement ok
+ALTER TABLE dev.again ADD COLUMN s.k INTEGER
+
+statement ok
+ALTER TABLE dev.again DROP COLUMN s.i
+
+statement ok
+ALTER TABLE dev.twice RENAME COLUMN j TO k
+
+statement ok
+ALTER TABLE dev.twice RENAME COLUMN k TO l
+
+statement ok
+DETACH dev
+
+# main changes another part of each of them, it gives a column the name that the branch gave a field
+statement ok
+ALTER TABLE dl.added ADD COLUMN d INTEGER DEFAULT 6
+
+statement ok
+INSERT INTO dl.added VALUES (5, 50, {'i': 5}, 7)
+
+statement ok
+ALTER TABLE dl.noted RENAME COLUMN j TO k
+
+statement ok
+ALTER TABLE dl.keyed SET PARTITIONED BY (j)
+
+statement ok
+ALTER TABLE dl.keyed RENAME COLUMN s.i TO k
+
+statement ok
+ALTER TABLE dl.moved ALTER COLUMN j SET DATA TYPE BIGINT
+
+statement ok
+ALTER TABLE dl.fields ADD COLUMN s.m INTEGER DEFAULT 8
+
+# all that is left of this table is the new column
+statement ok
+ALTER TABLE dl.halves ADD COLUMN m INTEGER DEFAULT 7
+
+foreach name j s
+
+statement ok
+ALTER TABLE dl.halves DROP COLUMN {name}
+
+endloop
+
+statement ok
+ALTER TABLE dl.again ALTER COLUMN i SET DEFAULT 9
+
+statement ok
+COMMENT ON COLUMN dl.twice.j IS 'of main'
+
+# one statement reads what the two sides did to the tables that both altered
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query ITTTT
+SELECT table_id, table_name, branch_change, main_change, answers FROM ducklake_merge_conflicts('dl', 'dev')
+----
+1	added	inserted_into_table	altered_table	[main, both]
+1	added	altered_table	altered_table	[main, both]
+5	fields	inserted_into_table	altered_table	[main, both]
+5	fields	altered_table	altered_table	[main, both]
+2	noted	altered_table	altered_table	[main, both]
+3	keyed	altered_table	altered_table	[main, both]
+4	moved	created_table	altered_table	[main, both]
+6	halves	altered_table	altered_table	[main, both]
+7	again	altered_table	altered_table	[main, both]
+8	twice	altered_table	altered_table	[main, both]
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%''column_tag''%''partition''%''sort''%'
+----
+1
+
+# without the answer each change of the branch stays a conflict, the answer for one table leaves those of the others
+query II
+SELECT count(*), count(conflict) FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+20	20
+
+query II
+SELECT count(*), count(conflict) FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'both'})
+----
+20	16
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'both', 5: 'both', 6: 'both', 7: 'both', 8: 'both'})
+----
+17	30	{tables_inserted_into=[1]}	NULL	{both=[1]}
+18	31	{tables_altered=[1]}	NULL	{both=[1]}
+19	32	{tables_inserted_into=[5]}	NULL	{both=[5]}
+20	33	{tables_altered=[5]}	NULL	{both=[5]}
+21	34	{tables_altered=[1]}	NULL	{both=[1]}
+22	35	{tables_inserted_into=[1]}	NULL	{both=[1]}
+23	36	{tables_altered=[2]}	NULL	{both=[2]}
+24	37	{tables_altered=[2]}	NULL	{both=[2]}
+25	38	{tables_altered=[2]}	NULL	{both=[2]}
+26	39	{tables_altered=[3]}	NULL	{both=[3]}
+27	40	{tables_altered=[3]}	NULL	{both=[3]}
+28	41	{tables_altered=[3]}	NULL	{both=[3]}
+29	42	{tables_created=[main.moved_dev]}	NULL	{both=[4]}
+30	43	{tables_altered=[6]}	NULL	{both=[6]}
+31	44	{tables_altered=[7]}	NULL	{both=[7]}
+32	45	{tables_altered=[7]}	NULL	{both=[7]}
+33	46	{tables_altered=[7]}	NULL	{both=[7]}
+34	47	{tables_altered=[7]}	NULL	{both=[7]}
+35	48	{tables_altered=[8]}	NULL	{both=[8]}
+36	49	{tables_altered=[8]}	NULL	{both=[8]}
+
+# each table has the changes of both sides, a row reads a column it lacks as the default the column came with
+query IITII
+SELECT i, j, s, d, e FROM dl.added ORDER BY i
+----
+1	10	{'i': 1, 'd': NULL}	6	5
+2	20	{'i': 2, 'd': NULL}	6	5
+3	30	{'i': 3, 'd': NULL}	6	5
+4	40	{'i': 4, 'd': 4}	6	4
+5	50	{'i': 5, 'd': NULL}	7	5
+
+query IIT
+SELECT * FROM dl.fields ORDER BY i
+----
+1	10	{'i': 1, 'd': NULL, 'm': 8}
+2	20	{'i': 2, 'd': NULL, 'm': 8}
+3	30	{'i': 3, 'd': NULL, 'm': 8}
+
+query TTTTT
+SELECT table_name, column_name, data_type, column_default, comment FROM duckdb_columns()
+WHERE database_name = 'dl' AND table_name <> 'added' ORDER BY table_name, column_index
+----
+again	i	INTEGER	9	NULL
+again	s	STRUCT(k INTEGER)	NULL	NULL
+again	j	VARCHAR	'new'	NULL
+fields	i	INTEGER	NULL	NULL
+fields	j	INTEGER	NULL	NULL
+fields	s	STRUCT(i INTEGER, d INTEGER, m INTEGER)	NULL	NULL
+halves	m	INTEGER	7	NULL
+keyed	i	INTEGER	NULL	NULL
+keyed	j	INTEGER	NULL	NULL
+keyed	r	STRUCT(k INTEGER)	NULL	NULL
+keyed	s	INTEGER	NULL	NULL
+moved_dev	i	INTEGER	NULL	NULL
+moved_dev	j	BIGINT	NULL	NULL
+moved_dev	s	STRUCT(i INTEGER)	NULL	NULL
+noted	i	BIGINT	NULL	wide
+noted	k	INTEGER	NULL	of dev
+noted	s	STRUCT(i INTEGER)	NULL	NULL
+twice	i	INTEGER	NULL	NULL
+twice	l	INTEGER	NULL	of main
+twice	s	STRUCT(i INTEGER)	NULL	NULL
+
+# the rows behind the merge go by both keys, a file for each j with the newest i in front
+statement ok
+INSERT INTO dl.keyed SELECT i, 50 + i % 2, NULL, 1 FROM range(4, 8) r(i)
+
+query III
+SELECT j, count(DISTINCT filename), list(i ORDER BY file_row_number)::VARCHAR FROM dl.keyed WHERE i > 3
+GROUP BY j ORDER BY j
+----
+50	1	[6, 4]
+51	1	[7, 5]
+
+# the rows of the fork in the tables that both sides changed without writing
+query TTTT
+SELECT (SELECT list(n ORDER BY i)::VARCHAR FROM dl.noted n), (SELECT list(m ORDER BY i)::VARCHAR FROM dl.moved_dev m),
+    (SELECT list(h)::VARCHAR FROM dl.halves h), (SELECT list(a ORDER BY i)::VARCHAR FROM dl.again a)
+----
+[{'i': 1, 'k': 10, 's': {'i': 1}}, {'i': 2, 'k': 20, 's': {'i': 2}}]	[{'i': 1, 'j': 10, 's': {'i': 1}}, {'i': 2, 'j': 20, 's': {'i': 2}}]	[{'m': 7}, {'m': 7}]	[{'i': 1, 's': {'k': NULL}, 'j': new}, {'i': 2, 's': {'k': NULL}, 'j': new}]
+
+# the feed of the replayed snapshots shows the rows of the branch with the columns of both sides
+query IITIITII
+FROM dl.table_changes('added', 30, 35) ORDER BY snapshot_id
+----
+30	2	insert	3	30	{'i': 3, 'd': NULL}	5	6
+35	3	insert	4	40	{'i': 4, 'd': 4}	4	6
+
+# a snapshot of the branch shows what main held at the merge and what the branch did up to it
+query IITI
+FROM dl.added AT (VERSION => 30) ORDER BY i
+----
+1	10	{'i': 1}	6
+2	20	{'i': 2}	6
+3	30	{'i': 3}	6
+5	50	{'i': 5}	7
+
+query TT
+SELECT (SELECT list(a ORDER BY i) FROM dl.again a AT (VERSION => 44)),
+    (SELECT list(k ORDER BY i) FROM dl.twice AT (VERSION => 48))
+----
+[{'i': 1, 's': {'i': 1}}, {'i': 2, 's': {'i': 2}}]	[10, 20]
