@@ -1150,7 +1150,8 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::TypePromotion(const DuckLakeFiel
 		    source_id.Name(), source_type, target);
 	}
 	bool widens_float = source_type.id() == LogicalTypeId::FLOAT && target.id() == LogicalTypeId::DOUBLE;
-	bool refines_timestamp = IsTimestampWithoutTimeZone(source_type) && IsTimestampWithoutTimeZone(target);
+	bool refines_timestamp = (IsTimestampWithoutTimeZone(source_type) && IsTimestampWithoutTimeZone(target)) ||
+	                         (StatsBoundsRequireOffset(source_type) && StatsBoundsRequireOffset(target));
 	if ((widens_float || refines_timestamp) && ParentCatalog().Cast<DuckLakeCatalog>().OnBranch()) {
 		// the bounds of a file are one row for every lineage that reads it
 		DuckLakeCatalog::ThrowUnsupportedOnBranch("type changes that rewrite file statistics",
