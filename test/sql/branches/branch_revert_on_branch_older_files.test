@@ -99,7 +99,7 @@ CALL ducklake_revert('dev', 4)
 ----
 main	t	1	1	0
 
-# the file of 6 dates two rows of u at 7, the others went with the data file
+# the file of 6 dates two rows of u at 7, the last row went with the data file
 query TTIII
 CALL ducklake_revert('dev', 7)
 ----
