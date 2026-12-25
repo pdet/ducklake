@@ -31,7 +31,7 @@ COMMIT
 query III
 SELECT min_value, max_value, CAST(contains_null AS BOOLEAN) FROM meta.ducklake_table_column_stats
 ----
-0.2	0.2	true
+0.20000000298023224	0.20000000298023224	true
 
 query II
 SELECT count(*), count(c) FROM ducklake.t

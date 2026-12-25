@@ -452,6 +452,7 @@ FROM parquet_full_metadata(%s)
 			if (column.skip_bounds) {
 				stats.ClearBounds();
 			}
+			stats.WriteFloatBoundsAsDouble();
 
 			stats.has_null_count = TryGetCount(stats_entry.GetChildValue<3>(), stats.null_count);
 			stats.has_num_values = TryGetCount(stats_entry.GetChildValue<4>(), stats.num_values);

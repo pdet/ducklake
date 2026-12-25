@@ -103,6 +103,8 @@ public:
 	void ClearBounds();
 	//! Rewrite FLOAT bounds as the DOUBLE values they widen to
 	void WidenFloatBounds();
+	//! Write FLOAT bounds with the digits of their DOUBLE values, a file read as either type has the right bounds then
+	void WriteFloatBoundsAsDouble();
 	//! Rewrite bounds of the source type as the values they cast to, dropping the bounds that do not cast
 	//! Returns the first exact bound that does not cast
 	optional<string> CastBoundsFrom(const LogicalType &source);

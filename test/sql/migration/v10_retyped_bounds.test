@@ -141,3 +141,23 @@ JOIN config_meta.ducklake_table tbl USING (table_id) ORDER BY tbl.table_name
 ----
 r	NULL
 ts	NULL
+
+# the bounds that DuckDB 2.0.1 stores in a v1.1 catalog when it writes the FLOAT values to a file after the change
+statement ok
+UPDATE config_meta.ducklake_file_column_stats SET min_value = '0.1', max_value = '0.1'
+WHERE table_id = (SELECT table_id FROM config_meta.ducklake_table WHERE table_name = 'r')
+
+statement ok
+UPDATE config_meta.ducklake_table_column_stats SET min_value = '0.1', max_value = '0.1'
+WHERE table_id = (SELECT table_id FROM config_meta.ducklake_table WHERE table_name = 'r')
+
+statement ok
+DETACH config_lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS config_lake (DATA_PATH '{DATA_PATH}/v10_retyped_bounds_files', METADATA_CATALOG 'config_meta', AUTOMATIC_MIGRATION TRUE)
+
+query II
+SELECT count(*), (SELECT max(f) FROM config_lake.r) FROM config_lake.r WHERE f = 0.10000000149011612
+----
+1	0.10000000149011612
