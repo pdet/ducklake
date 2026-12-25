@@ -105,10 +105,10 @@ struct DuckLakeDeleteMap {
 		delete_data_map.emplace(filename, std::move(delete_data));
 	}
 
-	//! The inlined deletions that a scan read of a data file, a table can hold its path more than once
+	//! The inlined deletions that any scan read of a data file, a table can hold its path more than once
 	void AddInlinedDeletions(DataFileIndex file_id, const set<idx_t> &inlined_deletions) {
 		lock_guard<mutex> guard(lock);
-		inlined_deletions_map.emplace(file_id.index, inlined_deletions);
+		inlined_deletions_map[file_id.index].insert(inlined_deletions.begin(), inlined_deletions.end());
 	}
 
 	set<idx_t> GetInlinedDeletions(DataFileIndex file_id) {
