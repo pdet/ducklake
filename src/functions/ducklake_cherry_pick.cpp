@@ -740,7 +740,8 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 	}
 	auto lost = from.GetNewFields(to);
 	if (!lost.empty()) {
-		return refuse("added " + field_text(*from.GetFieldId(*lost.begin())), " yet, ALTER TABLE .. DROP COLUMN does");
+		// no statement is named, a DROP COLUMN loses the values that the commit or a later one moved into the column
+		return refuse("added " + field_text(*from.GetFieldId(*lost.begin())), " yet");
 	}
 	if (!from.HasSameKeys(to)) {
 		return refuse("changed the partition key, the sort key or the name of a column in the sort key",
@@ -821,11 +822,6 @@ static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTr
 			    "it renamed table %s, which a revert does not undo yet, ALTER TABLE .. RENAME TO does", after->name);
 		}
 		if (!refusal.empty()) {
-			// the refusal names a statement for the table, another one can have its old name by now
-			auto &table = GetAttachedTable(transaction, commit, table_id);
-			if (table.name.GetIdentifierName() != after->name.GetIdentifierName()) {
-				refusal += StringUtil::Format(", the attached branch calls the table %s", table.name);
-			}
 			DuckLakeTransaction::ThrowCannotCherryPick(commit, refusal);
 		}
 		// a table that the commit left as it was has nothing to undo
