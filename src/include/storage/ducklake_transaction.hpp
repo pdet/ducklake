@@ -484,8 +484,8 @@ public:
 	shared_ptr<DuckLakePickedCommit> BindPickedCommit(const string &branch_name, idx_t snapshot_id, bool revert);
 	//! Reads the bound commit, with an end its range as well, over its chain, fails unless it is picked or reverted
 	void ReadPickedCommit(DuckLakePickedCommit &commit, optional_idx end_snapshot_id);
-	//! Reads the snapshots of the attached branch that hold inserts of the bound commit, by table and id
-	map<TableIndex, map<idx_t, DuckLakePickedCommit>> ReadPickedCopies(const DuckLakePickedCommit &commit);
+	//! Reads by table what the commits of a call inserted and what of the attached branch can hold rows of them
+	map<TableIndex, DuckLakeTableInserts> ReadPickedCopies(const DuckLakePickedCommit &commit);
 	//! Refuses a revert whose snapshots this transaction expired, fails when the branch or a found snapshot row is gone
 	void CheckPickedSource(const DuckLakePickedCommit &commit);
 	//! Notes that the client plans a call of the function, fails in a shared transaction or while a noted query runs

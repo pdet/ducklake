@@ -337,10 +337,13 @@ public:
 	static void CheckPickedSnapshotRows(const DuckLakePickedCommit &commit, const set<pair<idx_t, idx_t>> &existing);
 	//! Fails when a commit this transaction picked or reverted or the snapshot before it lost its snapshot row since
 	void CheckPickedSnapshotsExist(const DuckLakeCommitContext &context) const;
-	//! The snapshots of a chain that hold inserts of a picked call by table and id, up to the read snapshot or since
-	static map<TableIndex, map<idx_t, DuckLakePickedCommit>>
-	HeldInserts(const std::function<unique_ptr<QueryResult>(string)> &executor, const DuckLakeBranchChain &chain,
-	            const DuckLakePickedCommit &commit, bool since_snapshot);
+	//! The inserts of the commits of a call by table with those of the branch that can hold rows of them
+	//! The branch is read up to the read snapshot, with the calls of this transaction, or since that snapshot
+	map<TableIndex, DuckLakeTableInserts> HeldInserts(const std::function<unique_ptr<QueryResult>(string)> &executor,
+	                                                  const DuckLakeBranchChain &chain,
+	                                                  const DuckLakePickedCommit &commit, bool since_snapshot) const;
+	//! The inserts of the picks and reverts of this transaction into the tables that still hold inserts of it
+	vector<pair<TableIndex, shared_ptr<DuckLakePickedInserts>>> LocalInserts() const;
 	//! A commit of a call that an earlier pick inserted for into a table this transaction still inserts into
 	optional_idx InsertsPicked(const DuckLakePickedCommit &commit) const;
 	//! Fails when a commit since the snapshot of this transaction holds inserts of a commit it picked

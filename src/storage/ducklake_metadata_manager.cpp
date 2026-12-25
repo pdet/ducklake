@@ -2281,14 +2281,21 @@ string DuckLakeMetadataManager::MovedSnapshotsQuery(const set<idx_t> &old_branch
 	                          GenerateIDList(old_branch_ids));
 }
 
-string DuckLakeMetadataManager::NamedSnapshotsQuery(const DuckLakeBranchChain &chain, const set<string> &names,
-                                                    bool since_snapshot) {
+string DuckLakeMetadataManager::NamedSnapshotsQuery(const set<string> &names) {
+	// a revert names its commit behind a minus
+	vector<string> filters {"c.changes_made LIKE '%:-%'"};
+	if (StringUtil::StartsWith(*names.begin(), "-")) {
+		// the rows that a revert brought back can have the names of every snapshot that inserted
+		filters.push_back("c.changes_made LIKE '%insert%'");
+	}
 	map<idx_t, set<idx_t>> snapshots;
 	for (auto &name : names) {
+		if (StringUtil::StartsWith(name, "-")) {
+			continue;
+		}
 		auto snapshot_id = StringUtil::ToUnsigned(name.substr(name.find('.') + 1));
 		snapshots[StringUtil::ToUnsigned(name)].insert(snapshot_id);
 	}
-	vector<string> filters;
 	for (auto &branch : snapshots) {
 		auto snapshot_ids = GenerateIDList(branch.second);
 		// a list that holds another name of the branch is passed over where it is parsed
@@ -2299,11 +2306,11 @@ string DuckLakeMetadataManager::NamedSnapshotsQuery(const DuckLakeBranchChain &c
 		    branch.first, snapshot_ids, branch.first, snapshot_ids, branch.first, name));
 	}
 	return StringUtil::Format(
-	    "SELECT c.branch_id, c.snapshot_id, COALESCE(c.changes_made, ''), m.old_branch_id, m.old_snapshot_id FROM "
-	    "{METADATA_CATALOG}.ducklake_snapshot_changes c LEFT JOIN {METADATA_CATALOG}.ducklake_snapshot_remap m ON "
-	    "m.branch_id = c.branch_id AND m.new_snapshot_id = c.snapshot_id WHERE %s AND c.snapshot_id %s {SNAPSHOT_ID} "
-	    "AND (%s);",
-	    ChainConjunct(chain, "c", "snapshot_id"), since_snapshot ? ">" : "<=", StringUtil::Join(filters, " OR "));
+	    "SELECT c.branch_id, c.snapshot_id, COALESCE(c.changes_made, ''), m.old_branch_id, m.old_snapshot_id, "
+	    "c.snapshot_id > {SNAPSHOT_ID} FROM {METADATA_CATALOG}.ducklake_snapshot_changes c LEFT JOIN "
+	    "{METADATA_CATALOG}.ducklake_snapshot_remap m ON m.branch_id = c.branch_id AND m.new_snapshot_id = "
+	    "c.snapshot_id WHERE %s ORDER BY c.snapshot_id;",
+	    StringUtil::Join(filters, " OR "));
 }
 
 string DuckLakeMetadataManager::RecordMergedSnapshotsSql(const DuckLakeBranchMerge &merge) {

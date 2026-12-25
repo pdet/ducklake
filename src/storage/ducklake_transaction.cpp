@@ -3188,14 +3188,14 @@ void DuckLakeTransaction::ReadPickedRange(DuckLakePickedCommit &commit, idx_t en
 	commit.snapshots_found = true;
 }
 
-map<TableIndex, map<idx_t, DuckLakePickedCommit>>
-DuckLakeTransaction::ReadPickedCopies(const DuckLakePickedCommit &commit) {
+map<TableIndex, DuckLakeTableInserts> DuckLakeTransaction::ReadPickedCopies(const DuckLakePickedCommit &commit) {
 	auto read = [&](string query) {
 		auto result = GetMetadataManager().Query(GetSnapshot(), query);
 		result->ThrowIfError("Failed to read the changes of the attached branch from DuckLake: ");
 		return result;
 	};
-	return DuckLakeTransactionState::HeldInserts(read, ducklake_catalog.AttachedChain(), commit, false);
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	return state->HeldInserts(read, ducklake_catalog.AttachedChain(), commit, false);
 }
 
 void DuckLakeTransaction::CheckPickedSource(const DuckLakePickedCommit &commit) {

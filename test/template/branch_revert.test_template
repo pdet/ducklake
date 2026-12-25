@@ -105,7 +105,7 @@ query ITTTTI
 SELECT snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id
 FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 5
 ----
-5	{insert_kind}:1,{delete_kind}:1,reverted_snapshot:3	NULL	NULL	NULL	0
+5	{insert_kind}:1,{delete_kind}:1,{insert_kind}:1:-0.3,reverted_snapshot:3	NULL	NULL	NULL	0
 
 # its feed is the feed of snapshot 3 with the images exchanged, the row that stands again under its new row id
 query IITIT

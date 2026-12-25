@@ -1218,6 +1218,10 @@ string PickedSnapshotName(idx_t branch_id, idx_t snapshot_id) {
 vector<string> PickedSnapshotNames(const DuckLakePickedCommit &commit, const SnapshotChangeInformation &changes,
                                    TableIndex table_id) {
 	vector<string> names {PickedSnapshotName(commit.snapshot.branch_id, commit.snapshot.snapshot_id)};
+	if (commit.revert) {
+		// a revert names its commit behind a minus
+		return {"-" + names[0]};
+	}
 	for (auto &moved : commit.moved_from) {
 		names.push_back(PickedSnapshotName(moved.first, moved.second));
 	}
@@ -1230,21 +1234,117 @@ vector<string> PickedSnapshotNames(const DuckLakePickedCommit &commit, const Sna
 	return names;
 }
 
-//! Every name of the inserts of a call with their table, and the snapshots of its commits that made them
-map<pair<string, TableIndex>, set<idx_t>> NamedInserts(const DuckLakePickedCommit &call) {
-	map<pair<string, TableIndex>, set<idx_t>> inserts;
+//! The inserts of each commit of a call by table, the names of their rows stand for the given snapshot
+vector<pair<TableIndex, shared_ptr<DuckLakePickedInserts>>> NamedInserts(const DuckLakePickedCommit &call,
+                                                                         const string &snapshot = string()) {
+	vector<pair<TableIndex, shared_ptr<DuckLakePickedInserts>>> result;
 	for (auto snapshot_id = call.snapshot.snapshot_id; snapshot_id <= call.Last().snapshot.snapshot_id; snapshot_id++) {
 		auto &commit = call.At(snapshot_id);
 		auto changes = SnapshotChangeInformation::ParseChangesMade(commit.changes_made);
 		auto &tables = changes.inserted_tables;
 		tables.insert(changes.tables_inserted_inlined.begin(), changes.tables_inserted_inlined.end());
-		for (auto &table_id : tables) {
+		for (auto &table_id : commit.revert ? commit.inserted_tables : tables) {
+			auto inserts = make_shared_ptr<DuckLakePickedInserts>();
+			inserts->commit = commit;
 			for (auto &name : PickedSnapshotNames(commit, changes, table_id)) {
-				inserts[make_pair(name, table_id)].insert(snapshot_id);
+				inserts->names.snapshots[name].insert(snapshot);
+				if (!StringUtil::StartsWith(name, "-")) {
+					continue;
+				}
+				// the name of a revert holds the branch and the id of its commit behind the minus
+				DuckLakeRevertedSnapshot reverted;
+				reverted.name = name;
+				reverted.commit.revert = true;
+				reverted.commit.snapshot.branch_id = StringUtil::ToUnsigned(name.substr(1));
+				reverted.commit.snapshot.snapshot_id = StringUtil::ToUnsigned(name.substr(name.find('.') + 1));
+				inserts->reverted.push_back(std::move(reverted));
+				inserts->brought_back = true;
+			}
+			result.emplace_back(table_id, std::move(inserts));
+		}
+	}
+	return result;
+}
+
+//! Every name that a row of the inserts can have, one that a revert can have brought back has those of its insert
+const DuckLakeRowNames &PossibleNames(DuckLakePickedInserts &inserts) {
+	auto &names = inserts.possible_names;
+	if (names.snapshots.empty()) {
+		names = inserts.names;
+		for (auto &reverted : inserts.reverted) {
+			for (auto &deleted : reverted.inserts) {
+				names.Add(PossibleNames(*deleted));
 			}
 		}
 	}
-	return inserts;
+	return names;
+}
+
+//! Links each revert to the inserts it can have brought back, adds those of the branch that can share a row with a call
+void LinkInserts(DuckLakeTableInserts &table, const vector<shared_ptr<DuckLakePickedInserts>> &inserts,
+                 const DuckLakeBranchChain &attached) {
+	auto &called = table.called;
+	auto &source = called[0]->commit.chain;
+	map<string, shared_ptr<DuckLakePickedInserts>> kept_rows;
+	auto entries = called;
+	entries.insert(entries.end(), inserts.begin(), inserts.end());
+	for (idx_t entry_idx = 0; entry_idx < entries.size(); entry_idx++) {
+		for (auto &reverted : entries[entry_idx]->reverted) {
+			auto &commit = reverted.commit;
+			auto &snapshot = commit.snapshot;
+			commit.chain = DuckLakeBranchChain::OfBranch(snapshot.branch_id);
+			for (auto &chain : {source, attached}) {
+				if (chain.Contains(snapshot.branch_id, snapshot.snapshot_id)) {
+					commit.chain = chain;
+				}
+			}
+			bool inherited = false;
+			for (auto &deleted : inserts) {
+				if (deleted->IsAhead(commit)) {
+					reverted.inserts.push_back(deleted);
+					inherited |= deleted->held;
+				}
+			}
+			if (inherited && commit.chain.BranchId() != attached.BranchId()) {
+				// the attached branch reads rows that the reverted snapshot deleted, and not the delete
+				auto rows = make_shared_ptr<DuckLakePickedInserts>();
+				rows->commit = commit;
+				rows->names.snapshots[reverted.name].insert(string());
+				rows->held = true;
+				// behind another revert nothing tells which of the rows the call brings back
+				rows->exact = entry_idx < called.size();
+				kept_rows.emplace(reverted.name, std::move(rows));
+			}
+		}
+	}
+	for (auto &rows : kept_rows) {
+		entries.push_back(rows.second);
+	}
+	DuckLakeRowNames held_names;
+	for (auto &entry : entries) {
+		if (entry->held) {
+			held_names.Add(PossibleNames(*entry));
+		}
+	}
+	set<string> shared_names;
+	for (auto &entry : called) {
+		auto names = PossibleNames(*entry).Shared(held_names);
+		shared_names.insert(names.begin(), names.end());
+	}
+	auto is_apart = [&](const shared_ptr<DuckLakePickedInserts> &entry) {
+		auto &names = PossibleNames(*entry).snapshots;
+		return std::none_of(shared_names.begin(), shared_names.end(),
+		                    [&](const string &name) { return names.count(name) > 0; });
+	};
+	for (auto &entry : entries) {
+		if (entry->held && !is_apart(entry)) {
+			table.held.push_back(entry);
+		}
+		for (auto &reverted : entry->reverted) {
+			auto &deleted = reverted.inserts;
+			deleted.erase(std::remove_if(deleted.begin(), deleted.end(), is_apart), deleted.end());
+		}
+	}
 }
 
 //! What a snapshot of one side of a merge changed
@@ -1562,21 +1662,42 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 
 } // namespace
 
-map<TableIndex, map<idx_t, DuckLakePickedCommit>>
+vector<pair<TableIndex, shared_ptr<DuckLakePickedInserts>>> DuckLakeTransactionState::LocalInserts() const {
+	TransactionChangeInformation changes;
+	AddDataChanges(changes);
+	vector<pair<TableIndex, shared_ptr<DuckLakePickedInserts>>> result;
+	for (auto &commit : picked_commits) {
+		for (auto &table : NamedInserts(commit)) {
+			// the transaction can have deleted the rows of its call again
+			if (changes.tables_inserted_into.count(table.first) > 0 ||
+			    changes.tables_inserted_inlined.count(table.first) > 0) {
+				table.second->held = true;
+				table.second->local = true;
+				result.push_back(table);
+			}
+		}
+	}
+	return result;
+}
+
+map<TableIndex, DuckLakeTableInserts>
 DuckLakeTransactionState::HeldInserts(const std::function<unique_ptr<QueryResult>(string)> &executor,
                                       const DuckLakeBranchChain &chain, const DuckLakePickedCommit &commit,
-                                      bool since_snapshot) {
-	map<TableIndex, map<idx_t, DuckLakePickedCommit>> held;
-	auto inserts = NamedInserts(commit);
+                                      bool since_snapshot) const {
+	map<TableIndex, DuckLakeTableInserts> tables;
 	set<string> names;
-	for (auto &insert : inserts) {
-		names.insert(insert.first.first);
+	for (auto &table : NamedInserts(commit)) {
+		for (auto &name : table.second->names.snapshots) {
+			names.insert(name.first);
+		}
+		tables[table.first].called.push_back(table.second);
 	}
 	if (names.empty()) {
 		// the check of the removed rows answers for a commit that inserted none
-		return held;
+		return tables;
 	}
-	auto result = executor(DuckLakeMetadataManager::NamedSnapshotsQuery(chain, names, since_snapshot));
+	map<TableIndex, vector<shared_ptr<DuckLakePickedInserts>>> inserts;
+	auto result = executor(DuckLakeMetadataManager::NamedSnapshotsQuery(names));
 	for (auto &row : *result) {
 		DuckLakePickedCommit copy;
 		copy.chain = chain;
@@ -1586,28 +1707,31 @@ DuckLakeTransactionState::HeldInserts(const std::function<unique_ptr<QueryResult
 		if (!row.IsNull(3)) {
 			copy.moved_from.emplace_back(row.GetValue<idx_t>(3), row.GetValue<idx_t>(4));
 		}
-		for (auto &insert : NamedInserts(copy)) {
-			auto commits = inserts.find(insert.first);
-			if (commits != inserts.end()) {
-				auto &held_copy = held[insert.first.second].emplace(copy.snapshot.snapshot_id, copy).first->second;
-				held_copy.held_commits.insert(commits->second.begin(), commits->second.end());
-			}
+		auto name = PickedSnapshotName(copy.snapshot.branch_id, copy.snapshot.snapshot_id);
+		for (auto &table : NamedInserts(copy, name)) {
+			table.second->held = chain.Contains(copy.snapshot.branch_id, copy.snapshot.snapshot_id) &&
+			                     row.GetValue<bool>(5) == since_snapshot;
+			inserts[table.first].push_back(table.second);
 		}
 	}
-	return held;
+	if (!since_snapshot) {
+		for (auto &table : LocalInserts()) {
+			inserts[table.first].push_back(table.second);
+		}
+	}
+	for (auto &table : tables) {
+		LinkInserts(table.second, inserts[table.first], chain);
+	}
+	return tables;
 }
 
 optional_idx DuckLakeTransactionState::InsertsPicked(const DuckLakePickedCommit &commit) const {
-	TransactionChangeInformation changes;
-	AddDataChanges(changes);
-	auto inserts = NamedInserts(commit);
-	for (auto &earlier : picked_commits) {
-		for (auto &insert : NamedInserts(earlier)) {
-			auto commits = inserts.find(insert.first);
-			// the transaction can have deleted the rows of its pick again
-			if (commits != inserts.end() && (changes.tables_inserted_into.count(insert.first.second) > 0 ||
-			                                 changes.tables_inserted_inlined.count(insert.first.second) > 0)) {
-				return *commits->second.begin();
+	auto local_inserts = LocalInserts();
+	for (auto &table : NamedInserts(commit)) {
+		for (auto &local : local_inserts) {
+			if (local.first == table.first && !local.second->commit.revert &&
+			    !table.second->names.Shared(local.second->names).empty()) {
+				return table.second->commit.snapshot.snapshot_id;
 			}
 		}
 	}
@@ -1616,10 +1740,21 @@ optional_idx DuckLakeTransactionState::InsertsPicked(const DuckLakePickedCommit 
 
 void DuckLakeTransactionState::CheckPickedOnce(const DuckLakeCommitContext &context) const {
 	for (auto &commit : picked_commits) {
-		auto held = HeldInserts(context.conflict_query_executor, context.commit_chain, commit, true);
-		if (!held.empty()) {
-			auto &copy = held.begin()->second.begin()->second;
-			ThrowPickConflict(commit.At(*copy.held_commits.begin()), "added it to the attached branch already");
+		if (commit.revert) {
+			// a revert asks for no copy of its rows
+			continue;
+		}
+		for (auto &table : HeldInserts(context.conflict_query_executor, context.commit_chain, commit, true)) {
+			for (auto &called : table.second.called) {
+				for (auto &copy : table.second.held) {
+					if (called->possible_names.Shared(copy->possible_names).empty()) {
+						continue;
+					}
+					ThrowPickConflict(called->commit, called->names.Shared(copy->names).empty()
+					                                      ? "added rows to the attached branch that can be its own"
+					                                      : "added it to the attached branch already");
+				}
+			}
 		}
 	}
 }
@@ -2480,16 +2615,9 @@ void AddPickedChangeInfo(vector<string> &changes_made, const DuckLakePickedCommi
                          const TransactionChangeInformation &changes) {
 	auto picked = SnapshotChangeInformation::ParseChangesMade(commit.changes_made);
 	if (commit.revert) {
-		// a revert names its commit behind a minus, in the tables that it only brings rows back to
-		auto restored_tables = picked.tables_deleted_from;
-		restored_tables.insert(picked.tables_deleted_inlined.begin(), picked.tables_deleted_inlined.end());
-		for (auto tables : {&picked.inserted_tables, &picked.tables_inserted_inlined}) {
-			for (auto &table_id : *tables) {
-				restored_tables.erase(table_id);
-			}
-		}
+		// a revert names its commit in the tables that it brought rows back to
 		picked = SnapshotChangeInformation();
-		picked.inserted_tables = std::move(restored_tables);
+		picked.inserted_tables = commit.inserted_tables;
 	}
 	auto add_tables = [&](const set<TableIndex> &picked_tables, const set<TableIndex> &tables,
 	                      const char *change_type) {
