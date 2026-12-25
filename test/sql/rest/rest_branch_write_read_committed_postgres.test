@@ -45,11 +45,17 @@ SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest
 
 set variable rest_server <variable:rest_listen_uri>
 
-# a commit under the prefix of the branch answers 400
+# a commit under the prefix of the branch answers 400, it carries the token of dev
+statement ok
+SET VARIABLE token_value = (SELECT (response->'$.catalog_token')::VARCHAR
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_dev&branch=dev', ''))
+
+set variable dev_token <variable:token_value>
+
 query II
 SELECT status, response->>'$.error.message'
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
-    '{"branch_id": 1, "requests": []}')
+    '{"catalog_token": {dev_token}, "requests": []}')
 ----
 400	Cannot write to "rest_lake_dev", which is attached in read-only mode
 

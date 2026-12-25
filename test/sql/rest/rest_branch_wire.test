@@ -163,14 +163,14 @@ SELECT (SELECT list(v ORDER BY v) FROM rest_lake.p), (SELECT list(v ORDER BY v) 
 ----
 [a, b, c, d, e]	[a]	[a, c]	[a, c]
 
-# a config that names the branch of the catalog returns the name, behind the members a catalog at main returns
+# a config that names the branch of the catalog returns its name and a token, behind the members that main returns
 query IIII
 SELECT dev.status, json_keys(dev.response), dev.response->>'$.overrides.prefix',
     (dev.response->'$.endpoints') = (main.response->'$.endpoints')
 FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_dev&branch=dev', '') dev,
     ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake', '') main
 ----
-200	[defaults, overrides, endpoints, branch_name]	rest_lake_dev	true
+200	[defaults, overrides, endpoints, branch_name, catalog_token]	rest_lake_dev	true
 
 # the name is compared without case and returned as the catalog was attached, a slash is a character of the name
 query II
@@ -722,6 +722,53 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake/tables/2/scan
 ----
 404	Catalog
 
+# the tokens of dev and of its branch
+statement ok
+SET VARIABLE token_value = (SELECT (response->'$.catalog_token')::VARCHAR
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_dev&branch=dev', ''))
+
+set variable dev_token <variable:token_value>
+
+statement ok
+SET VARIABLE token_value = (SELECT (response->'$.catalog_token')::VARCHAR
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_feature&branch=team%2Ffeature', ''))
+
+set variable feature_token <variable:token_value>
+
+# a scan and a request for changes with the token of another catalog are refused, at the prefix of dev and of main
+foreach prefix rest_lake rest_lake_dev
+
+foreach request scan changes
+
+query II
+SELECT status, replace(response->>'$.error.message', '"{prefix}"', 'the prefix')
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/{prefix}/tables/1/{request}',
+    '{"catalog_token": {feature_token}, "changes": "insertions", "start_snapshot_id": 0}')
+----
+400	The DuckLake REST server serves another DuckLake or branch under the prefix than the one this client is attached to: detach the catalog and attach it again
+
+endloop
+
+endloop
+
+# with the token of dev they are answered, beside a page token they are refused as with any other member
+foreach request scan changes
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/1/{request}',
+    '{"catalog_token": {dev_token}, "changes": "insertions", "start_snapshot_id": 0}')
+----
+200
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/1/{request}',
+    '{"catalog_token": {dev_token}, "page_token": "0.0"}')
+----
+400	A request with a page_token cannot have other members: they are the ones of the request that returned it
+
+endloop
+
 # the snapshots, the file events and the rows of main ahead of the commits to the branch
 statement ok rest_db:rest_server_con
 CREATE MACRO lake_state() AS (SELECT md5(string_agg(row_text, chr(10) ORDER BY row_text)) FROM (
@@ -733,9 +780,10 @@ CREATE MACRO lake_state() AS (SELECT md5(string_agg(row_text, chr(10) ORDER BY r
 statement ok rest_db:rest_server_con
 SET VARIABLE state_before = lake_state()
 
-# a commit to the branch names its id and is a snapshot of the branch, alone and in a group
+# a commit to the branch carries its token and is a snapshot of the branch, alone and in a group
 statement ok
-SET VARIABLE body = (SELECT json_merge_patch(body, '{"branch_id": 1}') FROM commits WHERE snapshot_id = 8)
+SET VARIABLE body = (SELECT json_merge_patch(body, '{"catalog_token": {dev_token}}') FROM commits
+    WHERE snapshot_id = 8)
 
 query II
 SELECT status, response->>'$.snapshot.snapshot_id'
@@ -760,7 +808,8 @@ SET ducklake_debug_rest_commit_hold=2
 concurrentloop i 0 2
 
 statement ok
-SET VARIABLE body = (SELECT json_merge_patch(body, '{"branch_id": 1}') FROM commits WHERE snapshot_id = 8)
+SET VARIABLE body = (SELECT json_merge_patch(body, '{"catalog_token": {dev_token}}') FROM commits
+    WHERE snapshot_id = 8)
 
 statement ok
 INSERT INTO outcomes SELECT status, response->>'$.snapshot.snapshot_id'

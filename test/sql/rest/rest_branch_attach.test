@@ -86,6 +86,7 @@ ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'other')
 The DuckLake REST server serves branch "dev" under "rest_lake_dev", not branch "other": a branch is served under a prefix of its own
 
 # an attach at main reads the metadata, an attach at a branch lists the branches and checks its branch in each request
+# the first one at the branch reads the uuid of the first schema
 statement ok rest_db:rest_server_con
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
@@ -116,6 +117,7 @@ SELECT regexp_extract(query, '\.(ducklake_[a-z_]+)', 1) FROM duckdb_logs_parsed(
 ----
 ducklake_metadata
 ducklake_metadata
+ducklake_schema
 ducklake_branch
 ducklake_metadata
 ducklake_branch
@@ -242,7 +244,7 @@ statement ok rest_db:rest_server_con
 SELECT * FROM ducklake_rest_serve('rest_lake', prefix := 'rest_lake_dev',
     port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
 
-# the transaction reads on, its snapshot 3 is the one of main now, and its next table of files fails
+# the transaction lists the snapshots of main now, its next scan is refused
 query I
 SELECT changes FROM ducklake_snapshots('dev') WHERE snapshot_id = 3
 ----
@@ -251,7 +253,7 @@ SELECT changes FROM ducklake_snapshots('dev') WHERE snapshot_id = 3
 statement error
 SELECT list(i ORDER BY i) FROM dev.t
 ----
-The Arrow stream has 14 columns instead of 18
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
 
 statement ok
 COMMIT

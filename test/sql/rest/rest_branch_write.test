@@ -18,6 +18,13 @@ CALL ducklake_create_branch('rest_lake', 'dev')
 
 include test/template/rest_branch_setup.test_template
 
+# the token of dev, which a commit to dev carries
+statement ok
+SET VARIABLE token_value = (SELECT (response->'$.catalog_token')::VARCHAR
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_dev&branch=dev', ''))
+
+set variable dev_token <variable:token_value>
+
 # what the attachments of the server read, main and dev
 query II rest_db:rest_server_con
 SELECT (SELECT list(i ORDER BY i) FROM rest_lake.t), (SELECT list(i ORDER BY i) FROM rest_lake_dev.t)
@@ -71,10 +78,10 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement ok
 COMMIT
 
-# a commit without a client that names dev and no snapshot reads no head, the server checks its branch and answers
+# a commit without a client that names no snapshot reads no head, the server checks its branch and answers
 query I
 SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
-    '{"branch_id": 1, "requests": []}')
+    '{"catalog_token": {dev_token}, "requests": []}')
 ----
 200
 
@@ -197,16 +204,16 @@ SELECT * FROM ducklake_rest_serve('rest_lake_dev', prefix := 'rest_lake', port :
 statement ok rest_db:rest_server_con
 SELECT * FROM ducklake_rest_serve('rest_lake', prefix := 'rest_lake_dev', port := {rest_port})
 
-# the commit of the client of main names no branch and the commit of the client at dev names dev, both are refused
+# the commit of the client of main carries no token and the commit of the client at dev the one of dev, both are refused
 statement error
 INSERT INTO main_client.t VALUES (4)
 ----
-The DuckLake REST server serves another branch under "rest_lake" than the one this commit is for: detach the catalog and attach it again
+The DuckLake REST server serves another DuckLake or branch under "rest_lake" than the one this client is attached to: detach the catalog and attach it again
 
 statement error
 INSERT INTO dev.t VALUES (4)
 ----
-The DuckLake REST server serves another branch under "rest_lake_dev" than the one this commit is for: detach the catalog and attach it again
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
 
 # each client removed the file that it wrote, neither commit is a snapshot of main or of dev
 query I
@@ -247,9 +254,22 @@ DROP TABLE rest_lake.dropped
 statement ok rest_db:rest_server_con
 DELETE FROM rest_lake.deleted WHERE i = 1
 
-# other is a second branch, it continues from the 8 of main
+# other is a second branch, it continues from the 8 of main and is served under a prefix of its own
 statement ok rest_db:rest_server_con
 CALL ducklake_create_branch('rest_lake', 'other')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_other (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'other')
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_other', port := {rest_port})
+
+statement ok
+SET VARIABLE token_value = (SELECT (response->'$.catalog_token')::VARCHAR
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_other&branch=other', ''))
+
+set variable other_token <variable:token_value>
 
 statement ok rest_db:rest_server_con
 SET VARIABLE main_rows = main_rows()
@@ -275,32 +295,34 @@ SELECT status, coalesce(response->>'$.error.message', response->>'$.snapshot.sna
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/' || prefix || '/transactions/' || kind,
     '{' || members || '"requests": [' || request || ']}')
 
-# a commit to dev that names no branch, null or other is refused, and so is a commit to main that names dev
+# a commit to dev that carries no token, null or the one of other is refused, and so is a commit to main with one
 foreach kind commit group-commit
 
 query III
 SELECT count(*), status, answer
 FROM (FROM raw_commit('rest_lake_dev', '{kind}', '', file_in(1))
-    UNION ALL FROM raw_commit('rest_lake_dev', '{kind}', '"branch_id": null, ', file_in(1))
-    UNION ALL FROM raw_commit('rest_lake_dev', '{kind}', '"branch_id": 2, ', file_in(1))
-    UNION ALL FROM raw_commit('rest_lake', '{kind}', '"branch_id": 1, ', file_in(1))) GROUP BY ALL ORDER BY ALL
+    UNION ALL FROM raw_commit('rest_lake_dev', '{kind}', '"catalog_token": null, ', file_in(1))
+    UNION ALL FROM raw_commit('rest_lake_dev', '{kind}', '"catalog_token": {other_token}, ', file_in(1))
+    UNION ALL FROM raw_commit('rest_lake', '{kind}', '"catalog_token": {dev_token}, ', file_in(1)))
+GROUP BY ALL ORDER BY ALL
 ----
-1	400	The DuckLake REST server serves another branch under "rest_lake" than the one this commit is for: detach the catalog and attach it again
-3	400	The DuckLake REST server serves another branch under "rest_lake_dev" than the one this commit is for: detach the catalog and attach it again
+1	400	The DuckLake REST server serves another DuckLake or branch under "rest_lake" than the one this client is attached to: detach the catalog and attach it again
+3	400	The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
 
 endloop
 
-# two group commits to dev wait until both are there, the one that names dev lands, the one that names other is refused
+# two group commits to dev wait until both are there, the one with the token of dev lands and the other is refused
 statement ok
 CREATE TABLE outcomes (status INTEGER, answer VARCHAR)
 
 statement ok rest_db:rest_server_con
 SET ducklake_debug_rest_commit_hold=2
 
-concurrentloop id 1 3
+concurrentloop i 0 2
 
 statement ok
-INSERT INTO outcomes FROM raw_commit('rest_lake_dev', 'group-commit', '"branch_id": {id}, ', file_in(1))
+INSERT INTO outcomes FROM raw_commit('rest_lake_dev', 'group-commit',
+    '"catalog_token": ' || CASE {i} WHEN 0 THEN '{dev_token}' ELSE '{other_token}' END || ', ', file_in(1))
 
 endloop
 
@@ -311,40 +333,15 @@ query II
 SELECT status, answer FROM outcomes ORDER BY ALL
 ----
 200	4
-400	The DuckLake REST server serves another branch under "rest_lake_dev" than the one this commit is for: detach the catalog and attach it again
+400	The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
 
-# the commit that names dev is the one new snapshot of dev, main is what it was
+# the commit with the token of dev is the one new snapshot of dev, main is what it was
 query III rest_db:rest_server_con
 SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t), main_rows() = getvariable('main_rows'),
     (SELECT list(snapshot_id ORDER BY snapshot_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot
         WHERE branch_id = 1)
 ----
 [1, 2, 3, 5]	true	[2, 3, 4]
-
-# a branch_id that is no unsigned number is refused as a snapshot_id of that value is, at the prefix of main and of dev
-foreach prefix rest_lake rest_lake_dev
-
-foreach value "x" -1
-
-query II
-SELECT status, response = (SELECT response FROM ducklake_rest_request('{rest_server}', 'POST',
-    '/v1/{prefix}/transactions/commit', '{"snapshot_id": {value}, "requests": []}'))
-FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/{prefix}/transactions/commit',
-    '{"branch_id": {value}, "requests": []}')
-----
-400	true
-
-endloop
-
-endloop
-
-# other is served under a prefix of its own
-statement ok rest_db:rest_server_con
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_other (
-    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'other')
-
-statement ok rest_db:rest_server_con
-SELECT * FROM ducklake_rest_serve('rest_lake_other', port := {rest_port})
 
 # a delete file of the two first rows of the file of deleted, the data file 3 of the table 4, dated at 8 and at 10
 statement ok
@@ -374,24 +371,25 @@ SET VARIABLE below = (SELECT response->>'$.snapshot' FROM ducklake_rest_request(
 foreach request file_in(2) file_in(3) '{delete}'
 
 query II
-FROM raw_commit('rest_lake_other', 'commit', '"branch_id": 2, "snapshot_id": 5, ', {request})
-UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"branch_id": 2, "snapshot": ' || getvariable('below') || ', ',
-    {request})
+FROM raw_commit('rest_lake_other', 'commit', '"catalog_token": {other_token}, "snapshot_id": 5, ', {request})
+UNION ALL FROM raw_commit('rest_lake_other', 'commit',
+    '"catalog_token": {other_token}, "snapshot": ' || getvariable('below') || ', ', {request})
 ----
 400	This commit starts from snapshot 5, which is older than the fork of the branch "other" at snapshot 8
 400	This commit starts from snapshot 5, which is older than the fork of the branch "other" at snapshot 8
 
 endloop
 
-# a commit to a table that is not there answers for a snapshot that is not there, then for its branch, then for the fork
+# a commit to a table that is not there answers for a snapshot that is not there, then for its token, then for the fork
 query II
 FROM (FROM raw_commit('rest_lake_other', 'commit', '"snapshot_id": 99, ', file_in(99))
     UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"snapshot_id": 5, ', file_in(99))
-    UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"branch_id": 2, "snapshot_id": 5, ', file_in(99)))
+    UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"catalog_token": {other_token}, "snapshot_id": 5, ',
+        file_in(99)))
 ORDER BY ALL
 ----
 400	No snapshot found at version 99
-400	The DuckLake REST server serves another branch under "rest_lake_other" than the one this commit is for: detach the catalog and attach it again
+400	The DuckLake REST server serves another DuckLake or branch under "rest_lake_other" than the one this client is attached to: detach the catalog and attach it again
 400	This commit starts from snapshot 5, which is older than the fork of the branch "other" at snapshot 8
 
 # no refused commit is a snapshot of other, the row that main deleted stays deleted
@@ -403,9 +401,11 @@ SELECT (SELECT list(i ORDER BY i) FROM rest_lake_other.deleted), main_rows() = g
 
 # of the same commits from the fork the file of altered and the delete file land, the table dropped is not there
 query II
-FROM (FROM raw_commit('rest_lake_other', 'commit', '"branch_id": 2, "snapshot_id": 8, ', file_in(2))
-    UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"branch_id": 2, "snapshot_id": 8, ', file_in(3))
-    UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"branch_id": 2, "snapshot_id": 8, ', '{delete}'))
+FROM (FROM raw_commit('rest_lake_other', 'commit', '"catalog_token": {other_token}, "snapshot_id": 8, ', file_in(2))
+    UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"catalog_token": {other_token}, "snapshot_id": 8, ',
+        file_in(3))
+    UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"catalog_token": {other_token}, "snapshot_id": 8, ',
+        '{delete}'))
 ORDER BY ALL
 ----
 200	10
@@ -423,7 +423,8 @@ concurrentforeach snapshot_id 5 8
 
 statement ok
 INSERT INTO outcomes
-FROM raw_commit('rest_lake_other', 'group-commit', '"branch_id": 2, "snapshot_id": {snapshot_id}, ', file_in(2))
+FROM raw_commit('rest_lake_other', 'group-commit',
+    '"catalog_token": {other_token}, "snapshot_id": {snapshot_id}, ', file_in(2))
 
 endloop
 
