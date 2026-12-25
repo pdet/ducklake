@@ -1790,6 +1790,7 @@ struct MergedTableChanges {
 //! The table and the tables in the same snapshots of the branch, directly or through other tables
 set<TableIndex> TablesInSameSnapshots(TableIndex table_id, const MergedTableChanges &changes) {
 	set<TableIndex> group {table_id};
+	set<idx_t> visited_snapshots;
 	vector<TableIndex> pending {table_id};
 	while (!pending.empty()) {
 		auto table = pending.back();
@@ -1799,7 +1800,12 @@ set<TableIndex> TablesInSameSnapshots(TableIndex table_id, const MergedTableChan
 			continue;
 		}
 		for (auto &snapshot_id : snapshots->second) {
-			for (auto &other : changes.TiedTables(snapshot_id, table)) {
+			auto &tied_tables = changes.tied.at(snapshot_id);
+			// a table that is not tied to the others of a snapshot brings none of them
+			if (tied_tables.find(table) == tied_tables.end() || !visited_snapshots.insert(snapshot_id).second) {
+				continue;
+			}
+			for (auto &other : tied_tables) {
 				if (group.insert(other).second) {
 					pending.push_back(other);
 				}
