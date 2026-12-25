@@ -74,7 +74,7 @@ ALTER TABLE meta.ducklake_inlined_delete_{table_id} RENAME TO deletion_rows_{tab
 
 statement ok
 CREATE VIEW meta.ducklake_inlined_delete_{table_id} AS SELECT * FROM meta.deletion_rows_{table_id}
-WHERE branch_id <> 0 OR NOT contains(current_query(), 'ORDER BY file_id, row_id, begin_snapshot')
+WHERE branch_id <> 0 OR NOT contains(current_query(), 'ORDER BY file_id ASC, row_id ASC, begin_snapshot ASC')
 
 endloop
 

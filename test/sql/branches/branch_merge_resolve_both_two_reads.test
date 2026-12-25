@@ -63,7 +63,7 @@ ALTER TABLE meta.ducklake_inlined_delete_1 RENAME TO deletion_rows
 
 statement ok
 CREATE VIEW meta.ducklake_inlined_delete_1 AS SELECT * FROM meta.deletion_rows
-WHERE branch_id <> 0 OR NOT contains(current_query(), 'ORDER BY file_id, row_id, begin_snapshot')
+WHERE branch_id <> 0 OR NOT contains(current_query(), 'ORDER BY file_id ASC, row_id ASC, begin_snapshot ASC')
 
 query IIT
 SELECT table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
