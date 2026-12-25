@@ -62,10 +62,10 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement ok
 CALL ducklake_merge_adjacent_files('dev')
 
-# the merge names the stats of the table in no statement
+# the merge writes the stats of the table in no statement, its conflict check reads them
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%ducklake_table_stats%' OR query LIKE '%ducklake_table_column_stats%'
+WHERE regexp_matches(query, '(UPDATE|INSERT INTO|DELETE FROM)[^;]*ducklake_table_(column_)?stats')
 ----
 0
 
@@ -126,7 +126,7 @@ CALL ducklake_rewrite_data_files('dev', delete_threshold => 0)
 # nor does the rewrite
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%ducklake_table_stats%' OR query LIKE '%ducklake_table_column_stats%'
+WHERE regexp_matches(query, '(UPDATE|INSERT INTO|DELETE FROM)[^;]*ducklake_table_(column_)?stats')
 ----
 0
 
