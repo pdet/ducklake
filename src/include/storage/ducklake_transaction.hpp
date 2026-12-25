@@ -435,10 +435,10 @@ public:
 	vector<DuckLakeMergedSnapshot> RebaseBranch(const string &name, bool dry_run, bool changes_made);
 	//! Plans the replay a merge and a rebase share and lists the branch for the commit unless it is a dry run
 	DuckLakeBranchMerge ReplayBranch(const string &name, bool dry_run, bool changes_made, bool rebase);
-	//! Lists a branch for the commit whose merge or rebase a REST client planned at the head
-	void ReplayPlannedBranch(const DuckLakeBranchInfo &planned, idx_t planned_head, bool rebase);
-	//! The branches the commit merges or rebases, each with the head a REST client planned it at
-	vector<pair<DuckLakeBranchInfo, idx_t>> GetPlannedReplays(bool rebase);
+	//! Lists the branch of a merge or a rebase that a REST client planned, every commit attempt verifies what it reads
+	void ReplayPlannedBranch(DuckLakeBranchMerge planned, std::function<void(const DuckLakeBranchMerge &)> verify);
+	//! The merges or the rebases of the commit as a REST client planned them
+	vector<DuckLakeBranchMerge> GetPlannedReplays(bool rebase);
 	//! Whether the transaction changed or is to change anything besides the branches it merges or rebases
 	bool ChangesMadeBesidesMerges() const;
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates

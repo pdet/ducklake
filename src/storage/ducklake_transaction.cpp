@@ -1010,7 +1010,7 @@ void DuckLakeTransaction::Rollback() {
 	state->new_branches.clear();
 	state->dropped_branches.clear();
 	state->reset_branch_heads.clear();
-	state->planned_heads.clear();
+	state->planned_merges.clear();
 	state->merged_branches.clear();
 	state->rebased_branches.clear();
 	state->picked_commits.clear();
@@ -2681,24 +2681,27 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::RebaseBranch(const string &n
 	return ReplayBranch(name, dry_run, changes_made, true).snapshots;
 }
 
-void DuckLakeTransaction::ReplayPlannedBranch(const DuckLakeBranchInfo &planned, idx_t planned_head, bool rebase) {
+void DuckLakeTransaction::ReplayPlannedBranch(DuckLakeBranchMerge planned,
+                                              std::function<void(const DuckLakeBranchMerge &)> verify) {
 	auto changes_made = ChangesMadeBesidesMerges();
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	if (planned.branch_id == 0) {
-		throw InvalidInputException("The main branch cannot be %sd", DuckLakeBranchMerge::Verb(rebase));
+	auto branch_id = planned.branch.branch_id;
+	if (branch_id == 0) {
+		throw InvalidInputException("The main branch cannot be %sd", planned.Verb());
 	}
 	auto branches = GetMetadataManager().LoadBranches();
-	DuckLakeTransactionState::CheckMergedBranchRow(branches, planned, rebase);
+	DuckLakeTransactionState::CheckMergedBranchRow(branches, planned.branch, planned.rebase);
 	// the commit writes the name as the row of the branch has it
-	QueueReplay(*DuckLakeBranchChain::FindBranch(branches, planned.branch_id), rebase, changes_made);
-	state->planned_heads[planned.branch_id] = planned_head;
+	QueueReplay(*DuckLakeBranchChain::FindBranch(branches, branch_id), planned.rebase, changes_made);
+	state->planned_merges[branch_id] = std::move(planned);
+	state->verify_planned_merge = std::move(verify);
 }
 
-vector<pair<DuckLakeBranchInfo, idx_t>> DuckLakeTransaction::GetPlannedReplays(bool rebase) {
+vector<DuckLakeBranchMerge> DuckLakeTransaction::GetPlannedReplays(bool rebase) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	vector<pair<DuckLakeBranchInfo, idx_t>> result;
+	vector<DuckLakeBranchMerge> result;
 	for (auto &branch : rebase ? state->rebased_branches : state->merged_branches) {
-		result.emplace_back(branch, state->planned_heads.at(branch.branch_id));
+		result.push_back(state->planned_merges.at(branch.branch_id));
 	}
 	return result;
 }
@@ -2829,7 +2832,7 @@ DuckLakeBranchMerge DuckLakeTransaction::PlanReplay(DuckLakeBranchMerge merge, c
 	DuckLakeTransactionState::ThrowMergeConflict(merge);
 	QueueReplay(committed, merge.rebase, changes_made);
 	if (planned_by_server) {
-		state->planned_heads[committed.branch_id] = merge.head;
+		state->planned_merges[committed.branch_id] = merge;
 	}
 	return merge;
 }

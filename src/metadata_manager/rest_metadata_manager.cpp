@@ -61,9 +61,10 @@ template <class T>
 static void AddReplays(DuckLakeTransaction &transaction, bool rebase, vector<unique_ptr<RESTCommitRequest>> &requests) {
 	for (auto &planned : transaction.GetPlannedReplays(rebase)) {
 		auto &replay = AddRequest<T>(requests);
-		replay.branch_name = planned.first.name;
-		replay.branch_id = planned.first.branch_id;
-		replay.head_snapshot_id = planned.second;
+		replay.branch_name = planned.branch.name;
+		replay.branch_id = planned.branch.branch_id;
+		replay.head_snapshot_id = planned.head;
+		replay.head_snapshot_time = planned.head_time;
 		replay.ducklake = transaction.GetCatalog().GetRESTClient().GetDuckLake();
 	}
 }
@@ -745,6 +746,7 @@ DuckLakeBranchMerge RESTMetadataManager::LoadReplayPlan(const string &name, bool
 	merge.branch = std::move(response.branch);
 	merge.rebase = rebase;
 	merge.head = response.head_snapshot_id;
+	merge.head_time = response.head_snapshot_time;
 	merge.snapshots = std::move(response.snapshots);
 	return plans.emplace(name, std::move(merge)).first->second;
 }

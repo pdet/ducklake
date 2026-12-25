@@ -22,12 +22,26 @@ CREATE TABLE {lake}.t AS SELECT unnest([1, 2, 3]) AS i
 statement ok rest_db:rest_server_con
 CALL ducklake_create_branch('{lake}', 'dev')
 
+endloop
+
+# copied has the uuid and the data path of rest_lake, its dev gets another commit under the same id
+statement ok rest_db:rest_server_con
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_copied.db' AS __ducklake_metadata_copied
+
+statement ok rest_db:rest_server_con
+COPY FROM DATABASE __ducklake_metadata_rest_lake TO __ducklake_metadata_copied
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_copied.db' AS copied (METADATA_CATALOG '__ducklake_metadata_copied')
+
+foreach lake,file,row rest_lake,rest_server,10 second,second,10 copied,copied,20
+
 statement ok rest_db:rest_server_con
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{file}.db' AS {lake}_dev (
     METADATA_CATALOG '__ducklake_metadata_{lake}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok rest_db:rest_server_con
-INSERT INTO {lake}_dev.t VALUES (10)
+INSERT INTO {lake}_dev.t VALUES ({row})
 
 endloop
 
@@ -75,6 +89,41 @@ statement error
 CALL ducklake_merge_branch('lake', 'dev')
 ----
 The DuckLake REST server serves another DuckLake under "rest_lake" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again
+
+# the prefix serves copied between the call and the COMMIT, which lands nothing that the call did not tell
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake', port := getvariable('rest_port'))
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('lake', 'dev')
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('copied', prefix := 'rest_lake', port := getvariable('rest_port'))
+
+statement error
+COMMIT
+----
+Transaction conflict - attempting to merge branch with name dev - but another transaction has replaced its newest snapshot 2 since the call: call it again
+
+foreach lake rest_lake copied
+
+query II rest_db:rest_server_con
+SELECT list(i ORDER BY i), (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('{lake}')) FROM {lake}.t
+----
+[1, 2, 3]	[main, dev]
+
+endloop
+
+statement ok
+CALL ducklake_merge_branch('lake', 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2, 3, 20]
 
 # the prefix serves the branch itself between the call and the COMMIT
 statement ok rest_db:rest_server_con

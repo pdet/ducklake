@@ -837,14 +837,11 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
 		auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchHeadQuery(merge.source));
 		result->ThrowIfError("Failed to read the newest snapshot of a merged branch from DuckLake: ");
 		DuckLakeMetadataManager::ReadBranchHead(merge, *result);
-		auto planned_head = planned_heads.find(branch.branch_id);
-		if (planned_head != planned_heads.end() && merge.head != planned_head->second) {
-			// a REST client lands the commits its call told and no commit that landed behind them
-			auto conflict = StringUtil::Format("moved its head from snapshot %d to %d since the call: call it again",
-			                                   planned_head->second, merge.head);
-			ThrowNameConflict(branch.name, rebase ? "rebase branch" : "merge branch", conflict.c_str());
-		}
 		merge.rebase = rebase;
+		if (verify_planned_merge) {
+			// a REST client lands the commits its call told and no other
+			verify_planned_merge(merge);
+		}
 		PlanBranchMerge(merge, target_head, context.list_inlined_tables, context.conflict_query_executor);
 		ThrowMergeConflict(merge);
 		merges.push_back(std::move(merge));

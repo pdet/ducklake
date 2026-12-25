@@ -344,6 +344,11 @@ structure ReplayBranchRequest {
     @required
     head_snapshot_id: UInt64
 
+    /// When that snapshot was committed, as `plan_branch_merge` returns it.
+    /// The commit fails with a `409` if the branch has another commit under the same id, as a copy of the DuckLake can.
+    @required
+    head_snapshot_time: Timestamp
+
     /// The DuckLake that the client is attached to.
     @required
     ducklake: DuckLakeReference

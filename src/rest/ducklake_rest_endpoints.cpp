@@ -704,6 +704,22 @@ static void VerifyServedDuckLake(DuckLakeRESTRequest &request, const RESTDuckLak
 	}
 }
 
+//! When the head of a branch to merge was committed, which a relay has from the plan of its server
+static timestamp_tz_t GetHeadTime(DuckLakeRESTRequest &request, const DuckLakeBranchMerge &merge) {
+	auto &metadata_manager = request.GetMetadataManager();
+	if (metadata_manager.IsRemote()) {
+		return merge.head_time;
+	}
+	DuckLakeSnapshotFilter filter;
+	filter.has_snapshot_ids = true;
+	filter.snapshot_ids.push_back(merge.head);
+	// a branch without a snapshot of its own ends at the snapshot it continues from
+	bool continues = merge.head == merge.branch.parent_branch_snapshot.GetIndex();
+	filter.branch_id = continues ? merge.branch.parent_id : merge.source.OwnerOf(merge.head);
+	auto snapshots = metadata_manager.GetAllSnapshots(filter);
+	return snapshots.empty() ? timestamp_tz_t(0) : snapshots[0].time;
+}
+
 RESTPlanBranchMergeResponse DuckLakeRESTEndpoints::PlanBranchMerge(DuckLakeRESTRequest &request,
                                                                    const RESTPlanBranchMergeRequest &parameters) {
 	// a client of main has no token, the prefix can serve a branch of the same DuckLake by now
@@ -713,8 +729,9 @@ RESTPlanBranchMergeResponse DuckLakeRESTEndpoints::PlanBranchMerge(DuckLakeRESTR
 	auto name = DuckLakeTableFunctionUtil::NameFromInput(Value(parameters.branch_name), "Branch");
 	auto merge = request.transaction->ReplayBranch(name, true, false, parameters.rebase);
 	RESTPlanBranchMergeResponse result;
-	result.branch = std::move(merge.branch);
 	result.head_snapshot_id = merge.head;
+	result.head_snapshot_time = GetHeadTime(request, merge);
+	result.branch = std::move(merge.branch);
 	result.snapshots = std::move(merge.snapshots);
 	return result;
 }
@@ -1507,10 +1524,27 @@ template <class T>
 void DuckLakeRESTCommit::ReplayBranch(const T &parameters, bool rebase) {
 	VerifyServedDuckLake(request, parameters.ducklake);
 	DuckLakeTableFunctionUtil::RefuseReplayOnBranch(catalog, rebase);
-	DuckLakeBranchInfo planned;
-	planned.name = VerifyBranchChange(parameters.branch_name);
-	planned.branch_id = parameters.branch_id;
-	transaction.ReplayPlannedBranch(planned, parameters.head_snapshot_id, rebase);
+	DuckLakeBranchMerge planned;
+	planned.branch.name = VerifyBranchChange(parameters.branch_name);
+	planned.branch.branch_id = parameters.branch_id;
+	planned.rebase = rebase;
+	planned.head = parameters.head_snapshot_id;
+	planned.head_time = parameters.head_snapshot_time;
+	transaction.ReplayPlannedBranch(planned, [this, &parameters](const DuckLakeBranchMerge &merge) {
+		string conflict;
+		if (merge.head != parameters.head_snapshot_id) {
+			conflict =
+			    StringUtil::Format("moved its head from snapshot %d to %d", parameters.head_snapshot_id, merge.head);
+		} else if (GetHeadTime(request, merge) != parameters.head_snapshot_time) {
+			// a copy of the DuckLake can hold another commit under the same id
+			conflict = StringUtil::Format("replaced its newest snapshot %d", merge.head);
+		}
+		if (!conflict.empty()) {
+			conflict += " since the call: call it again";
+			DuckLakeTransactionState::ThrowNameConflict(
+			    merge.branch.name, merge.rebase ? "rebase branch" : "merge branch", conflict.c_str());
+		}
+	});
 }
 
 void DuckLakeRESTCommit::MergeBranch(RESTMergeBranchRequest &parameters) {

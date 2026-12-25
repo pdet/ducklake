@@ -42,18 +42,22 @@ SET VARIABLE ducklake_value = (SELECT json_object('main_schema_uuid', schema_uui
 
 set variable ducklake <variable:ducklake_value>
 
-query II
-SELECT status, response FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/branches/merge-plan',
-    '{"branch_name": "dev", "ducklake": {ducklake}}')
+statement ok
+SET VARIABLE plan = (SELECT response FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/branches/merge-plan',
+    '{"branch_name": "dev", "ducklake": {ducklake}}'))
+
+query I
+SELECT json_merge_patch(getvariable('plan'), '{"head_snapshot_time": null}')
 ----
-200	{"branch":{"branch_id":1,"branch_name":"dev","parent_id":0,"parent_branch_snapshot":1},"head_snapshot_id":2,"snapshots":[{"source_snapshot_id":2,"snapshot_id":3,"changes_made":"inserted_into_table:1","conflict":"","rewritten_files":0}]}
+{"branch":{"branch_id":1,"branch_name":"dev","parent_id":0,"parent_branch_snapshot":1},"head_snapshot_id":2,"snapshots":[{"source_snapshot_id":2,"snapshot_id":3,"changes_made":"inserted_into_table:1","conflict":"","rewritten_files":0}]}
 
 statement ok
 CREATE MACRO replay(request, id, head) AS TABLE
 SELECT status, replace(response->>'$.error.message', chr(10), ' ') AS message
 FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
     json_object('requests', [json_object(request, json_object('branch_name', 'dev', 'branch_id', id,
-        'head_snapshot_id', head, 'ducklake', '{ducklake}'::JSON))]))
+        'head_snapshot_id', head, 'head_snapshot_time', getvariable('plan')->'$.head_snapshot_time',
+        'ducklake', '{ducklake}'::JSON))]))
 
 query II
 FROM replay('rebase_branch', 1, 2)
@@ -65,6 +69,11 @@ query II
 FROM replay('merge_branch', 2, 2)
 ----
 409	Failed to commit: Failed to commit: Failed to commit DuckLake transaction. Transaction conflict - attempting to merge branch with name dev - but another transaction has moved its head from snapshot 2 to 3 since the call: call it again
+
+# the rebased snapshot has the time of the rebase
+statement ok
+SET VARIABLE plan = (SELECT response FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/branches/merge-plan',
+    '{"branch_name": "dev", "ducklake": {ducklake}}'))
 
 query II
 FROM replay('merge_branch', 2, 3)

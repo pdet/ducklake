@@ -490,6 +490,8 @@ struct DuckLakeBranchMerge {
 	idx_t moved_to = 0;
 	//! The newest snapshot of the source, the snapshot the branch continues from when the source holds none
 	idx_t head = 0;
+	//! When the head was committed, which only the plan of a REST client holds
+	timestamp_tz_t head_time = timestamp_tz_t(0);
 	//! The highest schema version the snapshots of the source recorded, zero when it holds none
 	idx_t schema_version = 0;
 	//! How far the target has moved since the fork, its snapshots and schema versions the branch lands above

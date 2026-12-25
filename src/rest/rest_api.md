@@ -160,12 +160,13 @@ A client of a catalog at `main` merges and rebases a branch with `ducklake_merge
 The call asks the server for the plan (`POST /v1/branches/merge-plan`), returns its snapshots and fails on a conflict.
 With `dry_run` it returns the conflicts and does nothing else. The branch then travels alone in the commit of the
 transaction (`merge_branch`, `rebase_branch`), with the id and the newest snapshot that the plan returned. The commit
-fails with a `409` if the name no longer names that branch or if the branch has another newest snapshot. Both requests
-name the DuckLake that the client is attached to, by the uuid of its schema `main` and its data path, and fail with a
-`400` if the prefix serves another one or a branch by then. A backup that is put back and a copy whose data path has the
-same text are not told from the DuckLake, and one that is attached again with another spelling of its data path counts
-as another one. Behind the commit the prefix of the branch fails as described above, also for a client that attaches
-again: it is stopped, and a rebased branch is attached and served again.
+fails with a `409` if the name no longer names that branch or if the branch has another newest snapshot, also one with
+the same id that was committed at another time. Both requests name the DuckLake that the client is attached to, by the
+uuid of its schema `main` and its data path, and fail with a `400` if the prefix serves another one or a branch by then.
+A backup that is put back and a copy whose data path has the same text are not told from the DuckLake: they take the
+commit if the branch has the same newest snapshot there. A DuckLake that is attached again with another spelling of its
+data path counts as another one. Behind the commit the prefix of the branch fails as described above, also for a client
+that attaches again: it is stopped, and a rebased branch is attached and served again.
 
 ### Commit scheduling
 
@@ -485,6 +486,7 @@ Response:
 |-------|------|-------------|
 | `branch` | [`BranchInfo`](#branchinfo) | The branch. Its parent is `main`, at the snapshot that the first of the snapshots continues from. |
 | `head_snapshot_id` | `uint64` | The newest snapshot of the branch, or the one it continues from if it has none of its own. |
+| `head_snapshot_time` | `timestamp` | When that snapshot was committed. |
 | `snapshots` | list of [`MergedSnapshot`](#mergedsnapshot) (default `[]`) | The snapshots of the branch, oldest first. |
 
 ### `select`
@@ -876,6 +878,7 @@ Request:
 | `branch_name` | `string` | The name of the branch, as `plan_branch_merge` returns it. |
 | `branch_id` | `uint64` | The id of the branch, as `plan_branch_merge` returns it. The commit fails with a `409` if the name no longer names this branch. |
 | `head_snapshot_id` | `uint64` | The newest snapshot of the branch, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another newest snapshot. |
+| `head_snapshot_time` | `timestamp` | When that snapshot was committed, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another commit under the same id, as a copy of the DuckLake can. |
 | `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
 
 Response: as for [`commit_transaction`](#commit_transaction).
@@ -895,6 +898,7 @@ Request:
 | `branch_name` | `string` | The name of the branch, as `plan_branch_merge` returns it. |
 | `branch_id` | `uint64` | The id of the branch, as `plan_branch_merge` returns it. The commit fails with a `409` if the name no longer names this branch. |
 | `head_snapshot_id` | `uint64` | The newest snapshot of the branch, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another newest snapshot. |
+| `head_snapshot_time` | `timestamp` | When that snapshot was committed, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another commit under the same id, as a copy of the DuckLake can. |
 | `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
 
 Response: as for [`commit_transaction`](#commit_transaction).

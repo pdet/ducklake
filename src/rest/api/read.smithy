@@ -322,6 +322,10 @@ operation PlanBranchMerge {
         @required
         head_snapshot_id: UInt64
 
+        /// When that snapshot was committed.
+        @required
+        head_snapshot_time: Timestamp
+
         /// The snapshots of the branch, oldest first.
         snapshots: MergedSnapshotList = []
     }

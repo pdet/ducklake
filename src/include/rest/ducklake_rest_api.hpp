@@ -1221,6 +1221,8 @@ struct RESTPlanBranchMergeResponse {
 	DuckLakeBranchInfo branch;
 	//! The newest snapshot of the branch, or the one it continues from if it has none of its own.
 	idx_t head_snapshot_id = 0;
+	//! When that snapshot was committed.
+	timestamp_tz_t head_snapshot_time;
 	//! The snapshots of the branch, oldest first.
 	vector<DuckLakeMergedSnapshot> snapshots;
 };
@@ -1546,6 +1548,8 @@ struct RESTMergeBranchRequest : public RESTCommitRequest {
 	idx_t branch_id = 0;
 	//! The newest snapshot of the branch, as `plan_branch_merge` returns it.
 	idx_t head_snapshot_id = 0;
+	//! When that snapshot was committed, as `plan_branch_merge` returns it.
+	timestamp_tz_t head_snapshot_time;
 	//! The DuckLake that the client is attached to.
 	RESTDuckLakeReference ducklake;
 };
@@ -1563,6 +1567,8 @@ struct RESTRebaseBranchRequest : public RESTCommitRequest {
 	idx_t branch_id = 0;
 	//! The newest snapshot of the branch, as `plan_branch_merge` returns it.
 	idx_t head_snapshot_id = 0;
+	//! When that snapshot was committed, as `plan_branch_merge` returns it.
+	timestamp_tz_t head_snapshot_time;
 	//! The DuckLake that the client is attached to.
 	RESTDuckLakeReference ducklake;
 };
