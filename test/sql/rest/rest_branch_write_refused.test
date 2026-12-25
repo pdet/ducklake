@@ -397,7 +397,7 @@ DETACH rest_lake_dev
 
 statement ok rest_db:rest_server_con
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_second.db' AS second (
-    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files', METADATA_CATALOG 'second_meta')
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files', METADATA_CATALOG 'second_meta', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok rest_db:rest_server_con
 CREATE TABLE second.t AS SELECT unnest([100, 101]) AS i
@@ -418,11 +418,11 @@ INSERT INTO dev.t VALUES (8)
 ----
 The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
 
-# the client removed the files of the refused commits, two of main, a delete file and the files of 6 and 7 are left
+# the client removed the files of refused commits, two of main, a delete file and the files of 6, 7 and second are left
 query I
 SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_*_files/**')
 ----
-5
+6
 
 # attached again the client reads what is served
 statement ok
