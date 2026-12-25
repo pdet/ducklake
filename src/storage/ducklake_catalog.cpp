@@ -571,18 +571,23 @@ string DuckLakeCatalog::GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableI
 }
 
 optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLakeTransaction &transaction,
-                                                                          TableIndex table_id, idx_t schema_version) {
+                                                                          TableIndex table_id, idx_t schema_version,
+                                                                          idx_t registrar) {
 	if (!OnBranch()) {
 		// a table without a version row above the version is the table of the transaction's snapshot
 		auto last_change = GetTableSchemaVersions(transaction, table_id).last_change;
 		if (last_change.IsValid() && last_change.GetIndex() <= schema_version) {
-			auto current = GetEntryById(transaction, transaction.GetSnapshot(), table_id);
-			if (current) {
-				return &current->Cast<DuckLakeTableEntry>();
+			auto current_snapshot = transaction.GetSnapshot();
+			// above the version of the snapshot the table can have changed again
+			if (schema_version <= current_snapshot.schema_version) {
+				auto current = GetEntryById(transaction, current_snapshot, table_id);
+				if (current) {
+					return &current->Cast<DuckLakeTableEntry>();
+				}
 			}
 		}
 	}
-	auto snapshot = transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version);
+	auto snapshot = transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version, registrar);
 	auto entry = GetEntryById(transaction, snapshot, table_id);
 	if (!entry) {
 		// LCOV_EXCL_START
@@ -906,10 +911,11 @@ void DuckLakeCatalog::SetEntryOids(const ducklake_entry_oids_t &oids) {
 	entry_oids.insert(oids.begin(), oids.end());
 }
 
-unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTransaction &transaction,
-                                                                      DuckLakeSnapshot snapshot) {
+unique_ptr<DuckLakeCatalogSet>
+DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
+                                       optional_ptr<const DuckLakeBranchChain> read_chain) {
 	auto &metadata_manager = transaction.GetMetadataManager();
-	auto catalog = metadata_manager.GetCatalogForSnapshot(snapshot);
+	auto catalog = metadata_manager.GetCatalogForSnapshot(snapshot, read_chain);
 	// schemas with invisible parents count as dropped
 	auto skipped_schemas = FindUnreachableSchemas(catalog.schemas);
 	set<TableIndex> skipped_tables;
@@ -1534,7 +1540,7 @@ bool DuckLakeCatalog::TryGetConfigOption(const string &option, string &result, c
 	return true;
 }
 
-idx_t DuckLakeCatalog::ConfiguredInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const {
+idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const {
 	string value_str;
 	if (TryGetConfigOption("data_inlining_row_limit", value_str, scope)) {
 		return Value(value_str).GetValue<idx_t>();
@@ -1543,14 +1549,6 @@ idx_t DuckLakeCatalog::ConfiguredInliningRowLimit(ClientContext &context, const 
 	idx_t row_limit = 10;
 	context.TryGetCurrentSetting("ducklake_default_data_inlining_row_limit", row_limit);
 	return row_limit;
-}
-
-idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const {
-	// an attach at a branch writes rows and deletions to files
-	if (OnBranch()) {
-		return 0;
-	}
-	return ConfiguredInliningRowLimit(context, scope);
 }
 
 idx_t DuckLakeCatalog::GetTargetFileSize(ClientContext &context, const DuckLakeOptionScope &scope) const {
@@ -1568,17 +1566,12 @@ idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, DuckLakeTableEnt
 
 idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, const Identifier &table_name,
                                         const DuckLakeOptionScope &scope, const ColumnList &columns) {
-	idx_t limit = ConfiguredInliningRowLimit(context, scope);
+	idx_t limit = DataInliningRowLimit(context, scope);
 	if (limit == 0) {
 		return 0;
 	}
-	string obstacle;
-	if (OnBranch()) {
-		obstacle = "the DuckLake is attached at a branch";
-	} else {
-		auto &transaction = DuckLakeTransaction::Get(context, *this);
-		obstacle = transaction.GetMetadataManager().GetInliningObstacle(columns);
-	}
+	auto &transaction = DuckLakeTransaction::Get(context, *this);
+	auto obstacle = transaction.GetMetadataManager().GetInliningObstacle(columns);
 	if (!obstacle.empty()) {
 		DUCKDB_LOG_WARNING(context,
 		                   "DuckLake writes the rows of table %s to files instead of inlining them, because %s",
