@@ -1,0 +1,218 @@
+# name: test/sql/branches/branch_cherry_pick_alter_refusals.test
+# description: a cherry pick refuses an ALTER it does not take yet and a table that is not the one its ALTERs began with
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (a INTEGER, b INTEGER)
+
+statement ok
+CREATE TABLE lake.w (k INTEGER)
+
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 4 of dev gives a column the name of another one beside comments that a pick could take, one on another table
+statement ok
+BEGIN
+
+statement ok
+COMMENT ON TABLE dev.t IS 'by dev'
+
+statement ok
+COMMENT ON TABLE dev.w IS 'by dev'
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN a TO old_a
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN b TO a
+
+statement ok
+COMMIT
+
+# snapshots 5 and 6 alter the last table, one part of it each
+statement ok
+COMMENT ON TABLE dev.u IS 'by dev'
+
+statement ok
+ALTER TABLE dev.u ALTER i SET DEFAULT 8
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+of branch "dev": it gave another column the name of column "a" of table "t", which a cherry pick does not take yet
+
+# the table of main has to be the one ahead of the commit, a default of its own holds back the comment
+statement ok
+ALTER TABLE lake.u ALTER i SET DEFAULT 1
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+the columns, keys or comments of table "u" on the attached branch are not those it had before that snapshot
+
+statement ok
+ALTER TABLE lake.u ALTER i DROP DEFAULT
+
+# and the comment that was left out the default behind it
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+the columns, keys or comments of table "u" on the attached branch are not those it had before that snapshot
+
+# so does each other part of the table that main changed
+foreach own name null comment key type column
+
+statement ok
+BEGIN
+
+onlyif own=name
+statement ok
+ALTER TABLE lake.u RENAME COLUMN i TO "I"
+
+onlyif own=null
+statement ok
+ALTER TABLE lake.u ALTER i SET NOT NULL
+
+onlyif own=comment
+statement ok
+COMMENT ON COLUMN lake.u.i IS 'own'
+
+onlyif own=key
+statement ok
+ALTER TABLE lake.u SET PARTITIONED BY (i)
+
+onlyif own=type
+statement ok
+ALTER TABLE lake.u ALTER i TYPE BIGINT
+
+onlyif own=column
+statement ok
+ALTER TABLE lake.u ADD COLUMN own INTEGER
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+the columns, keys or comments of table "u" on the attached branch are not those it had before that snapshot
+
+statement ok
+ROLLBACK
+
+endloop
+
+# beside another operator the ALTERs would run in no order with it
+statement error
+SELECT count(*) FROM ducklake_cherry_pick('lake', 'dev', 5), range(2)
+----
+Binder Error: ducklake_cherry_pick: stands alone in its statement where it picks an ALTER
+
+# the comment of snapshot 5 typed by hand leads to snapshot 6 as well, a pick that came already is refused
+statement ok
+COMMENT ON TABLE lake.u IS 'by dev'
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	u	0	0	0
+
+foreach snapshot 5 6
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', {snapshot})
+----
+the columns, keys or comments of table "u" on the attached branch are not those it had before that snapshot
+
+endloop
+
+query TT
+SELECT t.comment, column_default FROM duckdb_tables() t JOIN duckdb_columns() USING (database_name, table_oid)
+WHERE database_name = 'lake' AND column_name = 'i'
+----
+by dev	8
+
+# not taken either, 8 of dev adds a field to a column, 9 renames that field, 11 renames a column of the sort key
+statement ok
+ALTER TABLE dev.u ADD COLUMN s STRUCT(a INTEGER)
+
+statement ok
+ALTER TABLE dev.u ADD COLUMN s.b INTEGER
+
+statement ok
+ALTER TABLE dev.u RENAME COLUMN s.b TO c
+
+statement ok
+ALTER TABLE dev.u SET SORTED BY (i)
+
+statement ok
+ALTER TABLE dev.u RENAME COLUMN i TO j
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+of branch "dev": it added a field of column "s" of table "u", which a cherry pick does not take yet
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+of branch "dev": it changed the type or a field name of column "s" of table "u", which a cherry pick does not take yet
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+of branch "dev": it changed the partition key, the sort key or the name of a column in the sort key of table "u", which a cherry pick does not take yet
+
+# 12 renames the table, another writer can list that as an ALTER, the list is set by hand
+statement ok
+ALTER TABLE dev.u RENAME TO moved
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:3' WHERE snapshot_id = 12
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 12)
+----
+<REGEX>:.*of branch "dev": it renamed table "u", which a cherry pick does not take yet\n
+
+# where main gave the name to another table the refusal names both, a table that is gone is told as gone
+statement ok
+ALTER TABLE lake.u RENAME TO u_old
+
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+column "s" of table "u", which a cherry pick does not take yet, the attached branch calls the table "u_old"
+
+statement ok
+DROP TABLE lake.u_old
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+Cannot cherry pick snapshot 8 of branch "dev": table 3 does not exist on the attached branch
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

@@ -1,0 +1,72 @@
+# name: test/sql/branches/branch_cherry_pick_alter_concurrent.test
+# description: a cherry pick of an ALTER meets another ALTER of the table and a drop of the picked branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 2 of dev
+statement ok
+ALTER TABLE dev.t RENAME COLUMN i TO j
+
+# another connection altered the table behind the call, in another part than the pick
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_cherry_pick('lake', 'dev', 2)
+
+statement ok con2
+COMMENT ON TABLE lake.t IS 'by main'
+
+statement error con1
+COMMIT
+----
+attempting to alter table with index "1" - but another transaction has altered it
+
+statement ok
+COMMENT ON TABLE lake.t IS NULL
+
+# another connection dropped the branch the picked commit stands on
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_cherry_pick('lake', 'dev', 2)
+
+statement ok con2
+CALL ducklake_drop_branch('lake', 'dev')
+
+statement error con1
+COMMIT
+----
+attempting to cherry pick snapshot 2 of branch dev - but another transaction has removed the snapshot
+
+query T
+SELECT column_name FROM duckdb_columns() WHERE database_name = 'lake'
+----
+i
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

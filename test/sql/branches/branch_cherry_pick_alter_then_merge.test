@@ -1,0 +1,85 @@
+# name: test/sql/branches/branch_cherry_pick_alter_then_merge.test
+# description: a merge and a rebase refuse a branch that an ALTER was picked from or onto, a range picks what is left
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, total INTEGER)
+
+# dev and rel continue from snapshot 1
+foreach name dev rel
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# main picks snapshot 2 of dev as its snapshot 4, rel picks that
+statement ok
+ALTER TABLE dev.t RENAME COLUMN total TO cents
+
+statement ok
+INSERT INTO dev.t VALUES (1, 10)
+
+statement ok
+UPDATE dev.t SET cents = 11
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 2)
+
+statement ok
+CALL ducklake_cherry_pick('rel', 'main', 4)
+
+foreach operation merge rebase
+
+statement error
+CALL ducklake_{operation}_branch('lake', 'dev')
+----
+snapshot 2 meets snapshot 4 of main - attempting to alter table with index "1" - but another transaction has altered it
+
+statement error
+CALL ducklake_{operation}_branch('lake', 'rel')
+----
+snapshot 2 meets snapshot 4 of main - attempting to alter table with index "1" - but another transaction has altered it
+
+endloop
+
+# one at a time a commit finds no row that an earlier one inserted, a range takes both
+statement ok
+CALL ducklake_cherry_pick('rel', 'dev', 3)
+
+statement error
+CALL ducklake_cherry_pick('rel', 'dev', 4)
+----
+it updates row 0 of table "t", which the attached branch does not hold
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 4)
+----
+main	t	1	0	0
+
+query II
+SELECT i, cents FROM lake.t
+----
+1	11
+
+foreach name rel dev lake
+
+statement ok
+DETACH {name}
+
+endloop

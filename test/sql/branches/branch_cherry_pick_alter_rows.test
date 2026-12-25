@@ -1,0 +1,182 @@
+# name: test/sql/branches/branch_cherry_pick_alter_rows.test
+# description: a cherry pick writes the rows of a commit ahead of its ALTERs, to the table with the id of the picked one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, j INTEGER, k INTEGER NOT NULL)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 10, 100), (2, NULL, 200)
+
+statement ok
+CREATE TABLE lake.u (a INTEGER)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 4 of dev deletes the last NULL behind the rename of its column and changes a second table
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN j TO cents
+
+statement ok
+DELETE FROM dev.t WHERE cents IS NULL
+
+statement ok
+ALTER TABLE dev.t ALTER cents SET NOT NULL
+
+statement ok
+COMMENT ON COLUMN dev.t.cents IS 'of dev'
+
+statement ok
+INSERT INTO dev.t VALUES (3, 30, 300)
+
+statement ok
+INSERT INTO dev.u VALUES (4)
+
+statement ok
+ALTER TABLE dev.u ALTER a SET DEFAULT 5
+
+statement ok
+COMMIT
+
+# snapshot 5 of dev inserts a NULL behind DROP NOT NULL, snapshot 6 inserts ahead of SET NOT NULL
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.t ALTER k DROP NOT NULL
+
+statement ok
+INSERT INTO dev.t VALUES (5, 50, NULL)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.u VALUES (6)
+
+statement ok
+ALTER TABLE dev.u ALTER a SET NOT NULL
+
+statement ok
+COMMIT
+
+# snapshot 7 repeats the default of snapshot 4 beside a row, its change list names the table
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.u VALUES (7)
+
+statement ok
+ALTER TABLE dev.u ALTER a SET DEFAULT 5
+
+statement ok
+COMMIT
+
+# main renamed the table, another one holds its name
+statement ok
+ALTER TABLE lake.t RENAME TO moved
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, j INTEGER, k INTEGER NOT NULL)
+
+# each altered table has to stand as it stood ahead of the commit, also behind one that does
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.u ALTER a SET NOT NULL
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+the columns, keys or comments of table "u" on the attached branch are not those it had before that snapshot
+
+statement ok
+ROLLBACK
+
+# a commit with rows runs its ALTERs in a statement of their own as well
+statement error
+SELECT count(*) FROM ducklake_cherry_pick('lake', 'dev', 4), range(2)
+----
+Binder Error: ducklake_cherry_pick: stands alone in its statement where it picks an ALTER
+
+query TTIII rowsort
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	moved	1	0	1
+main	u	1	0	0
+
+query III
+SELECT i, cents, k FROM lake.moved ORDER BY i
+----
+1	10	100
+3	30	300
+
+query TTTT
+SELECT table_name, column_name, is_nullable, comment FROM duckdb_columns()
+WHERE database_name = 'lake' AND (column_name IN ('j', 'cents') OR column_default IS NOT NULL) ORDER BY ALL
+----
+moved	cents	false	of dev
+t	j	true	NULL
+u	a	true	NULL
+
+# a commit lands whole or not at all, its rows are written to the table as it stands
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+Constraint Error: NOT NULL constraint failed: moved.k
+
+statement ok
+INSERT INTO lake.u VALUES (NULL)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+Catalog Error: Cannot SET NOT NULL on column "a" - the column has NULL values
+
+# an ALTER that changed nothing on dev is not picked and asks nothing of the table
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+main	u	1	0	0
+
+query I
+SELECT a FROM lake.u ORDER BY a
+----
+4
+7
+NULL
+
+query I
+SELECT count(*) FROM lake.moved
+----
+2
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

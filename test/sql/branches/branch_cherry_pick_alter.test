@@ -1,0 +1,114 @@
+# name: test/sql/branches/branch_cherry_pick_alter.test
+# description: a cherry pick runs the column renames, NOT NULL, defaults and comments of its commit as ALTERs
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# two branches continue from snapshot 2, which inserts into the table of snapshot 1
+statement ok
+CREATE TABLE lake.t (i INTEGER, total INTEGER DEFAULT 0, k INTEGER NOT NULL)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 10, 100), (NULL, 20, 200)
+
+foreach name dev rel
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# snapshots 3 to 9 of dev, one ALTER each, 4 beside the UPDATE that takes the last NULL away
+statement ok
+ALTER TABLE dev.t RENAME COLUMN total TO cents
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET i = 0 WHERE i IS NULL
+
+statement ok
+ALTER TABLE dev.t ALTER i SET NOT NULL
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dev.t ALTER k DROP NOT NULL
+
+statement ok
+ALTER TABLE dev.t ALTER k SET DEFAULT 7
+
+statement ok
+ALTER TABLE dev.t ALTER cents DROP DEFAULT
+
+statement ok
+COMMENT ON TABLE dev.t IS 'by dev'
+
+statement ok
+COMMENT ON COLUMN dev.t.cents IS 'in cents'
+
+# main takes them in order as its snapshots 5 to 11, rel takes each from main
+foreach picked,taken,updated 3,5,0 4,6,1 5,7,0 6,8,0 7,9,0 8,10,0 9,11,0
+
+query TIII
+SELECT table_name, rows_inserted, rows_updated - {updated}, rows_deleted
+FROM ducklake_cherry_pick('lake', 'dev', {picked})
+----
+t	0	0	0
+
+query TIII
+SELECT table_name, rows_inserted, rows_updated - {updated}, rows_deleted
+FROM ducklake_cherry_pick('rel', 'main', {taken})
+----
+t	0	0	0
+
+endloop
+
+# both tables show what the one of dev shows, a commit lists what typed statements list
+foreach name lake rel
+
+query TTTTTT
+SELECT t.comment, column_name, column_default, c.comment, is_nullable, data_type
+FROM duckdb_tables() t JOIN duckdb_columns() c USING (database_name, table_oid) WHERE database_name = '{name}'
+ORDER BY column_index
+----
+by dev	i	NULL	NULL	false	INTEGER
+by dev	cents	NULL	in cents	true	INTEGER
+by dev	k	7	NULL	true	INTEGER
+
+query IIII
+SELECT rowid, i, cents, k FROM {name}.t ORDER BY rowid
+----
+0	1	10	100
+1	0	20	200
+
+endloop
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id IN (5, 6)
+ORDER BY snapshot_id
+----
+5	altered_table:1
+6	inserted_into_table:1,deleted_from_table:1,altered_table:1
+
+foreach name rel dev lake
+
+statement ok
+DETACH {name}
+
+endloop

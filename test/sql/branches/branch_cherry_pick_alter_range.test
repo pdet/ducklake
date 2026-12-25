@@ -1,0 +1,99 @@
+# name: test/sql/branches/branch_cherry_pick_alter_range.test
+# description: a cherry pick of a range runs the ALTERs that lead from ahead of it to its last commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, total INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 10), (2, NULL)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshots 3 to 7 of dev: rows, a rename, an UPDATE of one of those rows, the last NULL beside SET NOT NULL, a rename
+statement ok
+INSERT INTO dev.t VALUES (3, 30), (4, NULL)
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN total TO cents
+
+statement ok
+UPDATE dev.t SET cents = 31 WHERE i = 3
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET cents = 0 WHERE cents IS NULL
+
+statement ok
+ALTER TABLE dev.t ALTER cents SET NOT NULL
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN cents TO amount
+
+# snapshots 8 to 10 of dev: a column comes, takes a value and goes
+statement ok
+ALTER TABLE dev.t ADD COLUMN w INTEGER DEFAULT 5
+
+statement ok
+INSERT INTO dev.t VALUES (5, 50, 6)
+
+statement ok
+ALTER TABLE dev.t DROP COLUMN w
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 7)
+----
+main	t	2	1	0
+
+query TT
+SELECT column_name, is_nullable FROM duckdb_columns() WHERE database_name = 'lake' ORDER BY column_index
+----
+i	true
+amount	false
+
+# a kind that is not taken is told of the range, one that is gone again at its end is none
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 9)
+----
+Cannot cherry pick snapshot 8 of branch "dev": its range to snapshot 9 added column "w" of table "t", which a cherry pick
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 10)
+----
+main	t	1	0	0
+
+query II
+SELECT i, amount FROM lake.t ORDER BY i
+----
+1	10
+2	0
+3	31
+4	0
+5	50
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

@@ -1,0 +1,108 @@
+# name: test/sql/branches/branch_cherry_pick_alter_inlined.test
+# description: a cherry pick reads the inlined rows of a commit under the names its branch gave their columns
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, total INTEGER)
+
+# row 1 lies in a file, row 2 in an inlined data table of main, which the branches read too
+statement ok
+INSERT INTO lake.t VALUES (1, 10)
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+INSERT INTO lake.t VALUES (2, 20)
+
+# snapshot 5 of main renames the column, dev and rel continue from snapshot 4
+statement ok
+ALTER TABLE lake.t RENAME COLUMN total TO own
+
+foreach name dev rel
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+# the snapshots 5 to 7 of dev: an inlined INSERT beside a comment, one behind a rename, an inlined UPDATE ahead of one
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (3, 30)
+
+statement ok
+COMMENT ON TABLE dev.t IS 'totals'
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN total TO cents
+
+statement ok
+INSERT INTO dev.t VALUES (4, 40)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET cents = 11 WHERE i = 1
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN cents TO amount
+
+statement ok
+COMMIT
+
+foreach snapshot 5 6
+
+query TTIII
+CALL ducklake_cherry_pick('rel', 'dev', {snapshot})
+----
+main	t	1	0	0
+
+endloop
+
+query TTIII
+CALL ducklake_cherry_pick('rel', 'dev', 7)
+----
+main	t	0	1	0
+
+query II
+SELECT i, amount FROM rel.t ORDER BY i
+----
+1	11
+2	20
+3	30
+4	40
+
+foreach name dev rel lake
+
+statement ok
+DETACH {name}
+
+endloop
