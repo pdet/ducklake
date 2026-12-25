@@ -404,13 +404,17 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 			auto txn = read_info.GetTransaction();
 			bool has_local_delete = read_info.include_local_changes && txn &&
 			                        txn->HasLocalDeleteForFile(read_info.table_id, reader.GetFileName());
+			// committed deletes apply up to the snapshot, or up to the cap of the segment that wrote the delete file
+			auto delete_bound = read_info.snapshot.snapshot_id;
+			if (file_entry.delete_snapshot_filter_max.IsValid()) {
+				delete_bound = MinValue(delete_bound, file_entry.delete_snapshot_filter_max.GetIndex());
+			}
 			shared_ptr<DuckLakeDeleteData> delete_data_copy;
 			if (delete_map && !file_entry.delete_file.path.empty()) {
 				delete_data_copy = make_shared_ptr<DuckLakeDeleteData>(*delete_filter->delete_data);
-				auto &copy_bound = file_entry.delete_snapshot_filter_max;
-				if (copy_bound.IsValid() && !has_local_delete && delete_data_copy->HasEmbeddedSnapshots()) {
-					// the deletes an ancestor dated past its cap never applied on the branch
-					delete_data_copy->TrimToSnapshot(copy_bound.GetIndex());
+				if (!has_local_delete && delete_data_copy->HasEmbeddedSnapshots()) {
+					// the delete file written from the copy is read without a snapshot filter
+					delete_data_copy->TrimToSnapshot(delete_bound);
 				}
 			}
 			if (delete_map && txn->GetCatalog().OnBranch()) {
@@ -439,15 +443,8 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 				// only the deletes of the snapshot that inserted the rows
 				delete_filter->SetSnapshotFilter(file_entry.snapshot_id.GetIndex());
 			} else if (!has_local_delete) {
-				// We only set snapshot filter if this file is not a current running transaction
-				// OW, we are guaranteed to be on the latest valid snapshot
-				auto filter_snapshot = read_info.snapshot.snapshot_id;
-				auto &delete_bound = file_entry.delete_snapshot_filter_max;
-				if (delete_bound.IsValid() && delete_bound.GetIndex() < filter_snapshot) {
-					// dated deletes past the cap of the segment that wrote the delete file never apply on a branch
-					filter_snapshot = delete_bound.GetIndex();
-				}
-				delete_filter->SetSnapshotFilter(filter_snapshot);
+				// a delete file of the transaction holds only the deletes that the transaction reads
+				delete_filter->SetSnapshotFilter(delete_bound);
 			}
 			reader.deletion_filter = std::move(delete_filter);
 		}

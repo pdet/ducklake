@@ -66,6 +66,40 @@ SELECT count(*) FROM dl.t WHERE i IN (50, 60)
 ----
 1
 
+# after its own delete a transaction still reads the rows that a later commit deleted
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.t
+----
+69
+
+statement ok con2
+DELETE FROM dl.t WHERE i = 70
+
+statement ok con1
+DELETE FROM dl.t WHERE i = 80
+
+query II con1
+SELECT count(*), count(*) FILTER (WHERE i = 70) FROM dl.t
+----
+68	1
+
+# the data file is not dropped, the snapshot still holds one of its rows
+statement ok con1
+DELETE FROM dl.t WHERE i <> 70
+
+query II con1
+SELECT count(*), min(i) FROM dl.t
+----
+1	70
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*onflict.*
+
 statement ok con1
 DETACH dl
 

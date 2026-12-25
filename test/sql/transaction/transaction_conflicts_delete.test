@@ -121,3 +121,26 @@ statement error con2
 COMMIT
 ----
 another transaction has altered it
+
+# after its own delete a transaction still reads the rows that a later commit deleted
+statement ok
+DELETE FROM ducklake.test WHERE i < 100
+
+statement ok con1
+BEGIN
+
+statement ok con2
+DELETE FROM ducklake.test WHERE i < 200
+
+statement ok con1
+DELETE FROM ducklake.test WHERE i >= 800
+
+query II con1
+SELECT count(*), min(i) FROM ducklake.test
+----
+700	100
+
+statement error con1
+COMMIT
+----
+conflict
