@@ -1150,7 +1150,8 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::TypePromotion(const DuckLakeFiel
 	// we need to drop and recreate the column
 	// drop the field
 	result.DropField(source_id);
-	if (IsTimestampWithoutTimeZone(source_type) && IsTimestampWithoutTimeZone(target)) {
+	if ((IsTimestampWithoutTimeZone(source_type) && IsTimestampWithoutTimeZone(target)) ||
+	    (StatsBoundsRequireOffset(source_type) && StatsBoundsRequireOffset(target))) {
 		// added files can hold finer timestamps than the bounds kept at the coarser unit
 		result.refined_timestamp_fields.push_back(source_id.GetFieldIndex());
 	}

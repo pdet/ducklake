@@ -66,3 +66,21 @@ statement error
 ALTER TABLE ducklake.keys ALTER d SET DATA TYPE MAP(TIMESTAMPTZ_NS, VARCHAR)
 ----
 <REGEX>:.*a map key cannot change from DATE to TIMESTAMPTZ_NS, different keys could become equal.*
+
+# a file added to a TIMESTAMPTZ column can hold nanoseconds, which the wider type shows
+statement ok
+COPY (SELECT '2020-01-01 00:00:00.000000001+00'::TIMESTAMPTZ_NS AS t) TO '{DATA_PATH}/timestamptz_ns_values.parquet'
+
+statement ok
+CREATE TABLE ducklake.added (t TIMESTAMPTZ)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'added', '{DATA_PATH}/timestamptz_ns_values.parquet')
+
+statement ok
+ALTER TABLE ducklake.added ALTER t SET DATA TYPE TIMESTAMPTZ_NS
+
+query I
+SELECT count(*) FROM ducklake.added WHERE t > TIMESTAMPTZ_NS '2020-01-01 00:00:00+00'
+----
+1
