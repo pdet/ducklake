@@ -92,7 +92,7 @@ BEGIN
 
 onlyif threadid=0
 query TI
-SELECT branch_name, count(*) FROM ducklake_merge_branch('dl', 'dev') GROUP BY ALL ORDER BY ALL
+SELECT branch_name, count(*) FROM ducklake_merge_branch('dl', 'dev', into_branch => 'mid') GROUP BY ALL ORDER BY ALL
 ----
 dev	2
 kid	1

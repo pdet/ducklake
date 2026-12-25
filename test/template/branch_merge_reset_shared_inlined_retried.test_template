@@ -67,7 +67,8 @@ statement ok con1
 BEGIN
 
 query IIT con1
-SELECT source_snapshot, snapshot, branch_name FROM ducklake_merge_branch('dl', 'dev') WHERE branch_name = 'dev'
+SELECT source_snapshot, snapshot, branch_name
+FROM ducklake_merge_branch('dl', 'dev', into_branch => 'base') WHERE branch_name = 'dev'
 ----
 5	6	dev
 6	7	dev

@@ -210,10 +210,10 @@ endloop
 
 # each merges into the branch it continues from, every row arrives once and the dropped tag does not
 statement ok
-CALL ducklake_merge_branch('dl', 'leaf')
+CALL ducklake_merge_branch('dl', 'leaf', into_branch => 'kid')
 
 statement ok
-CALL ducklake_merge_branch('dl', 'kid')
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 
 statement ok
 CALL ducklake_merge_branch('dl', 'dev')

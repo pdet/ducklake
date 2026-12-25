@@ -102,7 +102,7 @@ statement ok
 
 onlyif threadid=1
 statement ok
-CALL ducklake_rebase_branch('other', 'kid')
+CALL ducklake_rebase_branch('other', 'kid', onto_branch => 'dev')
 
 onlyif threadid=1
 statement ok
@@ -164,7 +164,7 @@ statement ok
 
 onlyif threadid=1
 statement ok
-CALL ducklake_merge_branch('other', 'kid')
+CALL ducklake_merge_branch('other', 'kid', into_branch => 'dev')
 
 onlyif threadid=1
 statement ok

@@ -192,7 +192,7 @@ statement ok
 DETACH kid
 
 statement ok
-CALL ducklake_merge_branch('dl', 'kid')
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 
 query II
 SELECT count(*), count(DISTINCT rowid) FROM dev.t WHERE i = 30

@@ -58,7 +58,7 @@ statement ok con1
 BEGIN
 
 query II con1
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'k1')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'k1', into_branch => 'dev')
 ----
 4	5
 
@@ -142,7 +142,7 @@ statement ok con1
 BEGIN
 
 query II con1
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'k2')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'k2', into_branch => 'dev')
 ----
 6	7
 

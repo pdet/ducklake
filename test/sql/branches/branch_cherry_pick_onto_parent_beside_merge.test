@@ -52,7 +52,7 @@ DETACH ins
 
 # no record names the commit as picked, the merge replays it and dev holds its row twice
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'ins')
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'ins', into_branch => 'dev')
 ----
 4	6	NULL
 
@@ -79,12 +79,13 @@ main	t	0	0	1
 
 # dev and the branch deleted from one data file, the dry run lists that conflict and the merge is refused
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'del', dry_run => true)
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('lake', 'del', into_branch => 'dev', dry_run => true)
 ----
 7	9	snapshot 8 of branch "dev" - attempting to delete from file with index "1" - but another transaction has deleted from it
 
 statement error
-CALL ducklake_merge_branch('lake', 'del')
+CALL ducklake_merge_branch('lake', 'del', into_branch => 'dev')
 ----
 Transaction conflict - attempting to merge branch "del" - but its snapshot 7 meets snapshot 8 of branch "dev" - attempting to delete from file with index "1" - but another transaction has deleted from it
 

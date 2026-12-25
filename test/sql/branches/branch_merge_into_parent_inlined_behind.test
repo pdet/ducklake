@@ -58,7 +58,7 @@ ALTER TABLE dl.t ADD COLUMN j INTEGER
 
 # the snapshot of the creation is 4 of dev, so the commits land one behind
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 4	5
 5	6
@@ -134,7 +134,7 @@ statement ok
 DETACH at_next
 
 statement ok
-CALL ducklake_merge_branch('dl', 'next')
+CALL ducklake_merge_branch('dl', 'next', into_branch => 'dev')
 
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => {fork})

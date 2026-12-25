@@ -61,7 +61,8 @@ DELETE FROM at_dev.t WHERE i = 6
 
 # with a changes row for each snapshot the delete of kid meets the delete of dev
 query IIT
-SELECT source_snapshot, snapshot, conflict[:70] FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+SELECT source_snapshot, snapshot, conflict[:70]
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
 ----
 5	7	NULL
 6	8	snapshot 6 of branch "dev" - attempting to delete from file with index
@@ -72,12 +73,12 @@ statement ok
 DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 2 AND snapshot_id = 6
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
 ----
 Cannot merge branch "kid", it holds no changes row for 1 of its 3 snapshots since snapshot 4, which it continues from, so what they changed cannot be compared with branch "dev"
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 Cannot merge branch "kid", it holds no changes row for 1 of its 3 snapshots since snapshot 4, which it continues from
 
@@ -86,7 +87,7 @@ statement ok
 UPDATE meta.ducklake_snapshot_changes SET branch_id = 99 WHERE branch_id = 1 AND snapshot_id = 6
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
 ----
 Cannot merge branch "kid", it holds no changes row for 1 of its 3 snapshots since snapshot 4, which it continues from
 
@@ -115,7 +116,8 @@ INSERT INTO meta.ducklake_snapshot_changes SELECT 6, 'deleted_from_table:1', aut
     commit_extra_info, 2 FROM meta.ducklake_snapshot_changes WHERE branch_id = 2 AND snapshot_id = 5
 
 query IIT
-SELECT source_snapshot, snapshot, conflict[:70] FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+SELECT source_snapshot, snapshot, conflict[:70]
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
 ----
 5	7	NULL
 6	8	snapshot 6 of branch "dev" - attempting to delete from file with index
@@ -143,7 +145,7 @@ statement ok
 DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 9 AND snapshot_id = 8
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'still', dry_run => true)
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'still', into_branch => 'dev', dry_run => true)
 ----
 Cannot merge branch "still", it holds no changes row for 1 of its 2 snapshots since snapshot 6, which it continues from
 

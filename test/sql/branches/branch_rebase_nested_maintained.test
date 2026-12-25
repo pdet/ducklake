@@ -70,7 +70,8 @@ CALL ducklake_expire_snapshots('at_dev', versions => [5])
 
 # the merged file of kid holds snapshot ids and is written again
 query IITTI
-SELECT source_snapshot, snapshot, changes, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'kid')
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
 ----
 4	9	{tables_inserted_into=[2]}	NULL	1
 5	10	{tables_inserted_into=[2]}	NULL	0
@@ -131,7 +132,7 @@ statement ok
 DETACH at_kid
 
 query II
-SELECT count(*), sum(rewritten_files) FROM ducklake_rebase_branch('dl', 'kid')
+SELECT count(*), sum(rewritten_files) FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
 ----
 3	1
 
@@ -156,7 +157,7 @@ SELECT files_processed, files_created FROM ducklake_rewrite_data_files('at_dev',
 include test/template/branch_lake_state.test_template
 
 statement error
-CALL ducklake_rebase_branch('dl', 'kid')
+CALL ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
 ----
 <REGEX>:.*Transaction conflict - attempting to rebase branch "kid" - but its snapshot 18 meets snapshot 16 of branch "dev" - attempting to delete from file with index "0" - but another transaction has compacted it.*
 

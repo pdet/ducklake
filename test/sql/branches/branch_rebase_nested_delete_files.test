@@ -158,7 +158,8 @@ CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_
 
 # the commits of kid move behind snapshot 13 of dev, its three delete files that hold dates are written again
 query IITI
-SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'kid')
+SELECT source_snapshot, snapshot, conflict, rewritten_files
+FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
 ----
 10	14	NULL	1
 11	15	NULL	1
@@ -297,7 +298,7 @@ DETACH at_kid
 
 # a merge into dev writes the files again, dev reads the rows without the deletions of both
 query II
-SELECT min(snapshot - source_snapshot), max(snapshot) FROM ducklake_merge_branch('dl', 'kid')
+SELECT min(snapshot - source_snapshot), max(snapshot) FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 1	20
 
