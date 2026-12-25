@@ -805,23 +805,31 @@ static vector<unique_ptr<LogicalOperator>> PlanInverseAlters(Binder &binder, Duc
 	auto previous_snapshot = transaction.GetSnapshot(&previous);
 	string refusal;
 	// an ALTER of any table that has no inverse is told ahead of what later commits did
-	map<TableIndex, vector<unique_ptr<AlterInfo>>> inverse_alters;
+	vector<pair<const_reference<DuckLakeTableEntry>, vector<unique_ptr<AlterInfo>>>> inverse_alters;
 	for (auto &table_id : altered_tables) {
-		auto &before = catalog.GetEntryById(transaction, previous_snapshot, table_id)->Cast<DuckLakeTableEntry>();
-		auto &after = catalog.GetEntryById(transaction, commit.snapshot, table_id)->Cast<DuckLakeTableEntry>();
-		auto alters = GetInverseAlters(commit, before, after, refusal);
+		auto before = catalog.GetEntryById(transaction, previous_snapshot, table_id);
+		auto after = catalog.GetEntryById(transaction, commit.snapshot, table_id);
+		if (!before || !after) {
+			// an expiry of another connection took the table between two reads of the call
+			// LCOV_EXCL_START
+			DuckLakeTransaction::ThrowCannotCherryPick(
+			    commit, StringUtil::Format("table %d does not exist at it or the snapshot before it", table_id.index));
+			// LCOV_EXCL_STOP
+		}
+		auto alters =
+		    GetInverseAlters(commit, before->Cast<DuckLakeTableEntry>(), after->Cast<DuckLakeTableEntry>(), refusal);
 		if (!refusal.empty()) {
 			DuckLakeTransaction::ThrowCannotCherryPick(commit, refusal);
 		}
 		// a table that the commit left as it was has nothing to undo
 		if (!alters.empty()) {
-			inverse_alters.emplace(table_id, std::move(alters));
+			inverse_alters.emplace_back(after->Cast<DuckLakeTableEntry>(), std::move(alters));
 		}
 	}
 	vector<unique_ptr<LogicalOperator>> steps;
 	for (auto &entry : inverse_alters) {
-		auto &after = catalog.GetEntryById(transaction, commit.snapshot, entry.first)->Cast<DuckLakeTableEntry>();
-		auto &table = GetAttachedTable(transaction, commit, entry.first);
+		auto &after = entry.first.get();
+		auto &table = GetAttachedTable(transaction, commit, after.GetTableId());
 		auto later_alters = GetInverseAlters(commit, after, table, refusal);
 		if (table.name.GetIdentifierName() != after.name.GetIdentifierName() || !later_alters.empty() ||
 		    !refusal.empty()) {
