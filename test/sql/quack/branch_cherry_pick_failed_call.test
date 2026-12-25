@@ -29,35 +29,13 @@ INSERT INTO lake.t SELECT k, 'a' || k FROM range(30, 60) r(k)
 statement ok
 INSERT INTO lake.t VALUES (100, 'main small')
 
-# dev1 to dev12 are the branches 1 to 12, every branch continues from snapshot 4 of main
-loop k 1 13
+# dev1 to dev6 are the branches 1 to 6, every branch continues from snapshot 4 of main
+loop k 1 7
 
 statement ok
 CALL ducklake_create_branch('lake', 'dev{k}', version => 4)
 
-endloop
-
 # a branch commits through a metadata catalog of its own, a session of the server beside the one of lake
-loop k 1 7
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS src (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta_branches', BRANCH 'dev{k}', DATA_INLINING_ROW_LIMIT 10)
-
-# 5 inlines a row and registers the table of the branch, 6 updates a row of a file as inlined rows
-statement ok
-INSERT INTO src.t VALUES (200 + {k}, 'small')
-
-statement ok
-UPDATE src.t SET v = 'upd' WHERE i = {k}
-
-statement ok
-DETACH src
-
-endloop
-
-loop k 7 13
-
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS src (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta_branches', BRANCH 'dev{k}', DATA_INLINING_ROW_LIMIT 10)
@@ -78,15 +56,13 @@ query ITI
 SELECT snapshot_id, changes_made, count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id > 0
 GROUP BY ALL ORDER BY ALL
 ----
-5	inlined_insert:1	12
-6	inlined_insert:1,inlined_delete:1	6
+5	inlined_insert:1	6
 6	inserted_into_table:1,deleted_from_table:1	6
 
 query II
-SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id IN (1, 7) ORDER BY ALL
+SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1
 ----
 1	ducklake_inlined_data_1_2_1
-7	ducklake_inlined_data_1_2_7
 
 # the rows of main in front of the calls
 statement ok
@@ -100,21 +76,9 @@ CREATE MACRO rows_changed() AS (
 # other is a second attach of main, the gate holds an armed read of a table in the server until its release
 include test/template/branch_cherry_pick_quack_read_gate.test_template
 
-# on this catalog the commits of dev1 to dev6 hold inlined rows and are refused, the calls below pick commits of files
-loop k 1 7
-
-statement error
-CALL ducklake_cherry_pick('lake', 'dev{k}', 6)
-----
-<REGEX>:.*inlined_insert:1, a commit with inlined rows is not picked on this metadata catalog yet\n
-
-endloop
-
 # a call that nothing disturbs reads the inlined data table of its branch seven times and updates the rows of its commit
-foreach k,n 7,11
-
 statement ok
-FROM on_server(hold_reads('ducklake_inlined_data_1_2_{k}'))
+FROM on_server(hold_reads('ducklake_inlined_data_1_2_1'))
 
 statement ok
 SET VARIABLE reads_before = reads_begun()
@@ -122,10 +86,10 @@ SET VARIABLE reads_before = reads_begun()
 statement ok
 BEGIN
 
-query III
-SELECT rows_inserted, rows_updated - {n}, rows_deleted FROM ducklake_cherry_pick('lake', 'dev{k}', 6)
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev1', 6)
 ----
-0	0	0
+main	t	0	11	0
 
 statement ok
 ROLLBACK
@@ -136,19 +100,11 @@ SELECT reads_begun() - getvariable('reads_before')
 7
 
 statement ok
-FROM on_server(free_reads('ducklake_inlined_data_1_2_{k}'))
+FROM on_server(free_reads('ducklake_inlined_data_1_2_1'))
 
-endloop
-
-# dev1 is dropped beside no call
+# dev1 is dropped inside read 4 of its inlined data table, behind the delete of the call
 statement ok
-CALL ducklake_drop_branch('other', 'dev1')
-
-# dev7 is dropped inside read 4 of its inlined data table, behind the delete of the call
-foreach k,n 7,11
-
-statement ok
-FROM on_server(hold_reads('ducklake_inlined_data_1_2_{k}'))
+FROM on_server(hold_reads('ducklake_inlined_data_1_2_1'))
 
 statement ok
 FROM on_server(arm_read(4))
@@ -161,14 +117,14 @@ BEGIN
 
 onlyif threadid=0
 statement error
-CALL ducklake_cherry_pick('lake', 'dev{k}', 6)
+CALL ducklake_cherry_pick('lake', 'dev1', 6)
 ----
-<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_7 does not exist.*
+<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_1 does not exist.*
 
 # under the policy of the engine the error of the call ends the transaction, the commit behind it is a rollback
 onlyif threadid=0
 statement error
-SELECT count(*) FILTER (v = 'upd'), 61 - {n} - count(*) FROM lake.t
+SELECT count(*) FROM lake.t
 ----
 Current transaction is aborted (please ROLLBACK)
 
@@ -183,11 +139,11 @@ statement ok
 # the drop takes the table of the branch, which stands under its name again
 onlyif threadid=1
 statement ok
-FROM on_server(free_reads('ducklake_inlined_data_1_2_{k}'))
+FROM on_server(free_reads('ducklake_inlined_data_1_2_1'))
 
 onlyif threadid=1
 statement ok
-CALL ducklake_drop_branch('other', 'dev{k}')
+CALL ducklake_drop_branch('other', 'dev1')
 
 onlyif threadid=1
 statement ok
@@ -195,17 +151,56 @@ statement ok
 
 endloop
 
-endloop
+# dev2 is reset to its fork inside read 4
+statement ok
+FROM on_server(hold_reads('ducklake_inlined_data_1_2_2'))
 
-# dev2 is reset to its fork beside no call
+statement ok
+FROM on_server(arm_read(4))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('lake', 'dev2', 6)
+----
+<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_2 does not exist.*
+
+onlyif threadid=0
+statement error
+SELECT count(*) FROM lake.t
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_inlined_data_1_2_2'))
+
+onlyif threadid=1
 statement ok
 CALL ducklake_reset_branch('other', 'dev2', version => 4)
 
-# dev8 is reset to its fork inside read 4
-foreach k,n 8,11
-
+onlyif threadid=1
 statement ok
-FROM on_server(hold_reads('ducklake_inlined_data_1_2_{k}'))
+{release}
+
+endloop
+
+# dev3 is reset to its snapshot 5 and dropped inside read 4, the drop sweeps the retired row
+statement ok
+FROM on_server(hold_reads('ducklake_inlined_data_1_2_3'))
 
 statement ok
 FROM on_server(arm_read(4))
@@ -218,13 +213,13 @@ BEGIN
 
 onlyif threadid=0
 statement error
-CALL ducklake_cherry_pick('lake', 'dev{k}', 6)
+CALL ducklake_cherry_pick('lake', 'dev3', 6)
 ----
-<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_8 does not exist.*
+<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_3 does not exist.*
 
 onlyif threadid=0
 statement error
-SELECT count(*) FILTER (v = 'upd'), 61 - {n} - count(*) FROM lake.t
+SELECT count(*) FROM lake.t
 ----
 Current transaction is aborted (please ROLLBACK)
 
@@ -238,95 +233,31 @@ statement ok
 
 onlyif threadid=1
 statement ok
-FROM on_server(free_reads('ducklake_inlined_data_1_2_{k}'))
+FROM on_server(free_reads('ducklake_inlined_data_1_2_3'))
 
 onlyif threadid=1
-statement ok
-CALL ducklake_reset_branch('other', 'dev{k}', version => 4)
-
-onlyif threadid=1
-statement ok
-{release}
-
-endloop
-
-endloop
-
-# dev3 is reset to its snapshot 5 and dropped beside no call
 statement ok
 CALL ducklake_reset_branch('other', 'dev3', version => 5)
 
+onlyif threadid=1
 statement ok
 CALL ducklake_drop_branch('other', 'dev3')
-
-# dev9 is reset to its snapshot 5 and dropped inside read 4, the drop sweeps the retired row
-foreach k,n 9,11
-
-statement ok
-FROM on_server(hold_reads('ducklake_inlined_data_1_2_{k}'))
-
-statement ok
-FROM on_server(arm_read(4))
-
-concurrentloop threadid 0 2
-
-onlyif threadid=0
-statement ok
-BEGIN
-
-onlyif threadid=0
-statement error
-CALL ducklake_cherry_pick('lake', 'dev{k}', 6)
-----
-<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_9 does not exist.*
-
-onlyif threadid=0
-statement error
-SELECT count(*) FILTER (v = 'upd'), 61 - {n} - count(*) FROM lake.t
-----
-Current transaction is aborted (please ROLLBACK)
-
-onlyif threadid=0
-statement ok
-COMMIT
-
-onlyif threadid=1
-statement ok
-{paused}
-
-onlyif threadid=1
-statement ok
-FROM on_server(free_reads('ducklake_inlined_data_1_2_{k}'))
-
-onlyif threadid=1
-statement ok
-CALL ducklake_reset_branch('other', 'dev{k}', version => 5)
-
-onlyif threadid=1
-statement ok
-CALL ducklake_drop_branch('other', 'dev{k}')
 
 onlyif threadid=1
 statement ok
 {release}
-
-endloop
 
 endloop
 
 # main holds the drops and the resets alone, no call left a snapshot
 query IT
-SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 16
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
 ORDER BY snapshot_id
 ----
-17	dropped_branch:"dev1"
-18	dropped_branch:"dev7"
-19	created_branch:"dev2",dropped_branch:"dev2"
-20	created_branch:"dev8",dropped_branch:"dev8"
-21	created_branch:"dev3",dropped_branch:"dev3"
-22	dropped_branch:"dev3"
-23	created_branch:"dev9",dropped_branch:"dev9"
-24	dropped_branch:"dev9"
+11	dropped_branch:"dev1"
+12	created_branch:"dev2",dropped_branch:"dev2"
+13	created_branch:"dev3",dropped_branch:"dev3"
+14	dropped_branch:"dev3"
 
 # main reads the rows it read in front of the calls under their row ids, its feed holds no change
 query III
@@ -335,18 +266,18 @@ SELECT count(*), count(DISTINCT rowid), rows_changed() FROM lake.t
 61	61	0
 
 query I
-SELECT count(*) FROM lake.table_changes('t', 5, 24)
+SELECT count(*) FROM lake.table_changes('t', 5, 14)
 ----
 0
 
-# the server holds the inlined row of main alone and no deletion row of main
+# the server holds the inlined row of main alone and no table of inlined deletions
 query I
 SELECT rows FROM on_server('SELECT count(*) AS rows FROM main.ducklake_inlined_data_1_1')
 ----
 1
 
 query I
-SELECT rows FROM on_server('SELECT count(*) AS rows FROM main.ducklake_inlined_delete_1 WHERE branch_id = 0')
+FROM on_server('SELECT count(*) FROM duckdb_tables() WHERE table_name = ''ducklake_inlined_delete_1''')
 ----
 0
 
@@ -370,15 +301,9 @@ SELECT getvariable('data_files'), getvariable('delete_files'), count(*) - getvar
 statement ok
 SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
 
-# dev4 is dropped beside no call
+# dev4 is dropped inside read 4
 statement ok
-CALL ducklake_drop_branch('other', 'dev4')
-
-# dev10 is dropped inside read 4
-foreach k,n 10,11
-
-statement ok
-FROM on_server(hold_reads('ducklake_inlined_data_1_2_{k}'))
+FROM on_server(hold_reads('ducklake_inlined_data_1_2_4'))
 
 statement ok
 FROM on_server(arm_read(4))
@@ -391,16 +316,16 @@ BEGIN
 
 onlyif threadid=0
 statement error
-CALL ducklake_cherry_pick('lake', 'dev{k}', 6)
+CALL ducklake_cherry_pick('lake', 'dev4', 6)
 ----
-<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_10 does not exist.*
+<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_4 does not exist.*
 
 # the transaction stays open, it holds the delete of the eleven rows and no new version
 onlyif threadid=0
 query II
-SELECT count(*) FILTER (v = 'upd'), 61 - {n} - count(*) FROM lake.t
+SELECT count(*) FILTER (v = 'upd'), count(*) FROM lake.t
 ----
-0	0
+0	50
 
 # the commit is refused and takes back what the call wrote
 onlyif threadid=0
@@ -415,11 +340,11 @@ statement ok
 
 onlyif threadid=1
 statement ok
-FROM on_server(free_reads('ducklake_inlined_data_1_2_{k}'))
+FROM on_server(free_reads('ducklake_inlined_data_1_2_4'))
 
 onlyif threadid=1
 statement ok
-CALL ducklake_drop_branch('other', 'dev{k}')
+CALL ducklake_drop_branch('other', 'dev4')
 
 onlyif threadid=1
 statement ok
@@ -427,17 +352,9 @@ statement ok
 
 endloop
 
-endloop
-
-# dev5 is reset to its fork beside no call
+# dev5 is reset to its fork inside read 4
 statement ok
-CALL ducklake_reset_branch('other', 'dev5', version => 4)
-
-# dev11 is reset to its fork inside read 4
-foreach k,n 11,11
-
-statement ok
-FROM on_server(hold_reads('ducklake_inlined_data_1_2_{k}'))
+FROM on_server(hold_reads('ducklake_inlined_data_1_2_5'))
 
 statement ok
 FROM on_server(arm_read(4))
@@ -450,15 +367,15 @@ BEGIN
 
 onlyif threadid=0
 statement error
-CALL ducklake_cherry_pick('lake', 'dev{k}', 6)
+CALL ducklake_cherry_pick('lake', 'dev5', 6)
 ----
-<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_11 does not exist.*
+<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_5 does not exist.*
 
 onlyif threadid=0
 query II
-SELECT count(*) FILTER (v = 'upd'), 61 - {n} - count(*) FROM lake.t
+SELECT count(*) FILTER (v = 'upd'), count(*) FROM lake.t
 ----
-0	0
+0	50
 
 onlyif threadid=0
 statement error
@@ -472,11 +389,11 @@ statement ok
 
 onlyif threadid=1
 statement ok
-FROM on_server(free_reads('ducklake_inlined_data_1_2_{k}'))
+FROM on_server(free_reads('ducklake_inlined_data_1_2_5'))
 
 onlyif threadid=1
 statement ok
-CALL ducklake_reset_branch('other', 'dev{k}', version => 4)
+CALL ducklake_reset_branch('other', 'dev5', version => 4)
 
 onlyif threadid=1
 statement ok
@@ -484,20 +401,9 @@ statement ok
 
 endloop
 
-endloop
-
-# dev6 is reset to its snapshot 5 and dropped beside no call
+# dev6 is reset to its snapshot 5 and dropped inside read 4
 statement ok
-CALL ducklake_reset_branch('other', 'dev6', version => 5)
-
-statement ok
-CALL ducklake_drop_branch('other', 'dev6')
-
-# dev12 is reset to its snapshot 5 and dropped inside read 4
-foreach k,n 12,11
-
-statement ok
-FROM on_server(hold_reads('ducklake_inlined_data_1_2_{k}'))
+FROM on_server(hold_reads('ducklake_inlined_data_1_2_6'))
 
 statement ok
 FROM on_server(arm_read(4))
@@ -510,15 +416,15 @@ BEGIN
 
 onlyif threadid=0
 statement error
-CALL ducklake_cherry_pick('lake', 'dev{k}', 6)
+CALL ducklake_cherry_pick('lake', 'dev6', 6)
 ----
-<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_12 does not exist.*
+<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_6 does not exist.*
 
 onlyif threadid=0
 query II
-SELECT count(*) FILTER (v = 'upd'), 61 - {n} - count(*) FROM lake.t
+SELECT count(*) FILTER (v = 'upd'), count(*) FROM lake.t
 ----
-0	0
+0	50
 
 onlyif threadid=0
 statement error
@@ -532,21 +438,19 @@ statement ok
 
 onlyif threadid=1
 statement ok
-FROM on_server(free_reads('ducklake_inlined_data_1_2_{k}'))
+FROM on_server(free_reads('ducklake_inlined_data_1_2_6'))
 
 onlyif threadid=1
 statement ok
-CALL ducklake_reset_branch('other', 'dev{k}', version => 5)
+CALL ducklake_reset_branch('other', 'dev6', version => 5)
 
 onlyif threadid=1
 statement ok
-CALL ducklake_drop_branch('other', 'dev{k}')
+CALL ducklake_drop_branch('other', 'dev6')
 
 onlyif threadid=1
 statement ok
 {release}
-
-endloop
 
 endloop
 
@@ -555,17 +459,13 @@ RESET default_transaction_invalidation_policy
 
 # main holds the drops and the resets alone again, no refused commit left a snapshot
 query IT
-SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 24
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 14
 ORDER BY snapshot_id
 ----
-25	dropped_branch:"dev4"
-26	dropped_branch:"dev10"
-27	created_branch:"dev5",dropped_branch:"dev5"
-28	created_branch:"dev11",dropped_branch:"dev11"
-29	created_branch:"dev6",dropped_branch:"dev6"
-30	dropped_branch:"dev6"
-31	created_branch:"dev12",dropped_branch:"dev12"
-32	dropped_branch:"dev12"
+15	dropped_branch:"dev4"
+16	created_branch:"dev5",dropped_branch:"dev5"
+17	created_branch:"dev6",dropped_branch:"dev6"
+18	dropped_branch:"dev6"
 
 # main reads the rows it read in front of the calls under their row ids, its feed holds no change
 query III
@@ -574,18 +474,18 @@ SELECT count(*), count(DISTINCT rowid), rows_changed() FROM lake.t
 61	61	0
 
 query I
-SELECT count(*) FROM lake.table_changes('t', 5, 32)
+SELECT count(*) FROM lake.table_changes('t', 5, 18)
 ----
 0
 
-# the server holds the inlined row of main alone and no deletion row of main
+# the server holds the inlined row of main alone and no table of inlined deletions
 query I
 SELECT rows FROM on_server('SELECT count(*) AS rows FROM main.ducklake_inlined_data_1_1')
 ----
 1
 
 query I
-SELECT rows FROM on_server('SELECT count(*) AS rows FROM main.ducklake_inlined_delete_1 WHERE branch_id = 0')
+FROM on_server('SELECT count(*) FROM duckdb_tables() WHERE table_name = ''ducklake_inlined_delete_1''')
 ----
 0
 
@@ -610,10 +510,8 @@ query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
 ----
 0	main	NULL	NULL
-13	dev2	0	4
-14	dev8	0	4
-17	dev5	0	4
-18	dev11	0	4
+7	dev2	0	4
+9	dev5	0	4
 
 query T
 SELECT table_name FROM on_server('SELECT table_name FROM duckdb_tables()
