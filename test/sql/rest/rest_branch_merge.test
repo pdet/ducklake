@@ -10,6 +10,7 @@ CALL rest_lake.set_option('data_inlining_row_limit', 0)
 statement ok rest_db:rest_server_con
 CREATE TABLE rest_lake.t AS SELECT unnest([1, 2, 3]) AS i
 
+# the client tells the DuckLake by the uuid of its schema main, also beside another schema
 statement ok rest_db:rest_server_con
 CREATE SCHEMA rest_lake.s
 
@@ -259,7 +260,7 @@ Cannot merge branch "dev", branch "child" continues from it
 statement ok
 CALL ducklake_drop_branch('lake', 'child')
 
-# a call lands what the dry run of its transaction returned, a commit on the branch since then fails the COMMIT
+# a call lands what the dry run of its transaction returned and not what one of a rebase returned
 statement ok
 BEGIN
 
@@ -277,6 +278,7 @@ SELECT list(changes) FROM ducklake_merge_branch('lake', 'dev')
 ----
 [{tables_deleted_from=[1]}, {branches_created=[child]}]
 
+# a commit on the branch since then fails the COMMIT
 statement error
 COMMIT
 ----
