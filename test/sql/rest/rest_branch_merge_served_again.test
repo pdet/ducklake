@@ -31,6 +31,13 @@ INSERT INTO {lake}_dev.t VALUES (10)
 
 endloop
 
+# the client starts at snapshot 3 with schema version 2, second has that version at snapshot 4
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.o (i INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO second.t VALUES (4)
+
 statement ok rest_db:rest_server_con
 CREATE TABLE second.more (i INTEGER)
 
@@ -53,11 +60,16 @@ COMMIT
 ----
 The DuckLake REST server serves another DuckLake under "rest_lake" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again
 
+# the server loaded the schema of second at its head and not at the snapshot that the client starts from
+statement ok rest_db:rest_server_con
+FROM second.more
+
+statement ok rest_db:rest_server_con
+CREATE TABLE second.newest (i INTEGER)
+
 # a client that reads a table of second is refused as well
-query I
-SELECT count(*) FROM lake.more
-----
-0
+statement ok
+FROM lake.newest
 
 statement error
 CALL ducklake_merge_branch('lake', 'dev')
@@ -121,7 +133,7 @@ ATTACH 'ducklake:rest:{rest_server}' AS attached_again
 query II
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('attached_again', 'dev', dry_run => true)
 ----
-2	3
+2	4
 
 statement ok
 DETACH attached_again
@@ -168,7 +180,7 @@ SELECT list(i ORDER BY i), (SELECT list(branch_name ORDER BY branch_id) FROM duc
 query II rest_db:rest_server_con
 SELECT list(i ORDER BY i), (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('second')) FROM second.t
 ----
-[1, 2, 3]	[main, dev]
+[1, 2, 3, 4]	[main, dev]
 
 statement ok
 DETACH lake
