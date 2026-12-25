@@ -21,9 +21,18 @@ CREATE TABLE lake.t (i INTEGER, v VARCHAR)
 statement ok
 INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
 
-# 3 inserts three rows, 4 updates one of them, 5 deletes another one and a row of 2, 6 and 7 update a row of 2
+# 3, by ann, inserts three rows, 4 updates one of them, 5 deletes another one and a row of 2, 6 and 7 update a row of 2
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('lake', 'ann', 'load')
+
 statement ok
 INSERT INTO lake.t VALUES (10, 'x'), (11, 'y'), (12, 'z')
+
+statement ok
+COMMIT
 
 statement ok
 UPDATE lake.t SET v = 'Y' WHERE i = 11
@@ -75,7 +84,7 @@ SELECT rowid, i, v FROM lake.t ORDER BY i
 12	4	d
 10	5	e
 
-# it is one snapshot without an author or a message
+# it is one snapshot without the author and the message of 3
 query TITIT
 SELECT change_type, i, v, snapshot_id, rowid FROM lake.table_changes('t', 9, 9) ORDER BY rowid, change_type DESC
 ----
