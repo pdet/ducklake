@@ -550,8 +550,8 @@ vector<pair<idx_t, idx_t>> DuckLakeTransactionState::PickedSnapshots(const DuckL
 
 void DuckLakeTransactionState::AddPickedSnapshots(const DuckLakePickedCommit &commit,
                                                   vector<pair<idx_t, idx_t>> &targets, vector<string> &stretches) {
-	auto snapshots = PickedSnapshots(commit);
 	if (commit.range.empty()) {
+		auto snapshots = PickedSnapshots(commit);
 		targets.insert(targets.end(), snapshots.begin(), snapshots.end());
 		return;
 	}
