@@ -437,6 +437,8 @@ public:
 	DuckLakeBranchMerge ReplayBranch(const string &name, bool dry_run, bool changes_made, bool rebase);
 	//! Lists a branch for the commit whose merge or rebase a REST client planned at the head
 	void ReplayPlannedBranch(const DuckLakeBranchInfo &planned, idx_t planned_head, bool rebase);
+	//! The branches the commit merges or rebases, each with the head a REST client planned it at
+	vector<pair<DuckLakeBranchInfo, idx_t>> GetPlannedReplays(bool rebase);
 	//! Whether the transaction changed or is to change anything besides the branches it merges or rebases
 	bool ChangesMadeBesidesMerges() const;
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
@@ -598,6 +600,11 @@ private:
 	DuckLakeBranchMerge MergeCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                         const DuckLakeBranchInfo &committed, const DuckLakeSnapshot &target_head,
 	                                         idx_t newest_snapshot_id, bool dry_run, bool changes_made, bool rebase);
+	//! Fails when this transaction merges or rebases the branch already
+	void CheckNotReplayed(const DuckLakeBranchInfo &committed, bool rebase) const;
+	//! Checks what this transaction reads of main, plans the replay unless a server did and queues it
+	DuckLakeBranchMerge PlanReplay(DuckLakeBranchMerge merge, const DuckLakeSnapshot &target_head,
+	                               idx_t newest_snapshot_id, bool dry_run, bool changes_made);
 	//! Lists the branch for the commit, which merges or rebases it and does nothing else
 	void QueueReplay(const DuckLakeBranchInfo &committed, bool rebase, bool changes_made);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements

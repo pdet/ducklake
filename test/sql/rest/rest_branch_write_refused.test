@@ -64,7 +64,7 @@ CHECKPOINT dev
 ----
 Failed to perform CHECKPOINT; in DuckLake:  Maintaining a branch through a DuckLake REST server is not supported yet
 
-# a snapshot tag, a cleanup, an expiry, a merge, a rebase and a reset of a branch answer the text of every REST client
+# a snapshot tag, a cleanup, an expiry and a reset of a branch answer the text of every REST client
 statement error
 CALL ducklake_create_tag('dev', 'v1')
 ----
@@ -85,20 +85,27 @@ CALL ducklake_expire_snapshots('dev', older_than => now())
 ----
 DuckLake REST catalogs do not support expiring snapshots: run the maintenance functions on the DuckLake that the server serves
 
-foreach change merge rebase reset
-
 statement error
-CALL ducklake_{change}_branch('dev', 'dev')
+CALL ducklake_reset_branch('dev', 'dev')
 ----
 DuckLake REST catalogs do not support branches
-
-endloop
 
 # a cherry pick answers the same text
 statement error
 CALL ducklake_cherry_pick('dev', 'dev', 3)
 ----
 DuckLake REST catalogs do not support branches
+
+# a merge and a rebase of a branch are refused with the words of an attach at a branch
+statement error
+CALL ducklake_merge_branch('dev', 'dev')
+----
+A DuckLake attached at a branch does not support merging branches yet: merge branches on an attach of main
+
+statement error
+CALL ducklake_rebase_branch('dev', 'dev')
+----
+A DuckLake attached at a branch does not support rebasing branches yet: rebase branches on an attach of main
 
 # a DELETE, an UPDATE and a TRUNCATE that reach the inlined row of main are refused
 statement error

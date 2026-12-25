@@ -84,6 +84,7 @@ public:
 	void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows) override;
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags(bool with_snapshot_time = true) override;
 	vector<DuckLakeBranchInfo> LoadBranches() override;
+	DuckLakeBranchMerge LoadReplayPlan(const string &name, bool rebase) override;
 	vector<DuckLakeFileForCleanup> GetOldFilesForCleanup(ClientContext &context, const string &older_than) override;
 	unique_ptr<QueryResult> ReadMetadataTable(const string &table_name) override;
 	vector<string> GetKnownFilePaths(CleanupType type, const string &older_than) override;
@@ -169,6 +170,11 @@ private:
 	unordered_map<idx_t, vector<DuckLakeGlobalStatsInfo>> table_stats;
 	//! The data files dropped by the transaction, by table
 	map<TableIndex, vector<RESTDroppedFile>> dropped_files;
+	//! The branch that a listing of the transaction first found under each name
+	case_insensitive_map_t<DuckLakeBranchInfo> listed_branches;
+	//! The plans the server returned to the transaction, a call after a dry run lands what the dry run told
+	case_insensitive_map_t<DuckLakeBranchMerge> merge_plans;
+	case_insensitive_map_t<DuckLakeBranchMerge> rebase_plans;
 };
 
 } // namespace duckdb

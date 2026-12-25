@@ -1329,7 +1329,7 @@
       ]
     },
     {
-      "reason": "Resets, merges or rebases branches, or creates or drops branches and reads the metadata catalog, attaches a BRANCH, expires or tags, which a REST client of this configuration cannot",
+      "reason": "Resets or picks from branches, or creates, drops, merges or rebases branches and reads the metadata catalog, attaches a BRANCH, expires or tags, which a REST client of this configuration cannot",
       "paths": [
         "test/sql/branches/branch_cherry_pick_attach_replace.test",
         "test/sql/branches/branch_cherry_pick_beside_merge.test",

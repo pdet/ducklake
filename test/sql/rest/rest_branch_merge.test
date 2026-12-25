@@ -1,0 +1,404 @@
+# name: test/sql/rest/rest_branch_merge.test
+# description: A REST client merges a branch into main, the rows of the call, its transaction and what its COMMIT meets
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT unnest([1, 2, 3]) AS i
+
+statement ok rest_db:rest_server_con
+CREATE SCHEMA rest_lake.s
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.o (i INTEGER)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS lake
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+include test/template/rest_branch_setup.test_template
+
+# a client writes the branch at its prefix
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+# a dry run returns the snapshots of the branch, also in a READ ONLY transaction
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+query IIIII
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_merge_branch('lake', 'DEV', dry_run => true)
+----
+4	5	{tables_inserted_into=[1]}	NULL	0
+5	6	{tables_deleted_from=[1]}	NULL	0
+
+statement ok
+COMMIT
+
+# a call that is rolled back, fails, is explained or returns no row lands nothing
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('lake', 'dev')
+
+statement ok
+ROLLBACK
+
+statement error
+SELECT error('behind the call') FROM ducklake_merge_branch('lake', 'dev')
+----
+behind the call
+
+statement ok
+EXPLAIN CALL ducklake_merge_branch('lake', 'dev')
+
+statement ok
+FROM ducklake_merge_branch('lake', 'dev') LIMIT 0
+
+query II rest_db:rest_server_con
+SELECT max(snapshot_id), (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('rest_lake'))
+FROM ducklake_snapshots('rest_lake')
+----
+4	[main, dev]
+
+# the branch lands with the COMMIT, until then the transaction reads main as before and lists the branch
+statement ok
+SET ducklake_max_retry_count = 0
+
+statement ok
+BEGIN
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('lake', 'dev')
+----
+4	5
+5	6
+
+statement ok
+CALL ducklake_set_commit_message('lake', 'an author', 'a message')
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM lake.t),
+    (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('lake'))
+----
+[1, 2, 3]	[main, dev]
+
+# main moves, the snapshots of the branch land above it without a retry
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.o VALUES (4)
+
+statement ok
+COMMIT
+
+statement ok
+RESET ducklake_max_retry_count
+
+query I
+FROM ducklake_last_committed_snapshot('lake')
+----
+8
+
+query IIII
+SELECT snapshot_id, changes, author, commit_message FROM ducklake_snapshots('lake') WHERE snapshot_id > 4
+ORDER BY snapshot_id
+----
+5	{tables_inserted_into=[3]}	NULL	NULL
+6	{tables_inserted_into=[1]}	NULL	NULL
+7	{tables_deleted_from=[1]}	NULL	NULL
+8	{branches_merged=[dev]}	an author	a message
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM lake.t),
+    (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('lake'))
+----
+[2, 3, 10]	[main]
+
+# the client at the prefix of the branch is refused
+statement error
+FROM dev.t
+----
+The branch "dev" that DuckLake "rest_lake_dev" is attached at was dropped
+
+statement ok
+DETACH dev
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake_dev
+
+# a branch without a commit returns no row and is merged
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('lake', 'dev')
+----
+0
+
+query I
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('lake')
+----
+[main]
+
+# the branch of the refused calls, an attach on the server writes it
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS dev (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+DELETE FROM dev.t WHERE i = 2
+
+# a merge is alone in its transaction, no change stands ahead of the call or behind it
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.o VALUES (5)
+
+statement error
+CALL ducklake_merge_branch('lake', 'dev')
+----
+Cannot merge branch "dev", a branch is merged in a transaction of its own
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('lake', 'dev')
+
+statement ok
+INSERT INTO lake.o VALUES (5)
+
+statement error
+COMMIT
+----
+Cannot merge branch "dev", a branch is merged in a transaction of its own
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('lake', 'dev')
+
+statement error
+CALL ducklake_merge_adjacent_files('lake')
+----
+A REST catalog is compacted by its server, which does not see the changes of the open transaction: commit the changes first
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('lake', 'dev')
+
+statement error
+CALL ducklake_rebase_branch('lake', 'dev')
+----
+Cannot rebase branch "dev", this transaction merges it already
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('lake', 'dev')
+
+statement error
+CALL ducklake_merge_branch('lake', 'dev')
+----
+A branch with the name "dev" does not exist
+
+statement ok
+ROLLBACK
+
+# a client below the head of main is refused the dry run as well
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS pinned (SNAPSHOT_VERSION 8)
+
+statement error
+CALL ducklake_merge_branch('pinned', 'dev', dry_run => true)
+----
+Cannot merge branch "dev" on a DuckLake attached at snapshot 8, a merge is planned at the head of main, snapshot 11
+
+statement ok
+DETACH pinned
+
+# the server refuses a branch that another one continues from
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'child', from_branch => 'dev')
+
+statement error
+CALL ducklake_merge_branch('lake', 'dev', dry_run => true)
+----
+Cannot merge branch "dev", branch "child" continues from it
+
+statement ok
+CALL ducklake_drop_branch('lake', 'child')
+
+# a call lands what the dry run of its transaction returned, a commit on the branch since then fails the COMMIT
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rebase_branch('lake', 'dev', dry_run => true)
+
+statement ok
+CALL ducklake_merge_branch('lake', 'dev', dry_run => true)
+
+statement ok rest_db:rest_server_con
+INSERT INTO dev.t VALUES (11)
+
+query I
+SELECT list(changes) FROM ducklake_merge_branch('lake', 'dev')
+----
+[{tables_deleted_from=[1]}, {branches_created=[child]}]
+
+statement error
+COMMIT
+----
+Transaction conflict - attempting to merge branch with name dev - but another transaction has moved its head from snapshot 12 to 13 since the call: call it again
+
+# main makes a conflict between the call and the COMMIT
+statement ok
+BEGIN
+
+query I
+SELECT list(conflict) FROM ducklake_merge_branch('lake', 'dev')
+----
+[NULL, NULL, NULL]
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.t WHERE i = 3
+
+statement error
+COMMIT
+----
+Transaction conflict - attempting to merge branch "dev" - but its snapshot 11 meets snapshot 14 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+# a dry run returns the conflict, a call fails with it
+statement ok
+BEGIN
+
+query I
+SELECT list(conflict) FROM ducklake_merge_branch('lake', 'dev', dry_run => true)
+----
+['snapshot 14 of main - attempting to delete from file with index "0" - but another transaction has deleted from it', NULL, 'snapshot 14 of main - attempting to insert into table with index "1" - but another transaction has deleted from it']
+
+statement error
+CALL ducklake_merge_branch('lake', 'dev')
+----
+Transaction conflict - attempting to merge branch "dev" - but its snapshot 11 meets snapshot 14 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+statement ok
+ROLLBACK
+
+statement ok rest_db:rest_server_con
+DETACH dev
+
+# another branch took the name since the transaction listed it
+statement ok
+BEGIN
+
+query I
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('lake')
+----
+[main, dev]
+
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('rest_lake', 'dev')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+statement error
+CALL ducklake_merge_branch('lake', 'dev')
+----
+Transaction conflict - attempting to merge branch with name dev - but another transaction has dropped, merged, rebased or reset it already
+
+statement ok
+ROLLBACK
+
+# another branch takes the name between the call and the COMMIT
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('lake', 'dev')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('rest_lake', 'dev')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+statement error
+COMMIT
+----
+Transaction conflict - attempting to merge branch with name dev - but another transaction has dropped, merged, rebased or reset it already
+
+# a branch that continues from a snapshot of main behind the one the transaction reads
+statement ok
+BEGIN
+
+query I
+SELECT list(i) FROM lake.o
+----
+[4]
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.o VALUES (6)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'newer')
+
+statement error
+CALL ducklake_merge_branch('lake', 'newer')
+----
+Transaction conflict - attempting to merge branch "newer" - but it continues from snapshot 19 of main and this transaction reads main at snapshot 18
+
+statement ok
+ROLLBACK
+
+# no refused call and no failed COMMIT left a snapshot or a row
+query III rest_db:rest_server_con
+SELECT max(snapshot_id), (SELECT list(i ORDER BY i) FROM rest_lake.t), (SELECT list(i ORDER BY i) FROM rest_lake.o)
+FROM ducklake_snapshots('rest_lake')
+----
+20	[2, 10]	[4, 6]
+
+statement ok
+DETACH lake
+
+include test/template/rest_teardown.test_template
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS direct (METADATA_CATALOG 'meta')
+
+include test/template/branch_write_invariants.test_template

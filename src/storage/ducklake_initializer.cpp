@@ -412,6 +412,9 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 			}
 		}
 		if (tag.key == "data_path") {
+			if (metadata_manager.IsRemote()) {
+				catalog.GetRESTClient().SetServedDataPath(tag.value);
+			}
 			if (options.data_path.empty()) {
 				options.data_path = metadata_manager.LoadPath(tag.value);
 				InitializeDataPath();

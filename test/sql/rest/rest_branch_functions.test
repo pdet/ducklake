@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_branch_functions.test
-# description: A REST client creates, lists and drops branches and is refused a reset, a merge, a rebase and a diff
+# description: A REST client creates, lists, drops, merges and rebases branches, a reset, a pick and a diff are refused
 # group: [rest]
 
 include test/template/rest_setup.test_template
@@ -47,10 +47,11 @@ CALL ducklake_reset_branch('dl', 'dev', version => 1)
 ----
 DuckLake REST catalogs do not support branches
 
+# the server finds no branch of the name
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-DuckLake REST catalogs do not support branches
+A branch with the name "dev" does not exist
 
 statement error
 DESCRIBE SELECT * FROM ducklake_reset_branch('dl', 'dev', version => 1)
@@ -68,20 +69,29 @@ CALL ducklake_reset_branch('dl', 'dev', version => 1, timestamp => now(), expect
 ----
 DuckLake REST catalogs do not support branches
 
-statement error
-DESCRIBE SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true))
 ----
-DuckLake REST catalogs do not support branches
+source_snapshot	BIGINT
+snapshot	BIGINT
+changes	MAP(VARCHAR, VARCHAR[])
+conflict	VARCHAR
+rewritten_files	BIGINT
 
+# the server finds no branch of the name
 statement error
 CALL ducklake_rebase_branch('dl', 'dev')
 ----
-DuckLake REST catalogs do not support branches
+A branch with the name "dev" does not exist
 
-statement error
-DESCRIBE SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true))
 ----
-DuckLake REST catalogs do not support branches
+source_snapshot	BIGINT
+snapshot	BIGINT
+changes	MAP(VARCHAR, VARCHAR[])
+conflict	VARCHAR
+rewritten_files	BIGINT
 
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', 1)

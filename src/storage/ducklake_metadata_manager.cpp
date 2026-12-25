@@ -191,6 +191,12 @@ void DuckLakeMetadataManager::FlushChangesServerSide(ClientContext &, DuckLakeTr
 	throw InternalException("FlushChangesServerSide invoked on a metadata backend without server-side commit support");
 }
 
+// LCOV_EXCL_START
+DuckLakeBranchMerge DuckLakeMetadataManager::LoadReplayPlan(const string &, bool) {
+	throw InternalException("LoadReplayPlan invoked on a metadata backend that plans a merge itself");
+}
+// LCOV_EXCL_STOP
+
 bool DuckLakeMetadataManager::TypeIsNativelySupported(const LogicalType &type) {
 	return !GetMetadataProfile().natively_unsupported_types.count(type.id());
 }

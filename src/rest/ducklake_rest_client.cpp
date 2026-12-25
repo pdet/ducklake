@@ -171,6 +171,24 @@ string DuckLakeRESTClient::GetProperty(const string &name, const string &client_
 	// LCOV_EXCL_STOP
 }
 
+void DuckLakeRESTClient::NoteMainSchema(const DuckLakeCatalogInfo &catalog) {
+	lock_guard<mutex> guard(lock);
+	if (noted_main_schema) {
+		return;
+	}
+	noted_main_schema = true;
+	for (auto &schema : catalog.schemas) {
+		if (schema.id.index == 0) {
+			ducklake.main_schema_uuid = schema.uuid;
+		}
+	}
+}
+
+RESTDuckLakeReference DuckLakeRESTClient::GetDuckLake() {
+	lock_guard<mutex> guard(lock);
+	return ducklake;
+}
+
 RESTHttpResponse DuckLakeRESTClient::Call(const string &endpoint, const string &json, bool idempotent,
                                           const vector<RESTBodyPart> &parts) {
 	auto &route = DuckLakeRESTAPI::GetRoute(endpoint);

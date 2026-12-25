@@ -21,13 +21,16 @@ struct DuckLakeBranchData : public TableFunctionData {
 	optional_idx expected_snapshot_id;
 };
 
-//! The gate of a creation and a drop of a branch, a REST catalog passes because its commit carries both
-static DuckLakeCatalog &GetBranchChangeCatalog(ClientContext &context, TableFunctionBindInput &input) {
+//! The gate of the branch functions a REST catalog passes, with the options that its requests carry
+static DuckLakeCatalog &GetBranchChangeCatalog(ClientContext &context, TableFunctionBindInput &input,
+                                               const identifier_set_t &carried_options = identifier_set_t()) {
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	if (DuckLakeTransaction::Get(context, catalog).GetMetadataManager().IsRemote()) {
-		if (input.named_parameters.find("from_branch") != input.named_parameters.end()) {
-			// the creation in its commit carries a snapshot id and no branch to continue from
-			throw NotImplementedException("DuckLake REST catalogs do not support the from_branch option");
+		for (auto &option : input.named_parameters) {
+			if (carried_options.find(option.first) == carried_options.end()) {
+				throw NotImplementedException("DuckLake REST catalogs do not support the %s option",
+				                              StringUtil::Lower(option.first.GetIdentifierName()));
+			}
 		}
 		// the server checks the version of the DuckLake
 		return catalog;
@@ -56,7 +59,7 @@ DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &cont
 
 static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto &catalog = GetBranchChangeCatalog(context, input);
+	auto &catalog = GetBranchChangeCatalog(context, input, {"version", "timestamp"});
 	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog,
 	                                                DatabaseModificationType::CREATE_CATALOG_ENTRY);
 	DuckLakeTableFunctionUtil::RefuseBranchAttach(catalog);
@@ -164,7 +167,7 @@ static FunctionSignature ReplayBranchSignature() {
 static unique_ptr<FunctionData> ReplayBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names,
                                                  bool rebase) {
-	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
+	auto &catalog = GetBranchChangeCatalog(context, input, {"dry_run"});
 	DuckLakeTableFunctionUtil::RefuseReplayOnBranch(catalog, rebase);
 	auto result = make_uniq<DuckLakeMergeBranchData>(
 	    catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));

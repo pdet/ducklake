@@ -45,6 +45,14 @@ public:
 	const string &CatalogToken() const {
 		return catalog_token;
 	}
+	//! Keeps the data path that the server returned at the ATTACH
+	void SetServedDataPath(string data_path) {
+		ducklake.data_path = std::move(data_path);
+	}
+	//! Keeps the uuid of the schema main in the first catalog that the client loads
+	void NoteMainSchema(const DuckLakeCatalogInfo &catalog);
+	//! The DuckLake of this attach, which a merge and a rebase name to the server
+	RESTDuckLakeReference GetDuckLake();
 
 	//! The client has another view of the data path than the server: paths are mapped between the two
 	void SetPathMapping(string client_path, string server_path);
@@ -93,6 +101,9 @@ private:
 	weak_ptr<DatabaseInstance> db;
 	mutex lock;
 	vector<IdleConnection> idle_connections;
+	RESTDuckLakeReference ducklake;
+	//! Whether the client loaded a catalog, one without the schema main leaves the uuid empty
+	bool noted_main_schema = false;
 };
 
 } // namespace duckdb

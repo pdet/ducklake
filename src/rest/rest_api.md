@@ -150,11 +150,22 @@ A rebase ends its branch as a reset does and the rebased branch is another branc
 and a commit under the prefix fail as behind a reset, with a `400` in place of an answer, and `snapshots/at` by the name
 of the branch fails with a `501` where no snapshot tag answers for the name.
 
-Branches are merged, rebased and reset on the served DuckLake. A client of a catalog at `main` creates and drops
-branches with `ducklake_create_branch` and `ducklake_drop_branch`. They are changes of its transaction and travel in its
-commit (`create_branch`, `drop_branch`). A client lists the branches with `ducklake_branches` (`GET /v1/branches`) and
-reads `main`, a snapshot tag or a branch by its name wherever it names a version. A client refuses a read by the name of
-a branch in the transaction that creates or drops the branch, until that transaction commits.
+Branches are reset on the served DuckLake. A client of a catalog at `main` creates and drops branches with
+`ducklake_create_branch` and `ducklake_drop_branch`. They are changes of its transaction and travel in its commit
+(`create_branch`, `drop_branch`). A client lists the branches with `ducklake_branches` (`GET /v1/branches`) and reads
+`main`, a snapshot tag or a branch by its name wherever it names a version. A client refuses a read by the name of a
+branch in the transaction that creates or drops the branch, until that transaction commits.
+
+A client of a catalog at `main` merges and rebases a branch with `ducklake_merge_branch` and `ducklake_rebase_branch`.
+The call asks the server for the plan (`POST /v1/branches/merge-plan`), returns its snapshots and fails on a conflict.
+With `dry_run` it returns the conflicts and does nothing else. The branch then travels alone in the commit of the
+transaction (`merge_branch`, `rebase_branch`), with the id and the newest snapshot that the plan returned. The commit
+fails with a `409` if the name no longer names that branch or if the branch has another newest snapshot. Both requests
+name the DuckLake that the client is attached to, by the uuid of its schema `main` and its data path, and fail with a
+`400` if the prefix serves another one or a branch by then. A backup that is put back and a copy whose data path has the
+same text are not told from the DuckLake, and one that is attached again with another spelling of its data path counts
+as another one. Behind the commit the prefix of the branch fails as described above, also for a client that attaches
+again: it is stopped, and a rebased branch is attached and served again.
 
 ### Commit scheduling
 
