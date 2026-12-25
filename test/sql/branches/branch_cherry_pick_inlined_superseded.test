@@ -200,10 +200,11 @@ FROM later.renamed UNION ALL FROM later.dropped
 
 # older forks where both rows of swapped lie in a data file
 statement ok
-CREATE TABLE lake.swapped (a INTEGER, b INTEGER, s STRUCT(x INTEGER, y INTEGER))
+CREATE TABLE lake.swapped (a INTEGER, b INTEGER, s STRUCT(x INTEGER, l INTEGER[], m MAP(INTEGER, VARCHAR)))
 
 statement ok
-INSERT INTO lake.swapped VALUES (1, 2, {'x': NULL, 'y': 2}), (2, 1, {'x': 1, 'y': 2})
+INSERT INTO lake.swapped VALUES (1, 2, {'x': NULL, 'l': [2], 'm': MAP {1: 'b'}}),
+    (2, 1, {'x': 1, 'l': [2], 'm': MAP {1: 'b'}})
 
 statement ok
 CALL ducklake_flush_inlined_data('lake', table_name => 'swapped')
@@ -226,7 +227,7 @@ statement ok
 COMMIT
 
 statement ok
-UPDATE lake.swapped SET a = 1, b = 2, s = {'z': 1, 'y': 2}
+UPDATE lake.swapped SET a = 1, b = 2, s = {'z': 1, 'l': [2], 'm': MAP {1: 'b'}}
 
 statement ok
 BEGIN
@@ -244,8 +245,8 @@ COMMIT
 query IIT
 FROM lake.swapped
 ----
-2	1	{'x': 1, 'y': 2}
-2	1	{'x': 1, 'y': 2}
+2	1	{'x': 1, 'l': [2], 'm': {1=b}}
+2	1	{'x': 1, 'l': [2], 'm': {1=b}}
 
 statement ok
 SET VARIABLE back = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
@@ -295,8 +296,8 @@ main	swapped	0	1	0
 query IIT
 FROM older.swapped ORDER BY a
 ----
-1	2	{'x': NULL, 'y': 2}
-5	1	{'x': 1, 'y': 2}
+1	2	{'x': NULL, 'l': [2], 'm': {1=b}}
+5	1	{'x': 1, 'l': [2], 'm': {1=b}}
 
 # the commit of files and one of younger land beside the table of the third name, which older does not read
 query TTIII
@@ -317,16 +318,48 @@ SELECT count(*), sum(a), sum(b) FROM older.swapped
 ----
 33	748	745
 
+# main drops s, its superseded inlined tables still hold it, bare forks there and commits a file
+statement ok
+ALTER TABLE lake.swapped DROP COLUMN s
+
+statement ok
+CALL ducklake_create_branch('lake', 'bare')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS bare (METADATA_CATALOG 'meta', BRANCH 'bare', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO bare.swapped VALUES (2, 2)
+
+statement ok
+SET VARIABLE bare = (SELECT max(snapshot_id) FROM bare.snapshots())
+
+# a type by hand gives s or a field of it a child too many or too few, the call names it and the old type comes back
+foreach field,old,new s,struct,map m,map,list l,list,map element,int32,list element,int32,struct
+
+statement ok
+UPDATE meta.ducklake_column SET column_type = '{new}' WHERE table_id = 6 AND column_name = '{field}'
+
+statement error
+CALL ducklake_cherry_pick('lake', 'bare', getvariable('bare'))
+----
+<REGEX>:.*Column "(s.*"MAP" but 3|m.*"LIST" but 2|l.*"MAP" but 1|element.*"(LIST|STRUCT)" but 0) child columns.*
+
+statement ok
+UPDATE meta.ducklake_column SET column_type = '{old}' WHERE table_id = 6 AND column_name = '{field}'
+
+endloop
+
 # version rows that begin ahead of the table leave its superseded tables without columns, the call reads none of them
 statement ok
 UPDATE meta.ducklake_schema_versions SET begin_snapshot = 0 WHERE table_id = 6
 
 statement error
-CALL ducklake_cherry_pick('older', 'main', getvariable('back') + 7)
+CALL ducklake_cherry_pick('lake', 'bare', getvariable('bare'))
 ----
 Corrupt DuckLake - table 6 has no columns at schema version
 
-foreach branch younger older later low dev lake
+foreach branch bare younger older later low dev lake
 
 statement ok
 DETACH {branch}
