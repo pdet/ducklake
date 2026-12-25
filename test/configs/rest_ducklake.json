@@ -1585,6 +1585,7 @@
         "test/sql/branches/branch_cherry_pick_range_merged_forms.test",
         "test/sql/branches/branch_cherry_pick_range_nightly.test",
         "test/sql/branches/branch_cherry_pick_range_once.test",
+        "test/sql/branches/branch_cherry_pick_range_once_reverted.test",
         "test/sql/branches/branch_cherry_pick_range_one_commit.test",
         "test/sql/branches/branch_cherry_pick_range_onto_branch.test",
         "test/sql/branches/branch_cherry_pick_range_onto_branch_beside_source.test",
