@@ -117,7 +117,8 @@ statement ok
 CREATE SCHEMA lake."a schema"
 
 statement ok
-CREATE TABLE lake."a schema".t ("a ""column" INTEGER DEFAULT 3, v VARCHAR DEFAULT {'k': now()}::VARCHAR)
+CREATE TABLE lake."a schema".t ("a ""column" INTEGER DEFAULT 3, v VARCHAR DEFAULT {'k': now()}::VARCHAR,
+    n INTEGER NOT NULL)
 
 statement ok
 BEGIN
@@ -127,6 +128,15 @@ ALTER TABLE lake."a schema".t RENAME COLUMN "a ""column" TO "x.y"
 
 statement ok
 ALTER TABLE lake."a schema".t ALTER "x.y" DROP DEFAULT
+
+statement ok
+ALTER TABLE lake."a schema".t ALTER "x.y" SET NOT NULL
+
+statement ok
+ALTER TABLE lake."a schema".t RENAME COLUMN n TO m
+
+statement ok
+ALTER TABLE lake."a schema".t ALTER m DROP NOT NULL
 
 statement ok
 COMMENT ON COLUMN lake."a schema".t."x.y" IS 'it''s one'
@@ -150,8 +160,9 @@ query TTTTTT
 FROM shown() WHERE schema_name = 'a schema' OR column_name = 'i'
 ----
 main	another table	i	NULL	NULL	false
-a schema	it's a table	x.y	NULL	it's one	true
+a schema	it's a table	x.y	NULL	it's one	false
 a schema	it's a table	V	CAST(struct_pack(K := now()) AS VARCHAR)	NULL	true
+a schema	it's a table	m	NULL	NULL	true
 
 # one call undoes all of them in one snapshot and returns a row for each table
 query TTIII rowsort
@@ -166,6 +177,7 @@ FROM shown() WHERE schema_name = 'a schema' OR column_name = 'i'
 main	a table	i	NULL	NULL	false
 a schema	NULL	a "column	3	NULL	true
 a schema	NULL	v	CAST(struct_pack(k := now()) AS VARCHAR)	NULL	true
+a schema	NULL	n	NULL	NULL	false
 
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 23

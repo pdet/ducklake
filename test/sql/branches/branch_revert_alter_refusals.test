@@ -215,6 +215,19 @@ CALL ducklake_revert('lake', 26)
 ----
 Invalid Input Error: Cannot revert snapshot 26 of branch "main": table 12 does not exist at it or the snapshot before it
 
+# and a table that the snapshot created or dropped
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:6' WHERE snapshot_id IN (12, 24)
+
+foreach snapshot 12 24
+
+statement error
+CALL ducklake_revert('lake', {snapshot})
+----
+": table 6 does not exist at it or the snapshot before it
+
+endloop
+
 # snapshot 27 alters the other table of snapshot 11, the exchanged names are told ahead of it
 statement ok
 COMMENT ON TABLE lake.t IS 'later'
