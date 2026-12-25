@@ -342,3 +342,8 @@ CALL ducklake_revert('lake', 36, end_snapshot => 37)
 ----
 main	p	0	0	4
 main	w	2	0	0
+
+query TT
+SELECT (SELECT list((rowid, id) ORDER BY rowid) FROM lake.p), (SELECT list(id ORDER BY id) FROM lake.w)
+----
+[(0, 0), (1, 1), (2, 2), (3, 3)]	[1, 2, 3, 4]
