@@ -672,7 +672,7 @@ static unique_ptr<LogicalOperator> PlanCopyCheck(ClientContext &context, Binder 
 			                              table.name.GetIdentifierName());
 		}
 		if (metadata_manager.CommitsEachStatement()) {
-			// an expiry beside the pick can take files of either, its transaction looks for both again as it commits
+			// an expiry beside the pick can take files of either, the commit of the transaction looks for both again
 			for (auto &snapshot : {transaction.GetSnapshot(), copy.snapshot}) {
 				commit->searched_snapshots.emplace_back(snapshot.branch_id, snapshot.snapshot_id);
 			}

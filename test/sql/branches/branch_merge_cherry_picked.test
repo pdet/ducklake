@@ -34,7 +34,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_
 
 endloop
 
-# 3 of dev inserts into both tables, 4 updates u, 5 deletes from u and 6 inserts into t
+# 3 of dev inserts into both tables and deletes from u, 4 updates u, 5 deletes from u and 6 inserts into t
 statement ok
 BEGIN
 
@@ -43,6 +43,9 @@ INSERT INTO dev.t VALUES (10, 'dev')
 
 statement ok
 INSERT INTO dev.u VALUES (10, 'dev')
+
+statement ok
+DELETE FROM dev.u WHERE i = 0
 
 statement ok
 COMMIT
@@ -73,11 +76,11 @@ query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 4
 ORDER BY snapshot_id
 ----
-5	inserted_into_table:1,inserted_into_table:2,inserted_into_table:1:1.3,inserted_into_table:2:1.3
+5	inserted_into_table:1,inserted_into_table:2,deleted_from_table:2,inserted_into_table:1:1.3,inserted_into_table:2:1.3,deleted_from_table:2:1.3
 6	inserted_into_table:2,deleted_from_table:2,inserted_into_table:2:1.4,deleted_from_table:2:1.4
 7	deleted_from_table:2,deleted_from_table:2:1.5
 
-# behind a delete of its row of one table main still holds the row that 3 of dev inserted into the other
+# the row of either table alone refuses 3 of dev, the error names no way on for a commit that deletes rows too
 foreach name t u
 
 statement ok
@@ -89,7 +92,7 @@ DELETE FROM lake.{name} WHERE i = 10
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 3)
 ----
-the attached branch holds it already by snapshot 5
+<REGEX>:.*the attached branch holds it already by snapshot 5\n
 
 statement ok
 ROLLBACK
@@ -150,7 +153,6 @@ SELECT i, v FROM lake.t ORDER BY i
 query IT
 SELECT i, v FROM lake.u ORDER BY i
 ----
-0	main
 1	dev
 10	dev
 
