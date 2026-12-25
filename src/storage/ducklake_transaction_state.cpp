@@ -2172,15 +2172,31 @@ static optional_ptr<const DuckLakeColumnInfo> FindNestedField(const vector<DuckL
 	return nullptr;
 }
 
-//! A column of a created table is replaced in place, so its files can hold a type no version row records any more
+//! Finds a field among the columns the transaction creates a table with or adds to a table
+static optional_ptr<const DuckLakeColumnInfo> FindQueuedField(const NewTableInfo &result,
+                                                              const unordered_map<idx_t, idx_t> &txn_added_fields,
+                                                              optional_idx created_table, FieldIndex field_id) {
+	for (auto &entry : txn_added_fields) {
+		auto &column = result.new_columns[entry.second].column_info;
+		auto field = column.id == field_id ? &column : FindNestedField(column.children, field_id);
+		if (field) {
+			return field;
+		}
+	}
+	if (!created_table.IsValid()) {
+		return nullptr;
+	}
+	return FindNestedField(result.new_tables[created_table.GetIndex()].columns, field_id);
+}
+
+//! A created or added column is replaced in place, so its files can hold a type no version row records any more
 static void RecordRetypedCreatedColumns(DuckLakeCommitState &commit_state, const NewTableInfo &result,
-                                        optional_idx created_table, TableIndex table_id,
-                                        const ColumnChangeInfo &change_info) {
-	auto &columns = result.new_tables[created_table.GetIndex()].columns;
+                                        const unordered_map<idx_t, idx_t> &txn_added_fields, optional_idx created_table,
+                                        TableIndex table_id, const ColumnChangeInfo &change_info) {
 	auto float_type = DuckLakeTypes::ToString(LogicalType::FLOAT);
 	auto double_type = DuckLakeTypes::ToString(LogicalType::DOUBLE);
 	for (auto &new_field : change_info.new_fields) {
-		auto old_field = FindNestedField(columns, new_field.column_info.id);
+		auto old_field = FindQueuedField(result, txn_added_fields, created_table, new_field.column_info.id);
 		if (!old_field || old_field->type == new_field.column_info.type) {
 			continue;
 		}
@@ -3961,10 +3977,8 @@ void DuckLakeTransactionState::GetNewTableInfo(DuckLakeCommitState &commit_state
 			// drop the indicated column
 			// note that in case of nested types we might be dropping multiple columns here
 			auto &changed_fields = table.GetChangedFields();
-			if (created_table.IsValid()) {
-				RecordRetypedCreatedColumns(commit_state, result, created_table, commit_state.GetTableId(table),
-				                            changed_fields);
-			}
+			RecordRetypedCreatedColumns(commit_state, result, txn_added_fields, created_table,
+			                            commit_state.GetTableId(table), changed_fields);
 			HandleChangedFields(commit_state.GetTableId(table), changed_fields, result, txn_added_fields,
 			                    created_table);
 			for (auto &field_index : changed_fields.refined_timestamp_fields) {
