@@ -232,5 +232,29 @@ CALL ducklake_revert('lake', 11)
 ----
 <REGEX>:.*it exchanged column names of table "c", .* yet, ALTER TABLE .. RENAME COLUMN does by way of a third name\n.*
 
+# snapshot 28 gives the name of the sort column to another one and sorts by that name, beside a change of case
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN i TO I
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN l TO k
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN a TO l
+
+statement ok
+ALTER TABLE lake.t SET SORTED BY (l)
+
+statement ok
+COMMIT
+
+statement error
+CALL ducklake_revert('lake', 28)
+----
+<REGEX>:.*it gave another column the name of column "l" of table "t", .* beside a sort key yet, ALTER TABLE does\n.*
+
 statement ok
 DETACH lake
