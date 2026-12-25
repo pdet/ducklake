@@ -151,12 +151,14 @@ CALL ducklake_cherry_pick('lake', 'moved', 11)
 statement ok
 CALL disable_logging()
 
-# a pick that runs to its end asks where its snapshot was made, unless every branch with a lower id still stands
+# a pick asks where its snapshot was made when it is bound, also under EXPLAIN
 query T
 SELECT regexp_extract(query, 'ducklake_snapshot_remap WHERE (branch_id.*);', 1)
 FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE regexp_matches(query, 'old_snapshot_id FROM \S+ducklake_snapshot_remap WHERE branch_id')
+WHERE regexp_matches(query, 'old_snapshot_id FROM \S+ducklake_snapshot_remap WHERE branch_id') ORDER BY timestamp
 ----
+branch_id = 4 AND new_snapshot_id = 4
+branch_id = 6 AND new_snapshot_id = 11
 branch_id = 6 AND new_snapshot_id = 11
 
 query T
@@ -164,7 +166,7 @@ SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND 
 ----
 inserted_into_table:1,inserted_into_table:1:6.11,inserted_into_table:1:4.4
 
-# a pick that cannot read where its snapshot was made does not land, also where its error leaves the transaction open
+# a pick that cannot read where its snapshot was made ends when it is bound, its transaction commits nothing of it
 statement ok
 ALTER TABLE meta.ducklake_snapshot_remap RENAME TO renamed_remap
 
@@ -179,10 +181,8 @@ CALL ducklake_cherry_pick('dev', 'moved', 10)
 ----
 Failed to read the move of a cherry picked snapshot from DuckLake
 
-statement maybe
+statement ok
 COMMIT
-----
-Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back
 
 statement ok
 RESET default_transaction_invalidation_policy

@@ -2833,12 +2833,6 @@ shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::BindPickedCommit(const str
 	commit.chain = DuckLakeBranchChain::Resolve(branches, branch.branch_id);
 	commit.snapshot.snapshot_id = snapshot_id;
 	commit.snapshot.branch_id = commit.chain.OwnerOf(snapshot_id);
-	idx_t lower_branches = 0;
-	for (auto &row : branches) {
-		lower_branches += row.branch_id < commit.snapshot.branch_id ? 1 : 0;
-	}
-	// a rebase moves the snapshots of a branch to a higher branch id and ends the lower id they had
-	commit.can_have_moved = lower_branches < commit.snapshot.branch_id;
 	return result;
 }
 
@@ -2946,10 +2940,6 @@ void DuckLakeTransaction::BeginPick() {
 void DuckLakeTransaction::AddPickedCommit(const DuckLakePickedCommit &commit) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	state->picked_commits.push_back(commit);
-	if (commit.can_have_moved) {
-		// a read that fails leaves the pick in flight, so its transaction does not commit
-		GetMetadataManager().ReadPickedMove(state->picked_commits.back());
-	}
 	state->picks_in_flight--;
 	lock_guard<mutex> info_guard(commit_info_lock);
 	if (state->commit_info.is_commit_info_set) {

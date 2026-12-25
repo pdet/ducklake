@@ -674,6 +674,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	if (tables.empty()) {
 		ThrowChangedNoRows(*commit);
 	}
+	transaction.GetMetadataManager().ReadPickedMove(*commit);
 	// the steps of a table run one after the other, as the members of an ordered union
 	vector<unique_ptr<LogicalOperator>> steps;
 	for (auto &table_id : tables) {
