@@ -867,8 +867,8 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 			reason = StringUtil::Format("CREATE TABLE .. AS FROM .. AT (VERSION => %d) writes its rows again",
 			                            commit->snapshot.snapshot_id - 1);
 		} else if (commit->revert) {
-			reason = "only inserts, updates and deletes of rows, renamed columns, NOT NULL, defaults and comments are "
-			         "reverted";
+			reason = "only inserts, updates and deletes of rows, renamed columns, NOT NULL, defaults and comments of "
+			         "tables are reverted";
 		}
 		DuckLakeTransaction::ThrowCannotCherryPick(
 		    *commit, StringUtil::Format("it holds the change %s, %s", other_change, reason));

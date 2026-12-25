@@ -242,7 +242,7 @@ WHERE snapshot_id = 2
 statement error
 CALL ducklake_revert('lake', 2)
 ----
-change , only inserts, updates and deletes of rows, renamed columns, NOT NULL, defaults and comments are reverted
+<REGEX>:.*it holds the change , only inserts.* renamed columns, NOT NULL, defaults and comments of tables are reverted.*
 
 # a commit without a list and a list that names no table changed no rows
 statement ok

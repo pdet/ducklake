@@ -103,7 +103,7 @@ foreach snapshot 7 8 9
 statement error
 CALL ducklake_revert('lake', {snapshot})
 ----
-the sort key or the name of a column in the sort key of table "t", which a revert does not undo yet, ALTER TABLE does
+<REGEX>:.*it changed the partition key, the sort key or the name of a column in the sort key of table "t".* TABLE does.*
 
 endloop
 
@@ -166,7 +166,19 @@ CALL ducklake_revert('lake', 21)
 ----
 it holds the change dropped_table:6, CREATE TABLE .. AS FROM .. AT (VERSION => 20) writes its rows again
 
-# snapshot 22 alters the other table of snapshot 11, the exchanged names are told ahead of it
+# snapshot 23 comments on a view, which is no table
+statement ok
+CREATE VIEW lake.w AS SELECT 1 AS i
+
+statement ok
+COMMENT ON VIEW lake.w IS 'a view'
+
+statement error
+CALL ducklake_revert('lake', 23)
+----
+it holds the change altered_view:7, only inserts, updates and deletes of rows, renamed columns, NOT NULL, defaults and
+
+# snapshot 24 alters the other table of snapshot 11, the exchanged names are told ahead of it
 statement ok
 COMMENT ON TABLE lake.t IS 'later'
 
