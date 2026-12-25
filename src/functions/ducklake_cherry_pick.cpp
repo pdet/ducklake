@@ -651,9 +651,8 @@ static unique_ptr<LogicalOperator> ScanHeldRows(ClientContext &context, Binder &
 static unique_ptr<LogicalOperator> PlanCopyCheck(ClientContext &context, Binder &binder,
                                                  DuckLakeTransaction &transaction,
                                                  const shared_ptr<DuckLakePickedCommit> &commit,
-                                                 DuckLakePickedCommit &copy, DuckLakeTableEntry &table,
-                                                 bool only_inserts) {
-	transaction.GetMetadataManager().ReadPickedCommit(copy);
+                                                 const DuckLakePickedCommit &copy, DuckLakeTableEntry &table,
+                                                 bool can_pick_again) {
 	auto snapshot_id = copy.snapshot.snapshot_id;
 	// a commit that only updated rows of the table inserted none that can stand twice
 	auto rows = ScanWrittenRows(context, binder, transaction, *commit, table, false);
@@ -664,8 +663,7 @@ static unique_ptr<LogicalOperator> PlanCopyCheck(ClientContext &context, Binder 
 		                             snapshot_id);
 	} else {
 		refusal = StringUtil::Format("the attached branch holds it already by snapshot %d", snapshot_id);
-		if (only_inserts) {
-			// behind a delete of the inserted rows the check of the removed rows refuses a commit that removed any
+		if (can_pick_again) {
 			refusal += StringUtil::Format(", delete the rows that snapshot inserted into table \"%s\" first to cherry "
 			                              "pick it again",
 			                              table.name.GetIdentifierName());
@@ -749,15 +747,22 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	}
 	transaction.GetMetadataManager().ReadPickedMove(*commit);
 	auto copies = transaction.ReadPickedCopies(*commit);
+	// a commit that removed rows or has an expired copy is refused behind a delete of its rows too
+	auto can_pick_again = changes.tables_deleted_from.empty();
+	for (auto &table_copies : copies) {
+		for (auto &copy : table_copies.second) {
+			transaction.GetMetadataManager().ReadPickedCommit(copy.second);
+			can_pick_again = can_pick_again && !copy.second.snapshot_expired;
+		}
+	}
 	// the steps of a table run one after the other, as the members of an ordered union
 	vector<unique_ptr<LogicalOperator>> steps;
 	for (auto &table_id : tables) {
 		auto &table = GetPickedTable(transaction, *commit, table_id);
 		for (auto &copy : copies[table_id]) {
-			steps.push_back(PlanStepResult(binder, table,
-			                               PlanCopyCheck(context, binder, transaction, commit, copy.second, table,
-			                                             changes.tables_deleted_from.empty()),
-			                               ROWS_CHECKED_COLUMN));
+			steps.push_back(PlanStepResult(
+			    binder, table, PlanCopyCheck(context, binder, transaction, commit, copy.second, table, can_pick_again),
+			    ROWS_CHECKED_COLUMN));
 		}
 		PlanPickedTable(context, binder, transaction, commit, table, changes.inserted_tables.count(table_id) > 0,
 		                changes.tables_deleted_from.count(table_id) > 0, steps);

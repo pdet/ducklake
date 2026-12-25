@@ -246,4 +246,56 @@ CALL ducklake_cherry_pick('lake', 'side', 3)
 ----
 Cannot cherry pick snapshot 3 of branch "side": snapshot 8 of the attached branch inserted its rows already and was expired
 
+# snapshot 27 of late inserts into two tables, snapshot 28 of main picks it and keeps the row of u alone
+statement ok
+CREATE TABLE lake.u AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('lake', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO late.t VALUES (50)
+
+statement ok
+INSERT INTO late.u VALUES (50)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'late', 27)
+
+statement ok
+DELETE FROM lake.t WHERE i = 50
+
+statement ok
+COMMIT
+
+# snapshot 30 of main picks it again and keeps the row of t alone, beside an expired copy the error names no way on
+statement ok
+DELETE FROM lake.u WHERE i = 50
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'late', 27)
+
+statement ok
+DELETE FROM lake.u WHERE i = 50
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [28])
+
+statement error
+CALL ducklake_cherry_pick('lake', 'late', 27)
+----
+<REGEX>:.*Cannot cherry pick snapshot 27 of branch "late": the attached branch holds it already by snapshot 30\n
+
 include test/template/branch_write_invariants.test_template
