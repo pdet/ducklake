@@ -143,10 +143,11 @@ reset or created again is another branch. Such a prefix is stopped with `ducklak
 served under a prefix of its own: clients that are attached to a prefix keep what they loaded for its branch. Once
 another branch or another DuckLake is served under the prefix, the scans, requests for changes and commits of a client
 at the former branch, and the further pages of its file lists, fail with a `400`, as their `catalog_token` is not the
-one of the catalog, and the client has to attach again. A client at `main` sends no token: its reads are answered for
-the other catalog, and its commits fail with a `400` if that is at a branch. A DuckLake keeps its token when it is
-attached again, served by another process or moved to another metadata database. A copy of it with a data path of its
-own has another token.
+one of the catalog, and the client has to attach again. The lists of snapshots, branches and schemas carry no token and
+are answered for the catalog that is served. An older server ignores the token. A client at `main` sends no token: its
+reads are answered for the other catalog, and its commits fail with a `400` if that is at a branch. A DuckLake keeps its
+token when it is attached again, served by another process or moved to another metadata database. A copy of it with a
+data path of its own has another token. A backup that is put back and a copy at the same data path have its token.
 A rebase ends its branch as a reset does and the rebased branch is another branch: behind a rebase the head read, a scan
 and a commit under the prefix fail as behind a reset, with a `400` in place of an answer, and `snapshots/at` by the name
 of the branch fails with a `501` where no snapshot tag answers for the name.
