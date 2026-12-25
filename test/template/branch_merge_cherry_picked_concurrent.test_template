@@ -177,6 +177,6 @@ CALL ducklake_merge_branch('lake', 'up')
 # the pick of low meets it there by the name it had on kid
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'low', dry_run => true)
-WHERE source_snapshot = 3
+WHERE source_snapshot = 4
 ----
-3	20	snapshot 17 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked
+4	21	snapshot 17 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked
