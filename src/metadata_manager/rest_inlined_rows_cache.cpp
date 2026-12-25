@@ -110,7 +110,7 @@ shared_ptr<RESTInlinedRowsResponse> RESTInlinedRowsCache::Add(const RESTInlinedR
 			response->rows_changed = true;
 		}
 		if (existing->projection.Covers(projection)) {
-			// a scan that ran at the same time has the columns already
+			// an earlier scan, or one that ran at the same time, has the columns already
 			return response;
 		}
 	}
