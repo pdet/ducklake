@@ -14,16 +14,13 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
-# t is table 1 and u is table 2 with the rows 0 to 2 each, main inlines what it writes to t from here on
+# t is table 1 and u is table 2 with the rows 0 to 2 each
 foreach name t u
 
 statement ok
 CREATE TABLE lake.{name} AS SELECT range::INTEGER AS i FROM range(3)
 
 endloop
-
-statement ok
-CALL lake.set_option('data_inlining_row_limit', 10, table_name => 't')
 
 # 3 of dev inserts into t and updates u
 statement ok
@@ -32,6 +29,10 @@ CALL ducklake_create_branch('lake', 'dev', version => 2)
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# main inlines what it writes to t from here on, a branch keeps the limit it is attached with
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10, table_name => 't')
 
 statement ok
 BEGIN
@@ -92,8 +93,14 @@ statement ok
 CALL ducklake_create_branch('lake', 'side')
 
 statement ok
+CALL lake.set_option('data_inlining_row_limit', 0, table_name => 't')
+
+statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'side', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10, table_name => 't')
 
 loop i 20 22
 
