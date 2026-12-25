@@ -598,7 +598,7 @@ optional_idx RESTMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, Duck
 	// the server counts the rows from its statistics
 	RESTSelectRequest request;
 	request.table_id = table.GetTableId().index;
-	SetSnapshot(request, snapshot);
+	request.snapshot = snapshot;
 	RESTAggregate aggregate;
 	aggregate.function = "count_star";
 	request.aggregates.push_back(std::move(aggregate));
