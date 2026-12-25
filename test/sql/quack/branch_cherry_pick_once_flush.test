@@ -39,12 +39,12 @@ CALL ducklake_cherry_pick('lake', 'dev', 2)
 include test/template/branch_cherry_pick_quack_read_gate.test_template
 
 statement ok
-FROM on_server(hold_reads('ducklake_inlined_data_tables'))
+FROM on_server(hold_reads('ducklake_data_file'))
 
 statement ok
 FROM on_server(arm_read(1))
 
-# the flush lands between two reads of the snapshot that holds the row
+# the flush lands inside the first listing of files of the second pick
 concurrentloop threadid 0 2
 
 onlyif threadid=0
@@ -59,7 +59,7 @@ statement ok
 
 onlyif threadid=1
 statement ok
-FROM on_server(free_reads('ducklake_inlined_data_tables'))
+FROM on_server(free_reads('ducklake_data_file'))
 
 onlyif threadid=1
 query TTI

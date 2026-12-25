@@ -1444,7 +1444,8 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 
 map<TableIndex, map<idx_t, DuckLakePickedCommit>>
 DuckLakeTransactionState::HeldInserts(const std::function<unique_ptr<QueryResult>(string)> &executor,
-                                      const DuckLakeBranchChain &chain, const DuckLakePickedCommit &commit) {
+                                      const DuckLakeBranchChain &chain, const DuckLakePickedCommit &commit,
+                                      bool since_snapshot) {
 	map<TableIndex, map<idx_t, DuckLakePickedCommit>> held;
 	auto inserts = NamedInserts(commit);
 	set<string> names;
@@ -1455,7 +1456,7 @@ DuckLakeTransactionState::HeldInserts(const std::function<unique_ptr<QueryResult
 		// the check of the removed rows answers for a commit that inserted none
 		return held;
 	}
-	auto result = executor(DuckLakeMetadataManager::NamedSnapshotsQuery(chain, names));
+	auto result = executor(DuckLakeMetadataManager::NamedSnapshotsQuery(chain, names, since_snapshot));
 	for (auto &row : *result) {
 		DuckLakePickedCommit copy;
 		copy.chain = chain;
@@ -1488,6 +1489,14 @@ bool DuckLakeTransactionState::InsertsPicked(const DuckLakePickedCommit &commit)
 		}
 	}
 	return false;
+}
+
+void DuckLakeTransactionState::CheckPickedOnce(const DuckLakeCommitContext &context) const {
+	for (auto &commit : picked_commits) {
+		if (!HeldInserts(context.conflict_query_executor, context.commit_chain, commit, true).empty()) {
+			ThrowPickConflict(commit, "added it to the attached branch already");
+		}
+	}
 }
 
 //! Whether other transactions deleted from or compacted one of the tables
@@ -5132,6 +5141,9 @@ SnapshotAndStats DuckLakeTransactionState::CheckForConflicts(const TransactionCh
 	CheckForConflicts(changes, other_changes, context);
 	CheckTaggedSnapshotsExist(context);
 	CheckPickedSnapshotsExist(context);
+	if (!changes_made.changes_made.empty()) {
+		CheckPickedOnce(context);
+	}
 	PrepareBranchChanges(context, snapshot_and_stats.snapshot);
 
 	tables_changed_by_others.clear();

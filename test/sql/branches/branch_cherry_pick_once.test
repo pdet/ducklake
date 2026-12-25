@@ -15,7 +15,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TE
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
-CREATE TABLE lake.t (i INTEGER)
+CREATE TABLE lake.t AS SELECT 1 AS i
 
 # dev is branch 1 and side is branch 2, both continue from snapshot 1 of main
 foreach name dev side
@@ -122,7 +122,7 @@ CALL ducklake_cherry_pick('inlining', 'side', 3)
 query I
 SELECT list(i ORDER BY i) FROM inlining.t
 ----
-[20]
+[1, 20]
 
 # the transaction holds the row that its second pick inlined
 statement error
@@ -132,6 +132,33 @@ Cannot cherry pick snapshot 3 of branch "side": this transaction picked it alrea
 
 statement ok
 ROLLBACK
+
+# only the row that the commit inserted counts and not the one it updated, main holds both inlined
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO side.t VALUES (30)
+
+statement ok
+UPDATE side.t SET i = 2 WHERE i = 1
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE inlining.t SET i = 1 WHERE i = 1
+
+statement ok
+CALL ducklake_cherry_pick('inlining', 'side', 4)
+
+statement ok
+DELETE FROM inlining.t WHERE i = 30
+
+statement error
+CALL ducklake_cherry_pick('lake', 'side', 4)
+----
+Cannot cherry pick snapshot 4 of branch "side": it updates row 0 of table "t", which the attached branch holds with other values
 
 # an expired snapshot does not tell which rows it inserted
 statement ok

@@ -2883,7 +2883,7 @@ DuckLakeTransaction::ReadPickedCopies(const DuckLakePickedCommit &commit) {
 		result->ThrowIfError("Failed to read the changes of the attached branch from DuckLake: ");
 		return result;
 	};
-	return DuckLakeTransactionState::HeldInserts(read, ducklake_catalog.AttachedChain(), commit);
+	return DuckLakeTransactionState::HeldInserts(read, ducklake_catalog.AttachedChain(), commit, false);
 }
 
 void DuckLakeTransaction::CheckPickedSource(const DuckLakePickedCommit &commit) {

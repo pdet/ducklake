@@ -139,10 +139,12 @@ statement ok
 CALL disable_logging()
 
 # its first attempt reads the snapshot rows of the commit and of the snapshot before it, as its call did
-query I
-SELECT snapshot_reads('(branch_id = 1 AND snapshot_id = 23) OR (branch_id = 1 AND snapshot_id = 22)')
+# it asks for the commits that hold it only where another commit landed since
+query II
+SELECT snapshot_reads('(branch_id = 1 AND snapshot_id = 23) OR (branch_id = 1 AND snapshot_id = 22)'),
+    (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot_remap m ON %')
 ----
-1
+1	0
 
 statement ok
 SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
@@ -706,3 +708,63 @@ SELECT getvariable('scheduled_files'),
 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 ----
 7	0
+
+# another connection picks the same commit behind the call of a pick, whose commit ends
+statement ok
+DELETE FROM lake.t8 WHERE id = 20
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 20)
+----
+main	t8	1	0	0
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 20)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 20 of branch dev - but another transaction has added it to the attached branch already\n
+
+# far and late continue from snapshot 12 of main, late picks the commit of far
+foreach name far late
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 12)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (METADATA_CATALOG '{pick_meta}', BRANCH '{name}',
+    DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+statement ok
+INSERT INTO far.t10 VALUES (40, 40, 40)
+
+statement ok
+CALL ducklake_cherry_pick('late', 'far', 13)
+
+foreach name far late
+
+statement ok
+DETACH {name}
+
+endloop
+
+# a merge brings the commit to main behind the call of a pick that takes it from late, whose commit ends
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_cherry_pick('lake', 'late', 13)
+
+statement ok
+CALL ducklake_merge_branch('lake', 'far')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 13 of branch late - but another transaction has added it to the attached branch already\n
