@@ -1,5 +1,5 @@
 # name: test/sql/data_inlining/data_inlining_attach_before_alter.test
-# description: an attach at a snapshot reads a table whose columns a later snapshot renamed and dropped
+# description: an attach at a snapshot reads a table whose columns a later snapshot renamed, dropped and gave another type
 # group: [data_inlining]
 
 require ducklake
@@ -28,6 +28,9 @@ INSERT INTO ducklake.t VALUES (3, 4)
 
 statement ok
 ALTER TABLE ducklake.t DROP COLUMN d
+
+statement ok
+ALTER TABLE ducklake.t ALTER COLUMN i TYPE BIGINT
 
 statement ok
 DETACH ducklake
