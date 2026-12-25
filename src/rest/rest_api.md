@@ -105,11 +105,10 @@ first (`__ducklake_metadata_<name>` if the first names none). A DuckLake on a Du
 
 A client attaches such a catalog with the same branch. It names the branch once, in `config`. A catalog at a branch
 fails a `config` that names another branch or none, and returns the name of its branch and a `catalog_token`, which the
-client sends with its scans, requests for changes and commits. An older server returns the name alone and takes no
-commits at a branch, so a client that attached to one sends none until it attaches again. A catalog at `main` returns
-neither, and a client that named a branch does not connect without the name. So a client that names no branch connects
-to a catalog at `main` only. A branch that no catalog is served at is read through a catalog at `main` by its name, as
-long as its head is a snapshot of `main`.
+client sends with its scans, requests for changes and commits. A catalog at `main` returns neither and an older server
+the name alone, and a client that named a branch does not connect without both. So a client that names no branch
+connects to a catalog at `main` only. A branch that no catalog is served at is read through a catalog at `main` by its
+name, as long as its head is a snapshot of `main`.
 
 A catalog at a branch differs from a catalog at `main` in this. It takes the commits of a DuckLake attached at a branch
 that add data files, add delete files and end data files, and a client at a branch is writable as such an attachment is.

@@ -41,7 +41,7 @@ public:
 	//! The value of a property: the value of the server if it overrides it, the client value if it has one, else the
 	//! default
 	string GetProperty(const string &name, const string &client_value = string()) const;
-	//! Identifies the DuckLake and the branch that the client connected to, empty for main and behind an older server
+	//! Identifies the DuckLake and the branch that the client connected to, empty for main
 	const string &CatalogToken() const {
 		return catalog_token;
 	}
