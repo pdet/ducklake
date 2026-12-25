@@ -1112,7 +1112,7 @@ delete file at the snapshot of the transaction or rows that `main` deleted inlin
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `data_file_id` | `uint64` (optional) | The data file whose rows are deleted. If it has a delete file at the snapshot of the transaction, the new delete file has the deletes that a scan at that snapshot applies from it as well. At a branch a `delete_data` request fails the commit with a `400` for a data file of another table than the request names, for an id below 9223372036854775808 that the catalog has not given out yet, and for a data file that left the table at or before the snapshot of the transaction and that the catalog still holds. |
+| `data_file_id` | `uint64` (optional) | The data file whose rows are deleted. If it has a delete file at the snapshot of the transaction, the new delete file has the deletes that a scan at that snapshot applies from it as well. At a branch a delete file of a `delete_data` request fails the commit with a `400` for a data file of another table than the request names, for an id below 9223372036854775808 that the catalog has not given out yet, and for a data file that left the table at or before the snapshot of the transaction and that the catalog still holds. |
 | `data_file_path` | `path` (default `""`) | The path of the data file. A delete file of a `delete_data` request needs it. |
 | `path` | `path` | The path of the delete file. |
 | `format` | [`FileFormat`](#fileformat) (default `"parquet"`) | The format of the delete file. |
