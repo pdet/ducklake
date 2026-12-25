@@ -1,0 +1,160 @@
+# name: test/sql/branches/branch_merge_resolve_schema_paths.test
+# description: two schemas of one name that keep their files under different paths cannot take both
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE SCHEMA dl.upper_one
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the schemas 2 to 7 of the branch: a plain name and a schema in it, one in a schema of the fork, one in capitals, one
+# that the branch drops again and one with a space in its name
+foreach name plain plain.inner_one upper_one.inner_one LOUD brief
+
+statement ok
+CREATE SCHEMA dev.{name}
+
+endloop
+
+statement ok
+CREATE SCHEMA dev."with space"
+
+statement ok
+DROP SCHEMA dev.brief
+
+foreach name plain plain.inner_one upper_one.inner_one
+
+statement ok
+CREATE TABLE dev.{name}.t AS SELECT 'dev' AS side
+
+endloop
+
+statement ok
+DETACH dev
+
+foreach name plain plain.inner_one upper_one.inner_one loud brief
+
+statement ok
+CREATE SCHEMA dl.{name}
+
+endloop
+
+statement ok
+CREATE SCHEMA dl."with space"
+
+query TITTTT
+SELECT unit, table_id, schema_name, branch_change, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+schema	2	plain	created_schema	[main, both]	[3, 8, 9]
+schema	3	plain.inner_one	created_schema	[main]	[9]
+schema	4	upper_one.inner_one	created_schema	[main]	[10]
+schema	5	LOUD	created_schema	[main]	[]
+schema	6	brief	created_schema	[main]	[]
+schema	7	"with space"	created_schema	[main]	[]
+schema	6	brief	dropped_schema	[main]	[]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {3: 'both'})
+----
+Cannot merge branch "dev" yet, schema 3 cannot take both: main keeps the files of schema 12, which has its name, under another path
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {4: 'both'})
+----
+Cannot merge branch "dev" yet, schema 4 cannot take both: main keeps the files of schema 13, which has its name, under another path
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {5: 'both'})
+----
+Cannot merge branch "dev" yet, schema 5 cannot take both: main keeps the files of schema 14, which has its name, under another path
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {6: 'both'})
+----
+Cannot merge branch "dev", schema 6 cannot take both: snapshot 8 of the branch dropped it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {7: 'both'})
+----
+Cannot merge branch "dev" yet, schema 7 cannot take both: main keeps the files of schema 16, which has its name, under another path
+
+# paths written by hand: the files of main stand elsewhere, then those of both sides at one place
+statement ok
+UPDATE meta.ducklake_schema SET path_is_relative = false WHERE schema_id = 11
+
+query T
+SELECT answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 2
+----
+[main]
+
+statement ok
+UPDATE meta.ducklake_schema SET path_is_relative = false WHERE schema_id = 2
+
+query T
+SELECT answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 2
+----
+[main, both]
+
+# the one place written out in full, then the answers that the list offers
+statement ok
+UPDATE meta.ducklake_schema SET path = '{DATA_PATH}/{BASE_TEST_NAME}_files/plain/' WHERE schema_id IN (2, 11)
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {2: 'both', 3: 'main', 9: 'main', 4: 'main', 10: 'main', 5: 'main', 6: 'main', 7: 'main'})
+----
+2	9	{}	NULL	{both=[2]}
+3	10	{}	NULL	{main=[3]}
+4	11	{}	NULL	{main=[4]}
+5	12	{}	NULL	{main=[5]}
+6	13	{}	NULL	{main=[6]}
+7	14	{}	NULL	{main=[7]}
+8	15	{}	NULL	{main=[6]}
+9	16	{tables_created=[plain.t], tables_inserted_into=[8]}	NULL	{}
+10	17	{}	NULL	{main=[9]}
+11	18	{}	NULL	{main=[10]}
+
+query TII
+SELECT schema_name, schema_id, parent_schema_id FROM meta.ducklake_schema ORDER BY ALL
+----
+brief	15	NULL
+inner_one	12	11
+inner_one	13	1
+loud	14	NULL
+main	0	NULL
+plain	11	NULL
+upper_one	1	NULL
+with space	16	NULL
+
+query TT
+SELECT schema_id, table_name FROM meta.ducklake_table
+----
+11	t
+
+query T
+SELECT side FROM dl.plain.t
+----
+dev
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

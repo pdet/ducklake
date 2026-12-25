@@ -2184,6 +2184,13 @@ string DuckLakeMetadataManager::MacrosQuery(const DuckLakeBranchChain &chain, id
 	return FilteredMacrosQuery(RowVisibility(chain, "entry", RowKind("macro"), to_string(snapshot_id)));
 }
 
+string DuckLakeMetadataManager::MergedSchemasQuery(const DuckLakeBranchChain &rows, idx_t target, idx_t fork) {
+	return StringUtil::Format("SELECT schema_id, begin_snapshot, branch_id, parent_schema_id, path, path_is_relative "
+	                          "FROM {METADATA_CATALOG}.ducklake_schema WHERE %s OR (branch_id = %llu AND "
+	                          "begin_snapshot > %llu);",
+	                          ChainConjunct(rows, "", "begin_snapshot"), target, fork);
+}
+
 string DuckLakeMetadataManager::EntryNamesQuery(const string &kind, const set<TableIndex> &entries,
                                                 const DuckLakeBranchChain &chain, idx_t snapshot_id) {
 	return StringUtil::Format("SELECT entry.%s_id, entry.schema_id, entry.%s_name FROM {METADATA_CATALOG}.%s entry "
@@ -2422,7 +2429,7 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 		auto changes_made =
 		    SnapshotChangeInformation::MoveExpiredSnapshots(snapshot.changes_made, fork, merge.snapshot_offset);
 		// the copy of a snapshot still names what the merge leaves out
-		if (changes_made == snapshot.changes_made && snapshot.resolved_main.empty()) {
+		if (changes_made == snapshot.changes_made && !snapshot.changes_left_out) {
 			continue;
 		}
 		// a list without an entry is NULL, an empty text breaks the list a commit reads of several snapshots
@@ -2483,7 +2490,7 @@ string DuckLakeMetadataManager::LeaveOutBranchTablesSql(const DuckLakeBranchMerg
 	return result;
 }
 
-string DuckLakeMetadataManager::LeaveOutBranchViewsAndMacrosSql(const DuckLakeBranchMerge &merge) {
+string DuckLakeMetadataManager::LeaveOutBranchEntriesSql(const DuckLakeBranchMerge &merge) {
 	auto own = StringUtil::Format("branch_id = %llu", merge.branch.branch_id);
 	string result;
 	auto delete_rows = [&](const string &table, const string &filter) {
@@ -2507,6 +2514,26 @@ string DuckLakeMetadataManager::LeaveOutBranchViewsAndMacrosSql(const DuckLakeBr
 		                               GenerateIDList(merge.left_out_macros));
 		delete_rows("ducklake_macro_impl", gone);
 		delete_rows("ducklake_macro_parameters", gone);
+	}
+	if (!merge.left_out_schemas.empty()) {
+		delete_own_rows("schema", "schema_id", merge.left_out_schemas);
+	}
+	return result;
+}
+
+string DuckLakeMetadataManager::MergeBranchSchemasSql(const DuckLakeBranchMerge &merge) {
+	string result;
+	for (auto &merged : merge.merged_schemas) {
+		auto own = [&](const string &column) {
+			return StringUtil::Format("branch_id = %llu AND %s = %llu;\n", merge.branch.branch_id, column,
+			                          merged.first.index);
+		};
+		for (auto &kind : {"table", "view", "macro", "schema"}) {
+			auto column = kind == string("schema") ? "parent_schema_id" : "schema_id";
+			result += StringUtil::Format("UPDATE {METADATA_CATALOG}.%s SET %s = %llu WHERE %s", RowTableName(kind),
+			                             column, merged.second.index, own(column));
+		}
+		result += "DELETE FROM {METADATA_CATALOG}." + RowTableName("schema") + " WHERE " + own("schema_id");
 	}
 	return result;
 }

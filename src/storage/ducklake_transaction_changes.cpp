@@ -171,6 +171,12 @@ vector<ParsedChange> ParseChangesList(const string &changes_made) {
 	return result;
 }
 
+//! The path of a created schema, which a change list spells as its name
+string CreatedSchemaKey(const ParsedChange &change) {
+	auto schema_path = StringsToIdentifiers(DuckLakeUtil::ParseQuotedList(change.change_value, '.'));
+	return DuckLakeUtil::ToQuotedList(schema_path, '.');
+}
+
 } // namespace
 
 bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, string &entry) {
@@ -206,11 +212,9 @@ SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const stri
 		case ChangeType::CREATED_VIEW:
 			AddCreatedEntry(result.created_tables, entry.change_value, "view");
 			break;
-		case ChangeType::CREATED_SCHEMA: {
-			auto schema_path = StringsToIdentifiers(DuckLakeUtil::ParseQuotedList(entry.change_value, '.'));
-			result.created_schemas.insert(DuckLakeUtil::ToQuotedList(schema_path, '.'));
+		case ChangeType::CREATED_SCHEMA:
+			result.created_schemas.insert(CreatedSchemaKey(entry));
 			break;
-		}
 		case ChangeType::DROPPED_SCHEMA:
 			result.dropped_schemas.insert(SchemaIndex(StringUtil::ToUnsigned(entry.change_value)));
 			break;
@@ -282,11 +286,15 @@ string SnapshotChangeInformation::MoveExpiredSnapshots(const string &changes_mad
 	return result;
 }
 
-//! Whether a change is left out with the given tables, views and macros
-static bool IsLeftOut(const ParsedChange &change, const set<TableIndex> &entries, bool names_left_out) {
-	bool names_id =
-	    change.change_type == ChangeType::DROPPED_SCALAR_MACRO || change.change_type == ChangeType::DROPPED_TABLE_MACRO;
+//! Whether a change is left out with the given entries or as the creation of one of the given schemas
+static bool IsLeftOut(const ParsedChange &change, const set<TableIndex> &entries, bool names_left_out,
+                      const case_insensitive_set_t &created_schemas) {
+	bool names_id = change.change_type == ChangeType::DROPPED_SCALAR_MACRO ||
+	                change.change_type == ChangeType::DROPPED_TABLE_MACRO ||
+	                change.change_type == ChangeType::DROPPED_SCHEMA;
 	switch (change.change_type) {
+	case ChangeType::CREATED_SCHEMA:
+		return names_left_out || created_schemas.find(CreatedSchemaKey(change)) != created_schemas.end();
 	case ChangeType::CREATED_TABLE:
 	case ChangeType::CREATED_VIEW:
 	case ChangeType::CREATED_SCALAR_MACRO:
@@ -301,13 +309,13 @@ static bool IsLeftOut(const ParsedChange &change, const set<TableIndex> &entries
 }
 
 string SnapshotChangeInformation::WithoutEntries(const string &changes_made, const set<TableIndex> &entries,
-                                                 bool names_left_out) {
+                                                 bool names_left_out, const case_insensitive_set_t &created_schemas) {
 	string result;
 	idx_t pos = 0;
 	while (pos < changes_made.size()) {
 		auto start = pos;
 		auto change = ParseChangeEntry(changes_made, pos);
-		if (!IsLeftOut(change, entries, names_left_out)) {
+		if (!IsLeftOut(change, entries, names_left_out, created_schemas)) {
 			if (!result.empty()) {
 				result += ",";
 			}

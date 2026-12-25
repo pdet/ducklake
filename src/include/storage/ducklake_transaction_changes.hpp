@@ -134,8 +134,10 @@ struct SnapshotChangeInformation {
 	static bool FindChangeNotPicked(const string &changes_made, string &entry);
 	//! The change list without created branches, every expired snapshot above the given one moved
 	static string MoveExpiredSnapshots(const string &changes_made, idx_t after_snapshot, idx_t offset);
-	//! The change list without the changes to the given entries, a flag leaves out the created ones, listed by name
-	static string WithoutEntries(const string &changes_made, const set<TableIndex> &entries, bool names_left_out);
+	//! The change list without the changes to the given entries, a flag leaves out the created ones, listed by name,
+	//! and without the creations of the given schemas, by their paths
+	static string WithoutEntries(const string &changes_made, const set<TableIndex> &entries, bool names_left_out,
+	                             const case_insensitive_set_t &created_schemas);
 };
 
 } // namespace duckdb

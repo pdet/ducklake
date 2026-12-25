@@ -392,8 +392,7 @@ SELECT table_id, data_file_id, answers FROM ducklake_merge_conflicts('dl', 'dev'
 ----
 4	3	[main]
 
-# main is no answer for the tables of a snapshot that changed a schema, a view or a macro takes main with them: lists
-# written by hand
+# a view, a macro or a schema that the same snapshot changed takes main with the table: lists written by hand
 query IT
 SELECT count(*), list_contains(answers, 'main') FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 1
 GROUP BY ALL
@@ -408,7 +407,7 @@ deleted_from_table	[main, both]
 dropped_table	[main]
 inlined_delete	[main, both]
 
-foreach change altered_view:77 dropped_view:77 dropped_scalar_macro:77 dropped_table_macro:77
+foreach change altered_view:77 dropped_view:77 dropped_scalar_macro:77 dropped_table_macro:77 dropped_schema:77
 
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1,{change}'
@@ -422,27 +421,16 @@ WHERE table_id = 1 GROUP BY ALL
 
 endloop
 
-foreach change created_schema:"s" dropped_schema:77
-
+# the created schema has no row that gives its id
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1,{change}'
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1,created_schema:"s"'
 WHERE branch_id = 1 AND snapshot_id = 20
 
-query IT
-SELECT count(*), list_contains(answers, 'main') FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 1
-GROUP BY ALL
+query ITT
+SELECT count(*), list_contains(answers, 'main'), tables_in_same_snapshots FROM ducklake_merge_conflicts('dl', 'dev')
+WHERE table_id = 1 GROUP BY ALL
 ----
-4	false
-
-query TT
-SELECT main_change, answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 1 ORDER BY main_change
-----
-altered_table	[]
-deleted_from_table	[both]
-dropped_table	[]
-inlined_delete	[both]
-
-endloop
+4	true	[]
 
 statement ok
 DETACH dl

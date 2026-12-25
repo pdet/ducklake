@@ -1190,6 +1190,8 @@ public:
 	//! The statements that read the macros a branch made and those a snapshot of the chain shows
 	static string MergedMacrosQuery(const DuckLakeBranchChain &rows);
 	static string MacrosQuery(const DuckLakeBranchChain &chain, idx_t snapshot_id);
+	//! The statement that reads the schemas a branch made, and those the target made above the fork, with their paths
+	static string MergedSchemasQuery(const DuckLakeBranchChain &rows, idx_t target, idx_t fork);
 	//! The statement that reads the names and schemas the given tables or views have at a snapshot of the chain
 	static string EntryNamesQuery(const string &kind, const set<TableIndex> &entries, const DuckLakeBranchChain &chain,
 	                              idx_t snapshot_id);
@@ -1235,8 +1237,10 @@ public:
 	static string MoveBranchRowsSql(const DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables);
 	//! The statements that delete what a branch wrote for the tables a merge leaves out besides their files
 	static string LeaveOutBranchTablesSql(const DuckLakeBranchMerge &merge, const set<TableIndex> &tables);
-	//! The statements that delete what a branch wrote for the views and macros a merge leaves out
-	static string LeaveOutBranchViewsAndMacrosSql(const DuckLakeBranchMerge &merge);
+	//! The statements that delete what a branch wrote for the views, macros and schemas a merge leaves out
+	static string LeaveOutBranchEntriesSql(const DuckLakeBranchMerge &merge);
+	//! The statements that put what a branch made in its own schemas into those of the target
+	static string MergeBranchSchemasSql(const DuckLakeBranchMerge &merge);
 	//! Whether the catalog holds any branch besides main, false before 2.0
 	bool HasBranches();
 	//! The resolved chain of every branch other than main, checks the attach that read no head or lost its row

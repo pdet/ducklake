@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_resolve_macro_places.test
-# description: a macro that takes main takes along what the branch put in its place since, not its schema
+# description: a macro that takes main takes along what the branch put in its place since and a schema dropped with it
 # group: [branches]
 
 require ducklake
@@ -126,12 +126,12 @@ query TITTTT
 SELECT unit, table_id, table_name, branch_change, answers, tables_in_same_snapshots
 FROM ducklake_merge_conflicts('dl', 'schemas')
 ----
-macro	4	below	dropped_scalar_macro	[]	[]
+macro	4	below	dropped_scalar_macro	[main]	[1]
 
 statement error
 CALL ducklake_merge_branch('dl', 'schemas', resolve_tables => MAP {4: 'main'})
 ----
-Cannot merge branch "schemas" yet, macro 4 cannot take main: snapshot 10 of the branch dropped the schema that holds it
+Cannot merge branch "schemas", macro 4 cannot take main alone: snapshot 10 of the branch dropped the schema that holds it, schema 1, which has no answer 'main'
 
 query IITTT
 SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>

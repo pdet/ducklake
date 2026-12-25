@@ -311,7 +311,7 @@ static unique_ptr<FunctionData> MergeConflictsBind(ClientContext &context, Table
 	return std::move(result);
 }
 
-//! The table, view or macro as main names it at the snapshot of the transaction, or named it last before its drop
+//! The entry of a conflict as main names it at the snapshot of the transaction, or named it last before its drop
 static optional_ptr<CatalogEntry> FindConflictEntry(DuckLakeTransaction &transaction, const DuckLakeBranchMerge &merge,
                                                     const DuckLakeMergeConflict &conflict) {
 	auto entry_id = conflict.table_id;
@@ -320,9 +320,14 @@ static optional_ptr<CatalogEntry> FindConflictEntry(DuckLakeTransaction &transac
 	}
 	auto &catalog = transaction.GetCatalog();
 	auto find_entry = [&](const DuckLakeSnapshot &snapshot) {
-		return conflict.unit == DuckLakeMergeConflictUnit::MACRO
-		           ? catalog.GetEntryById(transaction, snapshot, MacroIndex(entry_id.index))
-		           : catalog.GetEntryById(transaction, snapshot, entry_id);
+		switch (conflict.unit) {
+		case DuckLakeMergeConflictUnit::MACRO:
+			return catalog.GetEntryById(transaction, snapshot, MacroIndex(entry_id.index));
+		case DuckLakeMergeConflictUnit::SCHEMA:
+			return catalog.GetEntryById(transaction, snapshot, SchemaIndex(entry_id.index));
+		default:
+			return catalog.GetEntryById(transaction, snapshot, entry_id);
+		}
 	};
 	auto entry = find_entry(transaction.GetSnapshot());
 	auto dropped = merge.dropped_entries.find(entry_id);
@@ -368,14 +373,21 @@ static void MergeConflictsExecute(ClientContext &context, TableFunctionInput &da
 			Value schema_name(LogicalType::VARCHAR);
 			Value table_name(LogicalType::VARCHAR);
 			auto branch_name = merge.branch_names.find(conflict.table_id);
+			// a schema is named by its path alone
+			bool schema = conflict.unit == DuckLakeMergeConflictUnit::SCHEMA;
 			if (entry) {
-				schema_name = Value(entry->ParentSchema().GetSchemaName());
-				table_name = Value(entry->name);
+				auto &named_schema = schema ? entry->Cast<SchemaCatalogEntry>() : entry->ParentSchema();
+				schema_name = Value(named_schema.GetSchemaName());
+				if (!schema) {
+					table_name = Value(entry->name);
+				}
 			} else if (branch_name != merge.branch_names.end()) {
 				auto &named_by_branch = branch_name->second;
 				auto schema_path = StringsToIdentifiers(DuckLakeUtil::ParseQuotedList(named_by_branch.schema_key, '.'));
 				schema_name = Value(QualifiedName::FromPath(std::move(schema_path)).ToString());
-				table_name = Value(named_by_branch.name);
+				if (!schema) {
+					table_name = Value(named_by_branch.name);
+				}
 			}
 			vector<Value> row;
 			row.emplace_back(DuckLakeMergeConflict::UnitName(conflict.unit));
@@ -396,7 +408,7 @@ static void MergeConflictsExecute(ClientContext &context, TableFunctionInput &da
 			}
 			row.push_back(Value::LIST(LogicalType::VARCHAR, std::move(answers)));
 			if (conflict.unit == DuckLakeMergeConflictUnit::OTHER) {
-				// nothing is left out by a conflict without a table, a view or a macro
+				// nothing is left out by a conflict without an entry
 				row.emplace_back(LogicalType::LIST(LogicalType::BIGINT));
 				row.insert(row.end(), 3, Value(LogicalType::BIGINT));
 			} else {

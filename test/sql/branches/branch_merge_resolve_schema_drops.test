@@ -1,0 +1,201 @@
+# name: test/sql/branches/branch_merge_resolve_schema_drops.test
+# description: an entry that stays on main keeps its schema, and a schema that stays keeps its name
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the schemas take the ids 1 to 6, the tables 7 to 11, the view 12
+foreach name apart outer_one outer_one.inner_one made_again gone_there both_again
+
+statement ok
+CREATE SCHEMA dl.{name}
+
+endloop
+
+foreach name apart.t apart.other outer_one.inner_one.t made_again.t gone_there.t
+
+statement ok
+CREATE TABLE dl.{name} AS SELECT 'fork' AS side
+
+endloop
+
+statement ok
+CREATE VIEW dl.apart.v AS SELECT 'fork' AS side
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# one commit for each entry and one for the schema, then the same for a schema in a schema
+statement ok
+DROP TABLE dev.apart.t
+
+statement ok
+DROP TABLE dev.apart.other
+
+statement ok
+DROP VIEW dev.apart.v
+
+statement ok
+DROP SCHEMA dev.apart
+
+statement ok
+DROP TABLE dev.outer_one.inner_one.t
+
+statement ok
+DROP SCHEMA dev.outer_one.inner_one
+
+statement ok
+DROP SCHEMA dev.outer_one
+
+# a table that goes with the schema it is in, id 13
+statement ok
+CREATE TABLE dev.both_again.early AS SELECT 'dev' AS side
+
+# three schemas come again, with the ids 14, 16 and 18, each with a table behind it
+foreach name made_again gone_there both_again
+
+statement ok
+DROP SCHEMA dev.{name} CASCADE
+
+statement ok
+CREATE SCHEMA dev.{name}
+
+statement ok
+CREATE TABLE dev.{name}.t AS SELECT 'dev' AS side
+
+endloop
+
+statement ok
+DETACH dev
+
+foreach name apart.t outer_one.inner_one.t
+
+statement ok
+COMMENT ON TABLE dl.{name} IS 'main'
+
+endloop
+
+statement ok
+CREATE TABLE dl.made_again.fresh AS SELECT 'main' AS side
+
+foreach name gone_there both_again
+
+statement ok
+DROP SCHEMA dl.{name} CASCADE
+
+endloop
+
+statement ok
+CREATE SCHEMA dl.both_again
+
+statement ok
+CREATE TABLE dl.both_again.fresh AS SELECT 'main' AS side
+
+query TITTTTTT
+SELECT unit, table_id, schema_name, table_name, branch_change, main_change, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+table	7	apart	t	dropped_table	altered_table	[main]	[1]
+table	9	outer_one.inner_one	t	dropped_table	altered_table	[main]	[2, 3]
+table	13	both_again	early	created_table	dropped_schema	[main]	[6]
+schema	4	made_again	NULL	dropped_schema	created_table	[main]	[10, 14, 15]
+table	11	gone_there	t	dropped_table	dropped_table	[main]	[5]
+schema	5	gone_there	NULL	dropped_schema	dropped_schema	[main]	[11]
+schema	6	both_again	NULL	dropped_schema	dropped_schema	[main]	[13]
+schema	6	both_again	NULL	dropped_schema	created_schema	[main]	[13]
+schema	6	both_again	NULL	dropped_schema	created_table	[main]	[13]
+schema	18	both_again	NULL	created_schema	created_schema	[main, both]	[19]
+
+# the view and the other table of the schema are gone behind the merge, their commits land
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {7: 'main'})
+----
+Cannot merge branch "dev", table 7 cannot take main alone: snapshot 16 of the branch dropped the schema that holds it, schema 1, which has no answer 'main'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {7: 'main', 1: 'main', 9: 'main', 3: 'main'})
+----
+Cannot merge branch "dev", schema 3 cannot take main alone: snapshot 19 of the branch dropped the schema that holds it, schema 2, which has no answer 'main'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {4: 'main', 10: 'main'})
+----
+Cannot merge branch "dev", schema 4 cannot take main alone: snapshot 22 of the branch gave its name to schema 14, which has no answer 'main'
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {7: 'main', 1: 'main', 9: 'main', 3: 'main', 2: 'main', 4: 'main', 10: 'main', 14: 'main', 15: 'main',
+    5: 'main', 11: 'main', 6: 'main', 13: 'main', 18: 'both'})
+----
+13	21	{}	NULL	{main=[7]}
+14	22	{tables_dropped=[8]}	NULL	{}
+15	23	{views_dropped=[12]}	NULL	{}
+16	24	{}	NULL	{main=[1]}
+17	25	{}	NULL	{main=[9]}
+18	26	{}	NULL	{main=[3]}
+19	27	{}	NULL	{main=[2]}
+20	28	{}	NULL	{main=[13]}
+21	29	{}	NULL	{main=[4, 10]}
+22	30	{}	NULL	{main=[14]}
+23	31	{}	NULL	{main=[15]}
+24	32	{}	NULL	{main=[5, 11]}
+25	33	{schemas_created=[gone_there]}	NULL	{}
+26	34	{tables_created=[gone_there.t], tables_inserted_into=[17]}	NULL	{}
+27	35	{}	NULL	{main=[6, 13]}
+28	36	{}	NULL	{both=[18]}
+29	37	{tables_created=[both_again.t], tables_inserted_into=[19]}	NULL	{}
+
+query TTT
+SELECT schema_name, table_name, comment FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY ALL
+----
+apart	t	main
+both_again	fresh	NULL
+both_again	t	NULL
+gone_there	t	NULL
+inner_one	t	main
+made_again	fresh	NULL
+made_again	t	NULL
+
+query TT
+SELECT schema_name, view_name FROM duckdb_views() WHERE database_name = 'dl' AND NOT internal
+----
+
+query TTTT
+SELECT (SELECT side FROM dl.made_again.t), (SELECT side FROM dl.gone_there.t), (SELECT side FROM dl.both_again.t),
+    (SELECT side FROM dl.both_again.fresh)
+----
+fork	dev	dev	main
+
+include test/template/branch_catalog_row_ends.test_template
+
+query TITIITI
+FROM catalog_row_ends WHERE kind = 'schema' ORDER BY ALL
+----
+schema	0	main	0	0	NULL	NULL
+schema	1	apart	0	1	NULL	NULL
+schema	2	outer_one	0	2	NULL	NULL
+schema	3	inner_one	0	3	NULL	NULL
+schema	4	made_again	0	4	NULL	NULL
+schema	5	gone_there	0	5	0	17
+schema	6	both_again	0	6	0	18
+schema	16	gone_there	0	33	NULL	NULL
+schema	21	both_again	0	19	NULL	NULL
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

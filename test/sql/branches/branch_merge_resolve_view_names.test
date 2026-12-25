@@ -117,8 +117,8 @@ FROM ducklake_merge_conflicts('dl', 'dev')
 view	3	main	by_table	[main]	[11]	2
 view	4	main	by_view	[main]	[12]	2
 view	5	main	beside	[main]	[9, 10, 13]	1
-view	6	main	with_schema	[]	[]	1
-view	7	apart	held	[]	[]	1
+view	6	main	with_schema	[main]	[14]	1
+view	7	apart	held	[main]	[1]	2
 view	15	lost	v	[main]	[]	1
 
 statement error
@@ -134,14 +134,14 @@ Cannot merge branch "dev", view 5 cannot take main alone: snapshot 15 of the bra
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {6: 'main'})
 ----
-Cannot merge branch "dev" yet, view 6 cannot take main: snapshot 16 of the branch changed a schema beside it
+Cannot merge branch "dev", view 6 cannot take main alone: snapshot 16 of the branch also changed schema 14, which has no answer 'main'
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {7: 'main'})
 ----
-Cannot merge branch "dev" yet, view 7 cannot take main: snapshot 18 of the branch dropped the schema that holds it
+Cannot merge branch "dev", view 7 cannot take main alone: snapshot 18 of the branch dropped the schema that holds it, schema 1, which has no answer 'main'
 
-# the two views that cannot take main keep the merge from landing, a reset to the commit in front is the way out
+# the reset undoes what the branch did to the last three views and to the schemas
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 15)
 

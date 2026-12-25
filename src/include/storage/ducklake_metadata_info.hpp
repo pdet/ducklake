@@ -422,14 +422,16 @@ struct DuckLakeMergedSnapshot {
 	string changes_made;
 	//! The first commit of the target since the fork that the snapshot cannot follow, empty without one
 	string conflict;
-	//! The table, view or macro that conflict stands on without an answer, empty for a rule that no answer reaches
+	//! The entry that conflict stands on without an answer, empty for a rule that no answer reaches
 	string conflict_entry;
 	//! The files the snapshot added that the merge writes again, those that hold snapshot ids and those that name one
 	idx_t rewritten_files = 0;
-	//! The tables, views and macros the snapshot changed that the answers of the call leave out of the merge
+	//! The tables, views, macros and schemas the snapshot changed that the answers of the call leave out of the merge
 	set<TableIndex> resolved_main;
-	//! The tables the snapshot changed whose rules on rows the answers of the call pass
+	//! The tables the snapshot changed whose rules on rows the answers of the call pass, and the schemas it made
 	set<TableIndex> resolved_both;
+	//! Whether the answers took a change out of the list, so that it differs from the one the catalog holds
+	bool changes_left_out = false;
 };
 
 //! The delete file of a merged branch on a data file, with what the target holds on that data file
@@ -501,7 +503,7 @@ struct DuckLakeMergeCall {
 };
 
 //! What a conflict of a merge is about
-enum class DuckLakeMergeConflictUnit : uint8_t { TABLE, DATA_FILE, VIEW, MACRO, OTHER };
+enum class DuckLakeMergeConflictUnit : uint8_t { TABLE, DATA_FILE, VIEW, MACRO, SCHEMA, OTHER };
 
 //! A rule that sets snapshots of a merged branch against commits of the target, one per unit and rule
 struct DuckLakeMergeConflict {
@@ -515,13 +517,15 @@ struct DuckLakeMergeConflict {
 			return "view";
 		case DuckLakeMergeConflictUnit::MACRO:
 			return "macro";
+		case DuckLakeMergeConflictUnit::SCHEMA:
+			return "schema";
 		default:
 			return "other";
 		}
 	}
 
 	DuckLakeMergeConflictUnit unit = DuckLakeMergeConflictUnit::OTHER;
-	//! The table, view or macro of the rule or the table of the data file, and the data file
+	//! The table, view, macro or schema of the rule or the table of the data file, and the data file
 	TableIndex table_id;
 	DataFileIndex data_file_id;
 	//! The text of the rule as the conflict of a snapshot names it
@@ -539,9 +543,9 @@ struct DuckLakeMergeConflict {
 	//! The snapshots of the branch that show it, oldest first, and how many they are
 	vector<idx_t> source_snapshots;
 	idx_t snapshots = 0;
-	//! The answers its table, view or macro can take by this conflict
+	//! The answers its table, view, macro or schema can take by this conflict
 	vector<string> answers;
-	//! The others that take main with it, for snapshots of the branch they share, a name they took over or a call
+	//! The others that take main with it, for snapshots of the branch they share, a name, a call or their schema
 	vector<TableIndex> tables_in_same_snapshots;
 	//! What main leaves out for all of these: the snapshots that changed them and the files the branch added
 	idx_t left_out_snapshots = 0;
@@ -549,10 +553,12 @@ struct DuckLakeMergeConflict {
 	idx_t left_out_delete_files = 0;
 };
 
-//! The name a merged branch gave to a table, a view or a macro, with the path of its schema
+//! The name a merged branch gave to an entry, with the path of its schema
 struct DuckLakeMergedEntryName {
 	CatalogType type = CatalogType::INVALID;
+	//! The schema that holds it, unset for a schema at the top
 	SchemaIndex schema_id;
+	//! For a schema its own path, which has no other name
 	string schema_key;
 	Identifier name;
 };
@@ -590,16 +596,19 @@ struct DuckLakeBranchMerge {
 	vector<DuckLakeMergeConflict> conflicts;
 	//! The entries the target dropped since the fork, each with its commit, kept for the list and for the answers
 	map<TableIndex, idx_t> dropped_entries;
-	//! The newest names of the tables, views and macros the branch created or renamed, kept for the list
+	//! The newest names of the tables, views, macros and schemas the branch created or renamed, kept for the list
 	map<TableIndex, DuckLakeMergedEntryName> branch_names;
-	//! The tables, the views and the macros that take main, set by the plan
+	//! The tables, the views, the macros and the schemas that take main, set by the plan
 	set<TableIndex> left_out_tables;
 	set<TableIndex> left_out_views;
 	set<TableIndex> left_out_macros;
+	set<TableIndex> left_out_schemas;
+	//! The schemas the branch made that become one with a schema of the target, set by the plan
+	map<TableIndex, TableIndex> merged_schemas;
 	//! The tables that take main that the branch created, altered, renamed or dropped
 	set<TableIndex> left_out_catalog_tables;
 
-	//! The tables, views and macros the call gives one answer
+	//! The tables, views, macros and schemas the call gives one answer
 	set<TableIndex> EntriesWithAnswer(DuckLakeMergeAnswer given) const {
 		set<TableIndex> entries;
 		for (const auto &answer : answers) {

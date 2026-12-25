@@ -1,0 +1,13 @@
+# name: test/sql/branches/branch_merge_resolve_commit_schemas.test
+# description: a merge with answers for schemas beside a commit of main behind its call
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_merge_resolve_commit_schemas.test_template
