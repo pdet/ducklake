@@ -225,7 +225,8 @@
         "test/sql/branches/branch_rebase_transaction_at_fork_read_committed_postgres.test",
         "test/sql/branches/branch_write_read_committed_rule_postgres.test",
         "test/sql/partitioning/postgres_identity_partition_lookup.test",
-        "test/sql/rest/rest_branch_write_read_committed_postgres.test"
+        "test/sql/rest/rest_branch_write_read_committed_postgres.test",
+        "test/sql/rest/rest_branch_merge_outcome_postgres.test"
       ]
     },
     {
