@@ -112,7 +112,7 @@ DETACH kid
 
 # the merge gives dev the file, main is what it was
 query I
-SELECT changes::VARCHAR FROM ducklake_merge_branch('dl', 'kid')
+SELECT changes::VARCHAR FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 {tables_inserted_into=[1]}
 

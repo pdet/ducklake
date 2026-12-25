@@ -88,7 +88,7 @@ concurrentloop threadid 0 2
 # the call finds no snapshot of dev, lists the branches again and is told the drop of leaf and no corrupt catalog
 onlyif threadid=0
 statement error
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'leaf')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'leaf', into_branch => 'dev')
 ----
 attempting to merge branch with name leaf - but another transaction has dropped, merged, rebased or reset it already
 
@@ -167,7 +167,7 @@ BEGIN
 
 onlyif threadid=0
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'sub')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'sub', into_branch => 'dev')
 ----
 12	13
 

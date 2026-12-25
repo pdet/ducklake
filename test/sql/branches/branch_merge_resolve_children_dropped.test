@@ -89,7 +89,7 @@ TransactionContext Error: Transaction conflict - attempting to rebase branch "ki
 
 # merged into dev first, the insert of kid takes main as well
 query II
-SELECT count(*), count(conflict) FROM ducklake_merge_branch('dl', 'kid')
+SELECT count(*), count(conflict) FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 1	0
 

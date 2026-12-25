@@ -105,7 +105,8 @@ ORDER BY branch_id
 foreach dry_run true false
 
 query TII
-SELECT branch_name, source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev', dry_run => {dry_run})
+SELECT branch_name, source_snapshot, snapshot
+FROM ducklake_merge_branch('dl', 'dev', into_branch => 'up', dry_run => {dry_run})
 ----
 dev	8	9
 dev	9	10
@@ -154,7 +155,7 @@ statement ok
 DETACH kid
 
 query TII
-SELECT branch_name, source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT branch_name, source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'up')
 ----
 kid	11	13
 kid	12	14

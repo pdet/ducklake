@@ -111,7 +111,10 @@ SELECT snapshot_id, i FROM leaf.table_changes('t', 12, 15) ORDER BY snapshot_id
 15	23
 
 # leaf still merges into top and every other branch into main, every row arrives once
-foreach branch leaf mid low dev top
+statement ok
+CALL ducklake_merge_branch('dl', 'leaf', into_branch => 'top')
+
+foreach branch mid low dev top
 
 statement ok
 CALL ducklake_merge_branch('dl', '{branch}')

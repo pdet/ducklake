@@ -2681,10 +2681,27 @@ void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> 
 	state->dropped_branches.push_back(committed);
 }
 
+//! Fails for a merge or a rebase that lands on another branch than its call names, an empty name stands for main
+static void CheckIntoBranch(const DuckLakeBranchInfo &branch, const DuckLakeBranchInfo &target,
+                            const string &into_branch, bool rebase) {
+	bool into_main = target.branch_id == 0;
+	if (into_main ? into_branch.empty() : StringUtil::CIEquals(into_branch, target.name)) {
+		return;
+	}
+	auto target_name = into_main ? "main" : target.name;
+	auto kept = target.branch_id == branch.parent_id.GetIndex() ? "" : " through the commits a reset kept";
+	auto verb = DuckLakeBranchMerge::Verb(rebase);
+	auto word = rebase ? "onto" : "into";
+	throw InvalidInputException("Cannot %s branch \"%s\" %s \"%s\", it continues from \"%s\"%s and is %sd there "
+	                            "with %s_branch => %s",
+	                            verb, branch.name, word, into_branch.empty() ? "main" : into_branch, target_name, kept,
+	                            verb, word, SQLString::ToString(target_name));
+}
+
 vector<DuckLakeBranchMerge> DuckLakeTransaction::ReplayBranch(const string &name, bool collect_conflicts, bool queue,
                                                               bool changes_made, const DuckLakeSnapshot &target_head,
                                                               const map<TableIndex, DuckLakeMergeAnswer> &answers,
-                                                              bool rebase) {
+                                                              bool rebase, const string &into_branch) {
 	auto verb = DuckLakeBranchMerge::Verb(rebase);
 	if (DuckLakeBranchChain::FindBranch(state->new_branches, name)) {
 		if (state->ResetsBranch(name)) {
@@ -2704,7 +2721,7 @@ vector<DuckLakeBranchMerge> DuckLakeTransaction::ReplayBranch(const string &name
 	vector<DuckLakeBranchMerge> merges;
 	try {
 		merges = ReplayCommittedBranch(branches, committed, collect_conflicts, queue, changes_made, target_head,
-		                               answers, rebase);
+		                               answers, rebase, into_branch);
 	} catch (const std::exception &ex) {
 		if (DuckLakeTransactionState::IsMergeRefusal(ErrorData(ex))) {
 			// a drop, merge, rebase or reset of the branch since its listing is told first, a failed listing tells none
@@ -2716,7 +2733,8 @@ vector<DuckLakeBranchMerge> DuckLakeTransaction::ReplayBranch(const string &name
 				DuckLakeTransactionState::CheckMergedBranchRow(rows, listed, rebase, parent_named);
 				if (DuckLakeTransactionState::MovedBranchLeft(branches, rows, committed.branch_id, rebase)) {
 					// a branch that moves along left its row, the branches are listed and planned again
-					return ReplayBranch(name, collect_conflicts, queue, changes_made, target_head, answers, rebase);
+					return ReplayBranch(name, collect_conflicts, queue, changes_made, target_head, answers, rebase,
+					                    into_branch);
 				}
 			}
 		}
@@ -2727,17 +2745,17 @@ vector<DuckLakeBranchMerge> DuckLakeTransaction::ReplayBranch(const string &name
 		auto rows = GetMetadataManager().LoadBranches();
 		DuckLakeTransactionState::CheckMergedBranchRow(rows, listed, rebase, parent_named);
 		if (DuckLakeTransactionState::MovedBranchLeft(branches, rows, committed.branch_id, rebase)) {
-			return ReplayBranch(name, collect_conflicts, queue, changes_made, target_head, answers, rebase);
+			return ReplayBranch(name, collect_conflicts, queue, changes_made, target_head, answers, rebase,
+			                    into_branch);
 		}
 	}
 	return merges;
 }
 
-vector<DuckLakeBranchMerge>
-DuckLakeTransaction::ReplayCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
-                                           const DuckLakeBranchInfo &committed, bool collect_conflicts, bool queue,
-                                           bool changes_made, const DuckLakeSnapshot &target_head,
-                                           const map<TableIndex, DuckLakeMergeAnswer> &answers, bool rebase) {
+vector<DuckLakeBranchMerge> DuckLakeTransaction::ReplayCommittedBranch(
+    const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed, bool collect_conflicts, bool queue,
+    bool changes_made, const DuckLakeSnapshot &target_head, const map<TableIndex, DuckLakeMergeAnswer> &answers,
+    bool rebase, const string &into_branch) {
 	auto verb = DuckLakeBranchMerge::Verb(rebase);
 	auto &replayed_branches = rebase ? state->rebased_branches : state->merged_branches;
 	if (DuckLakeBranchChain::FindBranch(replayed_branches, committed.branch_id)) {
@@ -2766,6 +2784,12 @@ DuckLakeTransaction::ReplayCommittedBranch(const vector<DuckLakeBranchInfo> &bra
 			                            moved.branch.name);
 		}
 		state->CheckMergeTarget(moved);
+	}
+	auto target = DuckLakeBranchChain::FindNamedParent(branches, committed);
+	if (target) {
+		CheckIntoBranch(committed, *target, into_branch, rebase);
+	}
+	for (auto &moved : merges) {
 		GetMetadataManager().LoadBranchHead(moved);
 		for (auto &rows : moved.source.Segments()) {
 			if (GetMetadataManager().BranchHoldsInlinedRows(rows.branch_id)) {
@@ -2828,28 +2852,30 @@ DuckLakeTransaction::ReplayCommittedBranch(const vector<DuckLakeBranchInfo> &bra
 	return merges;
 }
 
-vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &name, bool dry_run, bool changes_made,
+vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &name, const string &into_branch,
+                                                                bool dry_run, bool changes_made,
                                                                 const map<TableIndex, DuckLakeMergeAnswer> &answers) {
 	// an attach at a snapshot name takes the tag lock to resolve the name
 	auto target_head = GetSnapshot();
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	return DuckLakeTransactionState::ListMergedSnapshots(
-	    ReplayBranch(name, false, !dry_run, changes_made, target_head, answers, false));
+	    ReplayBranch(name, false, !dry_run, changes_made, target_head, answers, false, into_branch));
 }
 
-vector<DuckLakeMergedSnapshot> DuckLakeTransaction::RebaseBranch(const string &name, bool dry_run, bool changes_made) {
+vector<DuckLakeMergedSnapshot> DuckLakeTransaction::RebaseBranch(const string &name, const string &onto_branch,
+                                                                 bool dry_run, bool changes_made) {
 	// an attach at a snapshot name takes the tag lock to resolve the name
 	auto target_head = GetSnapshot();
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	return DuckLakeTransactionState::ListMergedSnapshots(
-	    ReplayBranch(name, false, !dry_run, changes_made, target_head, {}, true));
+	    ReplayBranch(name, false, !dry_run, changes_made, target_head, {}, true, onto_branch));
 }
 
-vector<DuckLakeBranchMerge> DuckLakeTransaction::MergeConflicts(const string &name) {
+vector<DuckLakeBranchMerge> DuckLakeTransaction::MergeConflicts(const string &name, const string &into_branch) {
 	// an attach at a snapshot name takes the tag lock to resolve the name
 	auto target_head = GetSnapshot();
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	auto merges = ReplayBranch(name, true, false, false, target_head, {}, false);
+	auto merges = ReplayBranch(name, true, false, false, target_head, {}, false, into_branch);
 	set<TableIndex> changed_tables;
 	for (auto &merge : merges) {
 		changed_tables.insert(merge.changed_tables.begin(), merge.changed_tables.end());
