@@ -730,15 +730,19 @@ static vector<unique_ptr<AlterInfo>> GetInverseAlters(const DuckLakePickedCommit
 		    StringUtil::Format("it %s of table %s, which a revert does not undo%s", change, after.name, statement);
 		return vector<unique_ptr<AlterInfo>>();
 	};
+	auto field_text = [](const DuckLakeFieldId &field) {
+		auto &column = field.TopLevelField();
+		return StringUtil::Format(&field == &column ? "column %s" : "a field of column %s", column.Name());
+	};
 	auto dropped = before.GetNewFields(after);
 	if (!dropped.empty()) {
-		return refuse(StringUtil::Format("dropped column %s", before.GetFieldId(*dropped.begin())->Name()),
+		return refuse("dropped " + field_text(*before.GetFieldId(*dropped.begin())),
 		              StringUtil::Format(", ADD COLUMN and an UPDATE from the table AT (VERSION => %d) write it again",
 		                                 commit.snapshot.snapshot_id - 1));
 	}
 	auto added = after.GetNewFields(before);
 	if (!added.empty()) {
-		return refuse(StringUtil::Format("added column %s", after.GetFieldId(*added.begin())->Name()),
+		return refuse("added " + field_text(*after.GetFieldId(*added.begin())),
 		              " yet, ALTER TABLE .. DROP COLUMN does");
 	}
 	if (!after.HasSameKeys(before)) {

@@ -15,12 +15,12 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TE
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
-CREATE TABLE lake.t (i INTEGER, s STRUCT(x INTEGER), k INTEGER)
+CREATE TABLE lake.t (i INTEGER, s STRUCT(x INTEGER, n STRUCT(y INTEGER)), k INTEGER)
 
 statement ok
 CREATE TABLE lake.c (a INTEGER, b INTEGER)
 
-# snapshots 3 to 6 add a column, drop it, change a type and set a partition key
+# snapshots 3 to 7 add a column, drop it, change a type, add a field and set a partition key
 statement ok
 ALTER TABLE lake.t ADD COLUMN a INTEGER
 
@@ -28,20 +28,22 @@ statement ok
 ALTER TABLE lake.t DROP COLUMN a
 
 statement ok
-ALTER TABLE lake.t ALTER s TYPE STRUCT(x BIGINT)
+ALTER TABLE lake.t ALTER s TYPE STRUCT(x BIGINT, n STRUCT(y INTEGER))
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN s.n.k INTEGER
 
 statement ok
 ALTER TABLE lake.t SET PARTITIONED BY (i)
 
-# snapshot 7 sorts by a column that snapshot 8 renames, which writes the sort key too
+# snapshot 8 sorts by a column that snapshot 9 renames, which writes the sort key too
 statement ok
 ALTER TABLE lake.t SET SORTED BY (k)
 
 statement ok
 ALTER TABLE lake.t RENAME COLUMN k TO l
 
-# snapshot 9 changes the case of a field name and snapshot 10 gives a column the name of another one, both beside a
-# comment that a revert could undo
+# snapshot 10 changes the case of a field name and 11 gives a column the name of another one, both beside a comment
 statement ok
 BEGIN
 
@@ -80,9 +82,14 @@ it added column "a" of table "t", which a revert does not undo yet, ALTER TABLE 
 statement error
 CALL ducklake_revert('lake', 4)
 ----
-of table "t", which a revert does not undo, ADD COLUMN and an UPDATE from the table AT (VERSION => 3) write it again
+<REGEX>:.*it dropped column "a" of table "t".* AT \(VERSION => 3\) write it again.*
 
-foreach snapshot 5 9
+statement error
+CALL ducklake_revert('lake', 6)
+----
+it added a field of column "s" of table "t", which a revert does not undo yet, ALTER TABLE .. DROP COLUMN does
+
+foreach snapshot 5 10
 
 statement error
 CALL ducklake_revert('lake', {snapshot})
@@ -91,7 +98,7 @@ it changed the type or a field name of column "s" of table "t", which a revert d
 
 endloop
 
-foreach snapshot 6 7 8
+foreach snapshot 7 8 9
 
 statement error
 CALL ducklake_revert('lake', {snapshot})
@@ -100,7 +107,7 @@ the sort key or the name of a column in the sort key of table "t", which a rever
 
 endloop
 
-# snapshot 12 renames a column, a later ALTER of the table holds its revert back until a statement takes it back
+# snapshot 13 renames a column, a later ALTER of the table holds its revert back until a statement takes it back
 statement ok
 CREATE TABLE lake.r (i INTEGER, v VARCHAR DEFAULT {'k': now()}::VARCHAR)
 
@@ -122,7 +129,7 @@ statement ok
 ALTER TABLE lake.r RENAME TO R
 
 statement error
-CALL ducklake_revert('lake', 12)
+CALL ducklake_revert('lake', 13)
 ----
 was altered since, undo that first or alter the table by a statement
 
@@ -141,30 +148,30 @@ ALTER TABLE lake.R RENAME TO r
 endloop
 
 query TTIII
-CALL ducklake_revert('lake', 12)
+CALL ducklake_revert('lake', 13)
 ----
 main	r	0	0	0
 
-# snapshot 20 drops the table, which has no ALTER to undo any more
+# snapshot 21 drops the table, which has no ALTER to undo any more
 statement ok
 DROP TABLE lake.r
 
 statement error
-CALL ducklake_revert('lake', 12)
+CALL ducklake_revert('lake', 13)
 ----
-Invalid Input Error: Cannot revert snapshot 12 of branch "main": table 6 does not exist on the attached branch
+Invalid Input Error: Cannot revert snapshot 13 of branch "main": table 6 does not exist on the attached branch
 
 statement error
-CALL ducklake_revert('lake', 20)
+CALL ducklake_revert('lake', 21)
 ----
-it holds the change dropped_table:6, CREATE TABLE .. AS FROM .. AT (VERSION => 19) writes its rows again
+it holds the change dropped_table:6, CREATE TABLE .. AS FROM .. AT (VERSION => 20) writes its rows again
 
-# snapshot 21 alters the other table of snapshot 10, the exchanged names are told ahead of it
+# snapshot 22 alters the other table of snapshot 11, the exchanged names are told ahead of it
 statement ok
 COMMENT ON TABLE lake.t IS 'later'
 
 statement error
-CALL ducklake_revert('lake', 10)
+CALL ducklake_revert('lake', 11)
 ----
 another column the name of column "a" of table "c", which a revert does not undo yet, ALTER TABLE .. RENAME COLUMN does
 
