@@ -1,0 +1,241 @@
+# name: test/sql/branches/branch_merge_reset_shared_data_file_behind.test
+# description: deletions, an end and a rewrite of the later commits follow both parts of a data file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the tables are 1 to 3, dev is branch 1, inserts into each at its snapshots 5 and 6 and flushes at 7
+statement ok
+CREATE TABLE dl.a (i INTEGER)
+
+statement ok
+CREATE TABLE dl.b (i INTEGER)
+
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO at_dev.a VALUES (30)
+
+statement ok
+INSERT INTO at_dev.b VALUES (30)
+
+statement ok
+INSERT INTO at_dev.c VALUES (30)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO at_dev.a VALUES (31), (32)
+
+statement ok
+INSERT INTO at_dev.b VALUES (31), (32)
+
+statement ok
+INSERT INTO at_dev.c VALUES (31), (32)
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_flush_inlined_data('at_dev')
+
+statement ok
+DETACH at_dev
+
+# it deletes from both parts of the files of a, at 8 and 9, and c, at 11, and all of b at 10, and writes c again at 12
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev.a WHERE i = 31
+
+statement ok
+DELETE FROM at_dev.a WHERE i = 30
+
+statement ok
+DELETE FROM at_dev.b WHERE i > 0
+
+statement ok
+DELETE FROM at_dev.c WHERE i < 32
+
+statement ok
+CALL ducklake_rewrite_data_files('at_dev', 'c', delete_threshold => 0)
+
+statement ok
+DETACH at_dev
+
+# kid reads all of it, dev goes back to its first row and deletes it from a, kid deletes the last one there
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev.a WHERE i = 30
+
+statement ok
+DETACH at_dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_kid.a WHERE i = 32
+
+statement ok
+DETACH at_kid
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, branch_name FROM ducklake_merge_branch('dl', 'dev') ORDER BY ALL
+----
+5	8	3	dev
+6	9	1	dev
+6	9	3	kid
+7	10	0	kid
+8	11	1	kid
+9	12	1	kid
+10	13	0	kid
+11	14	2	kid
+12	15	0	kid
+13	16	0	kid
+
+query III
+SELECT branch_id, snapshot_id, record_count
+FROM meta.ducklake_file_visibility JOIN meta.ducklake_data_file USING (data_file_id)
+WHERE is_delete ORDER BY ALL
+----
+4	13	1
+4	13	2
+4	15	1
+4	15	2
+5	16	1
+5	16	2
+
+query III
+SELECT branch_id, snapshot_id, count(*) FROM meta.ducklake_delete_file_visibility WHERE is_delete GROUP BY ALL
+----
+4	15	2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.a AT (VERSION => 10)
+----
+[30, 31, 32]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.a AT (VERSION => 11)
+----
+[30, 32]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.a AT (VERSION => 12)
+----
+[32]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.a
+----
+NULL
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.b AT (VERSION => 12)
+----
+[30, 31, 32]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.b
+----
+NULL
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.c AT (VERSION => 13)
+----
+[30, 31, 32]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.c AT (VERSION => 14)
+----
+[32]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.c
+----
+[32]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.a
+----
+NULL
+
+query T
+SELECT list(i ORDER BY i) FROM dl.b
+----
+[30]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.c
+----
+[30]
+
+query ITI
+SELECT snapshot_id, change_type, i FROM at_kid.table_changes('a', 9, 16) ORDER BY ALL
+----
+9	insert	31
+9	insert	32
+11	delete	31
+12	delete	30
+16	delete	32
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_kid
+
+# the row 30 of a is deleted on both sides of the reset
+statement error
+CALL ducklake_merge_branch('dl', 'kid')
+----
+attempting to merge branch "kid"
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+include test/template/branch_stored_files.test_template

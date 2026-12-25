@@ -1,0 +1,136 @@
+# name: test/sql/branches/branch_merge_reset_shared_data_file_many_runs.test
+# description: the rows of both sides of a reset alternate in a data file, the deletions of a reader follow them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 3000)
+
+# dev inserts the odd values at its snapshot 3 and the even ones between them at 4, the flush sorts them
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (i)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 3000)
+
+statement ok
+INSERT INTO at_dev.t SELECT i FROM range(1, 1202, 2) r(i)
+
+statement ok
+INSERT INTO at_dev.t SELECT i FROM range(2, 1201, 2) r(i)
+
+statement ok
+CALL ducklake_flush_inlined_data('at_dev')
+
+statement ok
+DETACH at_dev
+
+# kid deletes two rows of each side
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 3000)
+
+statement ok
+DELETE FROM at_kid.t WHERE i IN (3, 4, 1200, 1201)
+
+statement ok
+DETACH at_kid
+
+query IIII
+SELECT branch_id, snapshot_id, record_count, partial_max
+FROM meta.ducklake_file_visibility JOIN meta.ducklake_data_file USING (data_file_id)
+WHERE NOT is_delete ORDER BY ALL
+----
+1	3	1201	4
+
+query IIII
+SELECT record_count, row_id, d.begin_snapshot, branch_id
+FROM meta.ducklake_inlined_delete_1 d JOIN meta.ducklake_data_file ON data_file_id = file_id ORDER BY ALL
+----
+1201	2	6	2
+1201	3	6	2
+1201	1199	6	2
+1201	1200	6	2
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, branch_name FROM ducklake_merge_branch('dl', 'dev') ORDER BY ALL
+----
+3	6	1	dev
+4	7	1	kid
+5	8	0	kid
+6	9	0	kid
+
+query IIII
+SELECT branch_id, snapshot_id, record_count, partial_max
+FROM meta.ducklake_file_visibility JOIN meta.ducklake_data_file USING (data_file_id)
+WHERE NOT is_delete ORDER BY ALL
+----
+0	6	601	6
+4	7	600	7
+
+query IIII
+SELECT record_count, row_id, d.begin_snapshot, branch_id
+FROM meta.ducklake_inlined_delete_1 d JOIN meta.ducklake_data_file ON data_file_id = file_id ORDER BY ALL
+----
+600	1	9	5
+600	599	9	5
+601	1	9	5
+601	600	9	5
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 3000)
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (i % 2 = 0) FROM dl.t
+----
+601	361201	0
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (i % 2 = 0) FROM at_kid.t AT (VERSION => 8)
+----
+1201	721801	600
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (i % 2 = 0) FROM at_kid.t
+----
+1197	719393	598
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_merge_branch('dl', 'kid')
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (i % 2 = 0) FROM dl.t
+----
+1197	719393	598
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+include test/template/branch_stored_files.test_template

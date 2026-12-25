@@ -1,0 +1,243 @@
+# name: test/sql/branches/branch_merge_reset_shared_data_file_below.test
+# description: the deletions of two levels below a branch follow the parts of its data file, one level was reset
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# dev is branch 1, inserts at its snapshots 3 and 4 and flushes
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (30), (31)
+
+statement ok
+INSERT INTO at_dev.t VALUES (32), (33), (34)
+
+statement ok
+CALL ducklake_flush_inlined_data('at_dev')
+
+statement ok
+DETACH at_dev
+
+# kid deletes 30 by a delete file and 33 inlined, low below it 31 and 32 by a file that holds all four
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 30
+
+statement ok
+DETACH at_kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 33
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_low.t WHERE i IN (31, 32)
+
+statement ok
+DETACH at_low
+
+query IIII
+SELECT branch_id, snapshot_id, delete_count, record_count
+FROM meta.ducklake_delete_file_visibility JOIN meta.ducklake_delete_file d USING (delete_file_id)
+    JOIN meta.ducklake_data_file f USING (data_file_id)
+WHERE NOT is_delete ORDER BY ALL
+----
+2	6	1	5
+3	8	4	5
+
+# kid goes back to its first deletion and dev to its first insert, low reads all of it
+statement ok
+CALL ducklake_reset_branch('dl', 'kid', version => 6)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_kid.u VALUES (7)
+
+statement ok
+DETACH at_kid
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, branch_name FROM ducklake_merge_branch('dl', 'dev') ORDER BY ALL
+----
+3	8	1	dev
+4	9	1	low
+5	10	0	low
+6	11	1	low
+7	12	0	kid
+7	12	0	low
+8	13	2	low
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+6	NULL	0	8
+7	NULL	6	10
+8	low	7	12
+9	kid	7	11
+
+# 30 lies in the first part, so its delete file has no other one on the second part
+query IIII
+SELECT branch_id, snapshot_id, record_count, partial_max
+FROM meta.ducklake_file_visibility JOIN meta.ducklake_data_file USING (data_file_id)
+WHERE NOT is_delete ORDER BY ALL
+----
+0	8	2	8
+6	9	3	9
+
+query IIII
+SELECT branch_id, snapshot_id, delete_count, record_count
+FROM meta.ducklake_delete_file_visibility JOIN meta.ducklake_delete_file d USING (delete_file_id)
+    JOIN meta.ducklake_data_file f USING (data_file_id)
+WHERE NOT is_delete ORDER BY ALL
+----
+7	11	1	2
+8	13	2	2
+8	13	2	3
+
+query IIII
+SELECT record_count, row_id, d.begin_snapshot, branch_id
+FROM meta.ducklake_inlined_delete_1 d JOIN meta.ducklake_data_file ON data_file_id = file_id ORDER BY ALL
+----
+3	1	12	7
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 10)
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[30, 31]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t
+----
+[31, 32, 33, 34]
+
+query T
+SELECT list(i ORDER BY i) FROM at_low.t AT (VERSION => 10)
+----
+[30, 31, 32, 33, 34]
+
+query T
+SELECT list(i ORDER BY i) FROM at_low.t AT (VERSION => 11)
+----
+[31, 32, 33, 34]
+
+query T
+SELECT list(i ORDER BY i) FROM at_low.t AT (VERSION => 12)
+----
+[31, 32, 34]
+
+query T
+SELECT list(i ORDER BY i) FROM at_low.t
+----
+[34]
+
+query ITI
+SELECT snapshot_id, change_type, i FROM at_low.table_changes('t', 9, 13) ORDER BY ALL
+----
+9	insert	32
+9	insert	33
+9	insert	34
+11	delete	30
+12	delete	33
+13	delete	31
+13	delete	32
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_kid
+
+statement ok
+DETACH at_low
+
+# low lands with the commits kid was reset from, kid behind it
+statement ok
+CALL ducklake_merge_branch('dl', 'low')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[34]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t
+----
+[31, 32, 33, 34]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_merge_branch('dl', 'kid')
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[34]	[4]
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+include test/template/branch_stored_files.test_template

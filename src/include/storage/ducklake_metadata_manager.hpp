@@ -1209,11 +1209,15 @@ public:
 	static string MergedVariantColumnsQuery(const DuckLakeBranchChain &rows);
 	//! The statement that reads the views, macros and defaults a branch wrote above a snapshot as texts
 	static string MergedVersionTextsQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot);
+	//! The statements that add a second file with the ends and the inlined deletions of the branches that read it
+	static string AddSecondFileSql(const DuckLakeMergedDataFile &first, const DuckLakeMergedDataFile &second,
+	                               idx_t branch_id, const set<idx_t> &readers,
+	                               const DuckLakeInlinedTables &inlined_tables);
 	//! The statements that let the rows of such files name the files a merge wrote for them
 	static string ReplaceMergedDataFilesSql(const vector<DuckLakeMergedDataFile> &files,
 	                                        const vector<DuckLakePath> &written_paths,
 	                                        const vector<DuckLakePath> &scheduled_paths,
-	                                        const vector<idx_t> &scheduled_ids, idx_t fork, idx_t offset);
+	                                        const vector<optional_idx> &scheduled_ids, idx_t fork, idx_t offset);
 	//! The statement that reads the version rows of tables or views a branch wrote, on the target above the fork
 	static string MergedVersionRowsQuery(const string &table, const string &id_column, const DuckLakeBranchChain &rows,
 	                                     idx_t target, idx_t fork);
@@ -1272,8 +1276,8 @@ public:
 	static string ReplaceMergedDeleteFilesSql(const vector<DuckLakeMergedDeleteFile> &files, idx_t branch_id,
 	                                          idx_t target, idx_t fork, const string &data_path,
 	                                          const string &separator);
-	//! The statement that gives the end events of a delete file to the file written in its place
-	static string MoveDeleteFileEndsSql(DataFileIndex predecessor, DataFileIndex successor);
+	//! The statement that gives a file written in the place of a delete file its end events, which go with that file
+	static string CopyDeleteFileEndsSql(DataFileIndex predecessor, DataFileIndex successor);
 	//! The statement that reads the data file events of a branch
 	static string MergedDataFilesQuery(const DuckLakeBranchChain &rows);
 	//! The statement that reads the column stats of the given data files in the columns of the stats of a table

@@ -1,0 +1,156 @@
+# name: test/sql/branches/branch_merge_reset_shared_data_file_merged.test
+# description: the second data file of a merge can hold every row of a file that a merge of files wrote
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a merge of the files of t writes one file a row
+statement ok
+CREATE TABLE dl.t (i INTEGER, s VARCHAR)
+
+statement ok
+CALL dl.set_option('target_file_size', '4096B', table_name => 't')
+
+statement ok
+CALL dl.set_option('parquet_compression', 'zstd', table_name => 't')
+
+statement ok
+CALL dl.set_option('parquet_row_group_size_bytes', '1B', table_name => 't')
+
+# dev inserts at its snapshots 2 and 3, a row of main between them keeps the two files apart in row ids
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (1, repeat('a', 8192))
+
+statement ok
+INSERT INTO dl.t VALUES (0, repeat('z', 8192))
+
+statement ok
+INSERT INTO at_dev.t VALUES (2, repeat('b', 8192))
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL dl.set_option('parquet_compression', 'uncompressed', table_name => 't')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# both outputs begin at snapshot 2, the second one holds the row of snapshot 3 alone
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('at_dev', 't')
+----
+2	2
+
+statement ok
+DETACH at_dev
+
+query IIII
+SELECT branch_id, snapshot_id, record_count, partial_max
+FROM meta.ducklake_file_visibility JOIN meta.ducklake_data_file USING (data_file_id)
+WHERE NOT is_delete ORDER BY ALL
+----
+0	3	1	NULL
+1	2	1	3
+1	2	1	3
+
+# kid reads both rows, dev the first one
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (3, repeat('c', 8192))
+
+statement ok
+DETACH at_dev
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, branch_name FROM ducklake_merge_branch('dl', 'dev') ORDER BY ALL
+----
+2	6	2	dev
+3	7	0	dev
+3	7	1	kid
+4	8	0	kid
+
+query IIII
+SELECT branch_id, snapshot_id, record_count, partial_max
+FROM meta.ducklake_file_visibility JOIN meta.ducklake_data_file USING (data_file_id)
+WHERE NOT is_delete ORDER BY ALL
+----
+0	3	1	NULL
+0	6	1	6
+0	7	1	NULL
+4	7	1	7
+
+# the statistics of the file that kept its row under another id are complete
+query IIITT
+SELECT branch_id, value_count, null_count, min_value, max_value
+FROM meta.ducklake_file_column_stats JOIN meta.ducklake_file_visibility USING (data_file_id)
+WHERE column_id = 1 ORDER BY ALL
+----
+0	1	0	0	0
+0	1	0	1	1
+0	1	0	3	3
+4	1	0	2	2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[0, 1, 3]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t
+----
+[0, 1, 2]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 6)
+----
+[0, 1]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_merge_branch('dl', 'kid')
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[0, 1, 2, 3]	[1, 0, 2, 3]
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+include test/template/branch_stored_files.test_template

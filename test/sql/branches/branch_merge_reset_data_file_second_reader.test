@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_reset_data_file_second_reader.test
-# description: a flushed file with a row of an undone commit is not written again while a second branch reads it
+# description: a flushed file with a row of an undone commit is split while a second branch reads it
 # group: [branches]
 
 require ducklake
@@ -50,21 +50,25 @@ INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 5)
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 3)
 
-statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
-----
-Cannot merge branch "dev" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
+foreach dry_run true false
 
-statement error
-CALL ducklake_merge_branch('dl', 'dev')
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, branch_name
+FROM ducklake_merge_branch('dl', 'dev', dry_run => {dry_run}) ORDER BY ALL
 ----
-Cannot merge branch "dev" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
+3	5	1	dev
+4	6	1	kid
+5	7	0	kid
 
-# the file is as the flush wrote it, kid reads both of its rows and dev the kept one
-query II
-SELECT record_count, partial_max FROM meta.ducklake_data_file
+endloop
+
+# main has the kept row and kid reads the other one from a file of its own
+query III
+SELECT record_count, snapshot_id, partial_max
+FROM meta.ducklake_data_file JOIN meta.ducklake_file_visibility USING (data_file_id) ORDER BY ALL
 ----
-2	4
+1	5	5
+1	6	6
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -78,14 +82,7 @@ SELECT list(i ORDER BY i) FROM kid.t
 statement ok
 DETACH kid
 
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
-
 query I
-SELECT list(i ORDER BY i) FROM dev.t
+SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 2, 3, 10]
-
-statement ok
-DETACH dev

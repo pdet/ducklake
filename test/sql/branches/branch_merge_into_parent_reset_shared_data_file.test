@@ -1,0 +1,199 @@
+# name: test/sql/branches/branch_merge_into_parent_reset_shared_data_file.test
+# description: a merge into a parent branch splits a data file, the deletions below it follow
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# base is branch 1 and inserts 20 at its snapshot 3, dev is branch 2, inserts at 4 and 5 and flushes at 6
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'base')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_base (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'base', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_base.t VALUES (20)
+
+statement ok
+DETACH at_base
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev', from_branch => 'base')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (30)
+
+statement ok
+INSERT INTO at_dev.t VALUES (31), (32)
+
+statement ok
+CALL ducklake_flush_inlined_data('at_dev')
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_base (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'base', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_base.u VALUES (7)
+
+statement ok
+DETACH at_base
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_kid.t WHERE i IN (30, 31)
+
+statement ok
+DETACH at_kid
+
+query IIII
+SELECT branch_id, snapshot_id, record_count, partial_max
+FROM meta.ducklake_file_visibility JOIN meta.ducklake_data_file USING (data_file_id)
+WHERE NOT is_delete ORDER BY ALL
+----
+2	4	3	5
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, branch_name FROM ducklake_merge_branch('dl', 'dev') ORDER BY ALL
+----
+4	6	1	dev
+5	7	1	kid
+6	8	0	kid
+7	9	2	kid
+
+query IIII
+SELECT branch_id, snapshot_id, record_count, partial_max
+FROM meta.ducklake_file_visibility JOIN meta.ducklake_data_file USING (data_file_id)
+WHERE NOT is_delete ORDER BY ALL
+----
+1	6	1	6
+5	7	2	7
+
+query IIII
+SELECT branch_id, snapshot_id, delete_count, record_count
+FROM meta.ducklake_delete_file_visibility JOIN meta.ducklake_delete_file d USING (delete_file_id)
+    JOIN meta.ducklake_data_file f USING (data_file_id)
+WHERE NOT is_delete ORDER BY ALL
+----
+6	9	1	1
+6	9	1	2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_base (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'base', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+query T
+SELECT list(i ORDER BY i) FROM at_base.t
+----
+[20, 30]
+
+query T
+SELECT list(i ORDER BY i) FROM at_base.t AT (VERSION => 5)
+----
+[20]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 6)
+----
+[20, 30]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 8)
+----
+[20, 30, 31, 32]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t
+----
+[20, 32]
+
+query ITI
+SELECT snapshot_id, change_type, i FROM at_kid.table_changes('t', 3, 9) ORDER BY ALL
+----
+3	insert	20
+6	insert	30
+7	insert	31
+7	insert	32
+9	delete	30
+9	delete	31
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_base
+
+statement ok
+DETACH at_kid
+
+# both land on main, one behind the other
+statement ok
+CALL ducklake_merge_branch('dl', 'base')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[20, 30]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t
+----
+[20, 32]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_merge_branch('dl', 'kid')
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[20, 32]
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+include test/template/branch_stored_files.test_template

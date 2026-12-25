@@ -1,0 +1,185 @@
+# A merge that loses against a commit of another branch between the call and its commit, a data file has rows of both sides
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok con1
+SET ducklake_retry_wait_ms = 0
+
+# dev inserts at its snapshots 3 and 4 and flushes, dev2 does so at 4 and 5, kid and kid2 read all of it
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev2')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (30)
+
+statement ok
+INSERT INTO at_dev.t VALUES (31), (32)
+
+statement ok
+CALL ducklake_flush_inlined_data('at_dev')
+
+statement ok
+DETACH at_dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_dev2.t VALUES (40)
+
+statement ok
+INSERT INTO at_dev2.t VALUES (41), (42)
+
+statement ok
+CALL ducklake_flush_inlined_data('at_dev2')
+
+statement ok
+DETACH at_dev2
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid2', from_branch => 'dev2')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev2', version => 4)
+
+# kid deletes a row of each part behind the call
+statement ok con1
+BEGIN
+
+query IIIT con1
+SELECT source_snapshot, snapshot, rewritten_files, branch_name FROM ducklake_merge_branch('dl', 'dev') ORDER BY ALL
+----
+3	9	1	dev
+4	10	1	kid
+5	11	0	kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_kid.t WHERE i IN (30, 31)
+
+statement ok
+DETACH at_kid
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# each attempt writes the row of the second file once
+query I
+SELECT bool_and(len(regexp_extract_all(query, 'INTO \S+_data_file\W+\(data_file_id, [^)]*\) SELECT \d+')) = 1)
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'INTO \S+_data_file\W+\(data_file_id, [^)]*\) SELECT \d+')
+----
+true
+
+# the files of an attempt that lost are gone, the last one left two data files and two delete files
+query I
+SELECT count(*)
+FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') EXCEPT SELECT file FROM files_before)
+----
+4
+
+query III
+SELECT record_count, snapshot_id, partial_max
+FROM meta.ducklake_file_visibility JOIN meta.ducklake_data_file USING (data_file_id)
+WHERE NOT is_delete ORDER BY ALL
+----
+1	9	9
+2	10	10
+3	4	5
+
+query II
+SELECT delete_count, record_count FROM meta.ducklake_delete_file d JOIN meta.ducklake_data_file USING (data_file_id)
+ORDER BY ALL
+----
+1	1
+1	2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[30]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 11)
+----
+[30, 31, 32]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t
+----
+[32]
+
+statement ok
+DETACH at_kid
+
+# kid2 is dropped behind the call, nobody reads the later rows then
+statement ok con1
+BEGIN
+
+query IIIT con1
+SELECT source_snapshot, snapshot, rewritten_files, branch_name FROM ducklake_merge_branch('dl', 'dev2') ORDER BY ALL
+----
+4	11	1	dev2
+5	12	1	kid2
+6	13	0	kid2
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid2')
+
+statement ok con1
+COMMIT
+
+query III
+SELECT record_count, snapshot_id, partial_max
+FROM meta.ducklake_file_visibility JOIN meta.ducklake_data_file USING (data_file_id)
+WHERE NOT is_delete ORDER BY ALL
+----
+1	9	9
+1	12	12
+2	10	10
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[30, 40]

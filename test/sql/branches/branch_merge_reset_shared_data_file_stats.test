@@ -1,0 +1,139 @@
+# name: test/sql/branches/branch_merge_reset_shared_data_file_stats.test
+# description: the second data file of a merge has partition values, bounds and variant statistics of its own
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1, s skips its bounds
+statement ok
+CREATE TABLE dl.t (p INTEGER, i INTEGER, s INTEGER, v VARIANT)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (p)
+
+statement ok
+CALL dl.set_option('skip_stats_columns', ['s'], table_name => 't')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev inserts at its snapshots 3 to 5 and flushes, the file of the partition 7 holds a row of each commit
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (7, 30, 30, {'a': 30}::VARIANT)
+
+statement ok
+INSERT INTO at_dev.t VALUES (7, 31, 31, {'a': 31}::VARIANT)
+
+statement ok
+INSERT INTO at_dev.t VALUES (7, 32, 32, {'a': 32}::VARIANT), (8, 33, 33, {'a': 33}::VARIANT)
+
+statement ok
+CALL ducklake_flush_inlined_data('at_dev')
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+query TIIITT
+SELECT partition_value, record_count, column_id, value_count, min_value, max_value
+FROM meta.ducklake_file_column_stats JOIN meta.ducklake_data_file USING (data_file_id)
+    JOIN meta.ducklake_file_partition_value USING (data_file_id)
+WHERE column_id < 4 ORDER BY ALL
+----
+7	3	1	3	7	7
+7	3	2	3	30	32
+7	3	3	3	NULL	NULL
+8	1	1	1	8	8
+8	1	2	1	33	33
+8	1	3	1	NULL	NULL
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query TIIITT
+SELECT partition_value, record_count, column_id, value_count, min_value, max_value
+FROM meta.ducklake_file_column_stats JOIN meta.ducklake_data_file USING (data_file_id)
+    JOIN meta.ducklake_file_partition_value USING (data_file_id)
+WHERE column_id < 4 ORDER BY ALL
+----
+7	1	1	1	7	7
+7	1	2	1	30	30
+7	1	3	1	NULL	NULL
+7	2	1	2	7	7
+7	2	2	2	31	32
+7	2	3	2	NULL	NULL
+8	1	1	1	8	8
+8	1	2	1	33	33
+8	1	3	1	NULL	NULL
+
+query ITT
+SELECT record_count, min_value, max_value
+FROM meta.ducklake_file_variant_stats JOIN meta.ducklake_data_file USING (data_file_id)
+WHERE variant_path LIKE '%a%' ORDER BY ALL
+----
+1	30	30
+1	33	33
+2	31	32
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t WHERE p = 7 AND i > 30
+----
+[31, 32]
+
+query T
+SELECT list(v.a::INTEGER ORDER BY i) FROM at_kid.t WHERE i < 33
+----
+[30, 31, 32]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t WHERE p = 7
+----
+[30]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_merge_branch('dl', 'kid')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query IT
+SELECT p, list(v.a::INTEGER ORDER BY i) FROM dl.t GROUP BY p ORDER BY p
+----
+7	[30, 31, 32]
+8	[33]
+
+include test/template/branch_stored_files.test_template

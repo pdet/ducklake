@@ -659,15 +659,58 @@ static vector<idx_t> FindStatsFields(const vector<string> &path, const vector<Id
 	return fields;
 }
 
-DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
-                                               DuckLakeMergedDataFile &data_file, idx_t fork, idx_t offset,
-                                               const std::function<void(const string &)> &on_create) {
+//! What a reader takes of a committed data file that a merge names
+static DuckLakeFileData CommittedDataFile(const DuckLakeMergedDataFile &data_file) {
 	DuckLakeFileData committed_file;
 	committed_file.path = data_file.path;
 	committed_file.encryption_key = data_file.encryption_key;
 	committed_file.file_size_bytes = data_file.file_size_bytes;
 	committed_file.footer_size = data_file.footer_size;
-	ParquetFileScanner scanner(context, committed_file, true);
+	return committed_file;
+}
+
+//! Reads an internal column of a data file by position, unset for a row without a value. False if the file has none
+static bool TryScanInternalColumn(ClientContext &context, const DuckLakeFileData &data_file, int32_t field_id,
+                                  const std::function<void(idx_t, optional_idx)> &read_row) {
+	ParquetFileScanner scanner(context, data_file, true);
+	auto column = DuckLakeMultiFileReader::FindColumnByFieldId(scanner.GetColumns(), field_id);
+	if (!column.IsValid() || scanner.GetTypes()[column.GetIndex()].id() != LogicalTypeId::BIGINT) {
+		return false;
+	}
+	scanner.SetColumnIds({column.GetIndex()});
+	DataChunk chunk;
+	chunk.Initialize(context, {LogicalType::BIGINT});
+	idx_t position = 0;
+	while (scanner.Scan(chunk)) {
+		auto values = chunk.data[0].Values<int64_t>();
+		for (idx_t row_idx = 0; row_idx < chunk.size(); row_idx++, position++) {
+			optional_idx value;
+			if (values[row_idx].IsValid() && values[row_idx].GetValue() >= 0) {
+				value = NumericCast<idx_t>(values[row_idx].GetValue());
+			}
+			read_row(position, value);
+		}
+	}
+	return true;
+}
+
+static InvalidInputException MissingRowSnapshots(const string &path) {
+	return InvalidInputException("Cannot write the data file %s again, it holds no snapshot of its rows", path);
+}
+
+vector<optional_idx> DuckLakeInsert::ReadRowSnapshots(ClientContext &context, const DuckLakeMergedDataFile &data_file) {
+	vector<optional_idx> snapshots;
+	if (!TryScanInternalColumn(context, CommittedDataFile(data_file), MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID,
+	                           [&](idx_t, optional_idx snapshot) { snapshots.push_back(snapshot); })) {
+		throw MissingRowSnapshots(data_file.path);
+	}
+	return snapshots;
+}
+
+DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
+                                               DuckLakeMergedDataFile &data_file, idx_t fork, idx_t offset,
+                                               const std::function<void(const string &)> &on_create) {
+	ParquetFileScanner scanner(context, CommittedDataFile(data_file), true);
 	auto &types = scanner.GetTypes();
 	auto &names = scanner.GetNames();
 	auto &columns = scanner.GetColumns();
@@ -692,8 +735,7 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 		}
 	}
 	if (!snapshot_column.IsValid()) {
-		throw InvalidInputException("Cannot write the data file %s again, it holds no snapshot of its rows",
-		                            data_file.path);
+		throw MissingRowSnapshots(data_file.path);
 	}
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto file_name = DuckLakeUtil::JoinPath(fs, StringUtil::GetFilePath(data_file.path),
@@ -727,7 +769,6 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 
 	auto fork_snapshot = NumericCast<int64_t>(fork);
 	auto snapshot_offset = NumericCast<int64_t>(offset);
-	auto &kept_cap = data_file.kept_cap;
 	auto &left_out = data_file.left_out_positions;
 	left_out.clear();
 	int64_t newest_snapshot = 0;
@@ -745,7 +786,8 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 		idx_t kept_count = 0;
 		for (idx_t row_idx = 0; row_idx < chunk.size(); row_idx++) {
 			bool dated = validity.RowIsValid(row_idx);
-			if (kept_cap.IsValid() && (!dated || snapshot_ids[row_idx] > NumericCast<int64_t>(kept_cap.GetIndex()))) {
+			auto snapshot = dated ? optional_idx(NumericCast<idx_t>(snapshot_ids[row_idx])) : optional_idx();
+			if (!data_file.KeepsRow(snapshot)) {
 				// a row the reader of the branch leaves out by its date
 				left_out.push_back(first_position + row_idx);
 				continue;
@@ -812,7 +854,7 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 		written_file.row_group_count = row_group_count->second.GetValue<idx_t>();
 	}
 	written_file.encryption_key = data_file.encryption_key;
-	if (kept_cap.IsValid()) {
+	if (data_file.kept_cap.IsValid()) {
 		written_file.max_partial_file_snapshot = NumericCast<idx_t>(newest_snapshot);
 	}
 	// the catalog holds the size of each column in its file and the fields a variant is shredded into
@@ -837,7 +879,7 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 		    field_id == MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID) {
 			continue;
 		}
-		if (!variant_offset.IsValid() && left_out.empty()) {
+		if (!variant_offset.IsValid() && !data_file.HasWrittenStats()) {
 			DuckLakeColumnStats field_stats(field_type);
 			field_stats.column_size_bytes = StringUtil::ToUnsigned(column_size->second.ToString());
 			written_file.column_stats.emplace(FieldIndex(field_id), std::move(field_stats));
@@ -875,27 +917,14 @@ void DuckLakeInsert::ScanStoredRowIds(ClientContext &context, const DuckLakeFile
 
 bool DuckLakeInsert::TryScanStoredRowIds(ClientContext &context, const DuckLakeFileData &data_file,
                                          const std::function<void(idx_t, idx_t)> &read_row) {
-	ParquetFileScanner scanner(context, data_file, true);
-	auto row_id_column =
-	    DuckLakeMultiFileReader::FindColumnByFieldId(scanner.GetColumns(), MultiFileReader::ROW_ID_FIELD_ID);
-	if (!row_id_column.IsValid() || scanner.GetTypes()[row_id_column.GetIndex()].id() != LogicalTypeId::BIGINT) {
-		return false;
-	}
-	scanner.SetColumnIds({row_id_column.GetIndex()});
-	DataChunk chunk;
-	chunk.Initialize(context, {LogicalType::BIGINT});
-	idx_t position = 0;
-	while (scanner.Scan(chunk)) {
-		auto row_ids = chunk.data[0].Values<int64_t>();
-		for (idx_t row_idx = 0; row_idx < chunk.size(); row_idx++, position++) {
-			if (!row_ids[row_idx].IsValid() || row_ids[row_idx].GetValue() < 0) {
-				throw InvalidInputException("Cannot read the row ids of the data file %s, a row stores none",
-				                            data_file.path);
-			}
-			read_row(position, NumericCast<idx_t>(row_ids[row_idx].GetValue()));
-		}
-	}
-	return true;
+	return TryScanInternalColumn(
+	    context, data_file, MultiFileReader::ROW_ID_FIELD_ID, [&](idx_t position, optional_idx row_id) {
+		    if (!row_id.IsValid()) {
+			    throw InvalidInputException("Cannot read the row ids of the data file %s, a row stores none",
+			                                data_file.path);
+		    }
+		    read_row(position, row_id.GetIndex());
+	    });
 }
 
 DuckLakeCopyOptions DuckLakeInsert::GetCopyOptions(ClientContext &context, DuckLakeCopyInput &copy_input) {

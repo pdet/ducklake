@@ -1922,6 +1922,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.read_merged_delete_file = [&](const DuckLakeMergedDeleteFile &file) {
 		return DuckLakeDeleteFileWriter::ReadPositions(*GetConnection().context, file);
 	};
+	context.read_row_snapshots = [&](const DuckLakeMergedDataFile &file) {
+		return DuckLakeInsert::ReadRowSnapshots(*GetConnection().context, file);
+	};
 	context.follow_rewrite = [&, add_merged_file](DuckLakeMergedRewrite &rewrite,
 	                                              const vector<DuckLakeMergedDeleteFile> &files, idx_t fork,
 	                                              idx_t offset) {
@@ -2896,18 +2899,26 @@ DuckLakeTransaction::ReplayCommittedBranch(ClientContext &context, const vector<
 	}
 	merges[0].collect_conflicts = collect_conflicts;
 	merges[0].answers = answers;
+	auto stored_path = [&](TableIndex table_id, const DuckLakePath &path) {
+		return DuckLakeTransactionState::StoredFilePath(
+		    table_id, path,
+		    [&](TableIndex index) { return ducklake_catalog.GetLoadedTableDataPath(target_head, index); },
+		    [&](string query) { return GetMetadataManager().Query(std::move(query)); }, ducklake_catalog.DataPath(),
+		    ducklake_catalog.Separator());
+	};
 	for (auto &moved : merges) {
 		DuckLakeTransactionState::PlanBranchMerge(
 		    moved, plan_head, merges, [&]() { return GetMetadataManager().ListInlinedTables({}); },
 		    [&](string query) { return GetMetadataManager().Query(std::move(query)); },
 		    [&](const DuckLakeMergedDeleteFile &file) {
 			    auto committed_file = file;
-			    committed_file.path = DuckLakeTransactionState::StoredFilePath(
-			        file.table_id, DuckLakePath {file.path, file.path_is_relative},
-			        [&](TableIndex table_id) { return ducklake_catalog.GetLoadedTableDataPath(target_head, table_id); },
-			        [&](string query) { return GetMetadataManager().Query(std::move(query)); },
-			        ducklake_catalog.DataPath(), ducklake_catalog.Separator());
+			    committed_file.path = stored_path(file.table_id, DuckLakePath {file.path, file.path_is_relative});
 			    return DuckLakeDeleteFileWriter::ReadPositions(context, committed_file);
+		    },
+		    [&](const DuckLakeMergedDataFile &file) {
+			    auto committed_file = file;
+			    committed_file.path = stored_path(file.table_id, DuckLakePath {file.path, file.path_is_relative});
+			    return DuckLakeInsert::ReadRowSnapshots(context, committed_file);
 		    },
 		    [&](idx_t delete_file_id, idx_t snapshot_id) {
 			    auto query = [&](string sql) {

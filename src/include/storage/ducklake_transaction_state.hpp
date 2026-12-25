@@ -57,6 +57,8 @@ struct DuckLakeCommitContext {
 	bool only_expires_snapshots = false;
 	//! Reads the positions of a committed delete file at its resolved path, each with the snapshot stored for it
 	std::function<map<idx_t, optional_idx>(const DuckLakeMergedDeleteFile &)> read_merged_delete_file;
+	//! Reads the snapshot a committed data file at its resolved path stores for each of its rows, by position
+	std::function<vector<optional_idx>(const DuckLakeMergedDataFile &)> read_row_snapshots;
 	//! Writes a delete file of a merged or rebased branch again with its snapshots above the fork moved by the offset
 	std::function<DuckLakeDeleteFile(const DuckLakeMergedDeleteFile &, idx_t, idx_t)> rewrite_merged_delete_file;
 	//! Writes the deletions of a merged branch for the files a rewrite of main wrote for their data files
@@ -421,6 +423,7 @@ public:
 	                const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
 	                const std::function<unique_ptr<QueryResult>(string)> &executor,
 	                const std::function<map<idx_t, optional_idx>(const DuckLakeMergedDeleteFile &)> &read_delete_file,
+	                const std::function<vector<optional_idx>(const DuckLakeMergedDataFile &)> &read_row_snapshots,
 	                const std::function<optional_idx(idx_t, idx_t)> &first_deletion_after,
 	                const std::function<set<idx_t>(idx_t, DataFileIndex)> &deleted_positions);
 	//! The path a reader takes for a file of a table, from the path its row stores
@@ -455,6 +458,8 @@ public:
 	                      const std::function<bool(TableIndex)> &deletion_table_exists,
 	                      const std::function<unique_ptr<QueryResult>(string)> &executor,
 	                      vector<DuckLakeMergedDeleteFile> &superseded, const map<idx_t, idx_t> &next_file_ids);
+	//! The statements that give each second file of the merges its id and its rows in the catalog, ahead of every move
+	string AddSecondFilesSql(const DuckLakeInlinedTables &inlined_tables, DuckLakeCommitState &commit_state);
 	//! The statements that move the rows of a merged or rebased branch, the statements of a drop then end the branch
 	string WriteBranchMerge(const DuckLakeBranchMerge &merge, optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
 	                        const DuckLakeCommitContext &context, const DuckLakeInlinedTables &inlined_tables,

@@ -513,6 +513,8 @@ struct DuckLakeMergedDeleteFile {
 	optional_idx later_cap;
 	//! Whether the row ahead keeps the older deletions of the file, the merge then writes one file for each row
 	bool split = false;
+	//! Whether the merge splits the data file and this file holds the deletions of the rows that left it
+	bool on_second_file = false;
 	//! Whether the merge writes the data file again, its delete file then names the new file
 	bool data_file_moved = false;
 	//! The positions the merge left out of that data file in ascending order
@@ -571,11 +573,32 @@ struct DuckLakeMergedDataFile {
 	DuckLakeDataFile rewritten {};
 	//! The cap of the row a reset left that holds the file, set where the file names a date above it
 	optional_idx kept_cap;
+	//! Only rows above this snapshot belong to a second file, set for such a file alone
+	optional_idx after_snapshot;
+	//! The file a second file takes its rows from, set once it has an id of its own
+	DataFileIndex split_from;
 	//! The positions of the rows the merge left out of the file it wrote
 	vector<idx_t> left_out_positions;
 	//! The fields whose bounds the table skips, read for a file with a cap
 	set<FieldIndex> skipped_stats_fields;
 
+	//! Whether the merge writes a row of the snapshot, a file without a cap keeps every row
+	bool KeepsRow(optional_idx snapshot) const {
+		if (!kept_cap.IsValid()) {
+			return true;
+		}
+		// a reader leaves out a row without a snapshot as one above the cap
+		return snapshot.IsValid() && snapshot.GetIndex() <= kept_cap.GetIndex() &&
+		       (!after_snapshot.IsValid() || snapshot.GetIndex() > after_snapshot.GetIndex());
+	}
+	//! Whether the file takes the later rows of a file that the row ahead keeps
+	bool IsSecondFile() const {
+		return after_snapshot.IsValid();
+	}
+	//! Whether the stats of the file are those of the rows it is written with, other files keep the ones they have
+	bool HasWrittenStats() const {
+		return IsSecondFile() || !left_out_positions.empty();
+	}
 	//! Whether no row of the file stays, the file then goes with its events and none takes its place
 	bool IsEmptied() const {
 		return !left_out_positions.empty() && rewritten.row_count == 0;
