@@ -187,15 +187,27 @@ SELECT * FROM dev_client.t
 ----
 The branch "dev" that DuckLake "rest_lake_dev" is attached at was renamed to "feature": detach and attach it again
 
-# the server attaches its DuckLake anew at the new name, the prefix answers the client of the old name again
+# the server attaches its DuckLake anew at the new name, the catalog_token of the client holds the old one
 statement ok rest_db:rest_server_con
 ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_dev (
     METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'feature')
 
-query I
-SELECT list(i ORDER BY i) FROM dev_client.t
+statement error
+SELECT * FROM dev_client.t
 ----
-[42, 43]
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+# attached again at the new name the client reads the branch and commits to it
+statement ok
+ATTACH OR REPLACE 'ducklake:rest:{rest_server_dev}' AS dev_client (BRANCH 'feature')
+
+statement ok
+INSERT INTO dev_client.t SELECT max(i) + 1 FROM dev_client.t
+
+query I rest_db:rest_server_con
+SELECT list(i ORDER BY i) FROM rest_lake_dev.t
+----
+[42, 43, 44]
 
 # a dropped branch answers its own text to a config that names no branch as well
 statement ok rest_db:rest_server_con
