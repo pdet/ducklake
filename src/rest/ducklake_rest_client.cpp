@@ -146,6 +146,7 @@ void DuckLakeRESTClient::Discover(const string &catalog_name, const string &bran
 		                            branch_name.empty() ? string("main") : branch_name, prefix);
 	}
 	at_branch = !branch_name.empty();
+	catalog_token = std::move(response.catalog_token);
 }
 
 string DuckLakeRESTClient::GetProperty(const string &name, const string &client_value) const {

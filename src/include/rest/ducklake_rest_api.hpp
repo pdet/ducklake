@@ -765,6 +765,8 @@ struct RESTSnapshotReference {
 	DuckLakeSnapshot snapshot;
 	//! The id of the snapshot.
 	optional_idx snapshot_id;
+	//! The `catalog_token` that `config` returned, absent for `main`.
+	string catalog_token;
 };
 
 //! How a commit is retried on conflicts.
@@ -785,8 +787,6 @@ struct RESTCommitTransactionRequest : public RESTSnapshotReference {
 	unique_ptr<RESTRetryConfig> retry;
 	//! The changes, applied in order, e.g. `[{"create_table": {...}}, {"insert_rows": {...}}]`.
 	vector<unique_ptr<RESTCommitRequest>> requests;
-	//! The id of the branch that the client is attached at, absent for `main`.
-	optional_idx branch_id;
 };
 
 //! An entry that a commit created.
@@ -1126,6 +1126,8 @@ struct RESTConfigResponse {
 	vector<string> endpoints;
 	//! The name of the branch that the catalog is attached at, absent for `main`.
 	string branch_name;
+	//! Identifies the DuckLake and the branch that the catalog is attached at, absent for `main`.
+	string catalog_token;
 };
 
 struct RESTGetLatestSnapshotRequest : public RESTSnapshotIncludes {};

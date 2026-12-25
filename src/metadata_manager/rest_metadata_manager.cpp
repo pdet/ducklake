@@ -60,6 +60,11 @@ DuckLakeRESTClient &RESTMetadataManager::GetClient() {
 	return transaction.GetCatalog().GetRESTClient();
 }
 
+void RESTMetadataManager::SetSnapshot(RESTSnapshotReference &request, const DuckLakeSnapshot &snapshot) {
+	request.snapshot = snapshot;
+	request.catalog_token = GetClient().CatalogToken();
+}
+
 bool RESTMetadataManager::HasPendingChanges() const {
 	return !catalog_requests.empty();
 }
@@ -383,7 +388,7 @@ RESTSelectResponse RESTMetadataManager::SelectFiles(DuckLakeTableEntry &table, D
                                                     optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
                                                     bool extended) {
 	RESTSelectRequest request;
-	request.snapshot = snapshot;
+	SetSnapshot(request, snapshot);
 	request.table_id = table.GetTableId().index;
 	request.extended = extended;
 	// the inlined rows of an earlier scan at this snapshot can have the columns already
@@ -448,7 +453,7 @@ shared_ptr<RESTInlinedRowsResponse> RESTMetadataManager::FetchInlinedRows(const 
 	unique_ptr<RESTInlinedRows> inlined_data;
 	if (key.kind == RESTInlinedRowsKind::SCAN) {
 		RESTSelectRequest request;
-		request.snapshot = snapshot;
+		SetSnapshot(request, snapshot);
 		request.table_id = key.table_id;
 		inlined_data = std::move(GetClient().Select(request).inlined_data);
 	} else {
@@ -457,7 +462,7 @@ shared_ptr<RESTInlinedRowsResponse> RESTMetadataManager::FetchInlinedRows(const 
 		RESTTableChangesRequest request;
 		request.table_id = key.table_id;
 		request.start_snapshot = start_snapshot;
-		request.snapshot = snapshot;
+		SetSnapshot(request, snapshot);
 		request.changes = key.kind == RESTInlinedRowsKind::INSERTIONS ? "insertions" : "deletions";
 		inlined_data = std::move(GetClient().TableChanges(request).inlined_data);
 		// LCOV_EXCL_STOP
@@ -585,7 +590,7 @@ optional_idx RESTMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, Duck
 	// the server counts the rows from its statistics
 	RESTSelectRequest request;
 	request.table_id = table.GetTableId().index;
-	request.snapshot = snapshot;
+	SetSnapshot(request, snapshot);
 	RESTAggregate aggregate;
 	aggregate.function = "count_star";
 	request.aggregates.push_back(std::move(aggregate));
@@ -750,7 +755,7 @@ vector<DuckLakeTableSizeInfo> RESTMetadataManager::GetTableSizes(DuckLakeSnapsho
 			}
 		};
 		RESTSelectRequest request;
-		request.snapshot = snapshot;
+		SetSnapshot(request, snapshot);
 		request.table_id = table.id.index;
 		request.extended = true;
 		// no columns of the inlined rows are needed
@@ -780,7 +785,7 @@ RESTMetadataManager::GetTableChanges(DuckLakeTableEntry &table, DuckLakeSnapshot
 	RESTTableChangesRequest request;
 	request.table_id = table.GetTableId().index;
 	request.start_snapshot = start_snapshot;
-	request.snapshot = snapshot;
+	SetSnapshot(request, snapshot);
 	request.changes = changes;
 	auto kind = changes == "insertions" ? RESTInlinedRowsKind::INSERTIONS : RESTInlinedRowsKind::DELETIONS;
 	RESTInlinedRowsKey inlined_key {kind, start_snapshot.snapshot_id, snapshot.snapshot_id, table.GetTableId().index};
@@ -1177,9 +1182,7 @@ void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLak
 	if (transaction_snapshot.snapshot_id != DConstants::INVALID_INDEX) {
 		request.snapshot = transaction_snapshot;
 	}
-	if (flush_transaction.GetCatalog().OnBranch()) {
-		request.branch_id = flush_transaction.GetCatalog().AttachedBranchId();
-	}
+	request.catalog_token = GetClient().CatalogToken();
 	request.commit_info = make_uniq<DuckLakeSnapshotCommit>(flush_transaction.GetCommitInfo());
 	request.retry = make_uniq<RESTRetryConfig>();
 	request.retry->max_retry_count = retry_config.max_retry_count;

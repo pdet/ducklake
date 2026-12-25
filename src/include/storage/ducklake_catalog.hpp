@@ -427,6 +427,8 @@ public:
 	const string &AttachedBranchName() const {
 		return options.branch_name;
 	}
+	//! Identifies the DuckLake and the branch it is attached at to the clients of a REST server, empty for main
+	string GetCatalogToken(DuckLakeTransaction &transaction);
 	//! The branches the attached branch reads through, main alone by default
 	const DuckLakeBranchChain &AttachedChain() const {
 		return attached_chain;
@@ -687,6 +689,8 @@ private:
 	//! The id of the last committed snapshot, set at FlushChanges on a successful commit
 	mutable mutex commit_lock;
 	optional_idx last_committed_snapshot;
+	mutex catalog_token_lock;
+	string catalog_token;
 	//! Serializes metadata statements on the shared metadata connection
 	std::recursive_mutex metadata_query_lock;
 	//! Shared by the attempts of commits, the retry of an expiry holds it alone

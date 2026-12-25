@@ -44,6 +44,11 @@ structure SnapshotReference {
 
     /// The id of the snapshot.
     snapshot_id: UInt64
+
+    /// The `catalog_token` that `config` returned, absent for `main`.
+    /// The request fails with a `400` if another DuckLake or branch is served under the prefix by now. A commit to a
+    /// branch fails without it.
+    catalog_token: String
 }
 
 /// A key / value pair, e.g. a tag of a catalog entry or an option.

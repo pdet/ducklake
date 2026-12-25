@@ -119,6 +119,8 @@ public:
 
 private:
 	DuckLakeRESTClient &GetClient();
+	//! Sets the snapshot of a request, and the catalog that it is one of for a client at a branch
+	void SetSnapshot(RESTSnapshotReference &request, const DuckLakeSnapshot &snapshot);
 	unique_ptr<QueryResult> ToQueryResult(RESTRowSet rows);
 	//! Whether a scan has to ask the server for the inlined rows, and for which columns: other scans of the table at
 	//! the snapshot can have the rows already, and scans that need other columns ask for all columns

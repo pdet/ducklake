@@ -170,6 +170,7 @@ RESTConfigResponse DuckLakeRESTEndpoints::Config(DuckLakeRESTRequest &request, c
 			                            served, request.prefix, other, advice);
 		}
 		result.branch_name = served;
+		result.catalog_token = request.catalog->GetCatalogToken(*request.transaction);
 	}
 	return result;
 }
@@ -603,9 +604,9 @@ static bool AnswerAggregates(DuckLakeRESTRequest &request, DuckLakeTableEntry &t
 RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, const RESTSelectRequest &parameters) {
 	if (!parameters.page_token.empty()) {
 		RequireOnlyPageToken(RESTIsNull(parameters.snapshot) && !parameters.snapshot_id.IsValid() &&
-		                     !parameters.publish_inlined_data && !parameters.extended && !parameters.filters &&
-		                     parameters.aggregates.empty() && parameters.known_column_mappings.empty() &&
-		                     !parameters.columns.has_value);
+		                     parameters.catalog_token.empty() && !parameters.publish_inlined_data &&
+		                     !parameters.extended && !parameters.filters && parameters.aggregates.empty() &&
+		                     parameters.known_column_mappings.empty() && !parameters.columns.has_value);
 		idx_t page_index = 0;
 		auto plan = GetPlanOfPage(request, parameters.table_id, parameters.page_token, page_index);
 		RESTSelectResponse page;
@@ -694,9 +695,9 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
                                                              const RESTTableChangesRequest &parameters) {
 	if (!parameters.page_token.empty()) {
 		RequireOnlyPageToken(RESTIsNull(parameters.snapshot) && !parameters.snapshot_id.IsValid() &&
-		                     RESTIsNull(parameters.start_snapshot) && !parameters.start_snapshot_id.IsValid() &&
-		                     parameters.changes.empty() && parameters.known_column_mappings.empty() &&
-		                     !parameters.columns.has_value);
+		                     parameters.catalog_token.empty() && RESTIsNull(parameters.start_snapshot) &&
+		                     !parameters.start_snapshot_id.IsValid() && parameters.changes.empty() &&
+		                     parameters.known_column_mappings.empty() && !parameters.columns.has_value);
 		idx_t page_index = 0;
 		auto plan = GetPlanOfPage(request, parameters.table_id, parameters.page_token, page_index);
 		RESTTableChangesResponse page;
@@ -1467,13 +1468,8 @@ void DuckLakeRESTCommit::Configure(const RESTCommitTransactionRequest &parameter
 }
 
 void DuckLakeRESTCommit::ApplyRequests(const RESTCommitTransactionRequest &parameters) {
-	// a commit names the branch that its client is attached at, main when it names none
-	idx_t branch_id = parameters.branch_id.IsValid() ? parameters.branch_id.GetIndex() : 0;
-	if (branch_id != catalog.AttachedBranchId()) {
-		throw InvalidInputException("The DuckLake REST server serves another branch under \"%s\" than the one this "
-		                            "commit is for: detach the catalog and attach it again",
-		                            request.prefix);
-	}
+	// a commit without a token is one of a client of main
+	request.VerifyCatalogToken(parameters.catalog_token);
 	auto fork_snapshot = catalog.AttachedChain().ForkSnapshot();
 	if (fork_snapshot.IsValid() && (!RESTIsNull(parameters.snapshot) || parameters.snapshot_id.IsValid())) {
 		// the conflicts of a branch are read from its own commits, so a commit starts at its fork or behind it

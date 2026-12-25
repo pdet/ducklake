@@ -1645,6 +1645,16 @@ void DuckLakeCatalog::VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &bra
 	}
 }
 
+string DuckLakeCatalog::GetCatalogToken(DuckLakeTransaction &transaction) {
+	lock_guard<mutex> guard(catalog_token_lock);
+	if (OnBranch() && catalog_token.empty()) {
+		// a copy of the metadata has the same uuid, its files are in another data path
+		catalog_token = StringUtil::Format("%llu %s %s", AttachedBranchId(),
+		                                   transaction.GetMetadataManager().GetFirstSchemaUUID(), DataPath());
+	}
+	return catalog_token;
+}
+
 void DuckLakeCatalog::VerifyAttachedChain(const vector<DuckLakeBranchInfo> &branches) const {
 	VerifyAttachedBranch(branches);
 	// a chain that no longer resolves fails as it does at an attach

@@ -47,6 +47,10 @@ operation Config {
         /// The name of the branch that the catalog is attached at, absent for `main`.
         /// A client that named a branch does not connect unless the response has it.
         branch_name: String
+
+        /// Identifies the DuckLake and the branch that the catalog is attached at, absent for `main`.
+        /// A client returns it with every scan, request for changes and commit.
+        catalog_token: String
     }
 }
 
