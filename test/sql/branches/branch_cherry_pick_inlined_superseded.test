@@ -326,7 +326,37 @@ CALL ducklake_cherry_pick('older', 'main', getvariable('back') + 7)
 ----
 Corrupt DuckLake - table 6 has no columns at schema version
 
-foreach branch younger older later low dev lake
+# a map of a superseded table whose value row is gone ends the call with a text, also for a commit in files
+statement ok
+CREATE TABLE lake.nested (i INTEGER, m MAP(INTEGER, INTEGER))
+
+statement ok
+INSERT INTO lake.nested VALUES (1, MAP {1: 1})
+
+statement ok
+ALTER TABLE lake.nested DROP COLUMN m
+
+statement ok
+CALL ducklake_create_branch('lake', 'bare')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS bare (METADATA_CATALOG 'meta', BRANCH 'bare', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO bare.nested VALUES (2)
+
+statement ok
+SET VARIABLE bare = (SELECT max(snapshot_id) FROM bare.snapshots())
+
+statement ok
+DELETE FROM meta.ducklake_column WHERE column_name = 'value'
+
+statement error
+CALL ducklake_cherry_pick('lake', 'bare', getvariable('bare'))
+----
+Column "m" has the nested type "MAP" but 1 child columns
+
+foreach branch bare younger older later low dev lake
 
 statement ok
 DETACH {branch}

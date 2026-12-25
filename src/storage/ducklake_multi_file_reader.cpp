@@ -532,6 +532,13 @@ static vector<unique_ptr<DuckLakeFieldId>> FieldIdsFromRows(const map<idx_t, Duc
 		vector<unique_ptr<DuckLakeFieldId>> children;
 		if (DuckLakeTypes::IsNested(type)) {
 			children = FieldIdsFromRows(rows, entry.first);
+			const idx_t child_count = type.id() == LogicalTypeId::MAP ? 2 : 1;
+			if (children.size() < child_count ||
+			    (type.id() != LogicalTypeId::STRUCT && children.size() > child_count)) {
+				throw InvalidInputException("Column \"%s\" has the nested type \"%s\" but %d child columns",
+				                            row.name.GetIdentifierName(), EnumUtil::ToString(type.id()),
+				                            children.size());
+			}
 			type = GetNewNestedType(type, children);
 		}
 		field_ids.push_back(
