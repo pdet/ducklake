@@ -874,7 +874,7 @@ struct DuckLakePickedCommit {
 	DuckLakeBranchChain chain = DuckLakeBranchChain::Main();
 	//! The snapshot of the commit under the branch that owns it
 	DuckLakeSnapshot snapshot;
-	//! Whether a rebase can have moved the snapshot to its branch, which ends a branch with a lower id
+	//! Whether a rebase can have moved a snapshot of the call to its branch, which ends a branch with a lower id
 	bool can_have_moved = false;
 	//! The branch and the id a snapshot that a rebase moved was first made under
 	vector<pair<idx_t, idx_t>> moved_from;
@@ -896,6 +896,9 @@ struct DuckLakePickedCommit {
 	}
 	//! The commit of the call that holds the snapshot
 	const DuckLakePickedCommit &At(idx_t snapshot_id) const {
+		return snapshot_id == snapshot.snapshot_id ? *this : range[snapshot_id - snapshot.snapshot_id - 1];
+	}
+	DuckLakePickedCommit &At(idx_t snapshot_id) {
 		return snapshot_id == snapshot.snapshot_id ? *this : range[snapshot_id - snapshot.snapshot_id - 1];
 	}
 };

@@ -818,7 +818,7 @@ static unique_ptr<LogicalOperator> CherryPickBind(ClientContext &context, TableF
 	if (end_snapshot_id.IsValid() && end_snapshot_id.GetIndex() < snapshot_id) {
 		throw BinderException("The end_snapshot option must not be less than snapshot_id.");
 	}
-	auto commit = transaction.BindPickedCommit(branch_name, snapshot_id);
+	auto commit = transaction.BindPickedCommit(branch_name, snapshot_id, end_snapshot_id);
 	unique_ptr<LogicalOperator> child;
 	try {
 		child = PlanPickedCommit(context, *input.binder, transaction, commit, end_snapshot_id);

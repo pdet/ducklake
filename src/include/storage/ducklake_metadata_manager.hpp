@@ -939,7 +939,7 @@ public:
 	//! Reads the commits the chain of a picked commit holds between two snapshot ids, by their snapshot id
 	map<idx_t, DuckLakePickedCommit> ReadPickedCommits(const DuckLakePickedCommit &commit, idx_t first_snapshot_id,
 	                                                   idx_t last_snapshot_id);
-	//! Reads the branch and the id a picked snapshot was first made under if it moved to its branch
+	//! Reads the branch and the id each snapshot of a pick was first made under if it moved to its branch
 	void ReadPickedMove(DuckLakePickedCommit &commit);
 	//! The columns and nested fields a table has at a snapshot of a chain, by their column id
 	map<idx_t, DuckLakeColumnRow> GetTableColumnRows(TableIndex table_id, DuckLakeSnapshot snapshot,

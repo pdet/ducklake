@@ -2887,7 +2887,8 @@ bool DuckLakeTransaction::IsRefusedBesidePick(const std::exception &ex) {
 	return ErrorData(ex).ExtraInfo().count(BESIDE_PICK) > 0;
 }
 
-shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::BindPickedCommit(const string &branch_name, idx_t snapshot_id) {
+shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::BindPickedCommit(const string &branch_name, idx_t snapshot_id,
+                                                                       optional_idx end_snapshot_id) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	auto pending = DuckLakeBranchChain::FindBranch(state->new_branches, branch_name);
 	if (pending) {
@@ -2903,12 +2904,14 @@ shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::BindPickedCommit(const str
 	commit.chain = DuckLakeBranchChain::Resolve(branches, branch.branch_id);
 	commit.snapshot.snapshot_id = snapshot_id;
 	commit.snapshot.branch_id = commit.chain.OwnerOf(snapshot_id);
+	// the last commit of a range stands on the branch with the highest id among those of its commits
+	auto last_branch_id = commit.chain.OwnerOf(end_snapshot_id.IsValid() ? end_snapshot_id.GetIndex() : snapshot_id);
 	idx_t lower_branches = 0;
 	for (auto &row : branches) {
-		lower_branches += row.branch_id < commit.snapshot.branch_id ? 1 : 0;
+		lower_branches += row.branch_id < last_branch_id ? 1 : 0;
 	}
 	// a rebase moves the snapshots of a branch to a higher branch id and ends the lower id they had
-	commit.can_have_moved = lower_branches < commit.snapshot.branch_id;
+	commit.can_have_moved = lower_branches < last_branch_id;
 	return result;
 }
 
