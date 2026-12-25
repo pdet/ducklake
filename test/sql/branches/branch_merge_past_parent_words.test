@@ -1,0 +1,192 @@
+# name: test/sql/branches/branch_merge_past_parent_words.test
+# description: a merge past a branch names a branch above it, a call without the name and a rebase stay refused
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'side', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_low.t VALUES (30)
+
+statement ok
+DETACH at_low
+
+statement ok
+DETACH at_kid
+
+statement ok
+DETACH at_dev
+
+statement error
+CALL ducklake_merge_branch('dl', 'low')
+----
+Cannot merge branch "low" into "main", it continues from "kid" and is merged there with into_branch => 'kid', or past it with into_branch => 'main'
+
+statement error
+FROM ducklake_merge_conflicts('dl', 'low')
+----
+Cannot merge branch "low" into "main", it continues from "kid" and is merged there with into_branch => 'kid', or past it with into_branch => 'main'
+
+# a branch beside it, one that does not exist and the branch itself are none above it
+foreach other side nobody low
+
+statement error
+CALL ducklake_merge_branch('dl', 'low', into_branch => '{other}')
+----
+it continues from "kid" and is merged there with into_branch => 'kid', or past it with into_branch => 'main'
+
+endloop
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', into_branch => 'kid')
+----
+Cannot merge branch "dev" into "kid", it continues from "main" and is merged there with into_branch => 'main'
+
+statement error
+CALL ducklake_merge_branch('dl', 'low', into_branch => '')
+----
+The into_branch option cannot be empty
+
+# a rebase passes no branch, it names the one the rebased branch continues from
+statement error
+CALL ducklake_rebase_branch('dl', 'low')
+----
+Cannot rebase branch "low" onto "main", it continues from "kid" and is rebased there with onto_branch => 'kid'
+
+statement error
+CALL ducklake_rebase_branch('dl', 'low', onto_branch => 'main')
+----
+Cannot rebase branch "low" onto "main", it continues from "kid" and is rebased there with onto_branch => 'kid'
+
+statement error
+CALL ducklake_rebase_branch('dl', 'low', onto_branch => 'dev')
+----
+Cannot rebase branch "low" onto "dev", it continues from "kid" and is rebased there with onto_branch => 'kid'
+
+# names are compared without case
+foreach above main MAIN dev Dev kid KID
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'low', into_branch => '{above}')
+----
+0
+
+statement ok
+FROM ducklake_merge_branch('dl', 'low', into_branch => '{above}', dry_run => true)
+
+endloop
+
+# main is the branch without a parent, whatever name its row holds
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = 'trunk' WHERE branch_id = 0
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'low', dry_run => true, into_branch => 'main')
+ORDER BY branch_name, source_snapshot
+----
+4	8	dev	{branches_created=[kid]}	{}	NULL
+5	9	dev	{branches_created=[side]}	{}	NULL
+5	9	kid	{branches_created=[low]}	{}	NULL
+3	7	low	{tables_inserted_into=[1]}	{}	NULL
+4	8	low	{tables_inserted_into=[1]}	{}	NULL
+5	9	low	{tables_inserted_into=[1]}	{}	NULL
+
+statement error
+CALL ducklake_merge_branch('dl', 'low', into_branch => 'trunk')
+----
+Cannot merge branch "low" into "trunk", it continues from "kid" and is merged there with into_branch => 'kid', or past it with into_branch => 'main'
+
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = 'main' WHERE branch_id = 0
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'low', into_branch => 'DEV')
+ORDER BY branch_name, source_snapshot
+----
+5	7	kid	{branches_created=[low]}	{}	NULL
+4	6	low	{tables_inserted_into=[1]}	{}	NULL
+5	7	low	{tables_inserted_into=[1]}	{}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+3	side	1	4
+5	kid	1	6
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'Main')
+ORDER BY branch_name, source_snapshot
+----
+7	12	dev	{tables_inserted_into=[1]}	{}	NULL
+8	13	dev	{branches_created=[kid]}	{}	NULL
+3	8	kid	{tables_inserted_into=[1]}	{}	NULL
+4	9	kid	{branches_created=[kid]}	{}	NULL
+5	10	kid	{branches_created=[side]}	{}	NULL
+6	11	kid	{tables_inserted_into=[1]}	{}	NULL
+7	12	kid	{}	{}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+6	side	0	9
+7	dev	0	11
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 10, 20]	[0, 1, 2, 3, 4]
+
+include test/template/branch_write_invariants.test_template

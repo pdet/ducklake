@@ -1750,11 +1750,11 @@ string DuckLakeMetadataManager::LiveDataFileCountQuery(TableIndex table_id) {
 }
 
 DuckLakeBranchMerge DuckLakeMetadataManager::NewBranchMerge(const vector<DuckLakeBranchInfo> &branches,
-                                                            const DuckLakeBranchInfo &branch) {
+                                                            const DuckLakeBranchInfo &branch,
+                                                            optional_ptr<const DuckLakeBranchInfo> target) {
 	DuckLakeBranchMerge merge;
 	merge.branch = branch;
 	auto chain = DuckLakeBranchChain::Resolve(branches, branch.branch_id);
-	auto target = DuckLakeBranchChain::FindNamedParent(branches, branch);
 	if (!target) {
 		throw InvalidInputException("Corrupt DuckLake - the parents of branch %llu end at no branch with a name",
 		                            branch.branch_id);
@@ -1764,7 +1764,13 @@ DuckLakeBranchMerge DuckLakeMetadataManager::NewBranchMerge(const vector<DuckLak
 	merge.target_name = target->name;
 	merge.source = chain.Above(target->branch_id);
 	merge.read_rows = merge.source;
-	// the commits a reset kept lie on rows without a name, the oldest of them continues from the target
+	for (auto &rows : merge.source.Segments()) {
+		auto &row = *DuckLakeBranchChain::FindBranch(branches, rows.branch_id);
+		if (merge.passed_branch.empty() && row.branch_id != branch.branch_id) {
+			merge.passed_branch = row.name;
+		}
+	}
+	// the commits a reset kept and those of a passed branch lie on other rows, the oldest continues from the target
 	auto &oldest = *DuckLakeBranchChain::FindBranch(branches, merge.source.Segments()[0].branch_id);
 	merge.branch.parent_id = oldest.parent_id;
 	merge.branch.parent_branch_snapshot = oldest.parent_branch_snapshot;
@@ -1789,8 +1795,10 @@ FindBranchReaders(const vector<DuckLakeBranchInfo> &branches) {
 }
 
 vector<DuckLakeBranchMerge> DuckLakeMetadataManager::NewBranchMerges(const vector<DuckLakeBranchInfo> &branches,
-                                                                     const DuckLakeBranchInfo &branch, bool rebase) {
-	auto called = NewBranchMerge(branches, branch);
+                                                                     const DuckLakeBranchInfo &branch,
+                                                                     optional_ptr<const DuckLakeBranchInfo> target,
+                                                                     bool rebase) {
+	auto called = NewBranchMerge(branches, branch, target);
 	called.rebase = rebase;
 	auto readers = FindBranchReaders(branches);
 	auto last_reader = [&](idx_t branch_id) -> const DuckLakeBranchInfo & {
@@ -1859,19 +1867,22 @@ vector<DuckLakeBranchMerge> DuckLakeMetadataManager::NewBranchMerges(const vecto
 		auto moved_id = merges[i].branch.branch_id;
 		auto source = merges[i].source;
 		for (auto &rows : source.Segments()) {
-			bool read_further = false;
+			auto &row = *DuckLakeBranchChain::FindBranch(branches, rows.branch_id);
+			// a branch the merge passes goes on behind the commits it gives away, also without a later one
+			bool read_further = rows.last_snapshot.IsValid() && !row.name.empty();
 			for (auto &entry : readers[rows.branch_id]) {
 				auto &reader = entry.second.get();
 				auto fork = reader.parent_branch_snapshot.GetIndex();
 				if (!rows.Contains(fork)) {
-					read_further = read_further || fork > rows.last_snapshot.GetIndex();
+					read_further =
+					    read_further || (rows.last_snapshot.IsValid() && fork > rows.last_snapshot.GetIndex());
 				} else if (!called.source.HoldsBranch(reader.branch_id)) {
 					move_row(reader, optional_idx(), moved_id);
 				}
 			}
 			if (read_further) {
-				// the kept commits behind the merged ones stay on a row of their own, which continues from those
-				move_row(*DuckLakeBranchChain::FindBranch(branches, rows.branch_id), rows.last_snapshot, moved_id);
+				// the commits behind the merged ones stay on a row of their own, which continues from those
+				move_row(row, rows.last_snapshot, moved_id);
 			}
 		}
 	}

@@ -1,0 +1,145 @@
+# name: test/sql/branches/branch_merge_past_parent_across_rewrite.test
+# description: a merge past a branch where main rewrote the files that both branches deleted from
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# dev deletes from one file of t ahead of kid and from another behind it, kid deletes from u, main rewrites all of them
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.t VALUES (4), (5), (6)
+
+statement ok
+INSERT INTO dl.u VALUES (7), (8), (9)
+
+statement ok
+DELETE FROM dl.t WHERE i IN (1, 4)
+
+statement ok
+DELETE FROM dl.u WHERE i = 7
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 2
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_kid.u WHERE i = 8
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 5
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH at_kid
+
+foreach table,files t,2 u,1
+
+query I
+SELECT files_processed = {files} FROM ducklake_rewrite_data_files('dl', '{table}', delete_threshold => 0)
+----
+true
+
+endloop
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'main')
+ORDER BY branch_name, source_snapshot
+----
+9	13	dev	{branches_created=[kid]}	{}	NULL
+10	14	dev	{tables_deleted_from=[1]}	{}	NULL
+8	12	kid	{tables_deleted_from=[1]}	{}	NULL
+9	13	kid	{tables_deleted_from=[2]}	{}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	dev	0	12
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t),
+    (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[3, 5, 6]	[9]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t),
+    (SELECT list(i ORDER BY i) FROM at_dev.u)
+----
+[3, 6]	[8, 9]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('at_dev', 'main', 't', 7, 14) ORDER BY ALL
+----
+12	1	delete	2
+14	4	delete	5
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH at_dev
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev')
+ORDER BY branch_name, source_snapshot
+----
+13	15	dev	{}	{}	NULL
+14	16	dev	{tables_deleted_from=[1]}	{}	NULL
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t),
+    (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[3, 6]	[9]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+# no file the catalog names is scheduled for deletion
+query I
+SELECT count(*) - count(DISTINCT regexp_extract(path, '[^/\\]+$')) FROM catalog_files
+----
+0

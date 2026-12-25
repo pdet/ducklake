@@ -1,0 +1,220 @@
+# name: test/sql/branches/branch_merge_past_parent_chain.test
+# description: a branch is merged past one branch or several, into any branch above it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# dev, kid and low continue one from the other, dev and kid go on behind the branch created from them
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_low.t VALUES (30)
+
+statement ok
+INSERT INTO at_kid.t VALUES (21)
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH at_kid
+
+statement ok
+DETACH at_low
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	kid	1	3
+3	low	2	4
+
+# a dry run past both
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'low', dry_run => true, into_branch => 'main')
+ORDER BY branch_name, source_snapshot
+----
+4	7	dev	{branches_created=[kid]}	{}	NULL
+5	8	dev	{tables_inserted_into=[1]}	{}	NULL
+5	8	kid	{branches_created=[low]}	{}	NULL
+6	9	kid	{tables_inserted_into=[1]}	{}	NULL
+3	6	low	{tables_inserted_into=[1]}	{}	NULL
+4	7	low	{tables_inserted_into=[1]}	{}	NULL
+5	8	low	{tables_inserted_into=[1]}	{}	NULL
+
+# past kid into dev, main keeps what it has
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'low', into_branch => 'dev')
+ORDER BY branch_name, source_snapshot
+----
+5	7	kid	{branches_created=[low]}	{}	NULL
+6	8	kid	{tables_inserted_into=[1]}	{}	NULL
+4	6	low	{tables_inserted_into=[1]}	{}	NULL
+5	7	low	{tables_inserted_into=[1]}	{}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+4	kid	1	6
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 2, 3]	[0, 1, 2]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.t
+----
+[1, 2, 3, 10, 11, 20, 30]	[0, 1, 2, 3, 7, 4, 5]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.t
+----
+[1, 2, 3, 10, 11, 20, 21]	[0, 1, 2, 3, 7, 4, 6]
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 8))
+----
+[1, 2, 3, 10, 11]	[1, 2, 3, 10, 11, 20]	[1, 2, 3, 10, 11, 20]	[1, 2, 3, 10, 11, 20, 21]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('at_kid', 'main', 't', 3, 8) ORDER BY ALL
+----
+3	3	insert	10
+5	7	insert	11
+6	4	insert	20
+8	6	insert	21
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH at_kid
+
+# kid is merged past dev next, with the commits of dev it reads now
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'main')
+ORDER BY branch_name, source_snapshot
+----
+7	11	dev	{tables_inserted_into=[1]}	{}	NULL
+8	12	dev	{branches_created=[kid]}	{}	NULL
+3	7	kid	{tables_inserted_into=[1]}	{}	NULL
+4	8	kid	{branches_created=[kid]}	{}	NULL
+5	9	kid	{tables_inserted_into=[1]}	{}	NULL
+6	10	kid	{tables_inserted_into=[1]}	{}	NULL
+7	11	kid	{}	{}	NULL
+8	12	kid	{tables_inserted_into=[1]}	{}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+5	dev	0	10
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 10, 11, 20, 21]	[0, 1, 2, 3, 7, 4, 6]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.t
+----
+[1, 2, 3, 10, 11, 20, 30]	[0, 1, 2, 3, 7, 4, 5]
+
+statement ok
+DETACH at_dev
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev')
+ORDER BY branch_name, source_snapshot
+----
+11	14	dev	{tables_inserted_into=[1]}	{}	NULL
+12	15	dev	{}	{}	NULL
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 10, 11, 20, 21, 30]	[0, 1, 2, 3, 7, 4, 6, 5]
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

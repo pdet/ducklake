@@ -1,0 +1,176 @@
+# name: test/sql/branches/branch_merge_past_parent_conflict.test
+# description: conflicts of a merge past a branch, what lands takes the answers of the merged branch and what stays those of its own
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# dev deletes from t ahead of kid and from u behind it, main inserts into both tables
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.u VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+DELETE FROM at_dev.u WHERE i = 1
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH at_kid
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+INSERT INTO dl.u VALUES (4)
+
+# the conflict of a commit that lands stands under kid, the one of a commit dev keeps under dev
+query TTTTIIIII
+SELECT branch_name, table_name, answers, tables_in_same_snapshots, first_source_snapshot, main_snapshot,
+    left_out_snapshots, left_out_data_files, left_out_delete_files
+FROM ducklake_merge_conflicts('dl', 'kid', into_branch => 'main') ORDER BY ALL
+----
+dev	u	[main, both]	[]	7	8	1	0	1
+kid	t	[main, both]	[]	5	7	2	1	1
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid', dry_run => true, into_branch => 'main')
+ORDER BY branch_name, source_snapshot
+----
+6	10	dev	{branches_created=[kid]}	{}	NULL
+7	11	dev	{tables_deleted_from=[2]}	{}	snapshot 8 of main - attempting to delete from table with index "2" - but another transaction has inserted into it
+5	9	kid	{tables_deleted_from=[1]}	{}	snapshot 7 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+6	10	kid	{tables_inserted_into=[1]}	{}	NULL
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'main')
+----
+attempting to merge branch "kid" - but its snapshot 5 meets snapshot 7 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'main', resolve_tables => MAP {1: 'both'})
+----
+attempting to rebase branch "dev" - but its snapshot 7 meets snapshot 8 of main - attempting to delete from table with index "2" - but another transaction has inserted into it
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'main', resolve_branches => MAP {'dev': MAP {2: 'both'}})
+----
+attempting to merge branch "kid" - but its snapshot 5 meets snapshot 7 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'main', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+Cannot merge branch "kid", resolve_tables names table 2, which has no conflict in this merge
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'main',
+    resolve_tables => MAP {1: 'both'},
+    resolve_branches => MAP {'dev': MAP {1: 'both', 2: 'both'}})
+----
+Cannot merge branch "kid", resolve_branches names table 1 of branch "dev", which has no conflict in this merge
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	4
+2	kid	1	5
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'main',
+    resolve_tables => MAP {1: 'both'},
+    resolve_branches => MAP {'dev': MAP {2: 'both'}})
+ORDER BY branch_name, source_snapshot
+----
+6	10	dev	{branches_created=[kid]}	{}	NULL
+7	11	dev	{tables_deleted_from=[2]}	{both=[2]}	NULL
+5	9	kid	{tables_deleted_from=[1]}	{both=[1]}	NULL
+6	10	kid	{tables_inserted_into=[1]}	{both=[1]}	NULL
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t),
+    (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[2, 3, 4, 20]	[1, 2, 3, 4]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t),
+    (SELECT list(i ORDER BY i) FROM at_dev.u)
+----
+[2, 3, 4]	[2, 3, 4]
+
+query TT
+SELECT changes_made LIKE '%resolved_both:1%', changes_made LIKE '%resolved_both:2%'
+FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 11
+----
+true	true
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH at_dev
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev')
+ORDER BY branch_name, source_snapshot
+----
+10	12	dev	{}	{}	NULL
+11	13	dev	{tables_deleted_from=[2]}	{}	NULL
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t),
+    (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[2, 3, 4, 20]	[2, 3, 4]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

@@ -137,11 +137,11 @@ UPDATE meta.ducklake_branch SET parent_id = 3 WHERE branch_id = 4
 statement ok
 CALL ducklake_create_branch('dl', 'other')
 
-# the attempt that lists the row under a branch whose head it did not read ends the merge
+# the attempt that lists the row under a branch without the snapshot it continues from ends the merge
 statement error con1
 COMMIT
 ----
-Corrupt DuckLake - branch "x" continues from snapshot 5, which branch "dev" does not hold
+Cannot merge branch "x", its changes do not begin at snapshot 3, the one behind the snapshot it continues from
 
 # x stands with its snapshot, main lists the two creations and no merge
 query IIT

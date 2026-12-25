@@ -624,8 +624,10 @@ struct DuckLakeBranchMerge {
 	DuckLakeBranchInfo branch;
 	//! The name of the target
 	string target_name;
-	//! The rows the merge replays, those of the branch and the commits a reset kept on a row without a name
+	//! The rows the merge replays, all that the branch reads above the one it lands on
 	DuckLakeBranchChain source = DuckLakeBranchChain::Main();
+	//! The name of the branch a merge passes, of several the one next to the target
+	string passed_branch;
 	//! The rows read behind the fork, those of the source and those it continues from
 	DuckLakeBranchChain read_rows = DuckLakeBranchChain::Main();
 	//! The snapshot the commits of the source begin behind

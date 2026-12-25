@@ -353,7 +353,7 @@ public:
 	                                 bool rebase, bool parent_named = true);
 	//! Whether a branch that moves with the merged or rebased one left its row, or lost its name, since the listing
 	static bool MovedBranchLeft(const vector<DuckLakeBranchInfo> &listed, const vector<DuckLakeBranchInfo> &branches,
-	                            idx_t branch_id, bool rebase);
+	                            const DuckLakeBranchInfo &branch, bool rebase);
 	//! Whether an error has a class a merge refuses with, the branches are listed once more behind such an error
 	static bool IsMergeRefusal(const ErrorData &error);
 	//! Whether an error is internal, an interrupt, an allocation failure or one that invalidates the database

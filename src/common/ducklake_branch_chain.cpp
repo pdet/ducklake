@@ -64,6 +64,36 @@ optional_ptr<const DuckLakeBranchInfo> DuckLakeBranchChain::FindNamedParent(cons
 	return nullptr;
 }
 
+//! The first named branch above that fits, the nearest one when none does
+template <class FITS>
+static optional_ptr<const DuckLakeBranchInfo> FindAbove(const vector<DuckLakeBranchInfo> &branches,
+                                                        const DuckLakeBranchInfo &branch, FITS fits) {
+	auto nearest = DuckLakeBranchChain::FindNamedParent(branches, branch);
+	auto target = nearest;
+	for (idx_t step = 0; step < branches.size() && target; step++) {
+		if (fits(*target)) {
+			return target;
+		}
+		target = DuckLakeBranchChain::FindNamedParent(branches, *target);
+	}
+	return nearest;
+}
+
+optional_ptr<const DuckLakeBranchInfo> DuckLakeBranchChain::FindTarget(const vector<DuckLakeBranchInfo> &branches,
+                                                                       const DuckLakeBranchInfo &branch,
+                                                                       const string &name) {
+	return FindAbove(branches, branch, [&](const DuckLakeBranchInfo &above) {
+		// main is the branch without a parent, whatever name its row holds
+		return StringUtil::CIEquals(above.branch_id == 0 ? "main" : above.name, name);
+	});
+}
+
+optional_ptr<const DuckLakeBranchInfo> DuckLakeBranchChain::FindTarget(const vector<DuckLakeBranchInfo> &branches,
+                                                                       const DuckLakeBranchInfo &branch,
+                                                                       idx_t target_id) {
+	return FindAbove(branches, branch, [&](const DuckLakeBranchInfo &above) { return above.branch_id == target_id; });
+}
+
 DuckLakeBranchChain DuckLakeBranchChain::Resolve(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id) {
 	vector<DuckLakeBranchSegment> segments;
 	// the cap of a parent is the fork snapshot of its child, clamped by the caps below it

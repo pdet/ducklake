@@ -1129,12 +1129,14 @@ public:
 	bool BranchHoldsInlinedRows(idx_t branch_id);
 	//! The statement that counts the data files of a table that main reads at its head
 	static string LiveDataFileCountQuery(TableIndex table_id);
-	//! A branch to merge with the rows its lineage holds above the branch it merges into, its head not read yet
+	//! A branch to merge with the rows its lineage holds above the target, its head not read yet
 	static DuckLakeBranchMerge NewBranchMerge(const vector<DuckLakeBranchInfo> &branches,
-	                                          const DuckLakeBranchInfo &branch);
+	                                          const DuckLakeBranchInfo &branch,
+	                                          optional_ptr<const DuckLakeBranchInfo> target);
 	//! The rows a merge or a rebase of a branch moves, its own and those of each branch that shares a commit with it
 	static vector<DuckLakeBranchMerge> NewBranchMerges(const vector<DuckLakeBranchInfo> &branches,
-	                                                   const DuckLakeBranchInfo &branch, bool rebase);
+	                                                   const DuckLakeBranchInfo &branch,
+	                                                   optional_ptr<const DuckLakeBranchInfo> target, bool rebase);
 	//! Takes the head of a branch to merge from the row of BranchHeadQuery
 	static void ReadBranchHead(DuckLakeBranchMerge &merge, QueryResult &result);
 	//! Reads the newest snapshot a branch to merge holds

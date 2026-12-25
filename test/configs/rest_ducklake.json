@@ -1078,7 +1078,8 @@
         "test/sql/branches/postgres_branch_merge_resolve_held_read.test",
         "test/sql/branches/postgres_branch_merge_resolve_held_call.test",
         "test/sql/branches/postgres_branch_merge_resolve_held_listing.test",
-        "test/sql/branches/postgres_branch_merge_resolve_below_held.test"
+        "test/sql/branches/postgres_branch_merge_resolve_below_held.test",
+        "test/sql/branches/postgres_branch_merge_past_parent_held.test"
       ]
     },
     {
@@ -1919,7 +1920,25 @@
         "test/sql/branches/branch_merge_resolve_below_merged_file.test",
         "test/sql/branches/branch_rebase_resolve_below_shared_rules.test",
         "test/sql/branches/branch_merge_resolve_below_siblings.test",
-        "test/sql/branches/branch_rebase_resolve_below_own_row.test"
+        "test/sql/branches/branch_rebase_resolve_below_own_row.test",
+        "test/sql/branches/branch_merge_past_parent.test",
+        "test/sql/branches/branch_merge_past_parent_across_rewrite.test",
+        "test/sql/branches/branch_merge_past_parent_all.test",
+        "test/sql/branches/branch_merge_past_parent_chain.test",
+        "test/sql/branches/branch_merge_past_parent_children.test",
+        "test/sql/branches/branch_merge_past_parent_conflict.test",
+        "test/sql/branches/branch_merge_past_parent_files.test",
+        "test/sql/branches/branch_merge_past_parent_main.test",
+        "test/sql/branches/branch_merge_past_parent_maintained.test",
+        "test/sql/branches/branch_merge_past_parent_reset.test",
+        "test/sql/branches/branch_merge_past_parent_reset_above.test",
+        "test/sql/branches/branch_merge_past_parent_retried.test",
+        "test/sql/branches/branch_merge_past_parent_rewritten.test",
+        "test/sql/branches/branch_merge_past_parent_tags.test",
+        "test/sql/branches/branch_merge_past_parent_words.test",
+        "test/sql/branches/branch_merge_past_parent_young.test",
+        "test/sql/branches/branch_merge_past_parent_later.test",
+        "test/sql/branches/branch_merge_past_parent_tag_names.test"
       ]
     }
   ]

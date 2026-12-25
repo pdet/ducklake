@@ -1,0 +1,187 @@
+# name: test/sql/branches/branch_merge_past_parent_files.test
+# description: files that hold rows or deletions of both sides of the snapshot the merged branch continues from
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table t u v
+
+statement ok
+CREATE TABLE dl.{table} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{table} VALUES (1), (2), (3)
+
+endloop
+
+# dev merges the files of two inserts into one, cut continues from the first of them
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+query I
+SELECT files_processed FROM ducklake_merge_adjacent_files('at_dev', 't')
+----
+2
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'cut', from_branch => 'dev', version => 7)
+
+statement error
+CALL ducklake_merge_branch('dl', 'cut', into_branch => 'main')
+----
+Cannot merge branch "cut" yet, a file of the snapshots it takes along holds rows or deletions of later ones
+
+# dev deletes from one file ahead of kid and behind it
+statement ok
+CALL ducklake_create_branch('dl', 'dev2')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev2.u WHERE i = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid2', from_branch => 'dev2')
+
+statement ok
+DELETE FROM at_dev2.u WHERE i = 2
+
+statement ok
+DETACH at_dev2
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid2', into_branch => 'main')
+----
+Cannot merge branch "kid2" yet, a file of the snapshots it takes along holds rows or deletions of later ones
+
+# kid deletes from a file dev deleted from ahead of it
+statement ok
+CALL ducklake_create_branch('dl', 'dev3')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev3 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev3', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev3.v WHERE i = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid3', from_branch => 'dev3')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid3 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid3', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_kid3.v WHERE i = 2
+
+statement ok
+DETACH at_dev3
+
+statement ok
+DETACH at_kid3
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid3', into_branch => 'main')
+----
+Cannot merge branch "kid3" yet, it deleted from a data file that the snapshots it takes along deleted from too
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	6
+2	cut	1	7
+3	dev2	0	8
+4	kid2	3	9
+5	dev3	0	10
+6	kid3	5	11
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+# one branch at a time lands each of them
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'cut', into_branch => 'dev')
+ORDER BY branch_name, source_snapshot
+----
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev')
+ORDER BY branch_name, source_snapshot
+----
+7	14	dev	{tables_inserted_into=[1]}	{}	NULL
+8	15	dev	{tables_inserted_into=[1]}	{}	NULL
+9	16	dev	{merge_adjacent=[1]}	{}	NULL
+10	17	dev	{branches_created=[cut]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid2', into_branch => 'dev2')
+ORDER BY branch_name, source_snapshot
+----
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev2')
+ORDER BY branch_name, source_snapshot
+----
+9	20	dev2	{tables_deleted_from=[2]}	{}	NULL
+10	21	dev2	{branches_created=[kid2]}	{}	NULL
+11	22	dev2	{tables_deleted_from=[2]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid3', into_branch => 'dev3')
+ORDER BY branch_name, source_snapshot
+----
+12	13	kid3	{tables_deleted_from=[3]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev3')
+ORDER BY branch_name, source_snapshot
+----
+11	25	dev3	{tables_deleted_from=[3]}	{}	NULL
+12	26	dev3	{branches_created=[kid3]}	{}	NULL
+13	27	dev3	{tables_deleted_from=[3]}	{}	NULL
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t),
+    (SELECT list(i ORDER BY i) FROM dl.u),
+    (SELECT list(i ORDER BY i) FROM dl.v)
+----
+[1, 2, 3, 10, 11]	[3]	[3]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

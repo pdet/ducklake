@@ -1,0 +1,155 @@
+# name: test/sql/branches/branch_merge_past_parent_maintained.test
+# description: files a branch merged and wrote again ahead of the merged branch land with what they hold
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10), (11), (12)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 10
+
+query I
+SELECT files_processed FROM ducklake_rewrite_data_files('at_dev', 't', delete_threshold => 0)
+----
+1
+
+statement ok
+INSERT INTO at_dev.t VALUES (13)
+
+statement ok
+INSERT INTO at_dev.t VALUES (14)
+
+query I
+SELECT files_processed FROM ducklake_merge_adjacent_files('at_dev', 't')
+----
+3
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+INSERT INTO at_dev.t VALUES (15)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.t
+----
+[1, 2, 3, 11, 12, 13, 14, 15]	[0, 1, 2, 4, 5, 6, 7, 9]
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH at_kid
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'main')
+ORDER BY branch_name, source_snapshot
+----
+9	11	dev	{branches_created=[kid]}	{}	NULL
+10	12	dev	{tables_inserted_into=[1]}	{}	NULL
+3	5	kid	{tables_inserted_into=[1]}	{}	NULL
+4	6	kid	{tables_deleted_from=[1]}	{}	NULL
+5	7	kid	{rewrite_delete=[1]}	{}	NULL
+6	8	kid	{tables_inserted_into=[1]}	{}	NULL
+7	9	kid	{tables_inserted_into=[1]}	{}	NULL
+8	10	kid	{merge_adjacent=[1]}	{}	NULL
+9	11	kid	{tables_inserted_into=[1]}	{}	NULL
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 11, 12, 13, 14, 20]	[0, 1, 2, 4, 5, 6, 7, 8]
+
+query TTTTTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 8)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 9)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 10)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 11))
+----
+[1, 2, 3, 10, 11, 12]	[1, 2, 3, 11, 12]	[1, 2, 3, 11, 12]	[1, 2, 3, 11, 12, 13]	[1, 2, 3, 11, 12, 13, 14]	[1, 2, 3, 11, 12, 13, 14]	[1, 2, 3, 11, 12, 13, 14, 20]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.t
+----
+[1, 2, 3, 11, 12, 13, 14, 15]	[0, 1, 2, 4, 5, 6, 7, 9]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('at_dev', 'main', 't', 5, 12) ORDER BY ALL
+----
+5	3	insert	10
+5	4	insert	11
+5	5	insert	12
+6	3	delete	10
+8	6	insert	13
+9	7	insert	14
+12	9	insert	15
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH at_dev
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev')
+ORDER BY branch_name, source_snapshot
+----
+11	13	dev	{}	{}	NULL
+12	14	dev	{tables_inserted_into=[1]}	{}	NULL
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 11, 12, 13, 14, 15, 20]	[0, 1, 2, 4, 5, 6, 7, 9, 8]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+# no file the catalog names is scheduled for deletion
+query I
+SELECT count(*) - count(DISTINCT regexp_extract(path, '[^/\\]+$')) FROM catalog_files
+----
+0

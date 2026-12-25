@@ -1,0 +1,133 @@
+# name: test/sql/branches/branch_merge_past_parent_tags.test
+# description: a tag lands with the commit that created it, a later one stays with the branch the merge passes and keeps its snapshot
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_tag('at_dev', 'ahead', version => 3)
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_tag('at_dev', 'behind', version => 3)
+
+statement ok
+INSERT INTO at_dev.t VALUES (12)
+
+statement ok
+DETACH at_dev
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'main')
+ORDER BY branch_name, source_snapshot
+----
+6	8	dev	{branches_created=[kid]}	{}	NULL
+7	9	dev	{tags_created=[behind]}	{}	NULL
+8	10	dev	{tables_inserted_into=[1]}	{}	NULL
+3	5	kid	{tables_inserted_into=[1]}	{}	NULL
+4	6	kid	{tags_created=[ahead]}	{}	NULL
+5	7	kid	{tables_inserted_into=[1]}	{}	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl') ORDER BY ALL
+----
+ahead	5	6
+
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('at_dev') ORDER BY ALL
+----
+ahead	5	6
+behind	5	9
+
+# the tag of dev and the snapshot dev continues from stay in an expiry of main
+statement ok
+CALL ducklake_drop_tag('dl', 'ahead')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT snapshot_id FROM ducklake_snapshots('dl') ORDER BY ALL
+----
+5
+7
+9
+10
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'behind')), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+[1, 2, 3, 10]	[1, 2, 3, 10, 11, 12]
+
+statement ok
+CALL ducklake_drop_tag('at_dev', 'behind')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT snapshot_id FROM ducklake_snapshots('dl') ORDER BY ALL
+----
+5
+7
+10
+11
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.t
+----
+[1, 2, 3, 10, 11, 12]	[0, 1, 2, 3, 4, 5]
+
+statement ok
+DETACH at_dev
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev')
+ORDER BY branch_name, source_snapshot
+----
+8	12	dev	{}	{}	NULL
+9	13	dev	{tags_created=[behind]}	{}	NULL
+10	14	dev	{tables_inserted_into=[1]}	{}	NULL
+11	15	dev	{tags_dropped=[behind]}	{}	NULL
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 10, 11, 12]	[0, 1, 2, 3, 4, 5]

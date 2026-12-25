@@ -1,0 +1,385 @@
+# Merges of kid past dev beside a reset, a rebase and a merge behind their listing, inside a loop level, needs the listing gate
+
+# the other thread works through an attach of its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_SCHEMA '{schema}')
+
+# main holds the snapshots 1 to 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# kid1 and kid2 read the insert of their dev into t and add one, the dev goes on with one into u
+foreach scene 1 2
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev{scene}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev{scene}',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES ({scene}0)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid{scene}', from_branch => 'dev{scene}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (METADATA_SCHEMA '{schema}', BRANCH 'kid{scene}',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES ({scene}1)
+
+statement ok
+INSERT INTO at_dev.u VALUES ({scene}2)
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH at_kid
+
+endloop
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+1	dev1	0	3
+2	kid1	1	4
+3	dev2	0	5
+4	kid2	3	6
+
+# a dry run lists the branches, then a reset of dev1 to the snapshot that kid1 continues from lands
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# the commits that the reset undid stay on the row, the answer is the one of the listing at both levels
+onlyif threadid=0
+query TII
+SELECT branch_name, source_snapshot, snapshot
+FROM ducklake_merge_branch('dl', 'kid1', into_branch => 'main', dry_run => true) ORDER BY ALL
+----
+dev1	5	9
+dev1	6	10
+kid1	4	8
+kid1	5	9
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('other', 'dev1', version => 4)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# the commit of a merge lists the branches, then a reset of dev2 lands
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TI
+SELECT branch_name, count(*)
+FROM ducklake_merge_branch('dl', 'kid2', into_branch => 'main') GROUP BY ALL ORDER BY ALL
+----
+dev2	2
+kid2	2
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed.csv', 1, {wait})
+
+endloop
+
+# the attempt lists the branches again and lands what kid2 reads
+onlyif threadid=0
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('other', 'dev2', version => 6)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+1	NULL	0	3
+2	kid1	1	4
+5	dev1	1	4
+7	dev2	0	10
+
+statement ok
+CALL ducklake_merge_branch('dl', 'kid1', into_branch => 'main')
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[1, 2, 10, 11, 20, 21]	NULL
+
+# both devs go on from what landed
+foreach scene 1 2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev{scene}')
+
+query II
+SELECT count(*) FILTER (WHERE i = {scene}0), count(*) FILTER (WHERE i = {scene}1) FROM at_dev.t
+----
+1	0
+
+statement ok
+DETACH at_dev
+
+endloop
+
+# late continues from a later commit of its dev and later from late, both move along when kid passes the dev
+foreach scene 3 4
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev{scene}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev{scene}',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES ({scene}0)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid{scene}', from_branch => 'dev{scene}')
+
+statement ok
+INSERT INTO at_dev.u VALUES ({scene}2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'late{scene}', from_branch => 'dev{scene}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_late (METADATA_SCHEMA '{schema}', BRANCH 'late{scene}',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_late.t VALUES ({scene}3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'later{scene}', from_branch => 'late{scene}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_later (METADATA_SCHEMA '{schema}', BRANCH 'later{scene}',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_later.t VALUES ({scene}4)
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH at_late
+
+statement ok
+DETACH at_later
+
+endloop
+
+# a dry run lists the branches, then a rebase of late3 gives it and later3 new rows and dev3 one commit more
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# a transaction that keeps its snapshot answers with the branches as it listed them
+onlyif threadid=0&&level=rr
+query TI
+SELECT branch_name, count(*)
+FROM ducklake_merge_branch('dl', 'kid3', into_branch => 'main', dry_run => true) GROUP BY ALL ORDER BY ALL
+----
+dev3	3
+kid3	1
+late3	2
+later3	1
+
+# a call that reads the rows of the moment finds none of late3, it lists the branches again
+onlyif threadid=0&&level=rc
+query TI
+SELECT branch_name, count(*)
+FROM ducklake_merge_branch('dl', 'kid3', into_branch => 'main', dry_run => true) GROUP BY ALL ORDER BY ALL
+----
+dev3	4
+kid3	1
+late3	2
+later3	1
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_rebase_branch('other', 'late3', onto_branch => 'dev3')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# the commit of a merge lists the branches, then a merge of late4 into dev4 lands
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TI
+SELECT branch_name, count(*)
+FROM ducklake_merge_branch('dl', 'kid4', into_branch => 'main') GROUP BY ALL ORDER BY ALL
+----
+dev4	3
+kid4	1
+late4	2
+later4	1
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_late.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_late.csv', 1, {wait})
+
+endloop
+
+# dev4 goes on with the commits that late4 left on it, later4 from the row it holds now
+onlyif threadid=0
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_late.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_late.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_merge_branch('other', 'late4', into_branch => 'dev4')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL ducklake_merge_branch('dl', 'kid3', into_branch => 'main')
+
+query TT
+SELECT b.branch_name, p.branch_name FROM ducklake_branches('dl') b JOIN ducklake_branches('dl') p
+ON b.parent_id = p.branch_id WHERE b.branch_name[-1] IN ('3', '4') ORDER BY ALL
+----
+dev3	main
+dev4	main
+late3	dev3
+later3	late3
+later4	dev4
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t WHERE i >= 30
+----
+[30, 40]
+
+# dev4 reads what late4 left on it, each later branch what its lineage holds
+foreach name dev3 late3 later3 dev4 later4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{name} (METADATA_SCHEMA '{schema}', BRANCH '{name}')
+
+endloop
+
+query IIIII
+SELECT (SELECT list(i ORDER BY i) FROM at_dev3.t WHERE i >= 30 AND i < 40),
+    (SELECT list(i ORDER BY i) FROM at_late3.t WHERE i >= 30 AND i < 40),
+    (SELECT list(i ORDER BY i) FROM at_later3.t WHERE i >= 30 AND i < 40),
+    (SELECT list(i ORDER BY i) FROM at_dev4.t WHERE i >= 40),
+    (SELECT list(i ORDER BY i) FROM at_later4.t WHERE i >= 40)
+----
+[30]	[30, 33]	[30, 33, 34]	[40, 43]	[40, 43, 44]
+
+foreach name dev3 late3 later3 dev4 later4
+
+statement ok
+DETACH at_{name}
+
+endloop
+
+statement ok
+DETACH other

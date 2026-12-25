@@ -1,0 +1,140 @@
+# name: test/sql/branches/branch_merge_past_parent_rewritten.test
+# description: a merge past a branch that rewrote a file since, main has to stand where that branch began
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'mid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_mid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'mid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_mid.t VALUES (20), (21), (22)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'mid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.u VALUES (30)
+
+statement ok
+DELETE FROM at_mid.t WHERE i = 20
+
+query I
+SELECT files_processed FROM ducklake_rewrite_data_files('at_mid', 't', delete_threshold => 0)
+----
+1
+
+statement ok
+DETACH at_mid
+
+statement ok
+DETACH at_kid
+
+# the refusal names the branch that continues from the target
+statement error
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+Cannot rebase branch "mid" yet, branch "dev" has committed since snapshot 4, which the branch continues from, and snapshot 8 of the branch rewrote data files
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'main')
+----
+Cannot rebase branch "mid" yet, main has committed since snapshot 3, which branch "dev" continues from, and snapshot 8 of the branch rewrote data files
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	3
+2	mid	1	4
+3	kid	2	5
+
+statement ok
+DETACH at_dev
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'mid')
+ORDER BY branch_name, source_snapshot
+----
+6	9	kid	{tables_inserted_into=[2]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'mid', into_branch => 'main')
+ORDER BY branch_name, source_snapshot
+----
+5	9	dev	{branches_created=[mid]}	{}	NULL
+4	8	mid	{tables_inserted_into=[1]}	{}	NULL
+5	9	mid	{tables_inserted_into=[1]}	{}	NULL
+6	10	mid	{branches_created=[kid]}	{}	NULL
+7	11	mid	{tables_deleted_from=[1]}	{}	NULL
+8	12	mid	{rewrite_delete=[1]}	{}	NULL
+9	13	mid	{tables_inserted_into=[2]}	{}	NULL
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t),
+    (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[1, 2, 3, 10, 21, 22]	[30]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t),
+    (SELECT list(i ORDER BY i) FROM at_dev.u)
+----
+[1, 2, 3, 10]	NULL
+
+statement ok
+DETACH at_dev
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+# no file the catalog names is scheduled for deletion
+query I
+SELECT count(*) - count(DISTINCT regexp_extract(path, '[^/\\]+$')) FROM catalog_files
+----
+0

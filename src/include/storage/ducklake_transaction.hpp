@@ -429,10 +429,10 @@ public:
 	void DropBranch(const string &name, optional_idx expected_branch_id = optional_idx());
 	//! Moves the name of a branch to a new branch at the snapshot of the AT clause in its lineage, at the expected head
 	void ResetBranch(const string &name, const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
-	//! The snapshots a merge of the branch gives into_branch, empty for main, the commit merges unless it is a dry run
+	//! The snapshots a merge of the branch gives into_branch, main by default, the commit merges unless it is a dry run
 	vector<DuckLakeMergedSnapshot> MergeBranch(ClientContext &context, const string &name, const string &into_branch,
 	                                           bool dry_run, bool changes_made, const DuckLakeMergeAnswers &answers);
-	//! The snapshots a rebase of the branch moves above the head of onto_branch, empty for main, a dry run moves none
+	//! The snapshots a rebase of the branch moves above the head of onto_branch, main by default, a dry run moves none
 	vector<DuckLakeMergedSnapshot> RebaseBranch(ClientContext &context, const string &name, const string &onto_branch,
 	                                            bool dry_run, bool changes_made, const DuckLakeMergeAnswers &answers);
 	//! The plans of a merge of the branch into into_branch and of those that move with it, with their conflicts
@@ -602,9 +602,9 @@ private:
 	//! Plans the replay of a listed branch at the head of main and queues it for a call, or refuses it
 	vector<DuckLakeBranchMerge>
 	ReplayCommittedBranch(ClientContext &context, const vector<DuckLakeBranchInfo> &branches,
-	                      const DuckLakeBranchInfo &committed, bool collect_conflicts, bool queue, bool changes_made,
-	                      const DuckLakeSnapshot &target_head, const DuckLakeMergeAnswers &answers, bool rebase,
-	                      const string &into_branch);
+	                      const DuckLakeBranchInfo &committed, optional_ptr<const DuckLakeBranchInfo> target,
+	                      bool collect_conflicts, bool queue, bool changes_made, const DuckLakeSnapshot &target_head,
+	                      const DuckLakeMergeAnswers &answers, bool rebase, const string &into_branch);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none

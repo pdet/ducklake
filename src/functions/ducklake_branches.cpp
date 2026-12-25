@@ -50,7 +50,7 @@ DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &cont
 	return catalog;
 }
 
-//! The branch an option names, empty for main and for a call without the option
+//! The branch an option names, empty for a call without the option
 static string BranchFromOption(const TableFunctionBindInput &input, const string &option) {
 	Value value;
 	if (!DuckLakeTableFunctionUtil::TryGetNonNullOption(input, option, "string", value)) {
@@ -60,7 +60,7 @@ static string BranchFromOption(const TableFunctionBindInput &input, const string
 	if (name.empty()) {
 		throw BinderException("The %s option cannot be empty", option);
 	}
-	return StringUtil::CIEquals(name, "main") ? string() : name;
+	return StringUtil::CIEquals(name, "main") ? "main" : name;
 }
 
 static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFunctionBindInput &input,
@@ -74,6 +74,9 @@ static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFu
 	DuckLakeTableFunctionUtil::RefuseSnapshotIdName(input.inputs[1], "branch");
 	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
 	result->from_branch = BranchFromOption(input, "from_branch");
+	if (result->from_branch == "main") {
+		result->from_branch.clear();
+	}
 	if (result->from_branch.empty()) {
 		result->parent_branch_snapshot =
 		    DuckLakeTableFunctionUtil::SnapshotFromOptions(context, input, catalog, "ducklake_create_branch");
@@ -144,7 +147,7 @@ struct DuckLakeMergeBranchData : public TableFunctionData {
 
 	DuckLakeCatalog &catalog;
 	string name;
-	//! The branch the call merges into or rebases onto, empty for main
+	//! The branch the call says it merges into or rebases onto, empty for a call that names none
 	string into_branch;
 	bool dry_run = false;
 	//! The answers of the resolve_tables and the resolve_branches option
