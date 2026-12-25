@@ -647,7 +647,7 @@ static unique_ptr<LogicalOperator> ScanHeldRows(ClientContext &context, Binder &
 	                  *held[0]);
 }
 
-//! The check that the attached branch holds no row that a snapshot of it inserted into the table for the commit
+//! The check that refuses a commit while the attached branch holds rows that a snapshot of it inserted for the commit
 static unique_ptr<LogicalOperator> PlanCopyCheck(ClientContext &context, Binder &binder,
                                                  DuckLakeTransaction &transaction,
                                                  const shared_ptr<DuckLakePickedCommit> &commit,
