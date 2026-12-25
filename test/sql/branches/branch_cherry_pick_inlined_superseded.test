@@ -318,7 +318,7 @@ SELECT count(*), sum(a), sum(b) FROM older.swapped
 ----
 33	748	745
 
-# main drops s, only its superseded tables keep it, bare forks there and commits a file
+# main drops s, its superseded inlined tables still hold it, bare forks there and commits a file
 statement ok
 ALTER TABLE lake.swapped DROP COLUMN s
 
@@ -334,19 +334,19 @@ INSERT INTO bare.swapped VALUES (2, 2)
 statement ok
 SET VARIABLE bare = (SELECT max(snapshot_id) FROM bare.snapshots())
 
-# a type by hand gives one field of s a child too many or too few, the call names it and the old type comes back
-foreach field,old,new m,map,list l,list,map element,int32,list element,int32,struct
+# a type by hand gives s or a field of it a child too many or too few, the call names it and the old type comes back
+foreach field,old,new s,struct,map m,map,list l,list,map element,int32,list element,int32,struct
 
 statement ok
-UPDATE meta.ducklake_column SET column_type = '{new}' WHERE column_name = '{field}'
+UPDATE meta.ducklake_column SET column_type = '{new}' WHERE table_id = 6 AND column_name = '{field}'
 
 statement error
 CALL ducklake_cherry_pick('lake', 'bare', getvariable('bare'))
 ----
-<REGEX>:.*Column "(m.*"LIST" but 2|l.*"MAP" but 1|element.*"(LIST|STRUCT)" but 0) child columns.*
+<REGEX>:.*Column "(s.*"MAP" but 3|m.*"LIST" but 2|l.*"MAP" but 1|element.*"(LIST|STRUCT)" but 0) child columns.*
 
 statement ok
-UPDATE meta.ducklake_column SET column_type = '{old}' WHERE column_name = '{field}'
+UPDATE meta.ducklake_column SET column_type = '{old}' WHERE table_id = 6 AND column_name = '{field}'
 
 endloop
 
