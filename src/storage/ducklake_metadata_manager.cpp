@@ -5869,8 +5869,7 @@ WHERE data.table_id=%d AND data.begin_snapshot <= {SNAPSHOT_ID} AND (
 	return files;
 }
 
-//! A delete file of main that begins in the range follows the one before it, which lists the rows both hold
-static void SetPreviousDeleteFiles(vector<DuckLakeDeleteScanEntry> &files) {
+void DuckLakeMetadataManager::SetPreviousDeleteFiles(vector<DuckLakeDeleteScanEntry> &files) {
 	// the delete files by their data file and their begin
 	multimap<pair<idx_t, idx_t>, reference<DuckLakeDeleteScanEntry>> delete_files;
 	for (auto &entry : files) {
