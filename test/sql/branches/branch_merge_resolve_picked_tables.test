@@ -109,11 +109,59 @@ CALL ducklake_cherry_pick('lake', 'side', {version})
 
 endloop
 
-# the list names the first snapshot with the commit of main that picked it
-query III
-SELECT first_source_snapshot, main_snapshot, snapshots FROM ducklake_merge_conflicts('lake', 'side')
+# 9 and 10 of side update t, 10 of main picks its 10 and 11 of main keeps the delete of its 9 alone
+loop i 0 2
+
+statement ok
+UPDATE side.t SET i = i + 20 WHERE i = {i}
+
+endloop
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'side', 10)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'side', 9)
+
+statement ok
+DELETE FROM lake.t WHERE i = 20
+
+statement ok
+COMMIT
+
+# 12 of main picks 8 of side again, 11 of side picks the delete of 13 of main and inserts beside it
+statement ok
+CALL ducklake_cherry_pick('lake', 'side', 8)
+
+statement ok
+DELETE FROM lake.u WHERE i = 2
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('side', 'main', 13)
+
+statement ok
+INSERT INTO side.u VALUES (22)
+
+statement ok
+COMMIT
+
+# a rule names its first snapshot with the oldest commit of main that holds the change of that snapshot
+query ITTIII
+SELECT table_id, branch_change, main_change, first_source_snapshot, main_snapshot, snapshots
+FROM ducklake_merge_conflicts('lake', 'side') WHERE contains(rule, 'cherry picked')
 ----
-7	9	2
+2	inserted_into_table	inserted_into_table	7	9	2
+1	inserted_into_table	inlined_delete	9	11	1
+1	deleted_from_table	inlined_delete	9	11	2
+1	inserted_into_table	inlined_insert	10	10	1
+2	inserted_into_table	deleted_from_table	11	13	1
+2	deleted_from_table	deleted_from_table	11	13	1
 
 include test/template/branch_write_invariants.test_template
 
