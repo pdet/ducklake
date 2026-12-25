@@ -2953,7 +2953,7 @@ void DuckLakeTransaction::ReadPickedRange(DuckLakePickedCommit &commit, idx_t en
 	// one statement reads the commits and the snapshot before them, the first snapshot of a lineage has none before it
 	auto commits =
 	    GetMetadataManager().ReadPickedCommits(commit, snapshot_id == 0 ? 0 : snapshot_id - 1, last_snapshot_id);
-	// the first commit answers what a pick of it answers, in that order
+	// the first commit answers what a call of it alone answers, in that order
 	auto first = commits.find(snapshot_id);
 	if (first == commits.end()) {
 		ThrowNoSnapshotOfBranch(snapshot_id, commit.branch_name);
