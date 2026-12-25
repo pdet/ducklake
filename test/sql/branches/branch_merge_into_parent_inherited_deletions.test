@@ -85,7 +85,8 @@ CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_
 
 # the commit of kid lands as snapshot 8 of dev, its delete file holds snapshot ids and is written again
 query IITTI
-SELECT source_snapshot, snapshot, changes, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 7	8	{tables_deleted_from=[1]}	NULL	1
 
@@ -167,7 +168,8 @@ CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/
 
 # the commit of fold lands as snapshot 10 of dev
 query IITTI
-SELECT source_snapshot, snapshot, changes, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'fold')
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'fold', into_branch => 'dev')
 ----
 9	10	{tables_deleted_from=[1]}	NULL	1
 
