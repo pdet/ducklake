@@ -467,9 +467,9 @@ Response:
 Returns what a merge of a branch into `main`, or a rebase of it onto `main`, does.
 
 The snapshots are the rows that a dry run of `ducklake_merge_branch` or `ducklake_rebase_branch` returns, planned at
-the latest snapshot of `main`. The request commits nothing: a client that goes on sends the branch and its newest
-snapshot back in the `merge_branch` or the `rebase_branch` of a commit. It fails for a branch that the functions
-refuse, with their error.
+the latest snapshot of `main`. The request commits nothing. A client that goes on sends the branch and its newest
+snapshot back in the `merge_branch` or the `rebase_branch` of a commit. The request fails for a branch that the
+functions refuse, with their error.
 
 `POST /v1/branches/merge-plan`
 

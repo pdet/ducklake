@@ -21,7 +21,7 @@ struct DuckLakeBranchData : public TableFunctionData {
 	optional_idx expected_snapshot_id;
 };
 
-//! The gate of the branch functions a REST catalog passes, with the options that its requests carry
+//! The catalog of a function that changes branches, a REST catalog refuses each option its requests do not carry
 static DuckLakeCatalog &GetBranchChangeCatalog(ClientContext &context, TableFunctionBindInput &input,
                                                const identifier_set_t &carried_options = identifier_set_t()) {
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
