@@ -255,7 +255,7 @@ SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const stri
 			ChangedTables(result, entry.change_type).insert(table_id);
 			auto separator = entry.change_value.find(':');
 			if (separator != string::npos) {
-				// a cherry pick names the branch and the id of the snapshot it took behind the table
+				// a pick names the branch and the id of its snapshot behind the table, a revert with a minus ahead
 				result.picked_snapshots[entry.change_value.substr(separator + 1)].insert(table_id);
 			}
 		}
