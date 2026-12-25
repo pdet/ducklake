@@ -6,6 +6,8 @@ require ducklake
 
 require parquet
 
+require json
+
 test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 
 test-env DATA_PATH {TEST_DIR}
@@ -176,6 +178,50 @@ SELECT i, w, k FROM lake.t ORDER BY i
 ----
 1	a	10
 2	b	20
+
+# a default of NULL is no default, also stored as a cast by snapshots 28 and 29 or typed ahead of the call
+statement ok
+CREATE TABLE lake.j (a INTEGER, j JSON, z TIMESTAMPTZ)
+
+statement ok
+ALTER TABLE lake.j RENAME COLUMN a TO b
+
+statement ok
+ALTER TABLE lake.j ALTER j SET DEFAULT '{"k": 1}'
+
+statement ok
+ALTER TABLE lake.j ALTER z SET DEFAULT '2020-01-01 00:00:00+00'
+
+foreach snapshot 27 26
+
+query TTIII
+CALL ducklake_revert('lake', {snapshot})
+----
+main	j	0	0	0
+
+endloop
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.j ALTER b SET DEFAULT NULL
+
+query TTIII
+CALL ducklake_revert('lake', 25)
+----
+main	j	0	0	0
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO lake.j (a) VALUES (1)
+
+query ITT
+FROM lake.j
+----
+1	NULL	NULL
 
 statement ok
 DETACH lake

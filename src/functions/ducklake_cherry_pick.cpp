@@ -750,7 +750,9 @@ static vector<unique_ptr<AlterInfo>> GetInverseAlters(const DuckLakePickedCommit
 	auto not_null_before = before.GetNotNullFields();
 	auto not_null_after = after.GetNotNullFields();
 	auto default_text = [](const ColumnDefinition &column) {
-		return column.HasDefaultValue() ? column.DefaultValue().ToString() : string();
+		auto text = column.HasDefaultValue() ? column.DefaultValue().ToString() : string();
+		// a default of NULL is stored as a cast of it for some types
+		return text == "NULL" || StringUtil::StartsWith(text, "CAST(NULL AS ") ? string() : text;
 	};
 	// names, types and defaults are compared as they are written, equal ones can differ in the case of a name
 	for (auto &old_column : before.GetColumns().Logical()) {
