@@ -119,11 +119,24 @@ CALL ducklake_cherry_pick('old', 'kid', 7, end_snapshot => 11)
 ----
 <REGEX>:.*snapshot 7 of branch "kid".*created_branch:"old", only inserts, updates and deletes of rows are picked\n
 
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 # the range above it crosses the fork of kid, two commits of main and two of kid are one snapshot of old
 query TTIII
 CALL ducklake_cherry_pick('old', 'kid', 8, end_snapshot => 11)
 ----
 main	t	1	0	1
+
+statement ok
+CALL disable_logging()
+
+# every branch with a lower id than kid still stands, so the range does not ask where its commits were made
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'new_snapshot_id FROM \S+ducklake_snapshot_remap WHERE')
+----
+0
 
 query T
 SELECT list(i || v ORDER BY i) FROM old.t

@@ -64,7 +64,7 @@ SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 6) ORDER BY
 main	t	1	0	1
 main	u	1	0	0
 
-# each commit is named behind the entries of its own kind, 3 with the commit it picked itself, 6 left none
+# each commit is named behind the entries of its own kind, 3 with the commit it picked itself, u has none for 6
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 7
 ----
