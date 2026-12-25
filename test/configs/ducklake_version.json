@@ -498,6 +498,7 @@
         "test/sql/branches/branch_merge_picked_onto_branch.test",
         "test/sql/branches/branch_merge_picked_third_branch.test",
         "test/sql/branches/branch_merge_picked_kept_commit.test",
+        "test/sql/branches/branch_merge_picked_reverted_inlined.test",
         "test/sql/branches/branch_merge_picked_restored.test",
         "test/sql/branches/branch_merge_picked_range.test",
         "test/sql/branches/branch_cherry_pick_branch_attach.test",
