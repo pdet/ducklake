@@ -74,7 +74,7 @@ statement ok con2
 CALL ducklake_create_tag('at_kid', 'late')
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 4	6
 5	7
@@ -240,7 +240,7 @@ SELECT list(i ORDER BY i) FROM dl.t
 [1, 2, 3]
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 8	9
 
@@ -312,7 +312,7 @@ SELECT list(i ORDER BY i) FROM at_sib.t
 [1, 2, 3, 10, 30]
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 11	12
 12	13

@@ -67,7 +67,7 @@ SELECT list(i ORDER BY i) FROM at_dev.t AT (TIMESTAMP => getvariable('t3'))
 
 # the snapshot the branch expired keeps its row in the call, the list of the expiry names it by its id on the branch
 query IITT
-SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'expired')
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'expired', into_branch => 'dev')
 ----
 4	6	{tables_inserted_into=[1]}	NULL
 5	7	{tables_inserted_into=[1]}	NULL
@@ -149,7 +149,8 @@ CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_
 
 # the snapshots of compacted land behind snapshot 10 of dev, the file that holds snapshot ids is written again
 query IITTI
-SELECT source_snapshot, snapshot, changes, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'compacted')
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'compacted', into_branch => 'dev')
 ----
 9	11	{tables_inserted_into=[1]}	NULL	1
 10	12	{tables_inserted_into=[1]}	NULL	0
@@ -215,7 +216,7 @@ CALL ducklake_drop_branch('dl', 'gone')
 
 # the call lists the snapshot the creation of gone left on kid as kid holds it
 query IITT
-SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 15	16	{tables_inserted_into=[1]}	NULL
 16	17	{branches_created=[gone]}	NULL
@@ -271,7 +272,7 @@ WHERE branch_id = 6 AND snapshot_id = 21
 include test/template/branch_lake_state.test_template
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'rewritten')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'rewritten', into_branch => 'dev')
 ----
 <REGEX>:.*Cannot merge branch "rewritten" yet, branch "dev" has committed since snapshot 17, which the branch continues from, and snapshot 21 of the branch flushed inlined data\s*
 
@@ -289,7 +290,8 @@ UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:1'
 WHERE branch_id = 1 AND snapshot_id = 18
 
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'rewritten', dry_run => true)
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'rewritten', into_branch => 'dev', dry_run => true)
 ----
 18	19	snapshot 18 of branch "dev" - attempting to insert into table with index "1" - but another transaction has deleted from it
 19	20	NULL
@@ -306,7 +308,8 @@ WHERE branch_id = 6 AND snapshot_id = 21
 
 # the rewrite lands with the other snapshots, the delete file that holds snapshot ids is written again
 query IITTI
-SELECT source_snapshot, snapshot, changes, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'rewritten')
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'rewritten', into_branch => 'dev')
 ----
 18	19	{tables_inserted_into=[1]}	NULL	0
 19	20	{tables_deleted_from=[1]}	NULL	1

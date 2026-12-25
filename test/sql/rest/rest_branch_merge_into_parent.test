@@ -72,13 +72,14 @@ SELECT list(i ORDER BY i) FROM dev.t
 
 # a client is refused the merge
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 DuckLake REST catalogs do not support branches
 
 # the server merges kid on its attach of main, the snapshots of kid land behind snapshot 5 of dev
 query IITTI rest_db:rest_server_con
-SELECT source_snapshot, snapshot, changes, conflict, rewritten_files FROM ducklake_merge_branch('rest_lake', 'kid')
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_merge_branch('rest_lake', 'kid', into_branch => 'dev')
 ----
 5	6	{tables_inserted_into=[1]}	NULL	0
 6	7	{tables_deleted_from=[1]}	NULL	0

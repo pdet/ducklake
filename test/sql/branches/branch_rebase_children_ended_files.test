@@ -122,9 +122,9 @@ endloop
 
 # kid still meets the delete of dev, as it did before
 statement ok
-CALL ducklake_merge_branch('dl', 'low')
+CALL ducklake_merge_branch('dl', 'low', into_branch => 'kid')
 
 statement error
-CALL ducklake_merge_branch('dl', 'kid')
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 attempting to merge branch "kid" - but its snapshot 10 meets snapshot 11 of branch "dev"
