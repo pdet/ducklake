@@ -826,7 +826,7 @@ static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTr
                                                       const DuckLakePickedCommit &commit) {
 	auto &catalog = transaction.GetCatalog();
 	BoundAtClause previous("version", Value::BIGINT(NumericCast<int64_t>(commit.snapshot.snapshot_id - 1)));
-	auto previous_snapshot = transaction.GetSnapshot(&previous);
+	auto &previous_tables = catalog.GetSchemaForSnapshot(transaction, transaction.GetSnapshot(&previous));
 	string refusal;
 	// an ALTER of any table that has no inverse is told ahead of what later commits did
 	map<string, pair<const_reference<DuckLakeTableEntry>, vector<unique_ptr<AlterInfo>>>> table_alters;
@@ -838,7 +838,7 @@ static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTr
 			continue;
 		}
 		auto &after = entry.second.get().Cast<DuckLakeTableEntry>();
-		auto before = catalog.GetEntryById(transaction, previous_snapshot, entry.first);
+		auto before = previous_tables.GetEntryById(entry.first);
 		if (!before) {
 			// no statement is named, a DROP TABLE loses the rows that the commit moved into the table
 			DuckLakeTransaction::ThrowCannotCherryPick(
