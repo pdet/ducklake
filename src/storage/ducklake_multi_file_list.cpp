@@ -829,6 +829,12 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 			    file.snapshot_id.GetIndex() >= read_info.start_snapshot->snapshot_id) {
 				// a delete file that began before the start dates its own rows of the scan
 				file.dated_by_earlier_files = true;
+				if (transaction.GetCatalog().OnBranch() && !file.file_deleted) {
+					// a branch lists no other delete file, the one before takes out only rows it dates before the start
+					auto &last_date = file.previous_delete_snapshot_max;
+					auto before_start = read_info.start_snapshot->snapshot_id - 1;
+					last_date = last_date.IsValid() ? MinValue(last_date.GetIndex(), before_start) : before_start;
+				}
 			}
 			DuckLakeFileListEntry file_entry;
 			file_entry.file = file.file;
