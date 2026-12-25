@@ -588,6 +588,9 @@ DuckLakeFileData DuckLakeMultiFileList::GetDeleteData(const DuckLakeDeleteFile &
 }
 
 static void SetLocalDelete(DuckLakeFileListEntry &entry, const DuckLakeDeleteFile &local_delete) {
+	if (entry.file_id != local_delete.data_file_id) {
+		return;
+	}
 	// inlined deletions that another transaction flushes move to a delete file, which the local one hides
 	entry.inlined_file_deletions.insert(local_delete.inlined_deletions.begin(), local_delete.inlined_deletions.end());
 }

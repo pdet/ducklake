@@ -418,9 +418,11 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 				}
 			}
 			if (delete_map) {
-				// a delete takes all it reads about the deletes of the file from one scan
+				delete_map->AddInlinedDeletions(file_entry.file_id, file_entry.inlined_file_deletions);
+			}
+			if (delete_map && txn->GetCatalog().OnBranch()) {
+				// a delete of a branch takes all it reads about the deletes of the file from one scan
 				DuckLakeScannedDeletes scanned_deletes;
-				scanned_deletes.inlined_deletions = file_entry.inlined_file_deletions;
 				scanned_deletes.inherited_inlined_deletions = file_entry.inherited_inlined_deletions;
 				if (!has_local_delete && file_entry.delete_file_id.IsValid()) {
 					auto &committed_delete_file = scanned_deletes.delete_file;
@@ -431,6 +433,8 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 				}
 				delete_map->AddScannedDeletes(reader.GetFileName(), std::move(scanned_deletes),
 				                              std::move(delete_data_copy));
+			} else if (delete_data_copy) {
+				delete_map->AddDeleteData(reader.GetFileName(), std::move(delete_data_copy));
 			}
 			// Apply inlined file deletions (stored in metadata database instead of delete file)
 			if (!file_entry.inlined_file_deletions.empty()) {

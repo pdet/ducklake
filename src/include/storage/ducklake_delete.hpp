@@ -69,10 +69,8 @@ struct DuckLakeDeleteFileWriter {
 	                                        const std::function<void(const string &)> &on_create);
 };
 
-//! What a scan read about the deletes of a data file
+//! What a scan of a branch read about the deletes of a data file
 struct DuckLakeScannedDeletes {
-	//! The inlined deletions of the data file, those of other branches of the chain included
-	set<idx_t> inlined_deletions;
 	//! The snapshots of the inlined file deletions that other branches of the chain wrote, by row position
 	unordered_map<idx_t, idx_t> inherited_inlined_deletions;
 	//! The committed delete file the copy was read from, unset when the transaction holds one of its own
@@ -102,6 +100,22 @@ struct DuckLakeDeleteMap {
 		scanned_deletes_map.erase(filename);
 	}
 
+	void AddDeleteData(const string &filename, shared_ptr<DuckLakeDeleteData> delete_data) {
+		lock_guard<mutex> guard(lock);
+		delete_data_map.emplace(filename, std::move(delete_data));
+	}
+
+	//! The inlined deletions that a scan read of a data file, a table can hold its path more than once
+	void AddInlinedDeletions(DataFileIndex file_id, const set<idx_t> &inlined_deletions) {
+		lock_guard<mutex> guard(lock);
+		inlined_deletions_map.emplace(file_id.index, inlined_deletions);
+	}
+
+	set<idx_t> GetInlinedDeletions(DataFileIndex file_id) {
+		lock_guard<mutex> guard(lock);
+		return inlined_deletions_map[file_id.index];
+	}
+
 	//! The copy of a delete file is kept with the record of the same scan, the first scan of a data file wins both
 	void AddScannedDeletes(const string &filename, DuckLakeScannedDeletes scanned_deletes,
 	                       shared_ptr<DuckLakeDeleteData> delete_data) {
@@ -114,7 +128,7 @@ struct DuckLakeDeleteMap {
 		}
 	}
 
-	//! Empty for a data file the scan read no deletes of
+	//! Empty for a data file the scan of a branch read no deletes of
 	DuckLakeScannedDeletes GetScannedDeletes(const string &filename) {
 		lock_guard<mutex> guard(lock);
 		auto entry = scanned_deletes_map.find(filename);
@@ -132,6 +146,7 @@ private:
 	unordered_map<string, DuckLakeFileListExtendedEntry> file_map;
 	unordered_map<string, shared_ptr<DuckLakeDeleteData>> delete_data_map;
 	unordered_map<string, DuckLakeScannedDeletes> scanned_deletes_map;
+	unordered_map<idx_t, set<idx_t>> inlined_deletions_map;
 };
 
 class DuckLakeDelete : public PhysicalOperator {

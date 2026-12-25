@@ -627,9 +627,12 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 	// check if the file already has deletes
 	auto existing_delete_data = delete_map->GetDeleteData(filename);
 	auto &catalog = table.catalog.Cast<DuckLakeCatalog>();
-	auto scanned_deletes = delete_map->GetScannedDeletes(filename);
-	delete_file.inlined_deletions = std::move(scanned_deletes.inlined_deletions);
+	delete_file.inlined_deletions = delete_map->GetInlinedDeletions(delete_file.data_file_id);
 	// a branch takes the committed delete file and the inlined deletions of its ancestors from what the scan read
+	DuckLakeScannedDeletes scanned_deletes;
+	if (catalog.OnBranch()) {
+		scanned_deletes = delete_map->GetScannedDeletes(filename);
+	}
 	bool copies_committed_deletes =
 	    scanned_deletes.delete_file.delete_file_id.IsValid() || !scanned_deletes.inherited_inlined_deletions.empty();
 
