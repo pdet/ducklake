@@ -28,8 +28,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BAS
 
 endloop
 
-# dev creates a table that keeps its small files, one without an option and one with a codec, other creates a view,
-# made a schema whose tables take a codec
+# dev creates tables with and without an option and a view, other a view alone, made a schema with an option
 statement ok
 CREATE TABLE dev.kept (i INTEGER) WITH (auto_compact = false)
 
@@ -50,17 +49,25 @@ endloop
 
 endloop
 
-statement ok
-CREATE VIEW other.v AS SELECT 1 AS x
+foreach branch dev other
 
 statement ok
-INSERT INTO other.t VALUES (1)
+CREATE VIEW {branch}.v_{branch} AS SELECT 1 AS x
+
+endloop
 
 statement ok
 CREATE SCHEMA made.s
 
 statement ok
 CALL made.set_option('parquet_compression', 'gzip', schema => 's')
+
+foreach branch other made
+
+statement ok
+INSERT INTO {branch}.t VALUES (1)
+
+endloop
 
 statement ok
 DETACH dev
@@ -118,7 +125,7 @@ SELECT DISTINCT compression FROM parquet_metadata('{DATA_PATH}/{BASE_TEST_NAME}_
 ----
 GZIP
 
-# the merge of a created table or schema reads the options once, neither the rebase nor the merge of the view does
+# the merges of dev and of made read the options, neither the rebase nor the merge of the view does
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE contains(query, 'ducklake_metadata') AND contains(query, 'scope_id')
