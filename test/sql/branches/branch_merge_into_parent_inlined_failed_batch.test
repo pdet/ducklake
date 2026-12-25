@@ -63,7 +63,7 @@ statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (6, NULL, NULL, NULL, NULL, 0)
 
 statement error
-CALL ducklake_merge_branch('dl', 'kid')
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 Failed to commit DuckLake transaction
 
@@ -88,7 +88,7 @@ SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_3_1),
 
 # without it the merge lands, the rows of t go to the table of dev and the table of u moves
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 6	7
 7	8

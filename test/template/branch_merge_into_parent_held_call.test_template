@@ -116,7 +116,7 @@ BEGIN
 # a transaction that keeps its snapshot plans the branch it listed, its commit is told that the row is gone
 onlyif threadid=0&&level=rr
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 5	6
 
@@ -129,7 +129,7 @@ attempting to merge branch with name kid - but another transaction has dropped, 
 # a call that reads the rows of the moment misses the snapshot kid continued from and is told that the row is gone
 onlyif threadid=0&&level=rc
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 attempting to merge branch with name kid - but another transaction has dropped, merged, rebased or reset it already
 
@@ -143,7 +143,7 @@ statement ok
 
 onlyif threadid=1
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('other', 'kid')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('other', 'kid', into_branch => 'dev')
 ----
 5	6
 
@@ -283,14 +283,14 @@ concurrentloop threadid 0 2
 # a transaction that keeps its snapshot is told the conflict, the second listing shows the rows as the first did
 onlyif threadid=0&&level=rr
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 attempting to merge branch "kid" - but its snapshot 7 meets snapshot 8 of branch "dev" - attempting to insert
 
 # the second listing holds no row of the branch the merge lands on, the call is told so ahead of the conflict
 onlyif threadid=0&&level=rc
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 attempting to merge branch with name kid - but another transaction has removed the branch it continues from
 
@@ -334,14 +334,14 @@ concurrentloop threadid 0 2
 
 onlyif threadid=0&&level=rr
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 attempting to merge branch "kid" - but its snapshot 7 meets snapshot 8 of branch "dev" - attempting to insert
 
 # the row of the branch the merge lands on lost its name, the call is told the reset ahead of the conflict
 onlyif threadid=0&&level=rc
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 attempting to merge branch with name kid - but another transaction has removed the branch it continues from
 
@@ -425,14 +425,14 @@ concurrentloop threadid 0 2
 
 onlyif threadid=0&&level=rr
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 attempting to merge branch "kid" - but its snapshot 9 meets snapshot 10 of branch "dev" - attempting to insert
 
 # both rows lost their names, the call is told the reset of kid ahead of the branch it lands on
 onlyif threadid=0&&level=rc
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 attempting to merge branch with name kid - but another transaction has reset it already
 
@@ -520,14 +520,14 @@ concurrentloop threadid 0 2
 
 onlyif threadid=0&&level=rr
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 attempting to merge branch "kid" - but its snapshot 11 meets snapshot 12 of branch "dev" - attempting to insert
 
 # the second listing asks for the row of dev, so the call is told the reset
 onlyif threadid=0&&level=rc
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 attempting to merge branch with name kid - but another transaction has removed the branch it continues from
 
