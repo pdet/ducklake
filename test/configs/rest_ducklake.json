@@ -929,6 +929,7 @@
         "test/sql/quack/branch_create_from_branch_beside_expiry.test",
         "test/sql/quack/branch_create_from_branch_held_listing.test",
         "test/sql/quack/branch_merge_open_attach.test",
+        "test/sql/quack/compaction_beside_branch_merge.test",
         "test/sql/quack/branch_name_listed_mid_transaction.test",
         "test/sql/quack/branch_reset_drop_concurrent.test",
         "test/sql/quack/branch_reset_drop_files_retry.test",
