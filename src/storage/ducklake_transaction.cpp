@@ -2859,17 +2859,6 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		                 : string();
 	    });
 	auto &snapshots = merge.snapshots;
-	bool conflicts = false;
-	for (const auto &snapshot : snapshots) {
-		conflicts = conflicts || !snapshot.conflict.empty();
-	}
-	if (!conflicts && !rebase) {
-		// behind the conflicts of the plan, which show a change of the columns by main as a conflict
-		DuckLakeTransactionState::CheckMergedInlinedColumns(
-		    merge, DuckLakeBranchChain::Resolve(branches, committed.branch_id), target_head,
-		    ducklake_catalog.SupportsRowVisibility(),
-		    [&](DuckLakeSnapshot snapshot, string query) { return GetMetadataManager().Query(snapshot, query); });
-	}
 	if (dry_run) {
 		return snapshots;
 	}

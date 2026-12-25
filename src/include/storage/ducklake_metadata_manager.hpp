@@ -1158,8 +1158,8 @@ public:
 	//! The statements that tell whether an inlined data table holds a row of the segment, one per group of tables
 	static vector<string> BranchInlinedRowsQueries(const vector<Identifier> &payloads,
 	                                               const DuckLakeBranchSegment &rows);
-	//! The statement that tells whether a table of a branch holds a row, and one that is no row of it above its fork
-	static string MergedInlinedTableProbe(const Identifier &table_name, idx_t branch_id, idx_t fork);
+	//! Whether an inlined data table of a branch holds rows, rows that are not its own, and a schema the branch wrote
+	static string MergedInlinedTableProbe(const DuckLakeBranchMerge &merge, const DuckLakeMergedInlinedTable &table);
 	//! The statement that reads aggregates over the rows a branch holds in an inlined data table it registered
 	static string MergedInlinedAggregatesQuery(const Identifier &table_name, const string &select_list,
 	                                           idx_t branch_id);
@@ -1243,7 +1243,9 @@ public:
 	static string MoveBranchSnapshotsSql(const DuckLakeBranchMerge &merge);
 	//! The statements that give it the other rows of the merged branch, the changes rows as copies
 	static string MoveBranchRowsSql(const DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables);
-	//! The statements that give the inlined data tables of a rebased branch to the branch that takes its rows
+	//! The name an inlined data table of a replayed branch has once the target took it whole
+	static Identifier MovedInlinedTableName(const DuckLakeBranchMerge &merge, const DuckLakeMergedInlinedTable &table);
+	//! The statements that give the inlined data tables that move whole to the branch that takes the other rows
 	string MoveInlinedTablesSql(const DuckLakeBranchMerge &merge,
 	                            const std::function<string(const string &)> &bounded_lock_wait_sql);
 	//! Whether the catalog holds any branch besides main, false before 2.0
