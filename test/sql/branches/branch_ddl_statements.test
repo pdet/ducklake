@@ -132,7 +132,7 @@ CALL ducklake_drop_branch('dl', 'dev')
 statement ok
 CALL disable_logging()
 
-# the drop lists the ids that only dev names, of these kinds a macro alone has rows without a branch under its id
+# the drop lists the ids that only dev names, a macro and a schema have rows without a branch under their ids
 query T
 SELECT list(regexp_extract(query, 'SELECT DISTINCT r\.(\w+)_id FROM', 1) ORDER BY timestamp)
 FROM duckdb_logs_parsed('DuckLakeMetadata')
@@ -140,7 +140,7 @@ WHERE regexp_matches(query, 'SELECT DISTINCT r\.\w+ FROM \S+ducklake_\w+ r WHERE
 ----
 [schema, table, partition, sort, macro]
 
-# its batch deletes the bodies and the parameters of the macros f and h of dev ahead of the key of the branch
+# its batch deletes the bodies and the parameters of the macros f and h of dev and the options of its schemas
 query TTT
 SELECT regexp_extract_all(query, 'DELETE FROM \S+ducklake_(\w+) WHERE macro_id IN \([0-9, ]*\);', 1),
        regexp_extract_all(query, 'DELETE FROM \S+ducklake_\w+ WHERE macro_id IN \(([0-9, ]*)\);', 1),

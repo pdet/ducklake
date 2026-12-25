@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_inlined_default_order.test
-# description: a branch inlines, flushes and changes options while the Quack server sets default_order to DESC
+# description: a branch inlines, flushes and is refused an option while the Quack server sets default_order to DESC
 # group: [quack]
 
 require ducklake

@@ -97,12 +97,17 @@ endloop
 statement ok
 CALL dev.set_option('parquet_compression', 'snappy', table_name => 'born')
 
-# the commits a reset kept have no name, what they created is changed by each branch that continues from them
+# the commits the resets kept have no name, what they created is changed by each branch that continues from them
+foreach value 2 3
+
+statement ok
+INSERT INTO dev.born VALUES ({value})
+
 statement ok
 SET VARIABLE kept = (SELECT max(snapshot_id) FROM ducklake_snapshots('dev'))
 
 statement ok
-INSERT INTO dev.born VALUES (2)
+INSERT INTO dev.born VALUES ({value})
 
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => getvariable('kept'))
@@ -113,6 +118,8 @@ DETACH dev
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
 
 foreach attach,table dev,born kid,kborn
 
@@ -157,7 +164,4 @@ CALL ducklake_drop_branch('dl', '{branch}')
 
 endloop
 
-query I
-SELECT count(*) FROM meta.ducklake_metadata WHERE scope IS NOT NULL
-----
-0
+include test/template/branch_write_invariants.test_template

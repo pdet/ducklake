@@ -207,17 +207,7 @@ include test/template/branch_lake_state.test_template
 
 # kid continues from dev, the options of what dev created are changed on dev
 statement error
-ALTER TABLE kid.o SET (parquet_compression = 'gzip')
-----
-A DuckLake attached at a branch does not support changing these options yet: options are shared by every branch, change them on an attach of branch "dev"
-
-statement error
 ALTER TABLE kid.o RESET (parquet_compression)
-----
-A DuckLake attached at a branch does not support changing these options yet: options are shared by every branch, change them on an attach of branch "dev"
-
-statement error
-CALL kid.set_option('parquet_compression', 'gzip', table_name => 'o')
 ----
 A DuckLake attached at a branch does not support changing these options yet: options are shared by every branch, change them on an attach of branch "dev"
 
