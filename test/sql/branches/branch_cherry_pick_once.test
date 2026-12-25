@@ -244,7 +244,7 @@ CALL ducklake_expire_snapshots('lake', versions => [8])
 statement error
 CALL ducklake_cherry_pick('lake', 'side', 3)
 ----
-Cannot cherry pick snapshot 3 of branch "side": snapshot 8 of the attached branch inserted its rows already and was expired
+Cannot cherry pick snapshot 3 of branch "side": the attached branch may hold it already by snapshot 8, which was expired
 
 # snapshot 27 of late inserts into two tables, snapshot 28 of main picks it and keeps the row of u alone
 statement ok

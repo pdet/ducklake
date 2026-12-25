@@ -659,7 +659,7 @@ static unique_ptr<LogicalOperator> PlanCopyCheck(ClientContext &context, Binder 
 	string refusal;
 	if (copy.snapshot_expired) {
 		// a rewrite or a merge of files loses which rows an expired snapshot inserted
-		refusal = StringUtil::Format("snapshot %d of the attached branch inserted its rows already and was expired",
+		refusal = StringUtil::Format("the attached branch may hold it already by snapshot %d, which was expired",
 		                             snapshot_id);
 	} else {
 		refusal = StringUtil::Format("the attached branch holds it already by snapshot %d", snapshot_id);
