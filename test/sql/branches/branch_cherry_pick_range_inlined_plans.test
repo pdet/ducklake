@@ -104,7 +104,7 @@ statement ok
 RESET explain_output
 
 # a range that only inserts lists no deletion, one that only deletes lists no insertion
-foreach first,last,inserted,deleted,deletion_listings,insertion_listings 8,9,21,0,0,1 6,7,0,2,2,0
+foreach first,last,inserted,deleted,deletion_listings,insertion_listings 4,5,40,0,0,1 8,9,21,0,0,1 6,7,0,2,2,0
 
 statement ok
 BEGIN
