@@ -2201,6 +2201,25 @@ string DuckLakeMetadataManager::MovedSnapshotsQuery(const set<idx_t> &old_branch
 	                          GenerateIDList(old_branch_ids));
 }
 
+string DuckLakeMetadataManager::NamedSnapshotsQuery(const DuckLakeBranchChain &chain, const set<string> &names) {
+	vector<string> filters;
+	for (auto &name : names) {
+		auto branch_id = StringUtil::ToUnsigned(name);
+		auto snapshot_id = StringUtil::ToUnsigned(name.substr(name.find('.') + 1));
+		// a list that holds a longer name is passed over where it is parsed
+		filters.push_back(StringUtil::Format(
+		    "(c.branch_id = %llu AND c.snapshot_id = %llu) OR (m.old_branch_id = %llu AND m.old_snapshot_id = %llu) OR "
+		    "c.changes_made LIKE '%%:%llu.%llu%%'",
+		    branch_id, snapshot_id, branch_id, snapshot_id, branch_id, snapshot_id));
+	}
+	return StringUtil::Format(
+	    "SELECT c.branch_id, c.snapshot_id, COALESCE(c.changes_made, ''), m.old_branch_id, m.old_snapshot_id FROM "
+	    "{METADATA_CATALOG}.ducklake_snapshot_changes c LEFT JOIN {METADATA_CATALOG}.ducklake_snapshot_remap m ON "
+	    "m.branch_id = c.branch_id AND m.new_snapshot_id = c.snapshot_id WHERE %s AND c.snapshot_id <= {SNAPSHOT_ID} "
+	    "AND (%s);",
+	    ChainConjunct(chain, "c", "snapshot_id"), StringUtil::Join(filters, " OR "));
+}
+
 string DuckLakeMetadataManager::RecordMergedSnapshotsSql(const DuckLakeBranchMerge &merge) {
 	// the changes rows outlive an expiry, and the row of an earlier move says where a snapshot was first made
 	return StringUtil::Format(

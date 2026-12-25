@@ -91,6 +91,16 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'd
 ----
 3	7	NULL
 
+# so main picks 3 of dev, which brings no row that main holds
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+
+statement ok
+ROLLBACK
+
 # 7 of main picks 3 of half too, it is met in the table that both name and not in the one dev wrote itself
 statement ok
 CALL ducklake_cherry_pick('lake', 'half', 3)

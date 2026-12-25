@@ -233,20 +233,29 @@ SELECT list(id ORDER BY id) FROM lake.t
 [5, 12, 20]
 
 # snapshot 5 of dev lists the delete its transaction tried, a pick by main passes the entry and writes the row
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE id = 20
+
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 5)
 ----
 main	t	1	0	0
 
+statement ok
+COMMIT
+
 query I
 SELECT list(id ORDER BY id) FROM lake.t
 ----
-[5, 12, 20, 20]
+[5, 12, 20]
 
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 11
 ----
-inserted_into_table:1,inserted_into_table:1:1.5,inserted_into_table:1:0.10
+inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.5,inserted_into_table:1:0.10
 
 # kid continues from snapshot 11 of main, its pick of snapshot 5 of dev lands as a commit of kid without the entry
 statement ok
@@ -256,20 +265,29 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
 
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM kid.t WHERE id = 20
+
 query TTIII
 CALL ducklake_cherry_pick('kid', 'dev', 5)
 ----
 main	t	1	0	0
 
+statement ok
+COMMIT
+
 query I
 SELECT list(id ORDER BY id) FROM kid.t
 ----
-[5, 12, 20, 20, 20]
+[5, 12, 20]
 
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2
 ----
-12	inserted_into_table:1,inserted_into_table:1:1.5,inserted_into_table:1:0.10
+12	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.5,inserted_into_table:1:0.10
 
 include test/template/branch_write_invariants.test_template
 

@@ -197,18 +197,22 @@ FROM dev_feed() ORDER BY snapshot_id, row_id, change_type
 4	2	update_preimage	3	c
 4	3	delete	4	d
 
-# a statement holds the five functions and a pick, each of them counts what was committed in front of it
+# snapshot 5 of dev inserts a row
+statement ok
+INSERT INTO dev.t VALUES (12, 'z')
+
+# a statement holds the five functions and the pick of 5, each of them counts what was committed in front of it
 query IIIIII
 SELECT p.rows_inserted, (SELECT snapshot_id FROM ducklake_shared_snapshot('lake', 'dev')),
     (SELECT count(*) FROM ducklake_snapshots_since('lake', 'dev')),
     (SELECT count(*) FROM ducklake_table_insertions_since('lake', 'main', 't', 'dev')),
     (SELECT count(*) FROM ducklake_table_deletions_since('lake', 'main', 't', 'dev')),
     (SELECT count(*) FROM ducklake_table_changes_since('lake', 'main', 't', 'dev'))
-FROM ducklake_cherry_pick('lake', 'dev', 3) p
+FROM ducklake_cherry_pick('lake', 'dev', 5) p
 ----
-2	2	4	4	2	6
+1	2	4	4	2	6
 
-# that pick is step 7 of main, which holds the two rows of snapshot 3 of dev twice
+# that pick is step 7 of main
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots_since('lake', 'dev')
 ----
@@ -224,10 +228,9 @@ query IIIT
 SELECT snapshot_id, rowid, i, v FROM ducklake_table_changes_since('lake', 'main', 't', 'dev') WHERE snapshot_id > 6
 ORDER BY rowid
 ----
-7	11	10	x
-7	12	11	y
+7	12	12	z
 
-# dev reads what it read in front of the picks
+# no pick changed what dev reads
 query II
 FROM ducklake_shared_snapshot('dev', 'main')
 ----
@@ -236,7 +239,7 @@ FROM ducklake_shared_snapshot('dev', 'main')
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots_since('dev', 'main')
 ----
-[3, 4]
+[3, 4, 5]
 
 query IITIT
 FROM dev_feed() ORDER BY snapshot_id, row_id, change_type
@@ -246,6 +249,7 @@ FROM dev_feed() ORDER BY snapshot_id, row_id, change_type
 4	2	update_postimage	3	C
 4	2	update_preimage	3	c
 4	3	delete	4	d
+5	11	insert	12	z
 
 statement ok
 DETACH dev

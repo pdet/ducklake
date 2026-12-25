@@ -137,9 +137,18 @@ ORDER BY snapshot_id
 13	inserted_into_table:1
 14	merged_branch:"gone"
 
-# dev picks 11 of main as its snapshot 10, main made that commit though it is a pick itself
+# dev picks 11 of main as its snapshot 10, main made that commit though it is a pick itself, dev deletes its own copy
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 30
+
 statement ok
 CALL ducklake_cherry_pick('dev', 'main', 11)
+
+statement ok
+COMMIT
 
 # a pick is found by the name its commit has behind the rebase and behind the merge
 query IIT
@@ -171,7 +180,7 @@ WHERE regexp_matches(query, 'FROM \S+ducklake_snapshot_remap WHERE old_branch_id
 2, 3, 4
 1, 2
 
-# late continues from snapshot 14 of main and picks 3 of dev, which holds snapshot 7 of main
+# late continues from snapshot 14 of main and picks 3 of dev, which holds snapshot 7 of main, behind a delete of its row
 statement ok
 CALL ducklake_create_branch('lake', 'late')
 
@@ -180,9 +189,18 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TE
     METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
+BEGIN
+
+statement ok
+DELETE FROM late.t WHERE i = 11
+
+statement ok
 CALL ducklake_cherry_pick('late', 'dev', 3)
 
-# a commit of main at or below the fork is part of both sides, the second copy of its row lands
+statement ok
+COMMIT
+
+# a commit of main at or below the fork is part of both sides, the pick of it lands
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'late')
 ----
@@ -205,7 +223,6 @@ query IT
 SELECT i, v FROM lake.t WHERE i > 2 ORDER BY i
 ----
 10	main
-11	main
 11	main
 20	dev
 30	src

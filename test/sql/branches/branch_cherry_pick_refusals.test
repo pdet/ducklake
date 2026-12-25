@@ -539,21 +539,22 @@ statement ok
 DELETE FROM tmp USING ducklake_cherry_pick('lake', 'dev', 6) p WHERE tmp.i = p.rows_inserted
 
 statement ok
-UPDATE tmp SET i = 100 FROM ducklake_cherry_pick('lake', 'dev', 6) p WHERE tmp.i = p.rows_inserted + 1
+UPDATE tmp SET i = 100 FROM ducklake_cherry_pick('lake', 'dev', 7) p WHERE tmp.i = p.rows_inserted + 1
 
 statement ok
-MERGE INTO tmp USING ducklake_cherry_pick('lake', 'dev', 6) p ON tmp.i = p.rows_inserted - 1 WHEN MATCHED THEN DELETE
+MERGE INTO tmp USING ducklake_cherry_pick('lake', 'dev', 8) p ON tmp.i = p.rows_inserted - 1 WHEN MATCHED THEN DELETE
 
 # so does a SELECT whose WITH clause holds such a DELETE
 query TTIII
-WITH d AS (DELETE FROM tmp WHERE i = 100) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
+WITH d AS (DELETE FROM tmp WHERE i = 100) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 9)
 ----
-main	t	1	0	0
+main	n	1	0	0
 
-query TT
-SELECT (SELECT list(i ORDER BY i) FROM tmp), (SELECT list(id ORDER BY id) FROM lake.t)
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM tmp), (SELECT list(id ORDER BY id) FROM lake.t),
+    (SELECT list(k ORDER BY k) FROM lake.n)
 ----
-[3, 4]	[1, 10, 10, 10, 10]
+[3, 4]	[1, 10]	[1, 2, 3, 4]
 
 statement ok
 ROLLBACK
@@ -577,15 +578,16 @@ statement ok
 INSERT INTO lake.t SELECT 100, table_name FROM ducklake_cherry_pick('lake', 'dev', 6)
 
 statement ok
-CREATE TABLE lake.kept AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
+CREATE TABLE lake.kept AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 7)
 
 statement ok
-COPY (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)) TO '{TEST_DIR}/{BASE_TEST_NAME}_kept.csv'
+COPY (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 8)) TO '{TEST_DIR}/{BASE_TEST_NAME}_kept.csv'
 
-query TT
-SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT list(table_name) FROM lake.kept)
+query TTT
+SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT list(table_name) FROM lake.kept),
+    (SELECT list(k ORDER BY k) FROM lake.n)
 ----
-[1, 10, 10, 10, 100]	[t]
+[1, 10, 100]	[n]	[1, 2, 3]
 
 # a DELETE and an UPDATE of the transaction behind those picks are planned without a pick and land
 statement ok
@@ -597,7 +599,7 @@ UPDATE lake.t SET s = 'u' WHERE id = 1
 query T
 SELECT list((id, s) ORDER BY id) FROM lake.t
 ----
-[(1, u), (10, x), (10, x), (10, x)]
+[(1, u), (10, x)]
 
 statement ok
 ROLLBACK
@@ -612,15 +614,15 @@ WITH i AS (INSERT INTO lake.t VALUES (7, 'i')) SELECT * FROM ducklake_cherry_pic
 main	t	1	0	0
 
 query TTIII
-WITH p AS (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)), i AS (INSERT INTO lake.t VALUES (8, 'j'))
+WITH p AS (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 7)), i AS (INSERT INTO lake.t VALUES (8, 'j'))
 SELECT * FROM p
 ----
-main	t	1	0	0
+main	n	1	0	0
 
 query I
 SELECT list(id ORDER BY id) FROM lake.t
 ----
-[1, 7, 8, 10, 10]
+[1, 7, 8, 10]
 
 statement ok
 ROLLBACK
@@ -799,16 +801,16 @@ EXECUTE bound_pick
 ----
 main	t	1	0	0
 
-# executed again the prepared pick binds again and lands again
-query TTIII
-EXECUTE bound_pick
-----
-main	t	1	0	0
-
 query II
 SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT count(*) FROM lake.gone)
 ----
-[1, 10, 10]	1
+[1, 10]	1
+
+# executed again the prepared pick binds again and is refused as the same call is
+statement error
+EXECUTE bound_pick
+----
+Cannot cherry pick snapshot 6 of branch "dev": this transaction picked it already
 
 statement ok
 ROLLBACK
@@ -1203,13 +1205,13 @@ SELECT rowid, k, p.a, d IS NULL, c FROM lake.n ORDER BY rowid
 0	1	1	false	1
 5	3	3	true	3
 
-# the list of snapshot 8 names t as well by hand, a table of the list without rows returns zeros beside one with rows
+# the list of snapshot 7 names t as well by hand, a table of the list without rows returns zeros beside one with rows
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1,inserted_into_table:2'
-    WHERE snapshot_id = 8 AND branch_id = 1
+    WHERE snapshot_id = 7 AND branch_id = 1
 
 query TTIII
-CALL ducklake_cherry_pick('lake', 'dev', 8)
+CALL ducklake_cherry_pick('lake', 'dev', 7)
 ----
 main	t	0	0	0
 main	n	1	0	0
@@ -1218,7 +1220,7 @@ main	n	1	0	0
 query I
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 1
 ----
-inserted_into_table:2,inserted_into_table:2:1.8
+inserted_into_table:2,inserted_into_table:2:1.7
 
 query I
 SELECT list(id ORDER BY id) FROM lake.t
@@ -1320,7 +1322,7 @@ SELECT rowid, k, p.a, d IS NULL, c FROM lake.n ORDER BY rowid
 ----
 0	1	1	false	1
 5	3	3	true	3
-6	3	3	true	3
+6	2	NULL	false	2
 7	5	NULL	false	5
 
 # dev gets a column by hand in its snapshot 7, its commits from there on wrote other columns than main holds

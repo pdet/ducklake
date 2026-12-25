@@ -3,7 +3,7 @@
 statement ok
 CREATE TABLE lake.t (id INTEGER, a INTEGER)
 
-# dev is branch 1 and low is branch 2, both continue from snapshot 1 of main and insert a row in their snapshot 2
+# dev is branch 1 and low is branch 2, both continue from snapshot 1 of main and insert a row in their snapshots 2 and 3
 foreach name dev low
 
 statement ok
@@ -15,6 +15,9 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_
 
 statement ok
 INSERT INTO {name}.t VALUES (10, 10)
+
+statement ok
+INSERT INTO {name}.t VALUES (11, 11)
 
 statement ok
 DETACH {name}
@@ -29,6 +32,7 @@ query IIT con1
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('{other}', 'dev')
 ----
 2	4	NULL
+3	5	NULL
 
 statement ok
 CALL ducklake_cherry_pick('lake', 'dev', 2)
@@ -46,6 +50,7 @@ query IIT con1
 SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('{other}', 'low')
 ----
 2	5	NULL
+3	6	NULL
 
 statement ok
 CALL ducklake_cherry_pick('lake', 'low', 2)
@@ -60,7 +65,7 @@ statement ok con1
 BEGIN
 
 statement ok con1
-CALL ducklake_cherry_pick('lake', 'low', 2)
+CALL ducklake_cherry_pick('lake', 'low', 3)
 
 statement ok
 INSERT INTO lake.t VALUES (20, 20)
@@ -75,7 +80,7 @@ ORDER BY snapshot_id
 4	inserted_into_table:1,inserted_into_table:1:1.2
 5	inserted_into_table:1,inserted_into_table:1:2.2
 6	inserted_into_table:1
-7	inserted_into_table:1,inserted_into_table:1:2.2
+7	inserted_into_table:1,inserted_into_table:1:2.3
 
 # side is branch 3, it picks snapshot 6 of main behind the call of its merge, whose commit ends
 statement ok

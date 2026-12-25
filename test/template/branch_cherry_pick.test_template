@@ -292,6 +292,9 @@ BEGIN
 statement ok
 CALL ducklake_set_commit_message('lake', 'me', 'mine')
 
+statement ok
+DELETE FROM lake.t WHERE id IN (20, 21, 30)
+
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 5)
 ----
@@ -300,9 +303,18 @@ main	t	1	0	0
 statement ok
 COMMIT
 
+# of its two picks the rows of the first are deleted and that of the second is there, so it is not picked again
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+Cannot cherry pick snapshot 5 of branch "dev": the attached branch holds it already by snapshot 6, delete the rows it inserted into table "t" first to cherry pick it again
+
 # a message the transaction sets behind the pick replaces the one of the picked commit
 statement ok
 BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE id = 12
 
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 3)
@@ -325,11 +337,11 @@ query ITTTT
 SELECT snapshot_id, changes, author, commit_message, commit_extra_info FROM ducklake_snapshots('lake')
 WHERE snapshot_id >= 6 ORDER BY snapshot_id
 ----
-6	{tables_inserted_into=[1]}	me	mine	NULL
-7	{tables_inserted_into=[1]}	late	after	mine too
+6	{tables_inserted_into=[1], tables_deleted_from=[1]}	me	mine	NULL
+7	{tables_inserted_into=[1], tables_deleted_from=[1]}	late	after	mine too
 8	{tables_inserted_into=[1]}	NULL	NULL	no author
 
-# a commit picked a second time stands twice under row ids of its own
+# rows picked again take new row ids
 query IIIT
 SELECT rowid, id, a, s FROM lake.t WHERE rowid > 26 ORDER BY rowid
 ----
@@ -346,15 +358,33 @@ CALL ducklake_cherry_pick('lake', 'dev', 6)
 ----
 Commit Information for the snapshot is required but has not been provided
 
-statement error
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE id = 50
+
+statement ok
 CALL ducklake_cherry_pick('lake', 'dev', 7)
+
+statement error
+COMMIT
 ----
 Commit Information for the snapshot is required but has not been provided
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE id = 12
 
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 3)
 ----
 main	t	1	0	0
+
+statement ok
+COMMIT
 
 statement ok
 BEGIN
@@ -386,6 +416,12 @@ query I
 SELECT list(id ORDER BY id) FROM lake.t WHERE id = 40
 ----
 [40]
+
+# the same pick again is refused in one transaction
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+Cannot cherry pick snapshot 6 of branch "dev": this transaction picked it already
 
 statement ok
 ROLLBACK
@@ -469,6 +505,9 @@ SELECT rowid, id, a, s FROM lake.t WHERE rowid > 45 ORDER BY rowid
 statement ok
 BEGIN
 
+statement ok
+DELETE FROM lake.t WHERE id IN (40, 50)
+
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 7)
 ----
@@ -484,6 +523,9 @@ COMMIT
 
 statement ok
 BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE id IN (40, 50)
 
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 6)
@@ -501,6 +543,9 @@ COMMIT
 # the first picked commit with an author gives all three values, behind extra info alone and ahead of another author
 statement ok
 BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE id IN (12, 30, 40, 50)
 
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 7)
@@ -524,15 +569,15 @@ query ITTTT
 SELECT snapshot_id, changes, author, commit_message, commit_extra_info FROM ducklake_snapshots('lake')
 WHERE snapshot_id >= 15 ORDER BY snapshot_id
 ----
-15	{tables_inserted_into=[1]}	NULL	NULL	no author
-16	{tables_inserted_into=[1]}	NULL	NULL	no author
-17	{tables_inserted_into=[1]}	ann	first	NULL
+15	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	NULL	no author
+16	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	NULL	no author
+17	{tables_inserted_into=[1], tables_deleted_from=[1]}	ann	first	NULL
 
 # every row of main has a row id of its own, dev reads what it read
 query II
 SELECT count(*), count(DISTINCT rowid) FROM lake.t
 ----
-37	37
+24	24
 
 query II
 SELECT (SELECT id FROM dev_at.current_snapshot()), (SELECT count(*) FROM dev_at.t)
@@ -1009,6 +1054,10 @@ SELECT id, s FROM inlining.w ORDER BY id
 7	g
 8	h
 
+# the picks below land the rows of the first and the last commit again
+statement ok
+DELETE FROM inlining.t WHERE id IN (12, 30, 50)
+
 statement ok
 COMMIT
 
@@ -1030,7 +1079,7 @@ t
 
 query T
 SELECT 'set' FROM ducklake_set_commit_message('lake', 'me', 'ahead')
-UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 5)
+UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 6)
 ----
 t
 

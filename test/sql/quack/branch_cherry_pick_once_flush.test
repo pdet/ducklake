@@ -1,0 +1,82 @@
+# name: test/sql/quack/branch_cherry_pick_once_flush.test
+# description: on Quack a second pick of a commit finds its inlined row while another connection flushes it to a file
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+# dev continues from snapshot 1 of main, snapshot 3 of main is a pick of its snapshot 2 and holds the row inlined
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS src (METADATA_CATALOG 'meta_branches', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO src.t VALUES (10)
+
+statement ok
+DETACH src
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 2)
+
+# other is a second attach of main, the gate holds an armed read of a table in the server until its release
+include test/template/branch_cherry_pick_quack_read_gate.test_template
+
+statement ok
+FROM on_server(hold_reads('ducklake_inlined_data_tables'))
+
+statement ok
+FROM on_server(arm_read(1))
+
+# the flush lands between two reads of the snapshot that holds the row
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 2)
+----
+the attached branch holds it already by snapshot 3
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_inlined_data_tables'))
+
+onlyif threadid=1
+query TTI
+CALL ducklake_flush_inlined_data('other')
+----
+main	t	1
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query II
+SELECT i, snapshot_id FROM lake.t
+----
+10	3
+
+statement ok
+DETACH lake

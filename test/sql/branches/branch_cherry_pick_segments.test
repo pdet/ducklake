@@ -252,7 +252,15 @@ CALL ducklake_cherry_pick('lake', 'dev', 11)
 ----
 No snapshot found at version 11 of branch "dev"
 
-# an insert below the cap is picked through the retired id again, its rows stand twice
+# main holds an insert below the cap by its pick ahead of the reset, behind a delete it is picked through the retired id
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+Cannot cherry pick snapshot 5 of branch "dev": the attached branch holds it already by snapshot 5, delete the rows it inserted into table "c" first to cherry pick it again
+
+statement ok
+DELETE FROM lake.c WHERE i < 3
+
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 5)
 ----
@@ -261,7 +269,7 @@ main	c	2	0	0
 query I
 SELECT list(i ORDER BY rowid) FROM lake.c
 ----
-[1, 2, 3, 4, 1, 2]
+[3, 4, 1, 2]
 
 # dev reads what it read
 query III

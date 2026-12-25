@@ -2876,6 +2876,16 @@ void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit) {
 	commit.snapshots_found = true;
 }
 
+map<TableIndex, map<idx_t, DuckLakePickedCommit>>
+DuckLakeTransaction::ReadPickedCopies(const DuckLakePickedCommit &commit) {
+	auto read = [&](string query) {
+		auto result = GetMetadataManager().Query(GetSnapshot(), query);
+		result->ThrowIfError("Failed to read the changes of the attached branch from DuckLake: ");
+		return result;
+	};
+	return DuckLakeTransactionState::HeldInserts(read, ducklake_catalog.AttachedChain(), commit);
+}
+
 void DuckLakeTransaction::CheckPickedSource(const DuckLakePickedCommit &commit) {
 	auto &metadata_manager = GetMetadataManager();
 	set<pair<idx_t, idx_t>> existing;
@@ -2932,8 +2942,11 @@ void DuckLakeTransaction::BindWithoutPick(ClientContext &context, const string &
 	queries.emplace_back(context);
 }
 
-void DuckLakeTransaction::BeginPick() {
+void DuckLakeTransaction::BeginPick(const DuckLakePickedCommit &commit) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
+	if (state->InsertsPicked(commit)) {
+		ThrowCannotCherryPick(commit, "this transaction picked it already");
+	}
 	state->picks_in_flight++;
 }
 

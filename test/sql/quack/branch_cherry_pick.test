@@ -45,7 +45,10 @@ statement ok
 CREATE MACRO server_commits() AS (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
     WHERE contains(query, 'ducklake_commit('))
 
-# a pick of the commit of dev that inserts 20 into t8 lands a second time
+# a pick of the commit of dev that inserts 20 into t8, behind a delete of the row main holds of it
+statement ok
+DELETE FROM lake.t8 WHERE id = 20
+
 statement ok
 CALL truncate_duckdb_logs()
 
@@ -150,7 +153,7 @@ snapshot id_counter branch table_stats table_column_stats data_file file_visibil
 query I
 SELECT list(id ORDER BY rowid) FROM lake.t8
 ----
-[1, 2, 3, 4, 23, 5, 20, 31, 20, 6, 7]
+[1, 2, 3, 4, 23, 5, 31, 20, 6, 7]
 
 query I
 SELECT list(id ORDER BY rowid) FROM lake.t12

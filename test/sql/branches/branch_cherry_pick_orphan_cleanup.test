@@ -133,6 +133,10 @@ SELECT unnamed_files(), (SELECT v FROM lake.t WHERE i = 7)
 statement ok
 UPDATE lake.t SET v = 'a' || i WHERE i < 10
 
+# behind a delete of its row of s the call lands it again
+statement ok
+DELETE FROM lake.far.s WHERE i = 100
+
 statement ok
 SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/**'))
 

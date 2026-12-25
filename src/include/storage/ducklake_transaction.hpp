@@ -441,6 +441,8 @@ public:
 	shared_ptr<DuckLakePickedCommit> BindPickedCommit(const string &branch_name, idx_t snapshot_id);
 	//! Reads the bound commit and the snapshot before it over the chain of its branch, fails unless it is picked
 	void ReadPickedCommit(DuckLakePickedCommit &commit);
+	//! Reads the snapshots of the attached branch that hold inserts of the bound commit, by table and id
+	map<TableIndex, map<idx_t, DuckLakePickedCommit>> ReadPickedCopies(const DuckLakePickedCommit &commit);
 	//! Fails with a conflict when the branch of the bound commit or a snapshot row that its read found is gone since
 	void CheckPickedSource(const DuckLakePickedCommit &commit);
 	//! Notes that the client plans a cherry pick, fails in a shared transaction or while a query with a note runs
@@ -452,7 +454,7 @@ public:
 	//! Whether the error refuses a function or a scan because a cherry pick runs beside it
 	static bool IsRefusedBesidePick(const std::exception &ex);
 	//! Notes that the steps of a cherry pick begin to run, the transaction commits only once the pick is recorded
-	void BeginPick();
+	void BeginPick(const DuckLakePickedCommit &commit);
 	//! Records a pick, whose commit takes the author, message and extra info of the picked commit if it has none
 	void AddPickedCommit(const DuckLakePickedCommit &commit);
 	//! Whether this transaction picked a commit, whose snapshots every attempt of its commit reads

@@ -1129,6 +1129,27 @@ string PickedSnapshotName(idx_t branch_id, idx_t snapshot_id) {
 	return StringUtil::Format("%d.%d", branch_id, snapshot_id);
 }
 
+//! The tables a commit inserted into, each with every name under which its change there is known
+set<pair<string, TableIndex>> NamedInserts(const DuckLakePickedCommit &commit) {
+	auto changes = SnapshotChangeInformation::ParseChangesMade(commit.changes_made);
+	auto &tables = changes.inserted_tables;
+	tables.insert(changes.tables_inserted_inlined.begin(), changes.tables_inserted_inlined.end());
+	auto snapshots = commit.moved_from;
+	snapshots.emplace_back(commit.snapshot.branch_id, commit.snapshot.snapshot_id);
+	set<pair<string, TableIndex>> inserts;
+	for (auto &table_id : tables) {
+		for (auto &snapshot : snapshots) {
+			inserts.emplace(PickedSnapshotName(snapshot.first, snapshot.second), table_id);
+		}
+		for (auto &picked : changes.picked_snapshots) {
+			if (picked.second.count(table_id) > 0) {
+				inserts.emplace(picked.first, table_id);
+			}
+		}
+	}
+	return inserts;
+}
+
 //! What a snapshot of one side of a merge changed
 struct MergeSideSnapshot {
 	idx_t snapshot_id = 0;
@@ -1420,6 +1441,54 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 }
 
 } // namespace
+
+map<TableIndex, map<idx_t, DuckLakePickedCommit>>
+DuckLakeTransactionState::HeldInserts(const std::function<unique_ptr<QueryResult>(string)> &executor,
+                                      const DuckLakeBranchChain &chain, const DuckLakePickedCommit &commit) {
+	map<TableIndex, map<idx_t, DuckLakePickedCommit>> held;
+	auto inserts = NamedInserts(commit);
+	set<string> names;
+	for (auto &insert : inserts) {
+		names.insert(insert.first);
+	}
+	if (names.empty()) {
+		// the check of the removed rows answers for a commit that inserted none
+		return held;
+	}
+	auto result = executor(DuckLakeMetadataManager::NamedSnapshotsQuery(chain, names));
+	for (auto &row : *result) {
+		DuckLakePickedCommit copy;
+		copy.chain = chain;
+		copy.snapshot.branch_id = row.GetValue<idx_t>(0);
+		copy.snapshot.snapshot_id = row.GetValue<idx_t>(1);
+		copy.changes_made = row.GetValue<string>(2);
+		if (!row.IsNull(3)) {
+			copy.moved_from.emplace_back(row.GetValue<idx_t>(3), row.GetValue<idx_t>(4));
+		}
+		for (auto &insert : NamedInserts(copy)) {
+			if (inserts.count(insert) > 0) {
+				held[insert.second].emplace(copy.snapshot.snapshot_id, copy);
+			}
+		}
+	}
+	return held;
+}
+
+bool DuckLakeTransactionState::InsertsPicked(const DuckLakePickedCommit &commit) const {
+	TransactionChangeInformation changes;
+	AddDataChanges(changes);
+	auto inserts = NamedInserts(commit);
+	for (auto &earlier : picked_commits) {
+		for (auto &insert : NamedInserts(earlier)) {
+			// a pick whose rows the transaction deleted again can leave no insert
+			if (inserts.count(insert) > 0 && (changes.tables_inserted_into.count(insert.second) > 0 ||
+			                                  changes.tables_inserted_inlined.count(insert.second) > 0)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
 
 //! Whether other transactions deleted from or compacted one of the tables
 static void GetOtherFileChanges(const set<TableIndex> &tables, const SnapshotChangeInformation &other_changes,

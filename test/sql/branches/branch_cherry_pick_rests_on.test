@@ -438,22 +438,11 @@ snapshot 4 of branch "dev": it updates row 0 of table "t", which the attached br
 statement ok
 ROLLBACK
 
-# a PIVOT without an IN list is two statements of the engine, each runs the call, a commit that inserts lands twice
-statement ok
-BEGIN
-
-query TIII
+# a PIVOT without an IN list is two statements of the engine, each runs the call, the second run is refused
+statement error
 PIVOT (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 8)) ON table_name USING sum(rows_inserted)
 ----
-main	0	0	2
-
-query II
-SELECT count(*), count(DISTINCT rowid) FROM lake.t WHERE id IN (10, 11)
-----
-4	4
-
-statement ok
-ROLLBACK
+Cannot cherry pick snapshot 8 of branch "dev": this transaction picked it already
 
 # a commit that deletes is refused by the check of the second of the two, which finds its row gone
 statement error
@@ -905,16 +894,19 @@ CALL ducklake_cherry_pick('lake', 'dev', 9)
 ----
 Cannot cherry pick snapshot 9 of branch "dev": it deletes row 1 of table "t", which the attached branch does not hold
 
-# a second pick of a commit that only inserts lands, its rows stand twice under row ids of their own
+# so is a second pick of a commit that only inserts, main inserts rows of the same values by hand
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 8)
 ----
 main	t	2	0	0
 
-query TTIII
+statement error
 CALL ducklake_cherry_pick('lake', 'dev', 8)
 ----
-main	t	2	0	0
+snapshot 8 of branch "dev": the attached branch holds it already by snapshot 7, delete the rows it inserted into table "t" first to cherry pick it again
+
+statement ok
+INSERT INTO lake.t VALUES (10, 10, 10), (11, 11, 11)
 
 query IIII
 SELECT rowid, id, a, b FROM lake.t ORDER BY rowid
@@ -1078,6 +1070,9 @@ BEGIN
 statement ok
 INSERT INTO lake.o VALUES (77)
 
+statement ok
+DELETE FROM lake.t WHERE id IN (10, 11)
+
 query II
 SELECT p.rows_inserted, (SELECT count(*) FROM pragma_table_info('rows_of_t') WHERE p.rows_inserted >= 0)
 FROM ducklake_cherry_pick('lake', 'dev', 8) p
@@ -1090,11 +1085,14 @@ COMMIT
 query TT
 SELECT (SELECT list(id ORDER BY rowid) FROM lake.t), (SELECT list(id ORDER BY id) FROM lake.o)
 ----
-[1, 10, 11, 10, 10, 11]	[2, 77]
+[1, 10, 11]	[2, 77]
 
 # the columns of the two views over calls are listed behind a pick that has ended, which lands once
 statement ok
 BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE id IN (10, 11)
 
 query III
 WITH p AS MATERIALIZED (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 8))
@@ -1109,7 +1107,7 @@ COMMIT
 query T
 SELECT list(id ORDER BY rowid) FROM lake.t
 ----
-[1, 10, 11, 10, 10, 11, 10, 11]
+[1, 10, 11]
 
 statement ok
 RESET default_transaction_invalidation_policy
@@ -1138,6 +1136,9 @@ rows_view	3
 # the columns of the view over the table are listed beside a pick, which is no scan of the table
 statement ok
 BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE id IN (10, 11)
 
 query II
 SELECT p.rows_inserted, (SELECT count(*) FROM pragma_table_info('lake.rows_view'))

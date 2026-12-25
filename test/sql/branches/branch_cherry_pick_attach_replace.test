@@ -54,6 +54,9 @@ statement ok
 INSERT INTO src.t VALUES (21, 'p')
 
 statement ok
+INSERT INTO src.t VALUES (22, 'q')
+
+statement ok
 DETACH src
 
 # the number 4 names a commit of each lineage
@@ -67,6 +70,7 @@ SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes 
 1	5	inserted_into_table:1
 2	4	inserted_into_table:1
 2	5	inserted_into_table:1
+2	6	inserted_into_table:1
 
 # the commits of main behind the two branch rows
 statement ok
@@ -110,7 +114,7 @@ FROM dev_commits()
 query IIT
 SELECT rowid, i, v FROM lake.t WHERE i > 12
 ----
-10	20	o
+11	20	o
 
 # the alias moved back by a statement that names no branch, the call reads the chain of dev and writes main
 statement ok
@@ -160,7 +164,7 @@ SELECT rowid, i, v FROM lake.t ORDER BY rowid
 1	2	b
 2	3	C
 3	4	d
-12	20	o
+13	20	o
 
 # a transaction moves the alias from a branch to main and picks, the call lands on main with its commit
 statement ok
@@ -272,14 +276,14 @@ dev	9
 
 # the name still reaches the attach of main in that transaction, a second call lands beside the first
 query TTIII con1
-CALL ducklake_cherry_pick('lake', 'other', 5)
+CALL ducklake_cherry_pick('lake', 'other', 6)
 ----
 main	t	1	0	0
 
 query I con1
 SELECT list(i ORDER BY i) FROM lake.t WHERE i > 11
 ----
-[12, 20, 21, 21]
+[12, 20, 21, 22]
 
 statement ok con1
 COMMIT
@@ -291,10 +295,10 @@ FROM main_commits() ORDER BY snapshot_id
 5	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.4,deleted_from_table:1:1.4
 6	inserted_into_table:1,inserted_into_table:1:2.4
 7	inserted_into_table:1,inserted_into_table:1:2.5
-8	inserted_into_table:1,inserted_into_table:1:1.5,inserted_into_table:1:2.5
+8	inserted_into_table:1,inserted_into_table:1:1.5,inserted_into_table:1:2.6
 
 query TTIII con1
-CALL ducklake_cherry_pick('lake', 'other', 5)
+CALL ducklake_cherry_pick('lake', 'other', 6)
 ----
 main	t	1	0	0
 
@@ -307,14 +311,15 @@ SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes 
 1	5	inserted_into_table:1
 1	6	inserted_into_table:1,inserted_into_table:1:2.4
 1	7	inserted_into_table:1,inserted_into_table:1:2.5
-1	8	inserted_into_table:1,inserted_into_table:1:2.5
+1	8	inserted_into_table:1,inserted_into_table:1:2.6
 2	4	inserted_into_table:1
 2	5	inserted_into_table:1
+2	6	inserted_into_table:1
 
 query I con1
 SELECT list(i ORDER BY i) FROM lake.t WHERE i > 12
 ----
-[20, 21, 21]
+[20, 21, 22]
 
 # an attach of main reads the rows of the picks
 statement ok
@@ -323,7 +328,7 @@ ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'me
 query I
 SELECT list(i ORDER BY i) FROM lake.t
 ----
-[1, 2, 3, 4, 12, 20, 21, 21]
+[1, 2, 3, 4, 12, 20, 21, 22]
 
 include test/template/branch_write_invariants.test_template
 
