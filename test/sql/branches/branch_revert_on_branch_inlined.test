@@ -48,7 +48,7 @@ UPDATE dev.t SET v = 'E' WHERE i = 5
 statement ok
 DELETE FROM dev.t WHERE i = 6
 
-# each commit of inlined rows of the branch is undone, the latest first
+# the delete and the update of inlined rows of the branch are undone, the latest first
 query TTIII
 CALL ducklake_revert('dev', 8)
 ----
@@ -82,7 +82,7 @@ ORDER BY snapshot_id
 10	1	inlined_insert:1,inlined_delete:1
 11	1	inlined_insert:1
 
-# the insert and the update of a row that main inlined would delete a row of main and are refused as any delete of it
+# undoing the insert or the update of main would delete a row that main inlined, which a branch cannot do yet
 foreach snapshot 3 4
 
 statement error
