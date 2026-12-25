@@ -1,0 +1,187 @@
+# name: test/sql/branches/branch_merge_resolve_table_changes_history.test
+# description: what the snapshots of a merge show that left changes of the branch to tables to main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 and 2
+foreach name kept gone
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1), (2)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'since', version => 4)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch makes own, id 3, and made, id 4
+statement ok
+CREATE TABLE dev.own AS SELECT 7 AS i
+
+statement ok
+ALTER TABLE dev.kept ADD COLUMN x INTEGER
+
+statement ok
+INSERT INTO dev.kept VALUES (3, 3)
+
+statement ok
+DELETE FROM dev.kept WHERE i = 1
+
+statement ok
+DROP TABLE dev.gone
+
+statement ok
+CREATE TABLE dev.made AS SELECT 8 AS i
+
+statement ok
+INSERT INTO dev.own VALUES (9)
+
+statement ok
+DETACH dev
+
+# main alters both tables and makes its own table made
+foreach name kept gone
+
+statement ok
+ALTER TABLE dl.{name} ADD COLUMN m INTEGER
+
+statement ok
+INSERT INTO dl.{name} VALUES (4, 4)
+
+endloop
+
+statement ok
+CREATE TABLE dl.made (k VARCHAR)
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main', 2: 'main', 4: 'main'})
+----
+6	12	{tables_created=[main.own], tables_inserted_into=[3]}	NULL	{}
+7	13	{}	NULL	{main=[1]}
+8	14	{}	NULL	{main=[1]}
+9	15	{}	NULL	{main=[1]}
+10	16	{}	NULL	{main=[2]}
+11	17	{}	NULL	{main=[4]}
+12	18	{tables_inserted_into=[3]}	NULL	{}
+
+# the listing of the snapshots names the tables that took main in the one the merge made
+query IT
+SELECT snapshot_id, changes FROM dl.snapshots() WHERE snapshot_id > 11 ORDER BY snapshot_id
+----
+12	{tables_created=[main.own], tables_inserted_into=[3]}
+13	{}
+14	{}
+15	{}
+16	{}
+17	{}
+18	{tables_inserted_into=[3]}
+19	{branches_merged=[dev], tables_resolved_main=[1, 2, 4]}
+
+# at each replayed snapshot the tables of main read as main had them
+loop version 12 20
+
+query IIII
+SELECT count(*), count(m), sum(i), sum(m) FROM dl.kept AT (VERSION => {version})
+----
+3	1	7	4
+
+query IIII
+SELECT count(*), count(m), sum(i), sum(m) FROM dl.gone AT (VERSION => {version})
+----
+3	1	7	4
+
+query I
+SELECT count(k) FROM dl.made AT (VERSION => {version})
+----
+0
+
+endloop
+
+# own stands from its first snapshot on
+query II
+SELECT (SELECT list(i) FROM dl.own AT (VERSION => 12)), (SELECT list(i ORDER BY i) FROM dl.own AT (VERSION => 18))
+----
+[7]	[7, 9]
+
+# the feeds hold what landed and nothing of what was left out
+query IIIT
+SELECT * FROM ducklake_table_changes('dl', 'main', 'own', 12, 19) ORDER BY ALL
+----
+12	0	insert	7
+18	1	insert	9
+
+foreach name kept gone made
+
+query I
+SELECT count(*) FROM ducklake_table_changes('dl', 'main', '{name}', 12, 19)
+----
+0
+
+endloop
+
+query ITIIIII
+SELECT table_id, table_name, created, dropped, altered, inserted_into, deleted_from
+FROM ducklake_tables_changed_since('dl', 'since') ORDER BY table_id
+----
+1	kept	0	0	1	1	0
+2	gone	0	0	1	1	0
+3	own	1	0	0	2	0
+5	made	1	0	0	0	0
+
+# a branch from the middle of the replayed snapshots holds the tables of main and own with its first row
+statement ok
+CALL ducklake_create_branch('dl', 'middle', version => 15)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS middle (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'middle', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT list(table_name ORDER BY table_name), (SELECT list(i) FROM middle.own)
+FROM duckdb_tables() WHERE database_name = 'middle'
+----
+[gone, kept, made, own]	[7]
+
+statement ok
+INSERT INTO middle.gone VALUES (5, 5)
+
+statement ok
+DETACH middle
+
+query IT
+SELECT changes, conflict FROM ducklake_merge_branch('dl', 'middle')
+----
+{tables_inserted_into=[2]}	NULL
+
+query II
+SELECT * FROM dl.gone ORDER BY i
+----
+1	NULL
+2	NULL
+4	4
+5	5
+
+statement ok
+DETACH dl

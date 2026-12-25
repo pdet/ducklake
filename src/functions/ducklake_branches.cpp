@@ -2,6 +2,7 @@
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
+#include "common/ducklake_util.hpp"
 
 namespace duckdb {
 
@@ -369,11 +370,23 @@ static void MergeConflictsExecute(ClientContext &context, TableFunctionInput &da
 				named = tables.emplace(conflict.table_id, found).first;
 			}
 			auto table = named->second;
+			Value schema_name(LogicalType::VARCHAR);
+			Value table_name(LogicalType::VARCHAR);
+			auto branch_name = merge.branch_table_names.find(conflict.table_id);
+			if (table) {
+				schema_name = Value(table->ParentSchema().GetSchemaName());
+				table_name = Value(table->name);
+			} else if (branch_name != merge.branch_table_names.end()) {
+				auto &named_by_branch = branch_name->second;
+				auto schema_path = StringsToIdentifiers(DuckLakeUtil::ParseQuotedList(named_by_branch.schema_key, '.'));
+				schema_name = Value(QualifiedName::FromPath(std::move(schema_path)).ToString());
+				table_name = Value(named_by_branch.name);
+			}
 			vector<Value> row;
 			row.emplace_back(MergeConflictUnitName(conflict.unit));
 			row.push_back(BigintOrNull(conflict.table_id));
-			row.push_back(table ? Value(table->ParentSchema().GetSchemaName()) : Value(LogicalType::VARCHAR));
-			row.push_back(table ? Value(table->name) : Value(LogicalType::VARCHAR));
+			row.push_back(std::move(schema_name));
+			row.push_back(std::move(table_name));
 			row.push_back(BigintOrNull(conflict.data_file_id));
 			row.emplace_back(conflict.rule);
 			row.push_back(VarcharOrNull(conflict.branch_change));

@@ -229,7 +229,9 @@ unique_ptr<DuckLakeSnapshot> RESTMetadataManager::GetSnapshot(BoundAtClause &at_
 	return make_uniq<DuckLakeSnapshot>(response.snapshot);
 }
 
-DuckLakeCatalogInfo RESTMetadataManager::GetCatalogForSnapshot(DuckLakeSnapshot snapshot) {
+DuckLakeCatalogInfo RESTMetadataManager::GetCatalogForSnapshot(DuckLakeSnapshot snapshot,
+                                                               optional_ptr<const DuckLakeBranchChain> read_chain) {
+	D_ASSERT(!read_chain);
 	auto &client = GetClient();
 	{
 		lock_guard<mutex> guard(cache_lock);
@@ -471,7 +473,8 @@ unique_ptr<QueryResult> RESTMetadataManager::ReadCachedInlinedRows(RESTInlinedRo
                                                                    const string &inlined_table_name,
                                                                    const vector<string> &columns_to_read) {
 	idx_t schema_version;
-	auto table_id = DuckLakeMetadataManager::ParseInlinedTableName(inlined_table_name, schema_version);
+	optional_idx branch_id;
+	auto table_id = DuckLakeMetadataManager::ParseInlinedTableName(inlined_table_name, schema_version, branch_id);
 	if (!table_id.IsValid()) {
 		throw InternalException("\"%s\" is not the name of the inlined data of a REST catalog", inlined_table_name);
 	}
@@ -1083,8 +1086,7 @@ void RESTMetadataManager::AddDeletes(const TransactionChangeInformation &transac
 		request.dropped_files = GetDroppedFiles(entry.first);
 	}
 	for (auto &table_id : transaction.GetTablesDeleteAttempted()) {
-		// deletes from tables created by the transaction cannot conflict with other transactions
-		if (dropped_tables.find(table_id) != dropped_tables.end() || IsTransactionLocal(table_id)) {
+		if (dropped_tables.find(table_id) != dropped_tables.end()) {
 			continue;
 		}
 		auto &request = AddRequest<RESTDeleteDataRequest>(requests);

@@ -1,0 +1,194 @@
+# name: test/sql/branches/branch_merge_resolve_both_table_changes.test
+# description: a table the branch altered and wrote to beside deletions of main takes both or leaves it all to main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 7
+foreach name lands stays strict altered plain dropped stays_dev
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 1), (2, 2)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch gives two tables a column, a row and a new name, one of them that of a table it dropped
+statement ok
+DROP TABLE dev.stays_dev
+
+foreach name lands stays
+
+statement ok
+ALTER TABLE dev.{name} ADD COLUMN x INTEGER DEFAULT 5
+
+statement ok
+INSERT INTO dev.{name} VALUES (3, 3, 3)
+
+statement ok
+ALTER TABLE dev.{name} RENAME TO {name}_dev
+
+endloop
+
+statement ok
+ALTER TABLE dev.strict ALTER COLUMN j SET NOT NULL
+
+statement ok
+ALTER TABLE dev.altered ADD COLUMN x INTEGER
+
+foreach name strict altered plain dropped
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 1
+
+endloop
+
+statement ok
+DROP TABLE dev.dropped
+
+statement ok
+DETACH dev
+
+foreach name lands stays
+
+statement ok
+DELETE FROM dl.{name} WHERE i = 1
+
+endloop
+
+foreach name altered stays_dev
+
+statement ok
+COMMENT ON TABLE dl.{name} IS 'main'
+
+endloop
+
+foreach name strict altered plain dropped
+
+statement ok
+INSERT INTO dl.{name} VALUES (4, NULL)
+
+endloop
+
+# only a row change of the branch takes both answers
+query ITTTT
+SELECT table_id, table_name, branch_change, main_change, answers FROM ducklake_merge_conflicts('dl', 'dev')
+----
+7	stays_dev	dropped_table	altered_table	[main]
+1	lands	inserted_into_table	deleted_from_table	[main, both]
+2	stays	inserted_into_table	deleted_from_table	[main, both]
+3	strict	altered_table	inserted_into_table	[main]
+4	altered	altered_table	altered_table	[main]
+3	strict	deleted_from_table	inserted_into_table	[main, both]
+4	altered	deleted_from_table	altered_table	[main, both]
+4	altered	deleted_from_table	inserted_into_table	[main, both]
+5	plain	deleted_from_table	inserted_into_table	[main, both]
+6	dropped	deleted_from_table	inserted_into_table	[main, both]
+
+# the changes of the columns stand in the way of both answers
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'main', 3: 'both', 4: 'main', 5: 'both', 6: 'both', 7: 'main'})
+----
+Cannot merge branch "dev" yet, table 3 cannot take both: snapshot 20 of main inserted into it, and the branch set NOT NULL on a column of it
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'main', 3: 'main', 4: 'both', 5: 'both', 6: 'both', 7: 'main'})
+----
+Cannot merge branch "dev" yet, table 4 cannot take both: snapshot 18 of main altered it
+
+# the table that got the name of another one that takes main has to take main too, not both
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'both', 3: 'main', 4: 'main', 5: 'both', 6: 'both', 7: 'main'})
+----
+Cannot merge branch "dev", table 7 cannot take main alone: snapshot 21 of the branch gave its name to table 2, which has no answer 'main'
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'main', 3: 'main', 4: 'main', 5: 'both', 6: 'both', 7: 'main'})
+----
+15	24	{}	NULL	{main=[7]}
+16	25	{tables_altered=[1]}	NULL	{both=[1]}
+17	26	{tables_inserted_into=[1]}	NULL	{both=[1]}
+18	27	{tables_created=[main.lands_dev]}	NULL	{both=[1]}
+19	28	{}	NULL	{main=[2]}
+20	29	{}	NULL	{main=[2]}
+21	30	{}	NULL	{main=[2]}
+22	31	{}	NULL	{main=[3]}
+23	32	{}	NULL	{main=[4]}
+24	33	{}	NULL	{main=[3]}
+25	34	{}	NULL	{main=[4]}
+26	35	{tables_deleted_from=[5]}	NULL	{both=[5]}
+27	36	{tables_deleted_from=[6]}	NULL	{both=[6]}
+28	37	{tables_dropped=[6]}	NULL	{both=[6]}
+
+# both keeps the column, the row and the name of the branch beside the deletion of main, the drop ends the row of main
+query III
+SELECT * FROM dl.lands_dev ORDER BY i
+----
+2	2	5
+3	3	3
+
+# main keeps none of them
+query II
+SELECT * FROM dl.stays ORDER BY i
+----
+2	2
+
+query T
+SELECT list(table_name ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'dl'
+----
+[altered, lands_dev, plain, stays, stays_dev, strict]
+
+foreach name strict altered
+
+query II
+SELECT * FROM dl.{name} ORDER BY i
+----
+1	1
+2	2
+4	NULL
+
+endloop
+
+query II
+SELECT * FROM dl.plain ORDER BY i
+----
+2	2
+4	NULL
+
+query TT
+SELECT table_name, is_nullable FROM duckdb_columns() WHERE database_name = 'dl' AND column_name = 'j' ORDER BY ALL
+----
+altered	1
+lands_dev	1
+plain	1
+stays	1
+stays_dev	1
+strict	1
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

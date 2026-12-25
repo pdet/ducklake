@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_resolve_main_version_rows.test
-# description: a table cannot take main where a snapshot of the branch wrote a view row or a table row beside its rows
+# description: a table cannot take main where a snapshot of the branch wrote a view row, a row of the table is left out
 # group: [branches]
 
 require ducklake
@@ -74,22 +74,39 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 6	deleted_from_table:1
 7	deleted_from_table:2
 
-# neither table can be left to main: the view row and the table row would land without the rows of their snapshots
+# t cannot be left to main: the view row would land without the rows of its snapshot
 query IT
 SELECT DISTINCT table_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
 ----
 1	[both]
-2	[both]
+2	[main, both]
 
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'both'})
 ----
 Cannot merge branch "dev" yet, table 1 cannot take main: snapshot 6 of the branch changed a view, a schema or a macro beside it
 
-statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 2: 'main'})
+# without the view row u is left to main, and its table row of the branch goes with the rest
+statement ok
+DELETE FROM meta.ducklake_view WHERE branch_id = 1
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
 ----
-Cannot merge branch "dev" yet, table 2 cannot take main: snapshot 7 of the branch created or renamed it
+6	9	{tables_deleted_from=[1]}	NULL	{both=[1]}
+7	10	{}	NULL	{main=[2]}
+
+query III
+SELECT table_id, branch_id, count(*) FROM meta.ducklake_table GROUP BY ALL ORDER BY ALL
+----
+1	0	1
+2	0	1
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[2, 9]	[1, 2, 9]
 
 statement ok
 DETACH dl

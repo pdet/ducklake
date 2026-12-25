@@ -1,0 +1,231 @@
+# What a merge with answers does at its commit when main changed tables between its call and its commit
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 4 and the view the id 5
+foreach name t u w k
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1), (2)
+
+endloop
+
+statement ok
+CREATE VIEW dl.v AS SELECT 1 AS x
+
+# six branches continue from the snapshot 9 of main
+foreach branch one two three four five six
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 9)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE {branch}.t ADD COLUMN x INTEGER
+
+endloop
+
+# what each branch does besides its new column of t: one drops u, two makes a table, id 6, three alters k and four w,
+# both write to it, five comments on the view and six drops w
+statement ok
+DROP TABLE one.u
+
+statement ok
+CREATE TABLE two.made AS SELECT 5 AS i
+
+statement ok
+ALTER TABLE three.k ADD COLUMN y INTEGER
+
+statement ok
+INSERT INTO three.k VALUES (3, 3)
+
+statement ok
+ALTER TABLE four.w ALTER COLUMN i SET NOT NULL
+
+statement ok
+INSERT INTO four.w VALUES (4)
+
+statement ok
+COMMENT ON VIEW five.v IS 'five'
+
+statement ok
+DROP TABLE six.w
+
+foreach branch one two three four five six
+
+statement ok
+DETACH {branch}
+
+endloop
+
+# main alters t and u and deletes from w and k
+foreach name t u
+
+statement ok
+ALTER TABLE dl.{name} ADD COLUMN m INTEGER
+
+endloop
+
+foreach name w k
+
+statement ok
+DELETE FROM dl.{name} WHERE i = 1
+
+endloop
+
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'one',
+    resolve_tables => MAP {1: 'main', 2: 'main'})
+----
+10	20	{}	NULL	{main=[1]}
+11	21	{}	NULL	{main=[2]}
+
+# main renames the one and drops the other behind the call, both keep what main did
+statement ok con2
+ALTER TABLE dl.t RENAME TO t_main
+
+statement ok con2
+DROP TABLE dl.u
+
+statement ok con1
+COMMIT
+
+query T
+SELECT list(table_name ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'dl'
+----
+[k, t_main, w]
+
+query II
+SELECT * FROM dl.t_main ORDER BY i
+----
+1	NULL
+2	NULL
+
+# main makes a table under the name of one that has no answer: the commit is refused and names it
+statement ok con1
+BEGIN
+
+query IT con1
+SELECT source_snapshot, resolved FROM ducklake_merge_branch('dl', 'two', resolve_tables => MAP {1: 'main'})
+----
+10	{main=[1]}
+11	{}
+
+statement ok con2
+CREATE TABLE dl.made (k VARCHAR)
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "two" - but its snapshot 11 meets snapshot 25 of main - attempting to create table "made" in schema "main" - but this table has been created by another transaction already. Table 6 had no conflict at the call. Run the dry run again, in a new transaction
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'two', resolve_tables => MAP {1: 'main', 6: 'main'})
+
+query I
+SELECT count(*) FROM dl.made
+----
+0
+
+# k takes both until main alters it too
+statement ok con1
+BEGIN
+
+query IT con1
+SELECT source_snapshot, resolved FROM ducklake_merge_branch('dl', 'three', resolve_tables => MAP {1: 'main', 4: 'both'})
+----
+10	{main=[1]}
+11	{both=[4]}
+12	{both=[4]}
+
+statement ok con2
+COMMENT ON TABLE dl.k IS 'main'
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "three" with answers - but table 4 cannot take both any more: snapshot 29 of main altered it. Run the dry run again, in a new transaction
+
+# a row of main behind the call can hold a NULL in the column the branch made NOT NULL
+statement ok con1
+BEGIN
+
+query IT con1
+SELECT source_snapshot, resolved FROM ducklake_merge_branch('dl', 'four', resolve_tables => MAP {1: 'main', 3: 'both'})
+----
+10	{main=[1]}
+11	{both=[3]}
+12	{both=[3]}
+
+statement ok con2
+INSERT INTO dl.w VALUES (NULL)
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "four" with answers - but table 3 cannot take both any more: snapshot 30 of main inserted into it, and the branch set NOT NULL on a column of it. Run the dry run again, in a new transaction
+
+# a rule for a view takes no answer, the refusal names no table
+statement ok con1
+BEGIN
+
+query IT con1
+SELECT source_snapshot, resolved FROM ducklake_merge_branch('dl', 'five', resolve_tables => MAP {1: 'main'})
+----
+10	{main=[1]}
+11	{}
+
+statement ok con2
+COMMENT ON VIEW dl.v IS 'main'
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "five" - but its snapshot 11 meets snapshot 31 of main - attempting to alter view with index "5" - but another transaction has altered it. Run the dry run again, in a new transaction
+
+# a drop meets the rows of main without a conflict, a comment behind the call keeps the table and names it
+statement ok con1
+BEGIN
+
+query IT con1
+SELECT source_snapshot, resolved FROM ducklake_merge_branch('dl', 'six', resolve_tables => MAP {1: 'main'})
+----
+10	{main=[1]}
+11	{}
+
+statement ok con2
+COMMENT ON TABLE dl.w IS 'main'
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "six" - but its snapshot 11 meets snapshot 32 of main - attempting to drop table with index "3" - but another transaction has altered it. Table 3 had no conflict at the call. Run the dry run again, in a new transaction
+
+# the refused merges left main and their branches as they were
+query TI
+SELECT branch_name, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+main	NULL
+three	9
+four	9
+five	9
+six	9
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.k), (SELECT list(i ORDER BY i) FROM dl.w)
+----
+[2]	[2, NULL]
+
+statement ok
+DETACH dl

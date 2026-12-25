@@ -1,0 +1,279 @@
+# name: test/sql/branches/branch_merge_resolve_table_changes.test
+# description: a table the branch altered, renamed, dropped or created beside a change of main takes the answer main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 10
+foreach name checked added keyed twice moved away taken gone swap lost
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 1), (2, 2)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the commits of the branch, own, fresh and the new swap take the ids 11 to 13, main never touches own
+statement ok
+CREATE TABLE dev.own AS SELECT 5 AS i
+
+statement ok
+ALTER TABLE dev.checked ALTER COLUMN j SET NOT NULL
+
+statement ok
+ALTER TABLE dev.added ADD COLUMN x INTEGER DEFAULT 3
+
+statement ok
+INSERT INTO dev.added VALUES (3, 3, 3)
+
+statement ok
+DELETE FROM dev.added WHERE i = 1
+
+statement ok
+DROP TABLE dev.keyed
+
+foreach name twice moved away
+
+statement ok
+ALTER TABLE dev.{name} RENAME TO {name}_dev
+
+endloop
+
+statement ok
+ALTER TABLE dev.taken RENAME TO wanted
+
+statement ok
+CREATE TABLE dev.fresh AS SELECT 1 AS i
+
+statement ok
+DROP TABLE dev.gone
+
+statement ok
+CREATE OR REPLACE TABLE dev.swap AS SELECT 7 AS a
+
+statement ok
+ALTER TABLE dev.lost ADD COLUMN x INTEGER
+
+statement ok
+DETACH dev
+
+# main changes each of them too and writes rows behind it
+statement ok
+INSERT INTO dl.checked VALUES (3, NULL)
+
+foreach name added keyed swap
+
+statement ok
+ALTER TABLE dl.{name} ADD COLUMN m INTEGER
+
+statement ok
+INSERT INTO dl.{name} VALUES (4, 4, 4)
+
+endloop
+
+statement ok
+ALTER TABLE dl.twice RENAME TO twice_main
+
+statement ok
+ALTER TABLE dl.moved ALTER COLUMN j SET DEFAULT 7
+
+statement ok
+DROP TABLE dl.away
+
+foreach name wanted fresh
+
+statement ok
+CREATE TABLE dl.{name} (k VARCHAR)
+
+endloop
+
+foreach name gone lost
+
+statement ok
+DROP TABLE dl.{name}
+
+endloop
+
+# each pair is a row of its table, main is the answer of all of them, the new swap goes with the one it replaced
+query ITTTTT
+SELECT table_id, table_name, branch_change, main_change, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+1	checked	altered_table	inserted_into_table	[main]	[]
+2	added	altered_table	altered_table	[main]	[]
+2	added	inserted_into_table	altered_table	[main, both]	[]
+2	added	deleted_from_table	altered_table	[main, both]	[]
+2	added	deleted_from_table	inserted_into_table	[main, both]	[]
+3	keyed	dropped_table	altered_table	[main]	[]
+4	twice_main	created_table	created_table	[main]	[]
+5	moved	created_table	altered_table	[main]	[]
+6	away	created_table	dropped_table	[main]	[]
+7	taken	created_table	created_table	[main]	[]
+12	fresh	created_table	created_table	[main]	[]
+8	gone	dropped_table	dropped_table	[main]	[]
+9	swap	dropped_table	altered_table	[main]	[13]
+10	lost	altered_table	dropped_table	[main]	[]
+
+# the texts of the dry run name the tables as before
+query IT
+SELECT source_snapshot, regexp_replace(conflict, 'snapshot \d+ of main - ', '')
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true) WHERE conflict IS NOT NULL
+----
+22	attempting to set not null on table with index "1" - but another transaction has inserted into it
+23	attempting to alter table with index "2" - but another transaction has altered it
+24	attempting to insert into table with index "2" - but another transaction has altered it
+25	attempting to delete from table with index "2" - but another transaction has altered it
+26	attempting to drop table with index "3" - but another transaction has altered it
+27	attempting to rename table with index "4" - but another transaction has renamed it
+28	attempting to rename table with index "5" - but another transaction has altered it
+29	attempting to rename table with index "6" - but another transaction has dropped it
+30	attempting to create table "wanted" in schema "main" - but this table has been created by another transaction already
+31	attempting to create table "fresh" in schema "main" - but this table has been created by another transaction already
+32	attempting to drop table with index "8" - but another transaction has dropped it already
+33	attempting to drop table with index "9" - but another transaction has altered it
+34	attempting to alter table with index "10" - but another transaction has dropped it
+
+include test/template/branch_table_row_ends.test_template
+
+# the rows of main with the ends that main gave them
+statement ok
+CREATE TEMP TABLE of_main AS SELECT kind, id, part, name, branch_id, begin_snapshot,
+    max(ended_by) FILTER (ended_by = 0) AS ended_by, max(end_snapshot) FILTER (ended_by = 0) AS end_snapshot
+FROM table_row_ends WHERE branch_id = 0 GROUP BY ALL
+
+# with main for every table own lands, the snapshots of the others are replayed without a change
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'main', 5: 'main',
+    6: 'main', 7: 'main', 8: 'main', 9: 'main', 10: 'main', 12: 'main', 13: 'main'})
+----
+21	36	{tables_created=[main.own], tables_inserted_into=[11]}	NULL	{}
+22	37	{}	NULL	{main=[1]}
+23	38	{}	NULL	{main=[2]}
+24	39	{}	NULL	{main=[2]}
+25	40	{}	NULL	{main=[2]}
+26	41	{}	NULL	{main=[3]}
+27	42	{}	NULL	{main=[4]}
+28	43	{}	NULL	{main=[5]}
+29	44	{}	NULL	{main=[6]}
+30	45	{}	NULL	{main=[7]}
+31	46	{}	NULL	{main=[12]}
+32	47	{}	NULL	{main=[8]}
+33	48	{}	NULL	{main=[9, 13]}
+34	49	{}	NULL	{main=[10]}
+
+# main holds each table as it had it
+query T
+SELECT table_name FROM information_schema.tables WHERE table_catalog = 'dl' ORDER BY table_name
+----
+added
+checked
+fresh
+keyed
+moved
+own
+swap
+taken
+twice_main
+wanted
+
+query II
+SELECT i, j FROM dl.checked ORDER BY i
+----
+1	1
+2	2
+3	NULL
+
+foreach name added keyed swap
+
+query III
+SELECT i, j, m FROM dl.{name} ORDER BY i
+----
+1	1	NULL
+2	2	NULL
+4	4	4
+
+endloop
+
+query I
+SELECT i FROM dl.own
+----
+5
+
+# of all rows the catalog holds for tables, columns, keys and comments only those of own are new, none is of the branch
+include test/template/branch_table_row_ends.test_template
+
+query TIITII
+SELECT kind, id, part, name, branch_id, ended_by FROM (FROM table_row_ends EXCEPT FROM of_main) ORDER BY ALL
+----
+column	11	1	i	0	NULL
+table	11	0	own	0	NULL
+
+query I
+SELECT count(*) FROM (FROM of_main EXCEPT FROM table_row_ends)
+----
+0
+
+include test/template/branch_write_invariants.test_template
+
+# the replayed snapshots list what is left of them, the merge names the tables that took main
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 35
+ORDER BY snapshot_id
+----
+36	created_table:"main"."own",inserted_into_table:11
+37	NULL
+38	NULL
+39	NULL
+40	NULL
+41	NULL
+42	NULL
+43	NULL
+44	NULL
+45	NULL
+46	NULL
+47	NULL
+48	NULL
+49	NULL
+50	merged_branch:"dev",resolved_main:1,resolved_main:2,resolved_main:3,resolved_main:4,resolved_main:5,resolved_main:6,resolved_main:7,resolved_main:8,resolved_main:9,resolved_main:10,resolved_main:12,resolved_main:13
+
+# main goes on with every one of them
+foreach name checked twice_main moved taken
+
+statement ok
+INSERT INTO dl.{name} VALUES (9, 9)
+
+statement ok
+ALTER TABLE dl.{name} DROP COLUMN j
+
+query I
+SELECT i FROM dl.{name} WHERE i > 3
+----
+9
+
+statement ok
+DROP TABLE dl.{name}
+
+endloop
+
+statement ok
+DETACH dl

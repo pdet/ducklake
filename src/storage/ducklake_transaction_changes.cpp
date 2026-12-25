@@ -282,16 +282,26 @@ string SnapshotChangeInformation::MoveExpiredSnapshots(const string &changes_mad
 	return result;
 }
 
-string SnapshotChangeInformation::WithoutRowChanges(const string &changes_made, const set<TableIndex> &tables) {
+//! Whether an entry of a change list is a change to one of the tables
+static bool ChangesOneOf(const ParsedChange &entry, const set<TableIndex> &tables) {
+	for (auto &change : TABLE_CHANGES) {
+		if (change.type == entry.change_type) {
+			// tables and views take their ids from one series
+			return tables.find(TableIndex(StringUtil::ToUnsigned(entry.change_value))) != tables.end();
+		}
+	}
+	return false;
+}
+
+string SnapshotChangeInformation::WithoutTables(const string &changes_made, const set<TableIndex> &tables,
+                                                bool names_left_out) {
 	string result;
 	idx_t pos = 0;
 	while (pos < changes_made.size()) {
 		auto start = pos;
 		auto entry = ParseChangeEntry(changes_made, pos);
-		bool row_change = entry.change_type == ChangeType::INSERTED_INTO_TABLE ||
-		                  entry.change_type == ChangeType::DELETED_FROM_TABLE ||
-		                  entry.change_type == ChangeType::DELETE_ATTEMPTED_ON_TABLE;
-		if (!row_change || tables.find(TableIndex(StringUtil::ToUnsigned(entry.change_value))) == tables.end()) {
+		bool left_out = entry.change_type == ChangeType::CREATED_TABLE ? names_left_out : ChangesOneOf(entry, tables);
+		if (!left_out) {
 			if (!result.empty()) {
 				result += ",";
 			}

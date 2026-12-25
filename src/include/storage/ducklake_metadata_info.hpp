@@ -95,6 +95,8 @@ struct DuckLakeColumnInfo {
 struct DuckLakeInlinedTableInfo {
 	Identifier table_name;
 	idx_t schema_version;
+	//! The branch that registered the table, 0 for main
+	idx_t branch_id = 0;
 };
 
 //! The schema versions of the creation and the last schema change of a table
@@ -404,10 +406,12 @@ struct DuckLakeBranchInfo {
 	bool parent_named = false;
 };
 
-//! The inlined tables a branch drop clears
+//! The inlined tables a commit clears for the branches it deletes, and the inlined data tables it drops
 struct DuckLakeInlinedTables {
 	vector<Identifier> payloads;
 	vector<Identifier> deletion_tables;
+	//! The inlined data tables each branch a commit ends registered, by the id of the branch
+	map<idx_t, vector<Identifier>> branch_payloads;
 };
 
 //! A snapshot of a merged branch and the snapshot of the target it becomes
@@ -521,12 +525,19 @@ struct DuckLakeMergeConflict {
 	idx_t snapshots = 0;
 	//! The answers the table can take by this conflict
 	vector<string> answers;
-	//! The other tables in the same snapshots of the branch, directly or through other tables
+	//! The other tables that take main with it, for snapshots of the branch they share or for a name they took over
 	vector<TableIndex> tables_in_same_snapshots;
 	//! What main leaves out for all these tables: the snapshots that changed them and the files the branch added
 	idx_t left_out_snapshots = 0;
 	idx_t left_out_data_files = 0;
 	idx_t left_out_delete_files = 0;
+};
+
+//! The name a merged branch gave to a table, with the path of its schema
+struct DuckLakeMergedTableName {
+	SchemaIndex schema_id;
+	string schema_key;
+	Identifier name;
 };
 
 //! A branch that a commit merges into the branch it continues from, or rebases onto the head of that branch
@@ -566,6 +577,10 @@ struct DuckLakeBranchMerge {
 	//! The tables the target dropped since the fork, each with the commit that dropped it, kept for the list and
 	//! for a merge with answers
 	map<TableIndex, idx_t> dropped_tables;
+	//! The newest names of the tables the branch created or renamed, kept for the list
+	map<TableIndex, DuckLakeMergedTableName> branch_table_names;
+	//! The tables among those that take main that the branch created, altered, renamed or dropped
+	set<TableIndex> left_out_catalog_tables;
 
 	//! The tables the call gives one answer
 	set<TableIndex> TablesWithAnswer(DuckLakeMergeAnswer given) const {
@@ -729,6 +744,8 @@ struct DuckLakeFileListEntry {
 	set<idx_t> inlined_file_deletions;
 	//! The snapshots of the inlined file deletions that other branches of the chain wrote, by row position
 	unordered_map<idx_t, idx_t> inherited_inlined_deletions;
+	//! The snapshots of the inlined file deletions that the attached branch wrote, by row position
+	unordered_map<idx_t, idx_t> own_inlined_deletions;
 	//! Column min/max values for runtime filter pushdown
 	unordered_map<idx_t, DuckLakeFileColumnStats> column_min_max;
 	//! The rows of committed inlined data, when they are read before the file list
@@ -784,6 +801,8 @@ struct DuckLakeFileListExtendedEntry {
 	idx_t delete_count = 0;
 	MappingIndex mapping_id;
 	DuckLakeDataType data_type = DuckLakeDataType::DATA_FILE;
+	//! The branch that registered the inlined data table of the entry, 0 for main and for every other entry
+	idx_t registrar_branch_id = 0;
 };
 
 struct DuckLakeCompactionBaseFileData {
@@ -816,6 +835,12 @@ struct DuckLakeRehomedRowEnd {
 };
 //! The ends other branches wrote on the versions of a flushed table, keyed by (row_id, begin_snapshot)
 using DuckLakeRehomedRowEnds = map<pair<int64_t, int64_t>, vector<DuckLakeRehomedRowEnd>>;
+
+//! The ends on the inlined rows of a flush
+struct DuckLakeInlinedRowEnds {
+	DuckLakeDeletedRowVersions deleted_rows;
+	DuckLakeRehomedRowEnds rehomed_rows;
+};
 
 struct DuckLakeFileForCleanup {
 	DataFileIndex id;

@@ -60,7 +60,7 @@ CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev.ins VALUES (9)
@@ -324,9 +324,23 @@ FROM ducklake_merge_conflicts('dl', 'dev') WHERE first_source_snapshot >= 28
 other	NULL	attempting to insert into table with index "9" - but another transaction has deleted from it	28	35	1	[]	NULL	NULL	NULL	NULL
 other	NULL	attempting to insert into table with index "9" - but another transaction has deleted from it	31	35	1	[]	NULL	NULL	NULL	NULL
 
-# main is no answer for a table the branch did more to than insert, delete or try to delete rows, in each of its
-# rows: lists written by hand
-foreach change altered_table inlined_insert inlined_delete merge_adjacent dropped_table
+# main leaves out what the branch did to a table itself with its rows: lists written by hand
+foreach change altered_table dropped_table
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:2,{change}:2'
+WHERE branch_id = 1 AND snapshot_id = 21
+
+query TI
+SELECT answers, count(*) FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 2 GROUP BY answers
+----
+[main]	7
+
+endloop
+
+# main is no answer for a table the branch wrote inlined rows for or merged files of, in each of its rows: lists
+# written by hand
+foreach change inlined_insert inlined_delete merge_adjacent
 
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:2,{change}:2'
@@ -348,7 +362,7 @@ endloop
 # nor for a table in the same snapshots as such a table: stock, which goes with lines through orders; both leaves
 # nothing out and stays an answer
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',altered_table:8'
+UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',inlined_insert:8'
 WHERE branch_id = 1 AND snapshot_id = 27
 
 query ITT
@@ -368,16 +382,17 @@ FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 5
 ----
 5	4	[]	[10]	3	1	1
 
-# nor for a table the branch wrote a table row for, as a create and a rename do
+# it stays an answer for a table the branch wrote a table row for, as a create and a rename do
 statement ok
-INSERT INTO meta.ducklake_table (table_id, begin_snapshot, branch_id) VALUES (4, 23, 1)
+INSERT INTO meta.ducklake_table SELECT * REPLACE (1 AS branch_id, 23 AS begin_snapshot) FROM meta.ducklake_table
+WHERE table_id = 4
 
 query IIT
 SELECT table_id, data_file_id, answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 4
 ----
-4	3	[]
+4	3	[main]
 
-# nor for the tables of a snapshot that changed a view, a schema or a macro: lists written by hand
+# main is no answer for the tables of a snapshot that changed a view, a schema or a macro: lists written by hand
 query IT
 SELECT count(*), list_contains(answers, 'main') FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 1
 GROUP BY ALL

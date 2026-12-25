@@ -1,0 +1,146 @@
+# name: test/sql/branches/branch_merge_resolve_reset_table_changes.test
+# description: the answer main leaves out what the commits that a reset kept did to a table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 3
+foreach name altered dropped kept
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1), (2)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch commits its snapshots 7 to 13, the table made takes the id 4
+statement ok
+ALTER TABLE dev.altered ADD COLUMN x INTEGER DEFAULT 3
+
+statement ok
+CREATE TABLE dev.made WITH (parquet_compression = 'zstd') AS SELECT 5 AS i
+
+statement ok
+INSERT INTO dev.altered VALUES (3, 3)
+
+statement ok
+DROP TABLE dev.dropped
+
+statement ok
+INSERT INTO dev.kept VALUES (3)
+
+statement ok
+DROP TABLE dev.altered
+
+statement ok
+ALTER TABLE dev.made RENAME TO undone
+
+statement ok
+DETACH dev
+
+# a reset undoes the last two of them, the branch goes on behind it
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 11)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+COMMENT ON TABLE dev.altered IS 'dev'
+
+statement ok
+ALTER TABLE dev.made ADD COLUMN y INTEGER
+
+statement ok
+DETACH dev
+
+foreach name altered dropped
+
+statement ok
+ALTER TABLE dl.{name} ADD COLUMN m INTEGER
+
+endloop
+
+statement ok
+CREATE TABLE dl.made (k VARCHAR)
+
+query ITTI
+SELECT table_id, branch_change, answers, left_out_snapshots FROM ducklake_merge_conflicts('dl', 'dev')
+----
+1	altered_table	[main]	3
+4	created_table	[main]	2
+1	inserted_into_table	[main, both]	3
+2	dropped_table	[main]	1
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main', 2: 'main', 4: 'main'})
+----
+7	12	{}	NULL	{main=[1]}
+8	13	{}	NULL	{main=[4]}
+9	14	{}	NULL	{main=[1]}
+10	15	{}	NULL	{main=[2]}
+11	16	{tables_inserted_into=[3]}	NULL	{}
+12	17	{}	NULL	{main=[1]}
+13	18	{}	NULL	{main=[4]}
+
+# main holds its tables and the row of kept, the catalog no row of either row of the branch
+include test/template/branch_table_row_ends.test_template
+
+query TIITIIII
+FROM table_row_ends ORDER BY ALL
+----
+column	1	1	i	0	1	NULL	NULL
+column	1	3	m	0	9	NULL	NULL
+column	2	1	i	0	3	NULL	NULL
+column	2	2	m	0	10	NULL	NULL
+column	3	1	i	0	5	NULL	NULL
+column	5	1	k	0	11	NULL	NULL
+table	1	0	altered	0	1	NULL	NULL
+table	2	0	dropped	0	3	NULL	NULL
+table	3	0	kept	0	5	NULL	NULL
+table	5	0	made	0	11	NULL	NULL
+
+query I
+SELECT count(*) FROM meta.ducklake_metadata WHERE scope = 'table'
+----
+0
+
+query TTT
+SELECT (SELECT list(a ORDER BY i) FROM dl.altered a), (SELECT list(d ORDER BY i) FROM dl.dropped d),
+    (SELECT list(i ORDER BY i) FROM dl.kept)
+----
+[{'i': 1, 'm': NULL}, {'i': 2, 'm': NULL}]	[{'i': 1, 'm': NULL}, {'i': 2, 'm': NULL}]	[1, 2, 3]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+statement ok
+DETACH dl

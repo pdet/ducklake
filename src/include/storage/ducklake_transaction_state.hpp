@@ -17,6 +17,9 @@ namespace duckdb {
 struct DuckLakeAddedFields;
 class MacroCatalogEntry;
 
+//! Says why a drop of the named macros is refused for a table of the branch or of main, empty if it calls none of them
+using describe_macro_call_t = std::function<string(TableIndex, const identifier_set_t &, bool of_branch)>;
+
 struct DuckLakeColumnSchemaEntry {
 	FieldIndex field_index;
 	Identifier column_name;
@@ -33,10 +36,12 @@ struct DuckLakeCommitContext {
 	string snapshot_and_stats_query;
 	//! Whether the inlined file deletion table of a table exists, it is created lazily
 	std::function<bool(TableIndex)> inlined_file_deletion_table_exists;
-	//! The inlined data tables and inlined deletion tables of the catalog, a branch drop clears their rows
-	std::function<DuckLakeInlinedTables()> list_inlined_tables;
+	//! The inlined tables of the catalog, cleared for deleted branches, and the tables the given branches registered
+	std::function<DuckLakeInlinedTables(const vector<idx_t> &)> list_inlined_tables;
 	//! The files that only the given branches name by an event, a branch drop removes them
 	std::function<DuckLakeBranchFiles(const vector<idx_t> &, const map<idx_t, idx_t> &)> list_branch_files;
+	//! Deletes the child rows, options and name maps under the ids that only the given branches name
+	std::function<string(const vector<idx_t> &, const map<idx_t, idx_t> &)> drop_branch_child_rows;
 	//! Returns the latest snapshot for the first commit attempt.
 	std::function<DuckLakeSnapshot()> get_snapshot;
 	//! What the expiries of the transaction delete in the commit attempt, read after the latest snapshot
@@ -56,6 +61,8 @@ struct DuckLakeCommitContext {
 	//! Rewrites the delete files whose new deletes are not dated to the commit snapshot.
 	std::function<void(idx_t)> set_delete_commit_snapshot = [](idx_t) {
 	};
+	//! Wraps the drops of the inlined data tables of a branch, on Postgres they do not wait for a reader
+	std::function<string(const string &)> bounded_lock_wait_sql;
 	//! Executes the batched snapshot/changes SQL against the metadata DB.
 	std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string &)> execute_commit_batch;
 	//! Classifies metadata-catalog errors that are safe to retry.
@@ -230,6 +237,9 @@ struct DuckLakeCommitContext {
 	//! Fails when the branch of the commit changed since it was attached
 	std::function<void()> verify_commit_chain = []() {
 	};
+	//! Fails for an inlined data table name the commit must not write to, a server checks what its client staged
+	std::function<void(const Identifier &)> verify_inlined_table_name = [](const Identifier &) {
+	};
 	//! Column names of the inlined data tables under this catalog version.
 	DuckLakeInlinedColNames InlinedColNames() const {
 		return DuckLakeInlinedColNames(SupportsV1_1Metadata(), SupportsRowVisibility());
@@ -366,8 +376,8 @@ public:
 	string WriteParentRecordChanges() const;
 	//! The id of the first branch this commit creates
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
-	//! The statements that remove the files only the deleted branches name, when one of them can hold a snapshot
-	string WriteDroppedBranchFiles(const DuckLakeCommitContext &context) const;
+	//! The statements that remove the files and child rows only the deleted branches name, when one can hold a snapshot
+	string WriteDroppedBranchContents(const DuckLakeCommitContext &context) const;
 	//! The statements that delete the rows of the listed files and schedule each under its path in the data path
 	string DropBranchFilesSql(const DuckLakeBranchFiles &files, const DuckLakeCommitContext &context) const;
 	//! The statements that take what a merged branch wrote for the tables that take main out of the catalog
@@ -383,7 +393,8 @@ public:
 	//! Reads the snapshots a merge or a rebase replays, how far they move and the conflict each meets on main
 	static void PlanBranchMerge(DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head,
 	                            const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
-	                            const std::function<unique_ptr<QueryResult>(string)> &executor);
+	                            const std::function<unique_ptr<QueryResult>(string)> &executor,
+	                            const describe_macro_call_t &describe_macro_call = nullptr);
 	//! Fails on the first snapshot of a merge or a rebase that meets a conflict on main
 	static void ThrowMergeConflict(const DuckLakeBranchMerge &merge);
 	//! Whether the rows without a name under a branch hold commits a reset kept for it alone, down to main
@@ -422,6 +433,8 @@ public:
 	//! The column stats rows a left out table without a row of main lacks, whose stats row a branch wrote
 	string LeftOutStatsSql(TableIndex table_id, optional_ptr<DuckLakeStats> dl_stats,
 	                       const set<TableIndex> &inlined_table_ids, const DuckLakeCommitContext &context);
+	//! Takes the options of the tables that the merged branch created into those the attach applies once it committed
+	void ReadMergedTableOptions(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context);
 	//! The ids of the snapshots the tags point at, as a SQL list
 	static string TaggedSnapshotIdList(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &tags);
 	void CheckFileConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
@@ -550,8 +563,15 @@ public:
 	map<SchemaIndex, reference<DuckLakeSchemaEntry>> dropped_schemas;
 	LocalTableChanges local_changes;
 	vector<FlushedInlinedTableInfo> flushed_inlined_tables;
-	//! The tables whose inlined file deletions were flushed, with the snapshot of the flush
-	map<TableIndex, idx_t> flushed_inlined_file_deletions;
+	//! The tables whose inlined file deletions were flushed, with the snapshot of the flush and its data files
+	map<TableIndex, FlushedInlinedFileDeletions> flushed_inlined_file_deletions;
+	//! Whether the transaction planned a flush through an attach at a branch
+	bool holds_branch_flush = false;
+	//! Whether the transaction listed a table of the attached branch
+	bool holds_branch_listing = false;
+	//! The query that made the last such listing, a flush beside it is refused
+	transaction_t branch_listing_query = MAXIMUM_QUERY_ID;
+	//! The options of the tables this commit creates or merges
 	vector<DuckLakeConfigOption> committed_table_options;
 	//! The statistics written for the fields that this commit adds to existing tables
 	map<TableIndex, map<FieldIndex, DuckLakeColumnStats>> added_field_stats;
