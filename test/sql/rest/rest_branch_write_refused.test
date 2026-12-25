@@ -361,7 +361,7 @@ The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev"
 statement ok con1
 ROLLBACK
 
-# the third is refused to add its file, whose field ids are held against the next column id of the served table
+# the third is refused to add its file, a request that asks for the next column id of the served table
 statement error con2
 CALL ducklake_add_data_files('dev', 't', '{TEST_DIR}/{BASE_TEST_NAME}.parquet')
 ----
