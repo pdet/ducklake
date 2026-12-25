@@ -233,7 +233,34 @@ ORDER BY ALL
 9	inlined_insert:1,inlined_delete:1
 10	deleted_from_table:1
 
-# the same range lands behind an ALTER of main, which supersedes the inlined table it reads, and behind a flush of main
+# 11 of main writes a file, the row that 9 inlined still takes the first of the new row ids
+statement ok
+INSERT INTO lake.t SELECT 120 - k, 'd' FROM range(11) r(k)
+
+# one thread writes the rows of files ahead of the inlined ones where no sort asks for the order of the source
+statement ok
+SET threads = 1
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'main', 9, end_snapshot => 11)
+----
+main	t	12	0	12
+
+query I
+SELECT list(i ORDER BY rowid) FROM tgt.t WHERE i = 71 OR i > 100
+----
+[71, 120, 119, 118, 117, 116, 115, 114, 113, 112, 111, 110]
+
+statement ok
+ROLLBACK
+
+statement ok
+RESET threads
+
+# the range from 9 to 10 lands behind an ALTER of main, which supersedes the inlined table it reads, and behind a flush
 foreach maintenance altered flushed
 
 onlyif maintenance=altered

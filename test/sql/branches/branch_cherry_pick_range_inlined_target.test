@@ -232,6 +232,10 @@ main	t	2	1	1
 statement ok
 ROLLBACK
 
+# without a sort one thread writes the rows of files first
+statement ok
+SET threads = 1
+
 statement ok
 BEGIN
 
@@ -247,8 +251,19 @@ SELECT list((IF(rowid < 11, rowid, NULL), i, v) ORDER BY i) FROM tgt.t
 ----
 [(0, 1, a), (1, 2, BB), (2, 3, c), (10, 5, e), (NULL, 6, f), (NULL, 10, x), (NULL, 11, Y)]
 
+# the new row ids follow the order of main, the two rows 6 inlined ahead of the row 7 wrote into a file
+skipif catalog=quack
+query I
+SELECT (SELECT list(i ORDER BY rowid) FILTER (rowid >= 11) FROM tgt.t) =
+    (SELECT list(i ORDER BY rowid) FILTER (rowid >= 11) FROM lake.t)
+----
+true
+
 statement ok
 ROLLBACK
+
+statement ok
+RESET threads
 
 endloop
 
