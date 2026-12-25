@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_inlined_superseded_number.test
-# description: a cherry pick places a superseded inlined table of main by the version rows of main up to its number
+# description: a cherry pick places a superseded inlined table by the version rows of main or of the branch that made it
 # group: [branches]
 
 require ducklake
@@ -97,10 +97,10 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (METADATA_CATALOG 'meta', BRANCH '{branch}',
     DATA_INLINING_ROW_LIMIT 10)
 
-endloop
-
 statement ok
-INSERT INTO younger.t VALUES (9, 9)
+INSERT INTO {branch}.t VALUES (8, 9)
+
+endloop
 
 statement ok
 INSERT INTO meta.ducklake_inlined_data_visibility (table_id, row_id, row_branch_id, row_snapshot, branch_id,
@@ -113,7 +113,7 @@ UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inlined_insert:1,inlin
 query II
 FROM younger.t
 ----
-9	9
+8	9
 
 statement ok
 DELETE FROM lake.t
@@ -121,7 +121,7 @@ DELETE FROM lake.t
 # changes of older and younger that carry the number of the table place no table of main
 statement ok
 INSERT INTO meta.ducklake_schema_versions (begin_snapshot, schema_version, table_id, branch_id)
-SELECT getvariable('fork') + 1, 3, 1, branch_id FROM meta.ducklake_branch WHERE branch_id > 0
+SELECT parent_branch_snapshot + 1, 3, 1, branch_id FROM meta.ducklake_branch WHERE branch_id > 0
 
 statement ok
 SET VARIABLE last = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
@@ -138,9 +138,27 @@ CALL ducklake_cherry_pick('older', 'younger', getvariable('fork') + 1)
 it deletes row 0 of table "t", which the attached branch holds with other values
 
 query II
-FROM older.t
+FROM older.t ORDER BY a
 ----
 1	2
+8	9
+
+# older registered its table at the number 2, at which main exchanged the names, its change at 3 supersedes it
+query TI
+SELECT table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1
+----
+ducklake_inlined_data_1_2_1	2
+
+# its row lands under the names of older
+query TTIII
+CALL ducklake_cherry_pick('lake', 'older', 4)
+----
+main	t	1	0	0
+
+query II
+FROM lake.t
+----
+8	9
 
 foreach branch younger older lake
 
