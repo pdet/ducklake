@@ -2678,12 +2678,12 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 }
 
 vector<DuckLakeMergedSnapshot> DuckLakeTransaction::RebaseBranch(const string &name, bool dry_run, bool changes_made) {
-	return ReplayBranch(name, dry_run, changes_made, true);
+	return ReplayBranch(name, dry_run, changes_made, true, string());
 }
 
 //! Fails for a merge that lands on another branch than its call names, an empty name stands for main
-static void CheckMergeTarget(const DuckLakeBranchInfo &branch, const DuckLakeBranchInfo &target,
-                             const string &into_branch) {
+static void CheckIntoBranch(const DuckLakeBranchInfo &branch, const DuckLakeBranchInfo &target,
+                            const string &into_branch) {
 	bool into_main = target.branch_id == 0;
 	if (into_main ? into_branch.empty() : StringUtil::CIEquals(into_branch, target.name)) {
 		return;
@@ -2711,13 +2711,9 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &n
 	}
 	vector<DuckLakeBranchInfo> branches;
 	auto &committed = LoadCommittedBranch(name, rebase ? "rebased" : "merged", branches);
-	auto target = DuckLakeBranchChain::FindNamedParent(branches, committed);
-	if (!rebase && target) {
-		CheckMergeTarget(committed, *target, into_branch);
-	}
 	try {
-		return MergeCommittedBranch(branches, committed, target_head, newest_snapshot_id, dry_run, changes_made,
-		                            rebase);
+		return MergeCommittedBranch(branches, committed, target_head, newest_snapshot_id, dry_run, changes_made, rebase,
+		                            into_branch);
 	} catch (const std::exception &ex) {
 		if (DuckLakeTransactionState::IsMergeRefusal(ErrorData(ex))) {
 			// a drop, merge, rebase or reset of the branch since its listing is told first, a failed listing tells none
@@ -2728,6 +2724,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &n
 			if (DuckLakeTransactionState::TryListBranches(executor, rows)) {
 				// the branch a merge lands on is checked where the first listing held it with a name
 				auto listed = committed;
+				auto target = DuckLakeBranchChain::FindNamedParent(branches, committed);
 				bool parent_named = !rebase && target;
 				if (parent_named) {
 					listed.parent_id = target->branch_id;
@@ -2743,7 +2740,8 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
                                                                          const DuckLakeBranchInfo &committed,
                                                                          const DuckLakeSnapshot &target_head,
                                                                          idx_t newest_snapshot_id, bool dry_run,
-                                                                         bool changes_made, bool rebase) {
+                                                                         bool changes_made, bool rebase,
+                                                                         const string &into_branch) {
 	auto verb = DuckLakeBranchMerge::Verb(rebase);
 	auto &replayed_branches = rebase ? state->rebased_branches : state->merged_branches;
 	if (DuckLakeBranchChain::FindBranch(replayed_branches, committed.branch_id)) {
@@ -2779,6 +2777,10 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		throw NotImplementedException("Cannot %s branch \"%s\" yet, a branch is %s, on a DuckLake attached at main, "
 		                              "and it has to continue from main",
 		                              verb, committed.name, "rebased onto the head of main");
+	}
+	auto target = DuckLakeBranchChain::FindNamedParent(branches, committed);
+	if (!rebase && target) {
+		CheckIntoBranch(committed, *target, into_branch);
 	}
 	auto merge = GetMetadataManager().LoadBranchMerge(branches, committed);
 	merge.rebase = rebase;

@@ -69,7 +69,7 @@ SELECT source_snapshot FROM ducklake_merge_branch('dl', 'dev')
 Cannot merge branch "dev", branch "kid" continues from it
 
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
 ----
 Cannot merge branch "kid", branch "gk" continues from it
 

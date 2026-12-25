@@ -595,7 +595,8 @@ private:
 	vector<DuckLakeMergedSnapshot> MergeCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                                    const DuckLakeBranchInfo &committed,
 	                                                    const DuckLakeSnapshot &target_head, idx_t newest_snapshot_id,
-	                                                    bool dry_run, bool changes_made, bool rebase);
+	                                                    bool dry_run, bool changes_made, bool rebase,
+	                                                    const string &into_branch);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none
@@ -620,7 +621,7 @@ private:
 	bool CommitChangesMade() const;
 	//! Plans the replay a merge and a rebase share and lists the branch for the commit unless it is a dry run
 	vector<DuckLakeMergedSnapshot> ReplayBranch(const string &name, bool dry_run, bool changes_made, bool rebase,
-	                                            const string &into_branch = string());
+	                                            const string &into_branch);
 	//! Whether this transaction added a name map
 	bool HasNewNameMaps() const;
 
