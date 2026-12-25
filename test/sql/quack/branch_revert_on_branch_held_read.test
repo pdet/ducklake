@@ -1,0 +1,317 @@
+# name: test/sql/quack/branch_revert_on_branch_held_read.test
+# description: on Quack a revert whose branch ends while its call reads fails with the text of the attach
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 2 of main inserts four rows and snapshot 3 one, five branches continue from there
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2), (3), (4)
+
+statement ok
+INSERT INTO lake.t VALUES (10)
+
+# each branch inserts a row in its snapshot 4 and loads its catalog with the read
+foreach name a b c d e
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (METADATA_CATALOG 'meta_{name}', BRANCH '{name}',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO {name}.t VALUES (20)
+
+query I
+SELECT count(*) FROM {name}.t
+----
+6
+
+endloop
+
+# other is an attach of main that ends the branches, the gate holds an armed read of a table in the server
+include test/template/branch_cherry_pick_quack_read_gate.test_template
+
+# a request is logged when it ends, the first one of a branch behind those of the other attach is the one that waited
+statement ok
+CREATE MACRO first_behind(branch) AS (
+    SELECT CASE WHEN query LIKE '%FROM %ducklake_branch;%' THEN 'branch rows'
+        WHEN query LIKE '%SELECT data.path AS data_path, data.path_is_relative%' THEN 'insertions'
+        WHEN query LIKE '%''SELECT snapshot_id, branch_id FROM %' THEN 'snapshot rows'
+        ELSE query END
+    FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = branch AND timestamp > (
+        SELECT max(timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'other')
+    ORDER BY timestamp LIMIT 1)
+
+# a commit of the branch, the first read of the branch rows waits while the branch is dropped
+set variable held ducklake_branch
+
+set variable read 1
+
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+CALL ducklake_revert('a', 4)
+----
+<REGEX>:Invalid Input Error: The branch "a" that DuckLake "a" is attached at was dropped\s*
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_branch'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'a')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT first_behind('a')
+----
+branch rows
+
+# a commit of the branch, the listing of its rows waits while the branch is reset to the snapshot it continues from
+set variable held ducklake_data_file
+
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+CALL ducklake_revert('b', 4)
+----
+<REGEX>:Invalid Input Error: The branch "b" that DuckLake "b" is attached at was reset: detach and attach it again\s*
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('other', 'b', version => 3)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT first_behind('b')
+----
+insertions
+
+# a commit of main, whose snapshots stand when the branch is dropped
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+CALL ducklake_revert('c', 3)
+----
+<REGEX>:Invalid Input Error: The branch "c" that DuckLake "c" is attached at was dropped\s*
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'c')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT first_behind('c')
+----
+insertions
+
+# a commit that is refused for its kind, the last read of the snapshot rows waits while the branch is dropped
+statement ok
+CALL ducklake_create_tag('d', 'kept')
+
+set variable held ducklake_snapshot
+
+set variable read 5
+
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+CALL ducklake_revert('d', 5)
+----
+<REGEX>:Invalid Input Error: The branch "d" that DuckLake "d" is attached at was dropped\s*
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_snapshot'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'd')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT first_behind('d')
+----
+snapshot rows
+
+# a reset to a snapshot of the branch while the listing waits, the call reads its rows whole and the commit ends
+statement ok
+INSERT INTO e.t VALUES (21)
+
+set variable held ducklake_data_file
+
+set variable read 1
+
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_revert('e', 4)
+----
+main	t	0	0	1
+
+onlyif threadid=0
+statement error
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "e" that DuckLake "e" is attached at was reset: detach and attach it again.*
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('other', 'e', version => 4)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT first_behind('e')
+----
+insertions
+
+# main holds the rows of its own two inserts, the last branch alone keeps its snapshots and no call wrote one
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2, 3, 4, 10]
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id > 0
+----
+[4, 5]
+
+# a commit with inlined rows is refused by its kind, one of the branch and one of main
+statement ok
+CREATE TABLE other.inlined (i INTEGER)
+
+statement ok
+INSERT INTO other.inlined VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('lake', 'f')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS f (METADATA_CATALOG 'meta_f', BRANCH 'f', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO f.inlined VALUES (2)
+
+foreach commits_back 0 1
+
+statement ok
+SET VARIABLE undone = (SELECT id - {commits_back} FROM f.current_snapshot())
+
+statement error
+CALL ducklake_revert('f', getvariable('undone'))
+----
+<REGEX>:.*of branch "f": it holds the change inlined_insert:\d+, a commit with inlined rows is not reverted on this.*
+
+endloop
+
+include test/template/branch_write_invariants.test_template
