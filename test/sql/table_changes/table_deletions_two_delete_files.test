@@ -57,3 +57,17 @@ query III
 SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('lake', 'main', 't', 4, 4)
 ----
 4	1	2
+
+# snapshot 5 removes the data file by its name, the row that 4 deleted keeps its date and the others take that of 5
+statement ok
+SET VARIABLE data_file = (SELECT DISTINCT filename FROM lake.t)
+
+statement ok
+CALL ducklake_remove_data_files('lake', 't', getvariable('data_file'))
+
+query III
+SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('lake', 'main', 't', 4, 5) ORDER BY ALL
+----
+4	1	2
+5	2	3
+5	3	4
