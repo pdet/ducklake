@@ -141,7 +141,16 @@ COMMIT
 
 # 12 of main picks 8 of side again, 11 of side picks the delete of 13 of main and inserts beside it
 statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.u WHERE i = 21
+
+statement ok
 CALL ducklake_cherry_pick('lake', 'side', 8)
+
+statement ok
+COMMIT
 
 statement ok
 DELETE FROM lake.u WHERE i = 2

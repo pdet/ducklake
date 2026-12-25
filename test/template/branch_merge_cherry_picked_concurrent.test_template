@@ -125,7 +125,7 @@ CALL ducklake_cherry_pick('lake', 'side', 2)
 statement ok con1
 COMMIT
 
-# 5 and 7 of main pick 2 of low, the answer both of a merge is for them and not for a pick behind its call
+# 5 and 7 of main pick 2 and 3 of low, the answer both of a merge is for them and not for a pick behind its call
 statement ok con1
 BEGIN
 
@@ -133,7 +133,16 @@ statement ok con1
 CALL ducklake_merge_branch('{other}', 'low', resolve_tables => MAP {1: 'both'})
 
 statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE id = 10
+
+statement ok
 CALL ducklake_cherry_pick('lake', 'low', 2)
+
+statement ok
+COMMIT
 
 statement error con1
 COMMIT
@@ -178,11 +187,12 @@ COMMIT
 ----
 <REGEX>:.*attempting to merge branch "late" - but its snapshot 16 meets snapshot 17 of main - attempting to insert into table with index "2" - but another transaction has cherry picked this change already. Table 2 had no conflict at the call. Run the dry run again, in a new transaction\n
 
-# main holds a row for each pick and the one it inserted itself
+# main holds each row once
 query II
 SELECT id, count(*) FROM (SELECT id FROM lake.t UNION ALL SELECT id FROM lake.u) GROUP BY id ORDER BY id
 ----
-10	4
+10	1
+11	1
 20	1
 30	1
 40	1
