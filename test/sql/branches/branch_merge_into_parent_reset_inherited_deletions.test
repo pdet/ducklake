@@ -84,7 +84,7 @@ CALL ducklake_reset_branch('dl', 'kid', version => 9)
 
 query IIIITT
 SELECT source_snapshot, snapshot, rewritten_files, conflict, changes, branch_name
-FROM ducklake_merge_branch('dl', 'far') ORDER BY ALL
+FROM ducklake_merge_branch('dl', 'far', into_branch => 'dev') ORDER BY ALL
 ----
 7	8	0	NULL	{tables_deleted_from=[2]}	far
 8	9	0	NULL	{tables_inserted_into=[1]}	far

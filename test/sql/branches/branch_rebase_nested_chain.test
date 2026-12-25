@@ -72,7 +72,7 @@ DETACH at_low
 
 # low lands behind snapshot 6 of kid, not behind the head of dev or of main
 query II
-SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'low')
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'low', onto_branch => 'kid')
 ----
 5	7
 
@@ -98,7 +98,7 @@ statement ok
 DETACH at_low
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'low')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'low', into_branch => 'kid')
 ----
 7	8
 
@@ -107,7 +107,7 @@ DETACH at_kid
 
 # kid takes along the commit low gave it, the two snapshots that recorded low change nothing any more
 query IITT
-SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_rebase_branch('dl', 'kid')
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
 ----
 4	6	{tables_inserted_into=[1]}	NULL
 5	7	{branches_created=[low]}	NULL
@@ -164,7 +164,7 @@ statement ok
 DETACH at_next
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'next')
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'next', onto_branch => 'kid')
 ----
 11	13
 
@@ -190,7 +190,7 @@ statement ok
 CALL ducklake_create_branch('dl', 'idle', from_branch => 'dev')
 
 query I
-SELECT count(*) FROM ducklake_rebase_branch('dl', 'idle')
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'idle', onto_branch => 'dev')
 ----
 0
 

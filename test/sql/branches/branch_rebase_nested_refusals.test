@@ -69,15 +69,38 @@ include test/template/branch_lake_state.test_template
 
 # the dry run names the commit of dev that kid meets, the call ends with it
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'kid', dry_run => true)
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev', dry_run => true)
 ----
 4	7	snapshot 6 of branch "dev" - attempting to delete from file with index "1" - but another transaction has deleted from it
 5	8	NULL
 
 statement error
-CALL ducklake_rebase_branch('dl', 'kid')
+CALL ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
 ----
 Transaction conflict - attempting to rebase branch "kid" - but its snapshot 4 meets snapshot 6 of branch "dev" - attempting to delete from file with index "1" - but another transaction has deleted from it
+
+# a call without onto_branch means main
+statement error
+CALL ducklake_rebase_branch('dl', 'kid')
+----
+Cannot rebase branch "kid" onto "main", it continues from "dev" and is rebased there with onto_branch => 'dev'
+
+statement error
+CALL ducklake_rebase_branch('dl', 'kid', onto_branch => 'sib')
+----
+Cannot rebase branch "kid" onto "sib", it continues from "dev" and is rebased there with onto_branch => 'dev'
+
+statement error
+CALL ducklake_rebase_branch('dl', 'kid', onto_branch => '')
+----
+The onto_branch option cannot be empty
+
+# the name compares without case
+query I
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'DEV', dry_run => true)
+----
+2
 
 # a rebase stands in a transaction of its own
 statement ok
@@ -87,7 +110,7 @@ statement ok
 INSERT INTO dl.u VALUES (1)
 
 statement error
-CALL ducklake_rebase_branch('dl', 'sib')
+CALL ducklake_rebase_branch('dl', 'sib', onto_branch => 'dev')
 ----
 Cannot rebase branch "sib", a branch is rebased in a transaction of its own
 
@@ -103,7 +126,7 @@ SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 
 # the commit of main since is none of dev, the rebase of sib does not meet it
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'sib')
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'sib', onto_branch => 'dev')
 ----
 4	7	NULL
 
@@ -148,7 +171,7 @@ DETACH at_late
 # a rebase would move the rewrite, by hand it is a compaction, as an older version lists it
 query IIIT
 SELECT source_snapshot, snapshot, rewritten_files, conflict
-FROM ducklake_rebase_branch('dl', 'late', dry_run => true)
+FROM ducklake_rebase_branch('dl', 'late', onto_branch => 'dev', dry_run => true)
 ----
 8	9	0	NULL
 9	10	1	NULL
@@ -159,7 +182,7 @@ statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'compacted_table:1' WHERE branch_id = 5 AND snapshot_id = 11
 
 statement error
-CALL ducklake_rebase_branch('dl', 'late')
+CALL ducklake_rebase_branch('dl', 'late', onto_branch => 'dev')
 ----
 Cannot rebase branch "late" yet, branch "dev" has committed since snapshot 7, which the branch continues from, and snapshot 11 of the branch lists a compaction of an older version
 
@@ -168,7 +191,7 @@ statement ok
 DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 5 AND snapshot_id = 10
 
 statement error
-CALL ducklake_rebase_branch('dl', 'late')
+CALL ducklake_rebase_branch('dl', 'late', onto_branch => 'dev')
 ----
 Cannot rebase branch "late", it holds no changes row for 1 of its 4 snapshots since snapshot 7, which it continues from, so what they changed cannot be compared with branch "dev"
 
@@ -189,8 +212,13 @@ INSERT INTO at_old.u VALUES (40)
 statement ok
 DETACH at_old
 
+statement error
+CALL ducklake_rebase_branch('dl', 'old', onto_branch => 'dev')
+----
+Cannot rebase branch "old" onto "dev", it continues from "main" and is rebased there with onto_branch => 'main'
+
 query I
-SELECT count(*) FROM ducklake_rebase_branch('dl', 'old')
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'old', onto_branch => 'MAIN')
 ----
 1
 

@@ -31,7 +31,8 @@ CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_
 
 # the merge writes the delete file of kid again, the commits of kid are the snapshots 7 and 8 of dev
 query IITI
-SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 5	7	NULL	1
 6	8	NULL	0

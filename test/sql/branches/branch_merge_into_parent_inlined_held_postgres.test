@@ -74,7 +74,7 @@ SELECT (SELECT count(*) FROM adds.t), (SELECT count(*) FROM moves.u)
 foreach kid adds moves
 
 statement error
-CALL ducklake_merge_branch('dl', '{kid}')
+CALL ducklake_merge_branch('dl', '{kid}', into_branch => 'dev')
 ----
 <REGEX>:.*transaction\.\nAnother transaction holds a lock that this commit needs.*canceling statement due to lock timeout.*
 
@@ -95,7 +95,7 @@ COMMIT
 foreach kid adds moves
 
 statement ok
-CALL ducklake_merge_branch('dl', '{kid}')
+CALL ducklake_merge_branch('dl', '{kid}', into_branch => 'dev')
 
 statement ok
 DETACH {kid}

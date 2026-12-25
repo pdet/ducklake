@@ -112,7 +112,7 @@ concurrentloop threadid 0 2
 # the row of the branch the merge lands on lost its name, the call is told the reset ahead of the conflict of its plan
 onlyif threadid=0
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 attempting to merge branch with name kid - but another transaction has removed the branch it continues from
 
@@ -152,7 +152,7 @@ BEGIN
 
 onlyif threadid=0
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'low')
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'low', into_branch => 'mid')
 ----
 6	7
 

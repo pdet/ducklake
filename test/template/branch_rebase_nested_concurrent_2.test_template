@@ -32,7 +32,7 @@ statement ok con_rebase
 BEGIN
 
 query I con_rebase
-SELECT count(*) FROM ducklake_rebase_branch('dl', 'side')
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'side', onto_branch => 'up')
 ----
 1
 
@@ -62,7 +62,7 @@ statement ok con_writer
 INSERT INTO at_side.t VALUES (202)
 
 query I
-SELECT count(*) FROM ducklake_rebase_branch('dl', 'side')
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'side', onto_branch => 'up')
 ----
 2
 
@@ -98,12 +98,21 @@ statement ok con_rebase
 BEGIN
 
 query I con_rebase
-SELECT count(*) FROM ducklake_rebase_branch('dl', 'early_{action}')
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'early_{action}', onto_branch => 'up')
 ----
 1
 
+onlyif action=rebase
 statement ok
-CALL ducklake_{action}_branch('dl', 'early_{action}')
+CALL ducklake_rebase_branch('dl', 'early_rebase', onto_branch => 'up')
+
+onlyif action=merge
+statement ok
+CALL ducklake_merge_branch('dl', 'early_merge', into_branch => 'up')
+
+onlyif action=drop
+statement ok
+CALL ducklake_drop_branch('dl', 'early_drop')
 
 statement error con_rebase
 COMMIT
@@ -118,11 +127,16 @@ foreach action merge drop
 statement ok con_writer
 BEGIN
 
+onlyif action=merge
 statement ok con_writer
-CALL ducklake_{action}_branch('dl', 'late_{action}')
+CALL ducklake_merge_branch('dl', 'late_merge', into_branch => 'up')
+
+onlyif action=drop
+statement ok con_writer
+CALL ducklake_drop_branch('dl', 'late_drop')
 
 query I
-SELECT count(*) FROM ducklake_rebase_branch('dl', 'late_{action}')
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'late_{action}', onto_branch => 'up')
 ----
 1
 
@@ -141,18 +155,18 @@ FROM ducklake_branches('dl') WHERE branch_name LIKE '%\_%' ESCAPE '\'
 [early_rebase, late_drop, late_merge]	1
 
 # a rebase of side is open across a rebase and then a merge of another branch of up, side reads the merged rows
-foreach action rebase merge
+foreach action,landing rebase,onto_branch merge,into_branch
 
 statement ok con_rebase
 BEGIN
 
 query I con_rebase
-SELECT count(*) FROM ducklake_rebase_branch('dl', 'side')
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'side', onto_branch => 'up')
 ----
 2
 
 statement ok
-CALL ducklake_{action}_branch('dl', 'late_merge')
+CALL ducklake_{action}_branch('dl', 'late_merge', {landing} => 'up')
 
 statement ok con_rebase
 COMMIT
@@ -176,10 +190,10 @@ statement ok con_writer
 BEGIN
 
 statement ok con_writer
-CALL ducklake_merge_branch('dl', 'late_drop')
+CALL ducklake_merge_branch('dl', 'late_drop', into_branch => 'up')
 
 query I
-SELECT count(*) FROM ducklake_rebase_branch('dl', 'side')
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'side', onto_branch => 'up')
 ----
 2
 
@@ -199,7 +213,7 @@ statement ok con_rebase
 BEGIN
 
 query I con_rebase
-SELECT count(*) FROM ducklake_rebase_branch('dl', 'side')
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'side', onto_branch => 'up')
 ----
 2
 
@@ -223,7 +237,7 @@ statement ok con_rebase
 BEGIN
 
 query I con_rebase
-SELECT count(*) FROM ducklake_rebase_branch('dl', 'side')
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'side', onto_branch => 'up')
 ----
 2
 
@@ -251,7 +265,7 @@ statement ok con_rebase
 BEGIN
 
 query I con_rebase
-SELECT count(*) FROM ducklake_rebase_branch('dl', 'side')
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'side', onto_branch => 'up')
 ----
 3
 

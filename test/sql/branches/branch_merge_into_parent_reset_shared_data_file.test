@@ -87,7 +87,8 @@ WHERE NOT is_delete ORDER BY ALL
 2	4	3	5
 
 query IIIT
-SELECT source_snapshot, snapshot, rewritten_files, branch_name FROM ducklake_merge_branch('dl', 'dev') ORDER BY ALL
+SELECT source_snapshot, snapshot, rewritten_files, branch_name
+FROM ducklake_merge_branch('dl', 'dev', into_branch => 'base') ORDER BY ALL
 ----
 4	6	1	dev
 5	7	1	kid

@@ -72,14 +72,15 @@ statement ok
 CREATE TEMP TABLE stats_before AS FROM meta.ducklake_table_stats
 
 query IITT
-SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+SELECT source_snapshot, snapshot, changes, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
 ----
 5	7	{inlined_insert=[1]}	NULL
 6	8	{inlined_insert=[1], inlined_delete=[1]}	NULL
 7	9	{inlined_delete=[1]}	NULL
 
 query IITT
-SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 5	7	{inlined_insert=[1]}	NULL
 6	8	{inlined_insert=[1], inlined_delete=[1]}	NULL

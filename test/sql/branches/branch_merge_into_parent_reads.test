@@ -91,7 +91,8 @@ FROM ducklake_expire_snapshots('at_dev', dry_run => true, versions => [3, 4, 5, 
 
 # the commits of kid land as the snapshots 7 and 8 of dev, the merge is snapshot 6 of main and writes no file again
 query IITTI
-SELECT source_snapshot, snapshot, changes, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 6	7	{tables_inserted_into=[1]}	NULL	0
 7	8	{tables_inserted_into=[1]}	NULL	0
@@ -178,17 +179,20 @@ DELETE FROM at_above.t WHERE i = 1
 
 # below meets the insert dev made above its fork, mid the second commit of kid as a commit of dev and above nothing
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'below', dry_run => true)
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'below', into_branch => 'dev', dry_run => true)
 ----
 4	11	snapshot 4 of branch "dev" - attempting to delete from table with index "1" - but another transaction has inserted into it
 
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'mid', dry_run => true)
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'mid', into_branch => 'dev', dry_run => true)
 ----
 8	11	snapshot 8 of branch "dev" - attempting to delete from table with index "1" - but another transaction has inserted into it
 
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'above', dry_run => true)
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'above', into_branch => 'dev', dry_run => true)
 ----
 10	11	NULL
 
@@ -236,7 +240,8 @@ statement ok
 DETACH at_late
 
 query IITTI
-SELECT source_snapshot, snapshot, changes, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'late')
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'late', into_branch => 'dev')
 ----
 9	13	{tables_inserted_into=[1]}	NULL	0
 10	14	{tables_inserted_into=[1]}	NULL	0

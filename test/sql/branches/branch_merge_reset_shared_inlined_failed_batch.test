@@ -64,7 +64,7 @@ statement ok
 CREATE TABLE meta.ducklake_inlined_data_1_4_1 (x INTEGER)
 
 statement error
-CALL ducklake_merge_branch('dl', 'dev')
+CALL ducklake_merge_branch('dl', 'dev', into_branch => 'base')
 ----
 Failed to flush changes into DuckLake
 
@@ -76,7 +76,7 @@ statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (7, NULL, NULL, NULL, NULL, 0)
 
 statement error
-CALL ducklake_merge_branch('dl', 'dev')
+CALL ducklake_merge_branch('dl', 'dev', into_branch => 'base')
 ----
 Failed to commit DuckLake transaction
 
@@ -107,7 +107,8 @@ FROM ducklake_branches('dl') ORDER BY branch_id
 4	dev	2	4
 
 query IITT
-SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_branch('dl', 'dev') ORDER BY ALL
+SELECT source_snapshot, snapshot, conflict, branch_name
+FROM ducklake_merge_branch('dl', 'dev', into_branch => 'base') ORDER BY ALL
 ----
 4	5	NULL	dev
 5	6	NULL	kid

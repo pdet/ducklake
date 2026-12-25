@@ -196,7 +196,7 @@ DETACH at_low
 
 # low lands on kid, its parent, and both on main
 statement ok
-CALL ducklake_merge_branch('dl', 'low')
+CALL ducklake_merge_branch('dl', 'low', into_branch => 'kid')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',

@@ -77,7 +77,8 @@ statement ok
 DETACH at_kid
 
 query IITT
-SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_branch('dl', 'dev') ORDER BY ALL
+SELECT source_snapshot, snapshot, conflict, branch_name
+FROM ducklake_merge_branch('dl', 'dev', into_branch => 'base') ORDER BY ALL
 ----
 4	5	NULL	dev
 5	6	NULL	dev

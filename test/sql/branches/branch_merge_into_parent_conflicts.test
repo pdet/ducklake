@@ -53,7 +53,8 @@ DETACH at_early
 
 # the commits of early are checked against dev alone, the merge lands beside the insert of main
 query IITI
-SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'early')
+SELECT source_snapshot, snapshot, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'early', into_branch => 'dev')
 ----
 5	6	NULL	0
 
@@ -109,7 +110,8 @@ include test/template/branch_lake_state.test_template
 
 # the insert of kid meets the delete of dev, its deletes the insert of dev, its delete from data file 1 the delete there
 query IITT
-SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+SELECT source_snapshot, snapshot, changes, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
 ----
 7	10	{tables_inserted_into=[1]}	snapshot 8 of branch "dev" - attempting to insert into table with index "1" - but another transaction has deleted from it
 8	11	{tables_deleted_from=[1]}	snapshot 9 of branch "dev" - attempting to delete from table with index "1" - but another transaction has inserted into it
@@ -118,7 +120,7 @@ SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('
 
 # the call ends with the first conflict and names the snapshot of kid beside the snapshot of dev it meets
 statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 Transaction conflict - attempting to merge branch "kid" - but its snapshot 7 meets snapshot 8 of branch "dev" - attempting to insert into table with index "1" - but another transaction has deleted from it
 
@@ -174,13 +176,15 @@ DETACH at_old
 
 # the delete of late from data file 1 meets the deletion of dev since its fork, one snapshot below the head of dev
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'late', dry_run => true)
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'late', into_branch => 'dev', dry_run => true)
 ----
 10	13	snapshot 11 of branch "dev" - attempting to delete from file with index "1" - but another transaction has deleted from it
 
 # the delete of old from that data file meets the older deletion
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'old', dry_run => true)
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'old', into_branch => 'dev', dry_run => true)
 ----
 5	13	snapshot 8 of branch "dev" - attempting to delete from file with index "1" - but another transaction has deleted from it
 
@@ -228,13 +232,15 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_calm (DATA_PATH '{DATA_PATH}/{BASE
 
 # part deleted from a data file dev rewrote since the fork, its deletion follows the rows into the file of the rewrite
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'part', dry_run => true)
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'part', into_branch => 'dev', dry_run => true)
 ----
 14	18	NULL
 
 # whole meets no commit of dev and merges, dev reads the file the rewrite wrote and no row of data file 10
 query IITI
-SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'whole')
+SELECT source_snapshot, snapshot, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'whole', into_branch => 'dev')
 ----
 15	18	NULL	0
 
@@ -285,14 +291,16 @@ DETACH at_twin
 
 # two inserts, an insert beside a delete that matched no row and deletes from three data files of a table meet no rule
 query IITTI
-SELECT source_snapshot, snapshot, changes, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'calm')
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'calm', into_branch => 'dev')
 ----
 17	22	{tables_deleted_from=[1]}	NULL	0
 18	23	{tables_inserted_into=[2]}	NULL	0
 
 # the commits of calm are commits of dev since the fork of twin, twin meets the delete of calm from data file 16
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'twin', dry_run => true)
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'twin', into_branch => 'dev', dry_run => true)
 ----
 21	24	snapshot 22 of branch "dev" - attempting to delete from file with index "16" - but another transaction has deleted from it
 
