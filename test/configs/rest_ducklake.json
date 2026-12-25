@@ -856,6 +856,7 @@
         "test/sql/quack/id_counter_migration_stop.test",
         "test/sql/quack/column_id_counter_migration_stop.test",
         "test/sql/quack/inlined_delete_table_listing.test",
+        "test/sql/quack/inlined_read_beside_alter.test",
         "test/sql/quack/inlined_superseded_drop_failure.test",
         "test/sql/quack/partial_file_count.test",
         "test/sql/quack/quack_at_timestamp_expired_concurrent.test",
