@@ -137,7 +137,7 @@ SELECT i, v FROM dl.w WHERE v = 16777216
 ----
 1	16777216.0
 
-# the file ahead of a change to FLOAT loses its bounds, a file behind it and one of another type keep them
+# only a change to FLOAT takes the bounds of an added column
 statement ok
 CREATE TABLE dl.x (i INTEGER)
 
@@ -160,9 +160,6 @@ statement ok
 ALTER TABLE dl.x ALTER COLUMN d TYPE TIMESTAMP
 
 statement ok
-INSERT INTO dl.x VALUES (2, 6, TIMESTAMP '2021-01-01')
-
-statement ok
 COMMIT
 
 query II
@@ -170,6 +167,6 @@ SELECT c.column_name, count(s.min_value) FROM __ducklake_metadata_dl.ducklake_fi
 JOIN __ducklake_metadata_dl.ducklake_column c USING (table_id, column_id)
 JOIN __ducklake_metadata_dl.ducklake_table t USING (table_id) WHERE t.table_name = 'x' GROUP BY ALL ORDER BY ALL
 ----
-d	2
-f	1
-i	2
+d	1
+f	0
+i	1

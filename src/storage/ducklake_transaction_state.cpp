@@ -62,13 +62,8 @@ void DuckLakeCommitState::ClearRetypedCreatedBounds(TableIndex table_id,
 		if (column_entry == column_stats.end()) {
 			continue;
 		}
-		auto &stats = column_entry->second;
-		if (stats.type.id() == LogicalTypeId::FLOAT || stats.type.id() == LogicalTypeId::DOUBLE) {
-			// written with the new type already
-			continue;
-		}
-		stats.ClearBounds();
-		stats.bounds_unknown = true;
+		column_entry->second.ClearBounds();
+		column_entry->second.bounds_unknown = true;
 	}
 }
 
@@ -2201,7 +2196,7 @@ static void RecordRetypedCreatedColumns(DuckLakeCommitState &commit_state, const
 		if (created_table.IsValid()) {
 			old_field = FindNestedField(result.new_tables[created_table.GetIndex()].columns, new_field.column_info.id);
 		}
-		// the bounds of an added column stay right under any type but FLOAT, whose widening to DOUBLE rewrites them
+		// only a later change from FLOAT to DOUBLE rewrites the bounds of an added column
 		if (!old_field && new_field.column_info.type == float_type) {
 			old_field = FindAddedField(result, txn_added_fields, new_field.column_info.id);
 		}

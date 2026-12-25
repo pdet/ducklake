@@ -80,7 +80,7 @@ struct DuckLakeCommitState {
 	map<TableIndex, set<FieldIndex>> float_bounds_to_clear;
 	//! The columns this commit retypes to a finer timestamp unit
 	map<TableIndex, set<FieldIndex>> refined_timestamp_columns;
-	//! The created or added columns whose files hold a type the replaced version row no longer records
+	//! The columns whose files can hold a type that no version row of this commit records
 	map<TableIndex, set<FieldIndex>> retyped_created_columns;
 	//! Whether a created table's columns are written once, as a 2.0 row has one version per birth
 	bool supports_row_visibility = false;
@@ -105,7 +105,7 @@ struct DuckLakeCommitState {
 
 	//! Whether this commit widens a column of the given table from FLOAT to DOUBLE
 	bool WidensFloatColumns(TableIndex table_id) const;
-	//! Drop the bounds of a created or added column that was retyped, no version row shows the type its files hold
+	//! Drop the bounds of a retyped column whose files can hold a type that no version row shows
 	void ClearRetypedCreatedBounds(TableIndex table_id, map<FieldIndex, DuckLakeColumnStats> &column_stats) const;
 	//! Widen the FLOAT bounds of a widened column, or clear them when they cannot be widened
 	void PrepareFloatBounds(TableIndex table_id, map<FieldIndex, DuckLakeColumnStats> &column_stats,
