@@ -642,25 +642,6 @@ bool LocalTableChanges::HasAnyLocalChanges(TableIndex table_id) const {
 	return table_changes && !table_changes->IsEmpty();
 }
 
-bool LocalTableChanges::HasLocalDeleteForFile(TableIndex table_id, const string &path) const {
-	lock_guard<mutex> guard(lock);
-	auto table_changes = Find(table_id);
-	if (!table_changes) {
-		return false;
-	}
-	auto file_entry = table_changes->new_delete_files.find(path);
-	if (file_entry != table_changes->new_delete_files.end() && !file_entry->second.empty()) {
-		return true;
-	}
-	// local file deletes are stored with the file
-	for (auto &file : table_changes->new_data_files) {
-		if (file.file_name == path) {
-			return !file.delete_files.empty();
-		}
-	}
-	return false;
-}
-
 bool LocalTableChanges::GetLocalDeleteFile(TableIndex table_id, const string &path, DuckLakeDeleteFile &result) const {
 	lock_guard<mutex> guard(lock);
 	auto table_changes = Find(table_id);
@@ -3657,10 +3638,6 @@ set<DataFileIndex> DuckLakeTransaction::GetCompactedFiles(TableIndex table_id) c
 
 bool DuckLakeTransaction::HasLocalDeletes(TableIndex table_id) const {
 	return state->local_changes.HasLocalDeletes(table_id);
-}
-
-bool DuckLakeTransaction::HasLocalDeleteForFile(TableIndex table_id, const string &path) const {
-	return state->local_changes.HasLocalDeleteForFile(table_id, path);
 }
 
 bool DuckLakeTransaction::HasAnyLocalChanges(TableIndex table_id) const {

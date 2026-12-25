@@ -402,8 +402,8 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 				delete_filter->Initialize(context, file_entry.delete_file);
 			}
 			auto txn = read_info.GetTransaction();
-			bool has_local_delete = read_info.include_local_changes && txn &&
-			                        txn->HasLocalDeleteForFile(read_info.table_id, reader.GetFileName());
+			// a statement can delete from the file after it listed it with the committed delete file
+			auto has_local_delete = file_entry.has_local_delete;
 			// committed deletes apply up to the snapshot and up to the cap of the segment that wrote the delete file
 			auto delete_bound = read_info.snapshot.snapshot_id;
 			if (file_entry.delete_snapshot_filter_max.IsValid()) {

@@ -169,7 +169,6 @@ public:
 	set<DataFileIndex> GetCompactedFiles(TableIndex table_id) const;
 	set<TableIndex> GetCompactedTables() const;
 	bool HasLocalDeletes(TableIndex table_id) const;
-	bool HasLocalDeleteForFile(TableIndex table_id, const string &path) const;
 	bool HasAnyLocalChanges(TableIndex table_id) const;
 
 	//! The latest delete file the transaction wrote for a committed data file
@@ -467,7 +466,6 @@ public:
 	Identifier GetDefaultSchemaName();
 
 	bool HasLocalDeletes(TableIndex table_id) const;
-	bool HasLocalDeleteForFile(TableIndex table_id, const string &path) const;
 	bool GetLocalDeleteFile(TableIndex table_id, const string &path, DuckLakeDeleteFile &result) const;
 	void TransactionLocalDelete(ClientContext &context, TableIndex table_id, const string &data_path,
 	                            DuckLakeDeleteFile delete_file);

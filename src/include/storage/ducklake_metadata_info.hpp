@@ -620,6 +620,8 @@ struct DuckLakeFileListEntry {
 	optional_idx data_file_id;
 	DuckLakeFileData file;
 	DuckLakeFileData delete_file;
+	//! Whether the transaction wrote the listed delete file
+	bool has_local_delete = false;
 	optional_idx row_id_start;
 	optional_idx snapshot_id;
 	//! The branch of the add event the lineage reads the file through

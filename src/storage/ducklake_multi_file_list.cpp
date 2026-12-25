@@ -588,6 +588,7 @@ DuckLakeFileData DuckLakeMultiFileList::GetDeleteData(const DuckLakeDeleteFile &
 }
 
 static void SetLocalDelete(DuckLakeFileListEntry &entry, const DuckLakeDeleteFile &local_delete) {
+	entry.has_local_delete = true;
 	if (entry.file_id != local_delete.data_file_id) {
 		return;
 	}
@@ -786,6 +787,7 @@ void DuckLakeMultiFileList::GetFilesForTable() const {
 		file_entry.file = GetFileData(file);
 		file_entry.row_id_start = transaction_row_start;
 		file_entry.delete_file = GetDeleteData(file);
+		file_entry.has_local_delete = !file.delete_files.empty();
 		file_entry.mapping_id = file.mapping_id;
 		transaction_row_start += file.row_count;
 		files.emplace_back(std::move(file_entry));
