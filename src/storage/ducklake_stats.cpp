@@ -185,6 +185,14 @@ void DuckLakeColumnStats::WidenFloatBounds() {
 	CastBoundsFrom(LogicalType::FLOAT);
 }
 
+void DuckLakeColumnStats::WriteFloatBoundsAsDouble() {
+	if (type.id() != LogicalTypeId::FLOAT) {
+		return;
+	}
+	WidenFloatBounds();
+	type = LogicalType::FLOAT;
+}
+
 static bool TryCastBound(string &bound, const LogicalType &source, const LogicalType &target) {
 	auto source_value = TryCastStatsBound(bound, source);
 	if (!source_value) {

@@ -145,6 +145,7 @@ DuckLakeColumnStats DuckLakeInsert::ParseColumnStats(const LogicalType &type, co
 			throw NotImplementedException("Unsupported stats type \"%s\" in DuckLakeInsert::Sink()", stats_name);
 		}
 	}
+	column_stats.WriteFloatBoundsAsDouble();
 	return column_stats;
 }
 

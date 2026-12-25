@@ -1239,7 +1239,8 @@ static string FinerTimestampBoundSql(const string &bound) {
 	                          bound);
 }
 
-void DuckLakeMetadataManager::MigrateRetypedBounds() {
+//! Clears the bounds stored in the type of a file or of an earlier column type, with float_only those of FLOAT values
+static string ClearRetypedBoundsSql(bool float_only) {
 	// older versions stored the bounds of added files in the type of the file and kept the bounds of a file across a
 	// type change, while the column history does not show the type of every file, so those bounds become unknown
 	auto column_has_type = [](const string &types) {
@@ -1264,6 +1265,15 @@ void DuckLakeMetadataManager::MigrateRetypedBounds() {
 	auto float_column = column_has_type("'float64'");
 	auto timestamp_column = column_has_type("'timestamp', 'timestamp_ms', 'timestamp_s'");
 	auto timestamptz_column = column_has_type("'timestamptz'");
+	auto table_columns = StringUtil::Format("(%s AND (%s OR %s))", float_column, retyped, table_has_added_file);
+	// table bounds merged from those files can hide a larger value
+	auto clear_table_bounds = [](const string &columns) {
+		return StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.ducklake_table_column_stats AS stats SET min_value = NULL, max_value = NULL
+WHERE (stats.min_value IS NOT NULL OR stats.max_value IS NOT NULL)
+AND %s;)",
+		                          columns);
+	};
 	string query;
 	query +=
 	    StringUtil::Format(R"(
@@ -1273,6 +1283,9 @@ SET min_value = CASE WHEN %s THEN NULL ELSE stats.min_value END,
 WHERE %s AND (%s OR %s) AND (%s OR %s);)",
 	                       FloatBoundSql("stats.min_value"), FloatBoundSql("stats.max_value"), float_column, retyped,
 	                       added_file, FloatBoundSql("stats.min_value"), FloatBoundSql("stats.max_value"));
+	if (float_only) {
+		return query + clear_table_bounds(table_columns);
+	}
 	query += StringUtil::Format(R"(
 UPDATE {METADATA_CATALOG}.ducklake_file_column_stats AS stats
 SET min_value = CASE WHEN %s THEN NULL ELSE stats.min_value END,
@@ -1286,14 +1299,12 @@ WHERE %s AND %s AND (%s OR %s);)",
 UPDATE {METADATA_CATALOG}.ducklake_file_column_stats AS stats SET min_value = NULL, max_value = NULL
 WHERE %s AND %s AND (stats.min_value IS NOT NULL OR stats.max_value IS NOT NULL);)",
 	                            timestamptz_column, added_file);
-	// table bounds merged from those files can hide a larger value
-	query += StringUtil::Format(R"(
-UPDATE {METADATA_CATALOG}.ducklake_table_column_stats AS stats SET min_value = NULL, max_value = NULL
-WHERE (stats.min_value IS NOT NULL OR stats.max_value IS NOT NULL)
-AND ((%s AND (%s OR %s)) OR ((%s OR %s) AND %s));)",
-	                            float_column, retyped, table_has_added_file, timestamp_column, timestamptz_column,
-	                            table_has_added_file);
-	auto result = Execute(query);
+	return query + clear_table_bounds(StringUtil::Format("(%s OR ((%s OR %s) AND %s))", table_columns, timestamp_column,
+	                                                     timestamptz_column, table_has_added_file));
+}
+
+void DuckLakeMetadataManager::MigrateRetypedBounds() {
+	auto result = Execute(ClearRetypedBoundsSql(false));
 	result->ThrowIfError("Failed to clear the bounds of retyped columns while migrating to v1.1: ");
 }
 
@@ -2410,6 +2421,8 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	auto migrate_query = V2_0SnapshotAdditionsSql(layout.additions) + V2_0FileEventsSql(layout.ranges) +
 	                     V2_0RowCompanionsSql(layout.rows) + V2_0InlinedCompanionSql(layout.inlined);
 	migrate_query += V2_0SnapshotRemapSql(layout.remap);
+	// v1.1 wrote bounds with the digits of a FLOAT also after the column became a DOUBLE
+	migrate_query += ClearRetypedBoundsSql(true) + "\n";
 	migrate_query += V2_0LineageColumnsSql(layout.lineage);
 	migrate_query += V2_0IdCounterSql(layout.id_counter);
 	migrate_query += V2_0ColumnIdCounterSql(layout.column_id_counter);

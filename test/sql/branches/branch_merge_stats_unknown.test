@@ -155,7 +155,7 @@ SELECT table_name, min_value, max_value FROM before_stats JOIN tables USING (tab
 ----
 no_bounds	1	2
 no_file_stats	1	2
-retyped	0.1	0.1
+retyped	0.10000000149011612	0.10000000149011612
 
 statement ok
 CALL ducklake_merge_branch('dl', 'dev')
