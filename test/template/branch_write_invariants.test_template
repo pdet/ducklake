@@ -106,14 +106,11 @@ SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables
         WHERE r.branch_id <> 0 AND ((s.schema_version IS NULL AND NOT EXISTS (
             SELECT 1 FROM meta.ducklake_snapshot_changes e WHERE e.branch_id = r.branch_id
                 AND list_contains(string_split(e.changes_made, ','), 'expired_snapshot:' || r.begin_snapshot)))
-           OR (NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_remap m JOIN meta.ducklake_branch b USING (branch_id)
-                WHERE m.branch_id = r.branch_id AND m.new_snapshot_id = r.begin_snapshot
-                    AND r.begin_snapshot = b.parent_branch_snapshot + 1)
-            AND s.schema_version <= (
+           OR s.schema_version <= (
             SELECT p.schema_version
             FROM chain c JOIN meta.ducklake_snapshot p ON p.branch_id = c.member
                 AND (c.cap IS NULL OR p.snapshot_id <= c.cap)
             WHERE c.branch_id = r.branch_id AND p.snapshot_id < r.begin_snapshot
-            ORDER BY p.snapshot_id DESC LIMIT 1))))
+            ORDER BY p.snapshot_id DESC LIMIT 1)))
 ----
 0	0	0	0	0	0	0	0

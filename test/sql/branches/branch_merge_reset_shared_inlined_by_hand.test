@@ -120,7 +120,7 @@ query IIIII
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id <> 0 ORDER BY ALL
 ----
-4	7	1	ducklake_inlined_data_1_2_4	2
+4	7	1	ducklake_inlined_data_1_3_4	3
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',

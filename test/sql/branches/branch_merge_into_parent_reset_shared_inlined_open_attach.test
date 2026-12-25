@@ -1,0 +1,111 @@
+# name: test/sql/branches/branch_merge_into_parent_reset_shared_inlined_open_attach.test
+# description: an attach of a branch that loaded its catalog reads an inlined data table a later merge registers for it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'top')
+
+# top inserts into u at its snapshot 3, dev continues from it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_top (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'top', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_top.u VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev', from_branch => 'top')
+
+# dev inserts 10 at its snapshot 4, writes it to a file at 5 and inserts 11 at 6
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+CALL ducklake_flush_inlined_data('at_dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+DETACH at_dev
+
+# kid reads both rows, dev goes back to the first one
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_branch('dl', 'dev') ORDER BY ALL
+----
+4	5	NULL	dev
+5	6	NULL	dev
+6	7	NULL	kid
+
+# the row of the later commits raises the schema version for the table it keeps
+query IITI
+SELECT branch_id, begin_snapshot, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 AND table_id = 1 ORDER BY ALL
+----
+5	7	ducklake_inlined_data_1_5_5	5
+
+# top has no inlined data table of t yet, its attach loads the catalog
+query T
+SELECT list(i ORDER BY i) FROM at_top.t
+----
+[10]
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, branch_name FROM ducklake_merge_branch('dl', 'kid') ORDER BY ALL
+----
+7	8	NULL	kid
+
+query T
+SELECT list(i ORDER BY i) FROM at_top.t
+----
+[10, 11]
+
+query T
+SELECT list(i ORDER BY i) FROM at_top.t AT (VERSION => 7)
+----
+[10]
+
+query T
+SELECT list(i ORDER BY i) FROM at_top.t AT (VERSION => 8)
+----
+[10, 11]
+
+statement ok
+INSERT INTO at_top.t VALUES (12)
+
+query T
+SELECT list(i ORDER BY i) FROM at_top.t
+----
+[10, 11, 12]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

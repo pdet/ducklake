@@ -78,7 +78,7 @@ SELECT * FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
 1	1	0	6	4	7
 
 query IIII
-SELECT * FROM meta.ducklake_inlined_data_1_3_4 ORDER BY ALL
+SELECT * FROM meta.ducklake_inlined_data_1_4_4 ORDER BY ALL
 ----
 1	7	111	4
 

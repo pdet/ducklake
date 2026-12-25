@@ -97,7 +97,7 @@ query IIII
 SELECT count(*) FILTER (WHERE regexp_matches(query, 'CREATE TABLE IF NOT EXISTS \S+ducklake_inlined_data_1_3_1')) =
     (SELECT (type <> 'quack')::INTEGER FROM duckdb_databases() WHERE database_name = 'meta'),
     count(*) FILTER (WHERE regexp_matches(query, 'CREATE TABLE IF NOT EXISTS \S+ducklake_inlined_data_2_7_1')),
-    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_inlined_data_2_5_2\S* RENAME TO \S+ducklake_inlined_data_2_7_')),
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_inlined_data_2_5_2\S* RENAME TO \S+ducklake_inlined_data_2_8_')),
     count(*) FILTER (WHERE regexp_matches(query, 'DROP TABLE'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
@@ -110,7 +110,7 @@ SELECT branch_id, begin_snapshot, table_name FROM meta.ducklake_inlined_data_tab
 1	7	ducklake_inlined_data_2_5_1
 1	9	ducklake_inlined_data_2_7_1
 5	10	ducklake_inlined_data_1_3_5
-5	10	ducklake_inlined_data_2_7_5
+5	10	ducklake_inlined_data_2_8_5
 
 query IIIII
 SELECT _ducklake_begin_snapshot, _ducklake_row_id, i, j, _ducklake_branch_id

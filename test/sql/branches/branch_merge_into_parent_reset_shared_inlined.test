@@ -128,7 +128,7 @@ WHERE branch_id <> 0 ORDER BY ALL
 1	8	2	ducklake_inlined_data_2_6_1	6
 1	9	2	ducklake_inlined_data_2_7_1	7
 5	9	1	ducklake_inlined_data_1_2_5	2
-5	9	2	ducklake_inlined_data_2_6_5	6
+5	9	2	ducklake_inlined_data_2_7_5	7
 6	11	1	ducklake_inlined_data_1_2_6	2
 
 # the new table of the parent has the columns of the one that stays
@@ -207,6 +207,7 @@ WHERE branch_id <> 0 ORDER BY ALL
 1	7	1	ducklake_inlined_data_1_2_1	2
 1	8	2	ducklake_inlined_data_2_6_1	6
 1	9	2	ducklake_inlined_data_2_7_1	7
+1	12	2	ducklake_inlined_data_2_9_1	9
 
 include test/template/branch_write_invariants.test_template
 

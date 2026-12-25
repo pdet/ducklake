@@ -156,9 +156,9 @@ SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta
 WHERE branch_id <> 0 ORDER BY ALL
 ----
 7	8	1	ducklake_inlined_data_1_3_7	3
-9	13	1	ducklake_inlined_data_1_2_9	2
-10	14	1	ducklake_inlined_data_1_3_10	3
-11	14	1	ducklake_inlined_data_1_3_11	3
+9	13	1	ducklake_inlined_data_1_3_9	3
+10	14	1	ducklake_inlined_data_1_4_10	4
+11	14	1	ducklake_inlined_data_1_4_11	4
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',

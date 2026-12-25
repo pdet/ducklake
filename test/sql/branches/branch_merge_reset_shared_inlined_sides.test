@@ -76,8 +76,8 @@ query IIIII
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id <> 0 ORDER BY ALL
 ----
-4	9	2	ducklake_inlined_data_2_6_4	6
-4	10	3	ducklake_inlined_data_3_7_4	7
+4	9	2	ducklake_inlined_data_2_7_4	7
+4	10	3	ducklake_inlined_data_3_8_4	8
 
 foreach gone 1_5_1 1_5_4 2_6_1 3_7_1 4_8_1 4_8_4
 

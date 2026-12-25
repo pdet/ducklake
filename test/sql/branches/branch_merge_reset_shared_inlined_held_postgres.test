@@ -90,7 +90,7 @@ DETACH kid
 query I
 SELECT list(table_name) FROM meta.branch_merge_shared_held.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
-[ducklake_inlined_data_1_2_4]
+[ducklake_inlined_data_1_3_4]
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
