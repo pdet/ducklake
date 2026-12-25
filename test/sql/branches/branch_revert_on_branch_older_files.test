@@ -72,8 +72,18 @@ INSERT INTO meta.ducklake_delete_file_visibility (branch_id, table_id, delete_fi
 
 endloop
 
+# main deletes a row of w at 9 and one behind the fork at 11
+statement ok
+CREATE TABLE lake.w AS SELECT i FROM range(1, 5) r(i)
+
+statement ok
+DELETE FROM lake.w WHERE i = 1
+
 statement ok
 CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+DELETE FROM lake.w WHERE i = 2
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -99,6 +109,15 @@ query TT
 SELECT (SELECT list(i || v ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.u)
 ----
 [2a, 3a, 5a, 6a]	[2, 3, 4]
+
+# the branch deletes the second row at 12, the dates of the file of main count up to the fork
+statement ok
+DELETE FROM dev.w WHERE i = 2
+
+query TTIII
+CALL ducklake_revert('dev', 12)
+----
+main	w	1	0	0
 
 # main lists both files of t
 statement ok
