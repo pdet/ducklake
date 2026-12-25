@@ -57,13 +57,13 @@ query TITIIT
 SELECT table_name, len(tables_in_same_snapshots), answers, first_source_snapshot, main_snapshot, branch_name
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
 ----
-t	0	[both]	4	6	dev
+t	0	[main, both]	4	6	dev
 
-# main would leave out the rows the insert of kid stands beside
+# main leaves out what the insert of kid stands on, kid has to take it too
 statement error
 CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
-Cannot rebase branch "dev" yet, table 1 cannot take main: snapshot 5 of branch "kid", which moves with it, changed it
+Cannot rebase branch "dev", table 1 cannot take main alone: snapshot 5 of branch "kid", which moves with it, changed it too and has no answer 'main' in resolve_branches
 
 query IITTTT
 SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict

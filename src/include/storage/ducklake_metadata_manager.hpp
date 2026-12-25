@@ -789,6 +789,8 @@ public:
 	//! The data files and delete files with an event of one of the branches and no event of another branch
 	//! An event of a branch up to its kept snapshot counts as one of another branch
 	DuckLakeBranchFiles ListBranchFiles(const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept);
+	//! The data files and delete files that the snapshots of these rows added to the tables
+	DuckLakeBranchFiles ListAddedFiles(const DuckLakeBranchChain &rows, const set<TableIndex> &tables);
 	//! The listing of the inlined deletion tables the transaction's snapshot shares
 	shared_ptr<const unordered_set<string>> InlinedDeletionTables();
 	//! Also drops the empty inlined data tables of the replaced tables
@@ -1185,8 +1187,10 @@ public:
 	static string SnapshotDataFilesQuery(idx_t branch_id, TableIndex table_id, idx_t snapshot_id);
 	//! The data files a rewrite ended, and the files it wrote that store the row ids of their rows
 	static DuckLakeMergedRewrite ReadRewriteFiles(QueryResult &result);
-	//! The data files of others a branch ended after a snapshot that hold a row born after it, with the end
-	static string EndedLaterRowFilesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot);
+	//! The data files the rows of a merge ended after a snapshot that hold a row born after it, with the end
+	//! A file added by one of the read rows is none of them
+	static string EndedLaterRowFilesQuery(const DuckLakeBranchChain &rows, const DuckLakeBranchChain &read_rows,
+	                                      idx_t after_snapshot);
 	//! The statement that reads the data files with inlined deletions of a branch above a snapshot, newest first
 	static string MergedInlinedFileChangesQuery(const Identifier &deletion_table, const DuckLakeBranchChain &rows,
 	                                            idx_t after_snapshot);
@@ -1510,6 +1514,9 @@ private:
 	                              bool is_encrypted);
 	DuckLakeFileData ReadDeleteFile(DuckLakeTableEntry &table, const QueryResultRow &row, idx_t &col_idx,
 	                                bool is_encrypted);
+	//! Lists data files and delete files by a query for the table of the files, that of their events and the id column
+	DuckLakeBranchFiles
+	ReadBranchFiles(const std::function<string(const string &, const string &, const string &)> &files_query);
 
 	bool IsEncrypted() const;
 	//! The row table of a kind from its columns, with the end of a 1.x row or the birth branch of a 2.0 row

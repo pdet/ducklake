@@ -1,0 +1,130 @@
+# name: test/sql/branches/branch_rebase_resolve_below_shared_rules.test
+# description: what one reader of a shared row changed limits no answer of the other
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t and u are the tables 1 and 2, late reads all commits of dev, a reset of dev keeps the deletion from the first file of t
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.t VALUES (4), (5), (6)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 2
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 5
+
+statement ok
+INSERT INTO at_dev.u VALUES (10)
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'late', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+# main deletes from the second file of t, which only the later commits changed, and alters u
+statement ok
+INSERT INTO dl.t VALUES (7)
+
+statement ok
+DELETE FROM dl.t WHERE i = 6
+
+statement ok
+ALTER TABLE dl.u ADD COLUMN j INTEGER
+
+query TTTTIIIII
+SELECT branch_name, table_name, answers, tables_in_same_snapshots, first_source_snapshot, main_snapshot,
+    left_out_snapshots, left_out_data_files, left_out_delete_files
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+dev	t	[main, both]	[]	5	8	1	0	1
+late	t	[main]	[]	6	8	1	0	1
+late	t	[main]	[]	6	9	1	0	1
+late	u	[main]	[]	7	10	1	1	0
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both'},
+    resolve_branches => MAP {'late': MAP {1: 'both', 2: 'main'}})
+----
+Not implemented Error: Cannot rebase branch "dev" yet, table 1 of branch "late" cannot take both: main holds a delete file added since snapshot 4 on data file 1, which snapshot 6 of the branch deleted from
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main'},
+    resolve_branches => MAP {'late': MAP {1: 'main', 2: 'both'}})
+----
+Not implemented Error: Cannot rebase branch "dev" yet, table 2 of branch "late" cannot take both: snapshot 10 of main altered it
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main'},
+    resolve_branches => MAP {'late': MAP {1: 'main', 2: 'main'}})
+ORDER BY branch_name, source_snapshot
+----
+5	11	dev	{}	{main=[1]}	NULL
+6	12	late	{}	{main=[1]}	NULL
+7	13	late	{}	{main=[2]}	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4, 5, 7]	[0, 1, 2, 3, 4, 6]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.t
+----
+[1, 2, 3, 4, 5, 7]	[0, 1, 2, 3, 4, 6]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_late.t
+----
+[1, 2, 3, 4, 5, 7]	[0, 1, 2, 3, 4, 6]
+
+query II
+SELECT count(*), count(j) FROM at_late.u
+----
+0	0
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

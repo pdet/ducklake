@@ -431,12 +431,10 @@ public:
 	void ResetBranch(const string &name, const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
 	//! The snapshots a merge of the branch gives into_branch, empty for main, the commit merges unless it is a dry run
 	vector<DuckLakeMergedSnapshot> MergeBranch(ClientContext &context, const string &name, const string &into_branch,
-	                                           bool dry_run, bool changes_made,
-	                                           const map<TableIndex, DuckLakeMergeAnswer> &answers);
+	                                           bool dry_run, bool changes_made, const DuckLakeMergeAnswers &answers);
 	//! The snapshots a rebase of the branch moves above the head of onto_branch, empty for main, a dry run moves none
 	vector<DuckLakeMergedSnapshot> RebaseBranch(ClientContext &context, const string &name, const string &onto_branch,
-	                                            bool dry_run, bool changes_made,
-	                                            const map<TableIndex, DuckLakeMergeAnswer> &answers);
+	                                            bool dry_run, bool changes_made, const DuckLakeMergeAnswers &answers);
 	//! The plans of a merge of the branch into into_branch and of those that move with it, with their conflicts
 	vector<DuckLakeBranchMerge> MergeConflicts(ClientContext &context, const string &name, const string &into_branch);
 	//! Whether the transaction changed or is to change anything besides the branches it merges or rebases
@@ -575,7 +573,7 @@ private:
 	//! The plans a merge and a rebase share at the snapshot its caller read before the tag lock, queued for a call
 	vector<DuckLakeBranchMerge> ReplayBranch(ClientContext &context, const string &name, bool collect_conflicts,
 	                                         bool queue, bool changes_made, const DuckLakeSnapshot &target_head,
-	                                         const map<TableIndex, DuckLakeMergeAnswer> &answers, bool rebase,
+	                                         const DuckLakeMergeAnswers &answers, bool rebase,
 	                                         const string &into_branch);
 	//! The branch rows, refuses a new branch name that is main or taken
 	vector<DuckLakeBranchInfo> LoadBranchesForNewBranch(const string &name);
@@ -605,8 +603,8 @@ private:
 	vector<DuckLakeBranchMerge>
 	ReplayCommittedBranch(ClientContext &context, const vector<DuckLakeBranchInfo> &branches,
 	                      const DuckLakeBranchInfo &committed, bool collect_conflicts, bool queue, bool changes_made,
-	                      const DuckLakeSnapshot &target_head, const map<TableIndex, DuckLakeMergeAnswer> &answers,
-	                      bool rebase, const string &into_branch);
+	                      const DuckLakeSnapshot &target_head, const DuckLakeMergeAnswers &answers, bool rebase,
+	                      const string &into_branch);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none

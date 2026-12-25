@@ -1,0 +1,173 @@
+# name: test/sql/branches/branch_merge_resolve_below_refused.test
+# description: an answer for a branch below is refused where the rows of the branch do not allow it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t to w are the tables 1 to 4, kid continues from dev, deletes from the file of t and inserts into the other three
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+CREATE TABLE dl.w (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.w VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.w VALUES (10)
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 3
+
+statement ok
+INSERT INTO at_kid.u VALUES (20)
+
+statement ok
+INSERT INTO at_kid.v VALUES (21)
+
+statement ok
+INSERT INTO at_kid.w VALUES (22)
+
+statement ok
+DETACH at_kid
+
+# main deletes from the same file, alters u, drops v and deletes from w
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+statement ok
+ALTER TABLE dl.u ADD COLUMN j INTEGER
+
+statement ok
+DROP TABLE dl.v
+
+statement ok
+DELETE FROM dl.w WHERE i = 1
+
+query TTT
+SELECT branch_name, table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+dev	w	[main, both]
+kid	t	[main]
+kid	u	[main]
+kid	v	[main]
+kid	w	[main, both]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_branches => MAP {'kid': MAP {1: 'both'}})
+----
+Not implemented Error: Cannot merge branch "dev" yet, table 1 of branch "kid" cannot take both: main holds a delete file added since snapshot 6 on data file 0, which snapshot 8 of the branch deleted from
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_branches => MAP {'kid': MAP {2: 'both'}})
+----
+Not implemented Error: Cannot merge branch "dev" yet, table 2 of branch "kid" cannot take both: snapshot 10 of main
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_branches => MAP {'kid': MAP {3: 'both'}})
+----
+Invalid Input Error: Cannot merge branch "dev", table 3 of branch "kid" cannot take both: snapshot 11 of main
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', resolve_branches => MAP {'kid': MAP {3: 'both'}})
+----
+Invalid Input Error: Cannot rebase branch "dev", table 3 of branch "kid" cannot take both: snapshot 11 of main
+
+# a change of kid that is more than rows, by hand, takes main from the tables it stands on, those of dev too
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:4,altered_table:4'
+WHERE branch_id = 2 AND snapshot_id = 11
+
+query TTT
+SELECT branch_name, table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+dev	w	[both]
+kid	t	[main]
+kid	u	[main]
+kid	v	[main]
+kid	w	[both]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {4: 'main'},
+    resolve_branches => MAP {'kid': MAP {1: 'main', 2: 'main', 3: 'main', 4: 'main'}})
+----
+Not implemented Error: Cannot merge branch "dev" yet, table 4 of branch "kid" cannot take main: snapshot 11 of the branch altered it
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:4'
+WHERE branch_id = 2 AND snapshot_id = 11
+
+# every table has an answer that its rows allow
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {4: 'both'},
+    resolve_branches => MAP {'kid': MAP {1: 'main', 2: 'main', 3: 'main', 4: 'both'}})
+ORDER BY branch_name, source_snapshot
+----
+7	13	dev	{tables_inserted_into=[4]}	{both=[4]}	NULL
+8	14	dev	{branches_created=[kid]}	{}	NULL
+8	14	kid	{}	{main=[1]}	NULL
+9	15	kid	{}	{main=[2]}	NULL
+10	16	kid	{}	{main=[3]}	NULL
+11	17	kid	{tables_inserted_into=[4]}	{both=[4]}	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM at_kid.t),
+    (SELECT list(i ORDER BY i) FROM at_kid.u),
+    (SELECT list(i ORDER BY i) FROM at_kid.w)
+----
+[1, 3]	NULL	[2, 3, 10, 22]
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t),
+    (SELECT list(i ORDER BY i) FROM dl.u),
+    (SELECT list(i ORDER BY i) FROM dl.w)
+----
+[1, 3]	NULL	[2, 3, 10]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

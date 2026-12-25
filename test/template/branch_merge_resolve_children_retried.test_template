@@ -80,7 +80,7 @@ INSERT INTO at_kid2.t2 VALUES (20)
 statement error con_merge
 COMMIT
 ----
-<REGEX>:.*Cannot merge branch "dev2" yet, table 2 cannot take main: snapshot \d+ of branch "kid2", which moves with it, changed it.*
+<REGEX>:.*Cannot merge branch "dev2", table 2 cannot take main alone: snapshot \d+ of branch "kid2", which moves with it, changed it too and has no answer 'main' in resolve_branches.*
 
 # the answer both leaves the table to kid3
 statement ok con_merge
@@ -115,7 +115,7 @@ DELETE FROM at_low4.t4 WHERE i = 3
 statement error con_merge
 COMMIT
 ----
-<REGEX>:.*Cannot merge branch "dev4" yet, table 4 cannot take main: snapshot \d+ of branch "low4", which moves with it, changed it.*
+<REGEX>:.*Cannot merge branch "dev4", table 4 cannot take main alone: snapshot \d+ of branch "low4", which moves with it, changed it too and has no answer 'main' in resolve_branches.*
 
 # kid5 is dropped while the merge is open, dev5 lands without it
 statement ok con_merge

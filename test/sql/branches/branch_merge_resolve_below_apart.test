@@ -1,0 +1,214 @@
+# name: test/sql/branches/branch_merge_resolve_below_apart.test
+# description: main for a change of a branch asks nothing of a branch that does not read it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# kid continues from dev and does not read the insert of dev into t behind that, both insert into t
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.u VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+DETACH at_dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+DETACH at_kid
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+query TTTTIIIII
+SELECT branch_name, table_name, answers, tables_in_same_snapshots, first_source_snapshot, main_snapshot,
+    left_out_snapshots, left_out_data_files, left_out_delete_files
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+dev	t	[main, both]	[]	6	6	1	1	0
+kid	t	[main, both]	[]	5	6	1	1	0
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main'},
+    resolve_branches => MAP {'kid': MAP {1: 'both'}})
+ORDER BY branch_name, source_snapshot
+----
+4	7	dev	{tables_inserted_into=[2]}	{}	NULL
+5	8	dev	{branches_created=[kid]}	{}	NULL
+6	9	dev	{}	{main=[1]}	NULL
+5	8	kid	{tables_inserted_into=[1]}	{both=[1]}	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 3]	[0, 2]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.t
+----
+[1, 3, 20]	[0, 2, 4]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.u
+----
+[10]	[0]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+# kid changes t again, mid only u and low, which reads both, t
+statement ok
+INSERT INTO at_kid.t VALUES (21)
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_create_branch('dl', 'mid', from_branch => 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_mid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'mid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_mid.u VALUES (30)
+
+statement ok
+DETACH at_mid
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'mid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_low.t VALUES (40)
+
+statement ok
+INSERT INTO at_low.u VALUES (41)
+
+statement ok
+DETACH at_low
+
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+query TTTTIIIII
+SELECT branch_name, table_name, answers, tables_in_same_snapshots, first_source_snapshot, main_snapshot,
+    left_out_snapshots, left_out_data_files, left_out_delete_files
+FROM ducklake_merge_conflicts('dl', 'kid') ORDER BY ALL
+----
+kid	t	[main, both]	[]	8	13	2	2	0
+low	t	[main, both]	[]	11	13	1	1	0
+
+# mid has no answer to give, low changed what kid leaves out
+statement error
+CALL ducklake_merge_branch('dl', 'kid',
+    resolve_tables => MAP {1: 'main'},
+    resolve_branches => MAP {'low': MAP {1: 'both'}})
+----
+Invalid Input Error: Cannot merge branch "kid", table 1 cannot take main alone: snapshot 11 of branch "low", which moves with it, changed it too and has no answer 'main' in resolve_branches
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid',
+    resolve_tables => MAP {1: 'main'},
+    resolve_branches => MAP {'mid': MAP {1: 'main'}, 'low': MAP {1: 'main'}})
+----
+Invalid Input Error: Cannot merge branch "kid", resolve_branches names table 1 of branch "mid", which has no conflict in this merge
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid',
+    resolve_tables => MAP {1: 'main'},
+    resolve_branches => MAP {'low': MAP {1: 'main'}})
+ORDER BY branch_name, source_snapshot
+----
+8	14	kid	{}	{main=[1]}	NULL
+9	15	kid	{}	{main=[1]}	NULL
+10	16	kid	{branches_created=[mid]}	{}	NULL
+11	17	low	{}	{main=[1]}	NULL
+12	18	low	{tables_inserted_into=[2]}	{}	NULL
+10	16	mid	{tables_inserted_into=[2]}	{}	NULL
+11	17	mid	{branches_created=[low]}	{}	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_mid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'mid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1]	[0]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_mid.t
+----
+[1]	[0]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_mid.u
+----
+[10, 30]	[0, 1]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_low.t
+----
+[1]	[0]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_low.u
+----
+[10, 30, 41]	[0, 1, 2]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

@@ -1,0 +1,430 @@
+# Calls with an answer for a branch below beside commits of others, needs dl, meta and the catalog {branch_catalog}
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_call
+SET ducklake_retry_wait_ms = 0
+
+# t1 to t8 have the ids 1 to 8, kid continues from dev and deletes from its table, low continues from kid
+foreach scene 1 2 3 4 5 6 7 8
+
+statement ok
+CREATE TABLE dl.t{scene} (i INTEGER)
+
+endloop
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+foreach scene 1 2 3 4 5 6 7 8
+
+statement ok
+INSERT INTO dl.t{scene} VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev{scene}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev{scene}')
+
+statement ok
+INSERT INTO at_dev.u VALUES ({scene})
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid{scene}', from_branch => 'dev{scene}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid{scene} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid{scene}')
+
+statement ok
+DELETE FROM at_kid{scene}.t{scene} WHERE i = 3
+
+statement ok
+CALL ducklake_create_branch('dl', 'low{scene}', from_branch => 'kid{scene}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low{scene} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'low{scene}')
+
+statement ok
+INSERT INTO at_low{scene}.u VALUES (10)
+
+statement ok
+INSERT INTO dl.t{scene} VALUES (4)
+
+endloop
+
+# behind a commit of main to another table the commit plans the merge again, with the answer of kid1
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'dev1', resolve_branches => MAP {'kid1': MAP {1: 'both'}})
+
+statement ok
+INSERT INTO dl.u VALUES (100)
+
+statement ok con_call
+COMMIT
+
+# low2 has no answer, its commit to another table moves along
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'dev2', resolve_branches => MAP {'kid2': MAP {2: 'main'}})
+
+statement ok
+INSERT INTO at_low2.u VALUES (20)
+
+statement ok con_call
+COMMIT
+
+# low3 changes the table that kid3 leaves out
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'dev3', resolve_branches => MAP {'kid3': MAP {3: 'main'}})
+
+statement ok
+INSERT INTO at_low3.t3 VALUES (30)
+
+statement error con_call
+COMMIT
+----
+<REGEX>:.*Cannot merge branch "dev3", table 3 of branch "kid3" cannot take main alone: snapshot \d+ of branch "low3", which moves with it, changed it too and has no answer 'main' in resolve_branches.*
+
+# the answers of kid4 hold for the commits that the call read
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'dev4', resolve_branches => MAP {'kid4': MAP {4: 'both'}})
+
+statement ok
+INSERT INTO at_kid4.u VALUES (40)
+
+statement error con_call
+COMMIT
+----
+<REGEX>:.*attempting to rebase branch "kid4" with answers - but the branch has committed since the call.*
+
+# main deletes from the data file that kid5 deleted from
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'dev5', resolve_branches => MAP {'kid5': MAP {5: 'both'}})
+
+statement ok
+DELETE FROM dl.t5 WHERE i = 1
+
+statement error con_call
+COMMIT
+----
+<REGEX>:.*attempting to rebase branch "kid5" with answers - but table 5 cannot take both any more: main holds a delete file.*
+
+# kid6 is dropped, kid7 reset and kid8 merged into dev8 while a call with an answer for them is open
+statement ok
+CALL ducklake_drop_branch('dl', 'low6')
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'dev6', resolve_branches => MAP {'kid6': MAP {6: 'main'}})
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid6')
+
+statement ok
+DETACH at_kid6
+
+statement error con_call
+COMMIT
+----
+attempting to rebase branch with name kid6 - but another transaction has dropped, merged, rebased or reset it already
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'dev7', resolve_branches => MAP {'kid7': MAP {7: 'both'}})
+
+statement ok
+SET VARIABLE undone = (SELECT max(snapshot_id) FROM ducklake_snapshots('at_kid7'))
+
+statement ok
+CALL ducklake_reset_branch('dl', 'kid7', version => getvariable('undone') - 1)
+
+statement error con_call
+COMMIT
+----
+attempting to rebase branch with name kid7 - but another transaction has reset it already
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'dev8', resolve_branches => MAP {'kid8': MAP {8: 'main'}})
+
+statement ok
+CALL ducklake_merge_branch('dl', 'kid8', into_branch => 'dev8')
+
+statement ok
+DETACH at_kid8
+
+statement error con_call
+COMMIT
+----
+attempting to rebase branch with name kid8 - but another transaction has dropped, merged, rebased or reset it already
+
+# what landed and what stayed
+query TT
+SELECT b.branch_name, p.branch_name
+FROM ducklake_branches('dl') b JOIN ducklake_branches('dl') p ON p.branch_id = b.parent_id ORDER BY ALL
+----
+(empty)	dev7
+dev2	main
+dev3	main
+dev4	main
+dev5	main
+dev6	main
+dev7	main
+dev8	main
+kid1	main
+kid2	dev2
+kid3	dev3
+kid4	dev4
+kid5	dev5
+kid7	(empty)
+low1	kid1
+low2	kid2
+low3	kid3
+low4	kid4
+low5	kid5
+low7	(empty)
+low8	dev8
+
+foreach scene 1 2 3 4 5 7
+
+statement ok
+DETACH at_kid{scene}
+
+statement ok
+DETACH at_low{scene}
+
+endloop
+
+statement ok
+DETACH at_low8
+
+foreach branch kid1 low1 kid2 low2 kid3 low3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+endloop
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t1),
+    (SELECT list(i ORDER BY i) FROM dl.t3),
+    (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[1, 2, 3, 4]	[1, 2, 3, 4]	[1, 100]
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_kid1.t1), (SELECT list(i ORDER BY i) FROM at_kid1.u)
+----
+[1, 2, 4]	[1, 100]
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_low1.t1), (SELECT list(i ORDER BY i) FROM at_low1.u)
+----
+[1, 2, 4]	[1, 10, 100]
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_kid2.t2), (SELECT list(i ORDER BY i) FROM at_kid2.u)
+----
+[1, 2, 3, 4]	[1, 2, 100]
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_low2.t2), (SELECT list(i ORDER BY i) FROM at_low2.u)
+----
+[1, 2, 3, 4]	[1, 2, 10, 20, 100]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid3.t3
+----
+[1, 2]
+
+query T
+SELECT list(i ORDER BY i) FROM at_low3.t3
+----
+[1, 2, 30]
+
+foreach branch kid1 low1 kid2 low2 kid3 low3
+
+statement ok
+DETACH at_{branch}
+
+endloop
+
+# the insert of a kid into its table is read by a late too and listed under its name, the reset kid deletes a row
+foreach scene,base 10,dev10 11,dev11 12,main 13,dev13
+
+statement ok
+CREATE TABLE dl.t{scene} (i INTEGER)
+
+statement ok
+INSERT INTO dl.t{scene} VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev{scene}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev{scene}')
+
+statement ok
+INSERT INTO at_dev.u VALUES ({scene})
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid{scene}', from_branch => '{base}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid{scene}')
+
+statement ok
+INSERT INTO at_kid.t{scene} VALUES (20)
+
+statement ok
+SET VARIABLE kept = (SELECT max(snapshot_id) FROM ducklake_snapshots('at_kid'))
+
+statement ok
+INSERT INTO at_kid.u VALUES (21)
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_create_branch('dl', 'late{scene}', from_branch => 'kid{scene}')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'kid{scene}', version => getvariable('kept'))
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid{scene}')
+
+statement ok
+DELETE FROM at_kid.t{scene} WHERE i = 1
+
+statement ok
+DETACH at_kid
+
+statement ok
+INSERT INTO dl.t{scene} VALUES (4)
+
+endloop
+
+# without late10 the insert counts as a commit of kid10, the answer of the call did not hold for it
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'dev10', resolve_branches => MAP {'kid10': MAP {10: 'main'}})
+
+statement ok
+CALL ducklake_drop_branch('dl', 'late10')
+
+statement error con_call
+COMMIT
+----
+attempting to rebase branch "kid10" with answers - but a branch that shares commits with it has changed since the call, the answers would hold for other commits. Run the dry run again, in a new transaction
+
+# a branch that continues from late11 changes nothing for kid11
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'dev11', resolve_branches => MAP {'kid11': MAP {11: 'main'}})
+
+statement ok
+CALL ducklake_create_branch('dl', 'more11', from_branch => 'late11')
+
+statement ok con_call
+COMMIT
+
+# what the called branch kid12 kept is its own beside late12 and without it
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'kid12', resolve_tables => MAP {12: 'both'})
+
+statement ok
+CALL ducklake_drop_branch('dl', 'late12')
+
+statement ok con_call
+COMMIT
+
+# late13 no longer reads the insert behind a reset to the snapshot that kid13 continues from
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'dev13', resolve_branches => MAP {'kid13': MAP {13: 'both'}})
+
+statement ok
+SET VARIABLE kept = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'kid13')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'late13', version => getvariable('kept'))
+
+statement error con_call
+COMMIT
+----
+attempting to rebase branch "kid13" with answers - but a branch that shares commits with it has changed since the call
+
+foreach scene 10 11 12
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid{scene} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid{scene}')
+
+endloop
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid10.t10
+----
+[2, 3, 20]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid11.t11
+----
+[1, 2, 3, 4, 20]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid12.t12
+----
+[2, 3, 4, 20]
+
+foreach scene 10 11 12
+
+statement ok
+DETACH at_kid{scene}
+
+endloop

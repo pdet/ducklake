@@ -1,0 +1,106 @@
+# name: test/sql/branches/branch_merge_resolve_below_merged_file.test
+# description: both keeps the end of a data file that the branch above merged out of files
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# dev merges the files of two inserts into one, kid deletes all rows of it and main inserts into the table
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+query I
+SELECT files_processed FROM ducklake_merge_adjacent_files('at_dev', 't')
+----
+2
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_kid.t WHERE i >= 10
+
+statement ok
+DETACH at_kid
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+query TTTTIIIII
+SELECT branch_name, table_name, answers, tables_in_same_snapshots, first_source_snapshot, main_snapshot,
+    left_out_snapshots, left_out_data_files, left_out_delete_files
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+kid	t	[main, both]	[]	6	5	1	0	0
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_branches => MAP {'kid': MAP {1: 'main'}})
+ORDER BY branch_name, source_snapshot
+----
+3	6	dev	{tables_inserted_into=[1]}	{}	NULL
+4	7	dev	{tables_inserted_into=[1]}	{}	NULL
+5	8	dev	{merge_adjacent=[1]}	{}	NULL
+6	9	dev	{branches_created=[kid]}	{}	NULL
+6	9	kid	{}	{main=[1]}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev', resolve_branches => MAP {'kid': MAP {1: 'both'}})
+ORDER BY branch_name, source_snapshot
+----
+3	6	dev	{tables_inserted_into=[1]}	{}	NULL
+4	7	dev	{tables_inserted_into=[1]}	{}	NULL
+5	8	dev	{merge_adjacent=[1]}	{}	NULL
+6	9	dev	{branches_created=[kid]}	{}	NULL
+6	9	kid	{tables_deleted_from=[1]}	{both=[1]}	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4, 10, 11]	[0, 1, 2, 5, 3, 4]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.t
+----
+[1, 2, 3, 4]	[0, 1, 2, 5]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

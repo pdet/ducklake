@@ -269,13 +269,13 @@ ORDER BY source_snapshot
 statement ok
 CALL disable_logging()
 
-# two file listings name the swept rows 4 and 5, the two of the tables left out name the merged branch 6 alone
+# two file listings name the swept rows 4 and 5, the files left out are found by the events of the merged commits
 query III
 SELECT count(*), count(*) FILTER (WHERE query LIKE '%v.branch_id IN (4, 5))%v.branch_id NOT IN (4, 5))%'),
     count(*) FILTER (WHERE query LIKE '%v.branch_id IN (6))%v.branch_id NOT IN (6))%')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%v.branch_id NOT IN (%'
 ----
-4	2	2
+2	2	0
 
 query I
 SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch

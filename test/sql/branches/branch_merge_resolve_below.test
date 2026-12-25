@@ -1,0 +1,162 @@
+# name: test/sql/branches/branch_merge_resolve_below.test
+# description: a merge takes the answers for a branch that continues from the merged one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t and u are the tables 1 and 2, dev changes u, kid continues from dev and changes both, main deletes from t
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.u VALUES (10)
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+INSERT INTO at_kid.u VALUES (21)
+
+statement ok
+DETACH at_kid
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+# the conflict of kid has the answers its rows allow
+query TTTTIIIII
+SELECT branch_name, table_name, answers, tables_in_same_snapshots, first_source_snapshot, main_snapshot,
+    left_out_snapshots, left_out_data_files, left_out_delete_files
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+kid	t	[main, both]	[]	5	6	1	1	0
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+attempting to rebase branch "kid" - but its snapshot 5 meets snapshot 6 of main
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_branches => MAP {'kid': MAP {1: 'both'}})
+ORDER BY branch_name, source_snapshot
+----
+4	7	dev	{tables_inserted_into=[2]}	{}	NULL
+5	8	dev	{branches_created=[kid]}	{}	NULL
+5	8	kid	{tables_inserted_into=[1]}	{both=[1]}	NULL
+6	9	kid	{tables_inserted_into=[2]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev', resolve_branches => MAP {'kid': MAP {1: 'both'}})
+ORDER BY branch_name, source_snapshot
+----
+4	7	dev	{tables_inserted_into=[2]}	{}	NULL
+5	8	dev	{branches_created=[kid]}	{}	NULL
+5	8	kid	{tables_inserted_into=[1]}	{both=[1]}	NULL
+6	9	kid	{tables_inserted_into=[2]}	{}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	kid	0	7
+
+# main records the answer beside the merge
+query TTT
+SELECT changes_made LIKE '%resolved_both:1%', changes_made LIKE '%merged_branch%', changes_made LIKE '%resolved_main%'
+FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 9
+----
+true	true	false
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 3]	[0, 2]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.t
+----
+[1, 3, 20]	[0, 2, 3]
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 8)),
+    (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 9))
+----
+[1, 3]	[1, 3, 20]	[1, 3, 20]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.u
+----
+[10, 21]	[0, 1]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('at_kid', 'main', 't', 6, 9) ORDER BY ALL
+----
+6	1	delete	2
+8	3	insert	20
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_kid
+
+# kid is merged next, its insert no longer meets the deletion of main
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid')
+ORDER BY branch_name, source_snapshot
+----
+8	10	kid	{tables_inserted_into=[1]}	{}	NULL
+9	11	kid	{tables_inserted_into=[2]}	{}	NULL
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 3, 20]	[0, 2, 3]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.u
+----
+[10, 21]	[0, 1]
+
+include test/template/branch_write_invariants.test_template

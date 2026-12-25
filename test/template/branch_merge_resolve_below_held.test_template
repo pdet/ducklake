@@ -1,0 +1,219 @@
+# Calls with an answer for kid, which leaves behind their listing, inside a loop level, needs the listing gate
+
+# the other thread works through an attach of its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_SCHEMA '{schema}')
+
+# t has the id 1, main holds the snapshots 1 to 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# dev has the id 1 and changes u as its snapshot 4, kid has the id 2 and inserts into t as its snapshot 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.u VALUES (10)
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (METADATA_SCHEMA '{schema}', BRANCH 'kid',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+DETACH at_kid
+
+# main deletes from t as its snapshot 6
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+# a dry run with an answer for kid lists dev and kid, then a rebase of kid lands and gives it a row with the id 3
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# a transaction that keeps its snapshot answers with the branches as it listed them
+onlyif threadid=0&&level=rr
+query TIIT
+SELECT branch_name, source_snapshot, snapshot, resolved
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => true, resolve_branches => MAP {'kid': MAP {1: 'both'}}) ORDER BY ALL
+----
+dev	4	7	{}
+dev	5	8	{}
+kid	5	8	{both=[1]}
+
+# a call that reads the rows of the moment finds none of kid and lists the branches again, the answer goes by name
+onlyif threadid=0&&level=rc
+query TIIT
+SELECT branch_name, source_snapshot, snapshot, resolved
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => true, resolve_branches => MAP {'kid': MAP {1: 'both'}}) ORDER BY ALL
+----
+dev	4	7	{}
+dev	5	8	{}
+dev	6	9	{}
+kid	6	9	{both=[1]}
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_rebase_branch('other', 'kid', onto_branch => 'dev')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# the commit of a merge of dev lists the branches, then a rebase of kid lands and gives it a row with the id 4
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TI
+SELECT branch_name, count(*)
+FROM ducklake_merge_branch('dl', 'dev', resolve_branches => MAP {'kid': MAP {1: 'both'}}) GROUP BY ALL ORDER BY ALL
+----
+dev	3
+kid	1
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed.csv', 1, {wait})
+
+endloop
+
+# the answer was given for the commits of the row that the call read
+onlyif threadid=0
+statement error
+COMMIT
+----
+attempting to rebase branch with name kid - but another transaction has dropped, merged, rebased or reset it already
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_rebase_branch('other', 'kid', onto_branch => 'dev')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+1	dev	0	3
+4	kid	1	6
+
+# a call of a merge with an answer for kid lists the branches, then a drop of kid lands
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0&&level=rr
+query TI
+SELECT branch_name, count(*)
+FROM ducklake_merge_branch('dl', 'dev', resolve_branches => MAP {'kid': MAP {1: 'main'}}) GROUP BY ALL ORDER BY ALL
+----
+dev	4
+kid	1
+
+onlyif threadid=0&&level=rr
+statement error
+COMMIT
+----
+attempting to rebase branch with name kid - but another transaction has dropped, merged, rebased or reset it already
+
+# the call lists the branches again, none of them has the name
+onlyif threadid=0&&level=rc
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_branches => MAP {'kid': MAP {1: 'main'}})
+----
+Cannot merge branch "dev", resolve_branches names branch "kid", which does not move with it
+
+onlyif threadid=0&&level=rc
+statement ok
+ROLLBACK
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'kid')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# without kid the merge has no conflict
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[2]	[10]
+
+statement ok
+DETACH other

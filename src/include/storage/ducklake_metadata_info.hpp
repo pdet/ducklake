@@ -543,12 +543,24 @@ struct DuckLakeMergedDataFile {
 //! How a merge or a rebase answers the conflicts of a table: main leaves out what the branch did to it, both keeps it
 enum class DuckLakeMergeAnswer : uint8_t { MAIN, BOTH };
 
-//! What a merge or a rebase with answers keeps from its call for the attempts of its commit
+//! The answers a call gives for the conflicts of one branch, by table
+using DuckLakeBranchAnswers = map<TableIndex, DuckLakeMergeAnswer>;
+
+//! The answers of a call for the branch it merges or rebases and, by name, for the branches that move along
+struct DuckLakeMergeAnswers {
+	DuckLakeBranchAnswers called;
+	case_insensitive_map_t<DuckLakeBranchAnswers> moved_along;
+};
+
+//! What a merge or a rebase keeps of a branch with answers for the attempts of its commit
 struct DuckLakeMergeCall {
-	//! The answers the call applied, by table
-	map<TableIndex, DuckLakeMergeAnswer> answers;
-	//! The newest snapshot of the branch the plan of the call read
+	//! The branch and its newest snapshot as the plan of the call read them
+	DuckLakeBranchInfo branch;
 	idx_t head = 0;
+	//! The rows with snapshots the call listed under the branch, each with the newest one its readers continue from
+	map<idx_t, optional_idx> rows;
+	//! The answers the call applied
+	DuckLakeBranchAnswers answers;
 };
 
 //! What a conflict of a merge is about: a table, a data file, or neither of them
@@ -585,6 +597,27 @@ struct DuckLakeMergeConflict {
 	idx_t left_out_delete_files = 0;
 };
 
+//! A change of a branch to a table that is more than rows, by its snapshot and what it did
+struct DuckLakeMergedOtherChange {
+	idx_t snapshot_id;
+	const char *action;
+};
+
+//! What the snapshots listed under one branch changed by table, kept for the answers of their conflicts
+struct DuckLakeMergedTableChanges {
+	//! The snapshots that changed a table and the tables a snapshot changed
+	map<TableIndex, set<idx_t>> snapshots;
+	map<idx_t, set<TableIndex>> tables;
+	//! The tables a snapshot did more to than insert, delete or try to delete rows, each with the first such change
+	map<TableIndex, DuckLakeMergedOtherChange> other_changes;
+	//! The tables with a conflict, and those whose data files keep them from the answer both
+	set<TableIndex> conflicts;
+	set<TableIndex> not_both;
+	//! How many data files and delete files the branch added to a table
+	map<TableIndex, idx_t> data_files;
+	map<TableIndex, idx_t> delete_files;
+};
+
 //! A branch that a commit merges into the branch it continues from, or rebases onto the head of that branch
 struct DuckLakeBranchMerge {
 	//! The branch, its parent fields name the target and the snapshot of it that the source continues from
@@ -593,8 +626,8 @@ struct DuckLakeBranchMerge {
 	string target_name;
 	//! The rows the merge replays, those of the branch and the commits a reset kept on a row without a name
 	DuckLakeBranchChain source = DuckLakeBranchChain::Main();
-	//! The rows the branch of the call reads, a rebase plans each of them alone where another branch reads them too
-	DuckLakeBranchChain called_rows = DuckLakeBranchChain::Main();
+	//! The rows read behind the fork, those of the source and those it continues from
+	DuckLakeBranchChain read_rows = DuckLakeBranchChain::Main();
 	//! The snapshot the commits of the source begin behind
 	idx_t source_fork = 0;
 	//! Whether the commit rebases the branch
@@ -610,8 +643,6 @@ struct DuckLakeBranchMerge {
 	string further_reader;
 	//! The branch that takes the rows of the branch
 	idx_t moved_to = 0;
-	//! Whether the plan only checks the answers, each row of the branch then moves by a plan of its own
-	bool only_checks_answers = false;
 	//! The newest snapshot of the source, the snapshot the branch continues from when the source holds none
 	idx_t head = 0;
 	//! The highest schema version the snapshots of the source recorded, zero when it holds none
@@ -627,12 +658,13 @@ struct DuckLakeBranchMerge {
 	vector<DuckLakeMergedDataFile> data_files;
 	//! The rewrites of the target that ended a data file the branch deleted from or ended
 	vector<DuckLakeMergedRewrite> rewrites;
-	//! The answers of the call by table: the plan leaves out the tables that take main and matches the conflicts
-	map<TableIndex, DuckLakeMergeAnswer> answers;
+	//! The answers of the call for the branch and for the one that reads further
+	DuckLakeBranchAnswers answers;
+	DuckLakeBranchAnswers further_answers;
 	//! Whether a commit attempt plans the merge with the answers its call applied
 	bool commit_attempt = false;
-	//! The tables the branch changed when it moves with another one, whose answers cannot leave them to main
-	set<TableIndex> changed_tables;
+	//! What the snapshots changed by the branch they are listed under, kept where the plan collects conflicts
+	map<string, DuckLakeMergedTableChanges> table_changes;
 	//! Whether the plan keeps every conflict of the merge, not only the first of each snapshot
 	bool collect_conflicts = false;
 	//! The conflicts the plan kept, in the order they are listed
@@ -644,9 +676,11 @@ struct DuckLakeBranchMerge {
 	//! The tables the call gives one answer
 	set<TableIndex> TablesWithAnswer(DuckLakeMergeAnswer given) const {
 		set<TableIndex> tables;
-		for (const auto &answer : answers) {
-			if (answer.second == given) {
-				tables.insert(answer.first);
+		for (const auto &branch_answers : {std::cref(answers), std::cref(further_answers)}) {
+			for (const auto &answer : branch_answers.get()) {
+				if (answer.second == given) {
+					tables.insert(answer.first);
+				}
 			}
 		}
 		return tables;
@@ -657,9 +691,23 @@ struct DuckLakeBranchMerge {
 		return TablesWithAnswer(DuckLakeMergeAnswer::MAIN);
 	}
 
+	//! Whether a snapshot of the source lies above those the branch reads
+	bool IsReadFurther(idx_t snapshot_id) const {
+		return named_last.IsValid() && snapshot_id > named_last.GetIndex();
+	}
 	//! The branch a snapshot of the source is listed under
 	const string &ReaderOf(idx_t snapshot_id) const {
-		return named_last.IsValid() && snapshot_id > named_last.GetIndex() ? further_reader : branch.name;
+		return IsReadFurther(snapshot_id) ? further_reader : branch.name;
+	}
+	//! The answers a snapshot of the source takes, those of the branch it is listed under
+	const DuckLakeBranchAnswers &AnswersOf(idx_t snapshot_id) const {
+		return IsReadFurther(snapshot_id) ? further_answers : answers;
+	}
+	//! Whether a snapshot of the source takes the answer for a table
+	bool TakesAnswer(idx_t snapshot_id, TableIndex table_id, DuckLakeMergeAnswer given) const {
+		const auto &branch_answers = AnswersOf(snapshot_id);
+		auto answer = branch_answers.find(table_id);
+		return answer != branch_answers.end() && answer->second == given;
 	}
 	//! Whether the rows land on the branch that commits, a merge and a rebase commit on main
 	bool LandsOnCommit() const {

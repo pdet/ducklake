@@ -53,17 +53,17 @@ DETACH at_kid
 statement ok
 INSERT INTO dl.t VALUES (4)
 
-# main would leave out the rows the insert of kid stands beside
+# main leaves out what the insert of kid stands on, kid has to take it too
 query TITIIT
 SELECT table_name, len(tables_in_same_snapshots), answers, first_source_snapshot, main_snapshot, branch_name
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
 ----
-t	0	[both]	4	6	dev
+t	0	[main, both]	4	6	dev
 
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
 ----
-Cannot merge branch "dev" yet, table 1 cannot take main: snapshot 5 of branch "kid", which moves with it, changed it
+Cannot merge branch "dev", table 1 cannot take main alone: snapshot 5 of branch "kid", which moves with it, changed it too and has no answer 'main' in resolve_branches
 
 query IITTTT
 SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict

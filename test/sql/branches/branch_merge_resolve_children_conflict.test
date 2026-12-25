@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_resolve_children_conflict.test
-# description: a conflict of a branch below a merged one is listed under its name and takes no answer
+# description: a conflict of a branch below a merged one is listed under its name and takes no answer of the merged one
 # group: [branches]
 
 require ducklake
@@ -60,26 +60,24 @@ query TITIIT
 SELECT table_name, len(tables_in_same_snapshots), answers, first_source_snapshot, main_snapshot, branch_name
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
 ----
-t	0	[both]	5	7	dev
-t	NULL	[]	6	7	kid
+t	0	[main, both]	5	7	dev
+t	0	[main, both]	6	7	kid
 
 query TIIII
 SELECT branch_name, len(tables_in_same_snapshots), left_out_snapshots, left_out_data_files, left_out_delete_files
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
 ----
 dev	0	1	0	1
-kid	NULL	NULL	NULL	NULL
+kid	0	1	0	1
 
-# by hand, a compaction that no branch writes does not hide the conflict of kid
+# by hand, a compaction that no branch writes fails the list as it fails the merge
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:1,compacted_table:1' WHERE branch_id = 2 AND snapshot_id = 6
 
-query TITIIT
-SELECT table_name, len(tables_in_same_snapshots), answers, first_source_snapshot, main_snapshot, branch_name
-FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+statement error
+SELECT * FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-t	0	[both]	5	7	dev
-t	NULL	[]	6	7	kid
+Not implemented Error: Cannot rebase branch "kid" yet, main has committed since snapshot 4, which branch "dev" continues from, and snapshot 6 of the branch lists a compaction of an older version
 
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:1' WHERE branch_id = 2 AND snapshot_id = 6
@@ -88,7 +86,7 @@ UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:1' 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
-Not implemented Error: Cannot merge branch "dev" yet, table 1 cannot take main: snapshot 6 of branch "kid", which moves with it, changed it
+Invalid Input Error: Cannot merge branch "dev", table 1 cannot take main alone: snapshot 6 of branch "kid", which moves with it, changed it too and has no answer 'main' in resolve_branches
 
 # the answer passes the deletion of dev and not the one of kid
 query IITTTT
@@ -105,7 +103,7 @@ CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
 ----
 TransactionContext Error: Transaction conflict - attempting to rebase branch "kid" - but its snapshot 6 meets snapshot 7 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
 
-# a table where kid alone conflicts has no answer
+# a table where kid alone conflicts takes no answer of dev
 statement ok
 INSERT INTO dl.u VALUES (4)
 
@@ -113,9 +111,9 @@ query TITIIT
 SELECT table_name, len(tables_in_same_snapshots), answers, first_source_snapshot, main_snapshot, branch_name
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
 ----
-t	0	[both]	5	7	dev
-t	NULL	[]	6	7	kid
-u	NULL	[]	7	8	kid
+t	0	[main, both]	5	7	dev
+t	0	[main, both]	6	7	kid
+u	0	[main, both]	7	8	kid
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})

@@ -1,0 +1,160 @@
+# name: test/sql/branches/branch_merge_resolve_below_tied.test
+# description: main takes the tables of one snapshot of a branch below together, down to the branches on top
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t, u and v are the tables 1 to 3, dev changes t, kid t and v in one snapshot and low v, main changes t alone
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+INSERT INTO at_kid.v VALUES (21)
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_low.v VALUES (30)
+
+statement ok
+INSERT INTO at_low.u VALUES (31)
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH at_kid
+
+statement ok
+DETACH at_low
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+# low has no conflict of its own
+query TTTTIIIII
+SELECT branch_name, table_name, answers, tables_in_same_snapshots, first_source_snapshot, main_snapshot,
+    left_out_snapshots, left_out_data_files, left_out_delete_files
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+dev	t	[main, both]	[]	5	8	1	1	0
+kid	t	[main, both]	[3]	6	8	1	2	0
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main'},
+    resolve_branches => MAP {'kid': MAP {1: 'main'}})
+----
+Cannot merge branch "dev", table 1 of branch "kid" cannot take main alone: snapshot 6 of the branch also changed table 3, which has no answer 'main'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both'},
+    resolve_branches => MAP {'kid': MAP {1: 'main', 3: 'main'}})
+----
+Cannot merge branch "dev", table 3 of branch "kid" cannot take main alone: snapshot 7 of branch "low", which moves with it, changed it too and has no answer 'main' in resolve_branches
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both'},
+    resolve_branches => MAP {'kid': MAP {1: 'both'}, 'low': MAP {3: 'main'}})
+----
+Cannot merge branch "dev", resolve_branches names table 3 of branch "low", which has no conflict in this merge
+
+# main is an answer for low once kid leaves v out
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both'},
+    resolve_branches => MAP {'kid': MAP {1: 'main', 3: 'main'}, 'low': MAP {3: 'main'}})
+ORDER BY branch_name, source_snapshot
+----
+5	9	dev	{tables_inserted_into=[1]}	{both=[1]}	NULL
+6	10	dev	{branches_created=[kid]}	{}	NULL
+6	10	kid	{}	{main=[1, 3]}	NULL
+7	11	kid	{branches_created=[low]}	{}	NULL
+7	11	low	{}	{main=[3]}	NULL
+8	12	low	{tables_inserted_into=[2]}	{}	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM at_kid.t),
+    (SELECT list(i ORDER BY i) FROM at_kid.u),
+    (SELECT list(i ORDER BY i) FROM at_kid.v)
+----
+[1, 3, 10]	NULL	NULL
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM at_low.t),
+    (SELECT list(i ORDER BY i) FROM at_low.u),
+    (SELECT list(i ORDER BY i) FROM at_low.v)
+----
+[1, 3, 10]	[31]	NULL
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t),
+    (SELECT list(i ORDER BY i) FROM dl.u),
+    (SELECT list(i ORDER BY i) FROM dl.v)
+----
+[1, 3, 10]	NULL	NULL
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

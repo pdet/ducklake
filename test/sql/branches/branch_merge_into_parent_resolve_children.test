@@ -161,7 +161,7 @@ FROM ducklake_merge_conflicts('dl', 'kid2', into_branch => 'dev') ORDER BY ALL
 ----
 t	0	[main, both]	10	11	kid2
 
-# low2 moves with kid2, its change takes main away
+# low2 moves with kid2 and changes t too, main for kid2 needs main for low2
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'low2', DATA_INLINING_ROW_LIMIT 0)
@@ -176,7 +176,7 @@ query TITIIT
 SELECT table_name, len(tables_in_same_snapshots), answers, first_source_snapshot, main_snapshot, branch_name
 FROM ducklake_merge_conflicts('dl', 'kid2', into_branch => 'dev') ORDER BY ALL
 ----
-t	0	[both]	10	11	kid2
+t	0	[main, both]	10	11	kid2
 
 query IITTTT
 SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict

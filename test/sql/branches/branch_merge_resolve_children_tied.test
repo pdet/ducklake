@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_resolve_children_tied.test
-# description: main leaves out every table of a snapshot unless a branch below changed one of them
+# description: main leaves out every table of a snapshot, with the changes of a branch below to each of them
 # group: [branches]
 
 require ducklake
@@ -98,17 +98,17 @@ INSERT INTO at_low.v VALUES (40)
 statement ok
 DETACH at_low
 
-# low changed v, so main is no answer for t either
+# low changed v, so main for t needs an answer of low too
 query TITIIT
 SELECT table_name, len(tables_in_same_snapshots), answers, first_source_snapshot, main_snapshot, branch_name
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
 ----
-t	1	[both]	5	9	dev
+t	1	[main, both]	5	9	dev
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 3: 'main'})
 ----
-Cannot merge branch "dev" yet, table 3 cannot take main: snapshot 8 of branch "low", which moves with it, changed it
+Cannot merge branch "dev", table 3 cannot take main alone: snapshot 8 of branch "low", which moves with it, changed it too and has no answer 'main' in resolve_branches
 
 query IITTTT
 SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict

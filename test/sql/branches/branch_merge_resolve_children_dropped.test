@@ -62,7 +62,7 @@ DROP TABLE dl.v
 query TTTTT
 SELECT schema_name, table_name, branch_change, answers, branch_name FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
 ----
-main	v	inserted_into_table	[]	kid
+main	v	inserted_into_table	[main]	kid
 
 statement ok
 DROP TABLE dl.t
@@ -71,7 +71,7 @@ query TTTTT
 SELECT schema_name, table_name, branch_change, answers, branch_name FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
 ----
 main	t	deleted_from_table	[main]	dev
-main	v	inserted_into_table	[]	kid
+main	v	inserted_into_table	[main]	kid
 
 query IITTTT
 SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict

@@ -65,8 +65,8 @@ query TITIIT
 SELECT table_name, len(tables_in_same_snapshots), answers, first_source_snapshot, main_snapshot, branch_name
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
 ----
-t	1	[both]	4	7	dev
-t	NULL	[]	5	8	late
+t	0	[main]	5	8	late
+t	1	[main, both]	4	7	dev
 
 # the conflict stands under the branch that reads the commit
 query IITTTT
@@ -80,6 +80,20 @@ statement error
 CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
 ----
 <REGEX>:.*attempting to rebase branch "late" - but its snapshot 5 meets snapshot 8 of main - .*another transaction has altered it.*
+
+# main for the commit of late alone would split the row that holds it with the one of dev
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both'}, resolve_branches => MAP {'late': MAP {1: 'main'}})
+----
+Cannot rebase branch "dev" yet, table 1 of branch "late" cannot take main alone: snapshot 4 of branch "dev", which branch "late" reads too, changed it and has no answer 'main'
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'main'},
+    resolve_branches => MAP {'late': MAP {1: 'main'}}) ORDER BY branch_name, source_snapshot
+----
+4	9	dev	{}	{main=[1, 2]}	NULL
+5	10	late	{}	{main=[1]}	NULL
 
 query ITII
 SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot

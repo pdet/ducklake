@@ -147,22 +147,17 @@ struct DuckLakeMergeBranchData : public TableFunctionData {
 	//! The branch the call merges into or rebases onto, empty for main
 	string into_branch;
 	bool dry_run = false;
-	//! The answers of the resolve_tables option by table
-	map<TableIndex, DuckLakeMergeAnswer> answers;
+	//! The answers of the resolve_tables and the resolve_branches option
+	DuckLakeMergeAnswers answers;
 	//! Whether the transaction held another change when the statement was bound
 	bool changes_made = false;
 	//! Whether the function rebases the branch, it merges the branch otherwise
 	bool rebase = false;
 };
 
-//! The answers a call gives by table id, each table once
-static map<TableIndex, DuckLakeMergeAnswer> BindMergeAnswers(const TableFunctionBindInput &input) {
-	map<TableIndex, DuckLakeMergeAnswer> answers;
-	Value option;
-	if (!DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "resolve_tables", "map", option)) {
-		return answers;
-	}
-	for (auto &entry : MapValue::GetChildren(option)) {
+//! Reads a map of answers by table id, false unless each table stands once with a word that is an answer
+static bool ReadBranchAnswers(const Value &tables, DuckLakeBranchAnswers &answers) {
+	for (auto &entry : MapValue::GetChildren(tables)) {
 		auto &key_value = StructValue::GetChildren(entry);
 		auto &table_id = key_value[0];
 		auto &answer = key_value[1];
@@ -177,7 +172,30 @@ static map<TableIndex, DuckLakeMergeAnswer> BindMergeAnswers(const TableFunction
 			}
 		}
 		if (!taken) {
-			throw BinderException("The resolve_tables option must map table ids to 'main' or 'both', each table once");
+			return false;
+		}
+	}
+	return true;
+}
+
+//! The answers of a call for the branch it names and for those that move along
+static DuckLakeMergeAnswers BindMergeAnswers(const TableFunctionBindInput &input) {
+	DuckLakeMergeAnswers answers;
+	Value option;
+	if (DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "resolve_tables", "map", option) &&
+	    !ReadBranchAnswers(option, answers.called)) {
+		throw BinderException("The resolve_tables option must map table ids to 'main' or 'both', each table once");
+	}
+	if (!DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "resolve_branches", "map", option)) {
+		return answers;
+	}
+	for (auto &entry : MapValue::GetChildren(option)) {
+		auto &branch = StructValue::GetChildren(entry);
+		DuckLakeBranchAnswers branch_answers;
+		if (branch[1].IsNull() || !ReadBranchAnswers(branch[1], branch_answers) ||
+		    !answers.moved_along.emplace(StringValue::Get(branch[0]), std::move(branch_answers)).second) {
+			throw BinderException("The resolve_branches option must map branch names to maps of table ids to 'main' or "
+			                      "'both', each branch and table once");
 		}
 	}
 	return answers;
@@ -190,7 +208,9 @@ static FunctionSignature ReplayBranchSignature() {
 	                     .AddPositionalOnly("branch_name", LogicalType::VARCHAR);
 	signature.WithTypedKwargs("options", [](TypedKwargs &options) {
 		options.Add("dry_run", LogicalType::BOOLEAN);
-		options.Add("resolve_tables", LogicalType::MAP(LogicalType::BIGINT, LogicalType::VARCHAR));
+		auto tables = LogicalType::MAP(LogicalType::BIGINT, LogicalType::VARCHAR);
+		options.Add("resolve_tables", tables);
+		options.Add("resolve_branches", LogicalType::MAP(LogicalType::VARCHAR, tables));
 	});
 	return signature;
 }
@@ -393,8 +413,8 @@ static void MergeConflictsExecute(ClientContext &context, TableFunctionInput &da
 				answers.emplace_back(answer);
 			}
 			row.push_back(Value::LIST(LogicalType::VARCHAR, std::move(answers)));
-			if (conflict.unit == DuckLakeMergeConflictUnit::OTHER || !merge.moved_with.empty()) {
-				// no table is left out by a conflict without one or by a branch that moves along
+			if (conflict.unit == DuckLakeMergeConflictUnit::OTHER) {
+				// no table is left out by a conflict without one
 				row.emplace_back(LogicalType::LIST(LogicalType::BIGINT));
 				row.insert(row.end(), 3, Value(LogicalType::BIGINT));
 			} else {

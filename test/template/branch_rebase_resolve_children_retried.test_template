@@ -93,7 +93,7 @@ INSERT INTO at_kid2.t2 VALUES (20)
 statement error con_rebase
 COMMIT
 ----
-<REGEX>:.*Cannot rebase branch "dev2" yet, table 2 cannot take main: snapshot \d+ of branch "kid2", which moves with it, changed it.*
+<REGEX>:.*Cannot rebase branch "dev2", table 2 cannot take main alone: snapshot \d+ of branch "kid2", which moves with it, changed it too and has no answer 'main' in resolve_branches.*
 
 # dev3 commits while the rebase is open, the call has not judged this commit
 statement ok con_rebase

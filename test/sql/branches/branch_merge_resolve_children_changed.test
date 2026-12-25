@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_resolve_children_changed.test
-# description: no change of a table by a branch below a merged one goes with the answer main
+# description: each change of a table by a branch below a merged one needs the answer main where the merged one takes it
 # group: [branches]
 
 require ducklake
@@ -56,12 +56,12 @@ DETACH at_insert
 query I
 SELECT answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE branch_name = 'dev'
 ----
-[both]
+[main, both]
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
-Not implemented Error: Cannot merge branch "dev" yet, table 1 cannot take main: snapshot 5 of branch "insert", which moves with it, changed it
+Invalid Input Error: Cannot merge branch "dev", table 1 cannot take main alone: snapshot 5 of branch "insert", which moves with it, changed it too and has no answer 'main' in resolve_branches
 
 statement ok
 CALL ducklake_drop_branch('dl', 'insert')
@@ -82,12 +82,12 @@ DETACH at_delete
 query I
 SELECT answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE branch_name = 'dev'
 ----
-[both]
+[main, both]
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
-Not implemented Error: Cannot merge branch "dev" yet, table 1 cannot take main: snapshot 6 of branch "delete", which moves with it, changed it
+Invalid Input Error: Cannot merge branch "dev", table 1 cannot take main alone: snapshot 6 of branch "delete", which moves with it, changed it too and has no answer 'main' in resolve_branches
 
 statement ok
 CALL ducklake_drop_branch('dl', 'delete')
@@ -108,12 +108,12 @@ DETACH at_update
 query I
 SELECT answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE branch_name = 'dev'
 ----
-[both]
+[main, both]
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
-Not implemented Error: Cannot merge branch "dev" yet, table 1 cannot take main: snapshot 7 of branch "update", which moves with it, changed it
+Invalid Input Error: Cannot merge branch "dev", table 1 cannot take main alone: snapshot 7 of branch "update", which moves with it, changed it too and has no answer 'main' in resolve_branches
 
 statement ok
 CALL ducklake_drop_branch('dl', 'update')
@@ -134,12 +134,12 @@ DETACH at_inlined
 query I
 SELECT answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE branch_name = 'dev'
 ----
-[both]
+[main, both]
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
-Not implemented Error: Cannot merge branch "dev" yet, table 1 cannot take main: snapshot 8 of branch "inlined", which moves with it, changed it
+Invalid Input Error: Cannot merge branch "dev", table 1 cannot take main alone: snapshot 8 of branch "inlined", which moves with it, changed it too and has no answer 'main' in resolve_branches
 
 statement ok
 CALL ducklake_drop_branch('dl', 'inlined')
@@ -160,12 +160,12 @@ DETACH at_inlined_delete
 query I
 SELECT answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE branch_name = 'dev'
 ----
-[both]
+[main, both]
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
-Not implemented Error: Cannot merge branch "dev" yet, table 1 cannot take main: snapshot 9 of branch "inlined_delete", which moves with it, changed it
+Invalid Input Error: Cannot merge branch "dev", table 1 cannot take main alone: snapshot 9 of branch "inlined_delete", which moves with it, changed it too and has no answer 'main' in resolve_branches
 
 statement ok
 CALL ducklake_drop_branch('dl', 'inlined_delete')
@@ -195,7 +195,12 @@ SELECT answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE branch_name = 'd
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 ----
-Not implemented Error: Cannot merge branch "dev" yet, table 1 cannot take main: snapshot 10 of branch "by_hand", which moves with it, changed it
+Invalid Input Error: Cannot merge branch "dev", table 1 cannot take main alone: snapshot 10 of branch "by_hand", which moves with it, changed it too and has no answer 'main' in resolve_branches
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'}, resolve_branches => MAP {'by_hand': MAP {1: 'main'}})
+----
+Not implemented Error: Cannot merge branch "dev" yet, table 1 of branch "by_hand" cannot take main: snapshot 10 of the branch changed a file without listing it
 
 statement ok
 CALL ducklake_drop_branch('dl', 'by_hand')
@@ -220,7 +225,7 @@ DETACH at_reader
 query IT
 SELECT branch_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
 ----
-dev	[both]
+dev	[main, both]
 
 statement ok
 CALL ducklake_reset_branch('dl', 'reader', version => 11)

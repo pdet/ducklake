@@ -37,6 +37,7 @@ struct DuckLakeCommitContext {
 	std::function<DuckLakeInlinedTables()> list_inlined_tables;
 	//! The files that only the given branches name by an event, a branch drop removes them
 	std::function<DuckLakeBranchFiles(const vector<idx_t> &, const map<idx_t, idx_t> &)> list_branch_files;
+	std::function<DuckLakeBranchFiles(const DuckLakeBranchChain &, const set<TableIndex> &)> list_added_files;
 	//! Returns the latest snapshot for the first commit attempt.
 	std::function<DuckLakeSnapshot()> get_snapshot;
 	//! What the expiries of the transaction delete in the commit attempt, read after the latest snapshot
@@ -403,6 +404,12 @@ public:
 	                            const std::function<unique_ptr<QueryResult>(string)> &executor,
 	                            const std::function<optional_idx(idx_t, idx_t)> &first_deletion_after,
 	                            const std::function<set<idx_t>(idx_t, DataFileIndex)> &deleted_positions);
+	//! The rows with snapshots listed under a branch, which another reader of them that comes or goes changes
+	static map<idx_t, optional_idx> ListedRows(const vector<DuckLakeBranchMerge> &merges, const string &branch_name);
+	//! Fails unless each answer of a call fits what the plans read of the snapshots it holds for
+	static void CheckMergeAnswers(const vector<DuckLakeBranchMerge> &merges);
+	//! Gives each conflict with a table its answers, the tables in the same snapshots and what main leaves out
+	static void AnswerMergeConflicts(vector<DuckLakeBranchMerge> &merges);
 	//! The snapshots a merge or a rebase moves as its result lists them, those of one branch stand together
 	static vector<DuckLakeMergedSnapshot> ListMergedSnapshots(const vector<DuckLakeBranchMerge> &merges);
 	//! Fails on the first of these snapshots that meets a conflict on its target
@@ -603,8 +610,8 @@ public:
 	map<idx_t, idx_t> reset_branch_heads;
 	//! The committed branches this transaction merges, the parent fields of each name the branch it lands on
 	vector<DuckLakeBranchInfo> merged_branches;
-	//! What the call of a merge or a rebase with answers kept, by the id of its branch
-	map<idx_t, DuckLakeMergeCall> merge_calls;
+	//! What the call of a merge or a rebase with answers kept of each branch that has some, by its name
+	case_insensitive_map_t<DuckLakeMergeCall> merge_calls;
 	//! The committed branches this transaction rebases onto the head of the branch they continue from
 	vector<DuckLakeBranchInfo> rebased_branches;
 	//! The branches as the commit attempt listed them

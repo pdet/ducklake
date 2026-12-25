@@ -1,0 +1,174 @@
+# name: test/sql/branches/branch_merge_into_parent_resolve_below.test
+# description: answers for a branch below one that lands on its parent branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t and u are the tables 1 and 2, low continues from kid and kid from dev, low and dev change t
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.u VALUES (20)
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_low.t VALUES (30)
+
+statement ok
+DETACH at_low
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 2
+
+query TTTTIIIII
+SELECT branch_name, table_name, answers, tables_in_same_snapshots, first_source_snapshot, main_snapshot,
+    left_out_snapshots, left_out_data_files, left_out_delete_files
+FROM ducklake_merge_conflicts('dl', 'kid', into_branch => 'dev') ORDER BY ALL
+----
+low	t	[main, both]	[]	6	6	1	1	0
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev', resolve_branches => MAP {'low': MAP {1: 'both'}})
+ORDER BY branch_name, source_snapshot
+----
+5	7	kid	{tables_inserted_into=[2]}	{}	NULL
+6	8	kid	{branches_created=[low]}	{}	NULL
+6	8	low	{tables_inserted_into=[1]}	{both=[1]}	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_low.t
+----
+[1, 3, 10, 30]	[0, 2, 3, 4]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_low
+
+# main for a table is what the branch holds that the call lands on
+statement ok
+DELETE FROM at_dev.t WHERE i = 3
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', resolve_branches => MAP {'low': MAP {1: 'main'}})
+ORDER BY branch_name, source_snapshot
+----
+7	9	kid	{tables_inserted_into=[2]}	{}	NULL
+8	10	kid	{}	{}	NULL
+8	10	low	{}	{main=[1]}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	3
+6	low	1	9
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t),
+    (SELECT list(i ORDER BY i) FROM at_dev.u)
+----
+[1, 10]	[20]
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_low.t),
+    (SELECT list(i ORDER BY i) FROM at_low.u)
+----
+[1, 10]	[20]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH at_low
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev')
+ORDER BY branch_name, source_snapshot
+----
+4	9	dev	{tables_inserted_into=[1]}	{}	NULL
+5	10	dev	{branches_created=[kid]}	{}	NULL
+6	11	dev	{tables_deleted_from=[1]}	{}	NULL
+7	12	dev	{branches_created=[kid]}	{}	NULL
+8	13	dev	{tables_deleted_from=[1]}	{}	NULL
+9	14	dev	{tables_inserted_into=[2]}	{}	NULL
+10	15	dev	{}	{}	NULL
+11	16	dev	{branches_created=[low]}	{}	NULL
+10	15	low	{}	{}	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t),
+    (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[1, 10]	[20]
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_low.t),
+    (SELECT list(i ORDER BY i) FROM at_low.u)
+----
+[1, 10]	[20]
+
+include test/template/branch_write_invariants.test_template

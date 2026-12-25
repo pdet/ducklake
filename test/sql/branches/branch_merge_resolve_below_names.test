@@ -1,0 +1,144 @@
+# name: test/sql/branches/branch_merge_resolve_below_names.test
+# description: the names and the tables that resolve_branches takes
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t and u are the tables 1 and 2, dev changes u, kid continues from dev and changes both, main deletes from t
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.u VALUES (10)
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+INSERT INTO at_kid.u VALUES (21)
+
+statement ok
+DETACH at_kid
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+statement ok
+CALL ducklake_create_branch('dl', 'side')
+
+# a name has to be that of a branch that moves along, the merged one takes its answers by resolve_tables
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_branches => MAP {'x': MAP {1: 'both'}})
+----
+Invalid Input Error: Cannot merge branch "dev", resolve_branches names branch "x", which does not move with it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_branches => MAP {'side': MAP {1: 'both'}})
+----
+Cannot merge branch "dev", resolve_branches names branch "side", which does not move with it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_branches => MAP {'dev': MAP {1: 'both'}})
+----
+Cannot merge branch "dev", resolve_branches names branch "dev", which does not move with it
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', resolve_branches => MAP {'main': MAP {1: 'both'}})
+----
+Cannot rebase branch "dev", resolve_branches names branch "main", which does not move with it
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid', resolve_branches => MAP {'dev': MAP {1: 'both'}}, into_branch => 'dev')
+----
+Cannot merge branch "kid", resolve_branches names branch "dev", which does not move with it
+
+# the table is one with a conflict of that branch
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_branches => MAP {'kid': MAP {2: 'both'}})
+----
+Invalid Input Error: Cannot merge branch "dev", resolve_branches names table 2 of branch "kid", which has no conflict in this merge
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', resolve_branches => MAP {'kid': MAP {1: 'both', 9: 'main'}})
+----
+Invalid Input Error: Cannot rebase branch "dev", resolve_branches names table 9 of branch "kid", which has no conflict in this rebase
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main'},
+    resolve_branches => MAP {'kid': MAP {1: 'both'}})
+----
+Invalid Input Error: Cannot merge branch "dev", resolve_tables names table 1, which has no conflict in this merge
+
+# the words are those of resolve_tables, each branch stands once
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_branches => MAP {'kid': MAP {1: 'ours'}})
+----
+Binder Error: The resolve_branches option must map branch names to maps of table ids to 'main' or 'both', each branch and table once
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_branches => MAP {'kid': MAP {1: 'both'}, 'KID': MAP {1: 'both'}})
+----
+Binder Error: The resolve_branches option must map branch names to maps of table ids to 'main' or 'both', each branch and table once
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_branches => MAP {'kid': NULL::MAP(BIGINT, VARCHAR)})
+----
+Binder Error: The resolve_branches option must map branch names to maps of table ids to 'main' or 'both', each branch and table once
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_branches => MAP {'kid': MAP {1: NULL::VARCHAR}})
+----
+Binder Error: The resolve_branches option must map branch names to maps of table ids to 'main' or 'both', each branch and table once
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_branches => NULL)
+----
+resolve_branches
+
+# a map without a table leaves the conflict of the branch
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_branches => MAP {'kid': MAP {}})
+----
+attempting to rebase branch "kid" - but its snapshot 5 meets snapshot 6 of main
+
+# the case of a name does not matter
+query II
+SELECT count(*), count(conflict) FROM ducklake_merge_branch('dl', 'dev', resolve_branches => MAP {'KID': MAP {1: 'BOTH'}})
+----
+4	0
+
+include test/template/branch_write_invariants.test_template
