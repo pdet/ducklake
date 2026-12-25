@@ -9581,11 +9581,12 @@ WHERE c.snapshot_id >= %llu AND c.snapshot_id <= %llu%s
 ORDER BY c.snapshot_id ASC;)",
 	                                       PICKED_COMMIT_COLUMNS, first_snapshot_id, last_snapshot_id,
 	                                       BranchLineageFilter(commit.chain, "c")));
-	result->ThrowIfError("Failed to read the commits of a cherry pick from DuckLake: ");
+	result->ThrowIfError(StringUtil::Format("Failed to read the commits of a %s from DuckLake: ", commit.Operation()));
 	map<idx_t, DuckLakePickedCommit> commits;
 	for (auto &row : *result) {
-		// a commit of the call under the branch that owns it, with the name and the chain of the call
+		// a commit of the call under the branch that owns it, with the direction, the name and the chain of the call
 		DuckLakePickedCommit read;
+		read.revert = commit.revert;
 		read.branch_name = commit.branch_name;
 		read.chain = commit.chain;
 		read.snapshot.snapshot_id = row.GetValue<idx_t>(0);

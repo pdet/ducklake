@@ -869,16 +869,16 @@ struct DuckLakePickedCommit {
 	//! The change list, author, message and extra info of the commit
 	string changes_made;
 	DuckLakeSnapshotCommit commit_info;
-	//! The commits behind it that its call picks with it as one range, oldest first, none for a call of one commit
+	//! The commits behind it that its call takes with it as one range, oldest first, none for a call of one commit
 	vector<DuckLakePickedCommit> range;
 
 	//! The last commit of the call
 	const DuckLakePickedCommit &Last() const {
 		return range.empty() ? *this : range.back();
 	}
-	//! The commit of the call that holds the snapshot
+	//! The commit of the call that holds the snapshot, the first one for a row that a merged file dates before it
 	const DuckLakePickedCommit &At(idx_t snapshot_id) const {
-		return snapshot_id == snapshot.snapshot_id ? *this : range[snapshot_id - snapshot.snapshot_id - 1];
+		return snapshot_id <= snapshot.snapshot_id ? *this : range[snapshot_id - snapshot.snapshot_id - 1];
 	}
 	const char *FunctionName() const {
 		return revert ? "ducklake_revert" : "ducklake_cherry_pick";
