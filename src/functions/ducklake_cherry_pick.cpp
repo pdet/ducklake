@@ -732,9 +732,6 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 		auto &column = field.TopLevelField();
 		return StringUtil::Format(&field == &column ? "column %s" : "a field of column %s", column.Name());
 	};
-	if (from.name.GetIdentifierName() != to.name.GetIdentifierName()) {
-		return refuse("changed the name", " yet, ALTER TABLE .. RENAME TO does");
-	}
 	auto gained = to.GetNewFields(from);
 	if (!gained.empty()) {
 		return refuse("dropped " + field_text(*to.GetFieldId(*gained.begin())),
@@ -821,6 +818,10 @@ static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTr
 			// LCOV_EXCL_STOP
 		}
 		auto alters = GetAlters(commit, after->Cast<DuckLakeTableEntry>(), before->Cast<DuckLakeTableEntry>(), refusal);
+		if (before->name.GetIdentifierName() != after->name.GetIdentifierName()) {
+			refusal = StringUtil::Format(
+			    "it renamed table %s, which a revert does not undo yet, ALTER TABLE .. RENAME TO does", after->name);
+		}
 		if (!refusal.empty()) {
 			DuckLakeTransaction::ThrowCannotCherryPick(commit, refusal);
 		}
@@ -834,7 +835,8 @@ static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTr
 		auto &after = entry.first.get();
 		auto &table = GetAttachedTable(transaction, commit, after.GetTableId());
 		auto later_alters = GetAlters(commit, table, after, refusal);
-		if (!later_alters.empty() || !refusal.empty()) {
+		if (table.name.GetIdentifierName() != after.name.GetIdentifierName() || !later_alters.empty() ||
+		    !refusal.empty()) {
 			DuckLakeTransaction::ThrowCannotCherryPick(
 			    commit,
 			    StringUtil::Format("table %s was altered since, undo that first or alter the table by a statement",

@@ -178,7 +178,7 @@ UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:6' WHERE
 statement error
 CALL ducklake_revert('lake', 22)
 ----
-it changed the name of table "r", which a revert does not undo yet, ALTER TABLE .. RENAME TO does
+it renamed table "r", which a revert does not undo yet, ALTER TABLE .. RENAME TO does
 
 # snapshot 24 drops the table, which has no ALTER to undo any more
 statement ok
