@@ -1196,7 +1196,9 @@
         "test/sql/branches/branch_rebase_ddl_dropped_expired.test",
         "test/sql/branches/branch_cherry_pick_ddl_dropped.test",
         "test/sql/branches/branch_reset_ddl_dropped.test",
-        "test/sql/branches/branch_superseded_inlined_tables.test"
+        "test/sql/branches/branch_superseded_inlined_tables.test",
+        "test/sql/quack/quack_branch_compaction_beside_alter.test",
+        "test/sql/branches/branch_ddl_staging_table.test"
       ]
     }
   ]
