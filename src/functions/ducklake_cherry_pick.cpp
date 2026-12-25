@@ -799,11 +799,8 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
 	}
 }
 
-//! Adds the tables a commit inserted into and deleted from, fails for a change of another kind and in a range for none
-static SnapshotChangeInformation AddPickedTables(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
-                                                 bool range, set<TableIndex> &inserted_tables,
-                                                 set<TableIndex> &tables_inserted_inlined,
-                                                 set<TableIndex> &deleted_tables) {
+//! Fails for a commit that holds a change of another kind, in a range also for one that holds none
+static void VerifyPickedChanges(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit, bool range) {
 	if (range && commit.changes_made.empty()) {
 		// DuckDB 1.3 listed no change for rows it inlined, a merge lists none for the creation of a branch it copies
 		DuckLakeTransaction::ThrowCannotCherryPick(commit, "its change list is empty");
@@ -822,14 +819,6 @@ static SnapshotChangeInformation AddPickedTables(DuckLakeTransaction &transactio
 		                               "metadata catalog yet",
 		                               other_change, commit.revert ? "reverted" : "picked"));
 	}
-	auto changes = SnapshotChangeInformation::ParseChangesMade(commit.changes_made);
-	// a commit writes and removes rows of a table in data files, inlined or both
-	inserted_tables.insert(changes.inserted_tables.begin(), changes.inserted_tables.end());
-	inserted_tables.insert(changes.tables_inserted_inlined.begin(), changes.tables_inserted_inlined.end());
-	tables_inserted_inlined.insert(changes.tables_inserted_inlined.begin(), changes.tables_inserted_inlined.end());
-	deleted_tables.insert(changes.tables_deleted_from.begin(), changes.tables_deleted_from.end());
-	deleted_tables.insert(changes.tables_deleted_inlined.begin(), changes.tables_deleted_inlined.end());
-	return changes;
 }
 
 //! Reads the bound commit, with an end its range, and plans the steps that write or undo the changes, or refuses it
@@ -838,15 +827,19 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
                                                     const shared_ptr<DuckLakePickedCommit> &commit,
                                                     optional_idx end_snapshot_id) {
 	transaction.ReadPickedCommit(*commit, end_snapshot_id);
-	// the tables of a range are those of its commits, in the order of their ids
-	set<TableIndex> inserted_tables;
-	set<TableIndex> tables_inserted_inlined;
-	set<TableIndex> deleted_tables;
-	auto changes = AddPickedTables(transaction, *commit, !commit->range.empty(), inserted_tables,
-	                               tables_inserted_inlined, deleted_tables);
+	VerifyPickedChanges(transaction, *commit, !commit->range.empty());
+	// the changes of a range are those of its commits
+	auto changes_made = commit->changes_made;
 	for (auto &later : commit->range) {
-		AddPickedTables(transaction, later, true, inserted_tables, tables_inserted_inlined, deleted_tables);
+		VerifyPickedChanges(transaction, later, true);
+		changes_made += "," + later.changes_made;
 	}
+	auto changes = SnapshotChangeInformation::ParseChangesMade(changes_made);
+	// a commit writes and removes rows of a table in data files, inlined or both
+	auto inserted_tables = changes.inserted_tables;
+	inserted_tables.insert(changes.tables_inserted_inlined.begin(), changes.tables_inserted_inlined.end());
+	auto deleted_tables = changes.tables_deleted_from;
+	deleted_tables.insert(changes.tables_deleted_inlined.begin(), changes.tables_deleted_inlined.end());
 	// a revert removes the rows the commit inserted and writes the rows it deleted
 	auto &written_tables = commit->revert ? deleted_tables : inserted_tables;
 	auto &removed_tables = commit->revert ? inserted_tables : deleted_tables;
@@ -865,7 +858,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	for (auto &entry : entries) {
 		auto &table = entry.get();
 		auto table_id = table.GetTableId();
-		bool inserts_inlined = tables_inserted_inlined.count(table_id) > 0;
+		bool inserts_inlined = changes.tables_inserted_inlined.count(table_id) > 0;
 		if (commit->revert && (inserts_inlined || changes.tables_deleted_inlined.count(table_id) > 0)) {
 			// the scans of a pick list the inlined data tables of its chain themselves
 			CheckInlinedDataTables(transaction, *commit, table);
