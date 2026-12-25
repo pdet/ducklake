@@ -60,3 +60,42 @@ query II
 SELECT change_type, COUNT(*) FROM ducklake_table_changes('lake', 'main', 'c', getvariable('c_before') + 2, getvariable('c_before') + 2) GROUP BY ALL
 ----
 delete	11
+
+# a flush leaves out the rows that another connection deletes after the snapshot of its transaction
+statement ok
+CREATE TABLE lake.d AS SELECT i FROM range(100) t(i)
+
+statement ok
+DELETE FROM lake.d WHERE i < 20
+
+statement ok
+DELETE FROM lake.d WHERE i = 20
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT COUNT(*), MAX(i) FROM lake.d
+----
+79	99
+
+statement ok con2
+DELETE FROM lake.d WHERE i >= 80
+
+statement ok con1
+CALL ducklake_flush_inlined_data('lake', table_name => 'd')
+
+query II con1
+SELECT COUNT(*), MAX(i) FROM lake.d
+----
+79	99
+
+statement error con1
+COMMIT
+----
+conflict
+
+query II
+SELECT COUNT(*), MAX(i) FROM lake.d
+----
+59	79

@@ -393,8 +393,9 @@ static DuckLakeDeleteFile FlushFileDeletions(ClientContext &context, DuckLakeTra
 	auto &deletions = *file_info.deletions;
 	bool overwrites_existing = file_info.existing_delete_file_id.IsValid();
 	if (overwrites_existing) {
-		// the inlined deletions are merged with those of the existing delete file
-		auto existing_deletions = DuckLakeDeleteFilter::ScanDeleteFile(context, file_info.existing_delete_file);
+		// the inlined deletions are merged with those of the existing delete file up to the snapshot
+		auto existing_deletions = DuckLakeDeleteFilter::ScanDeleteFile(context, file_info.existing_delete_file,
+		                                                               optional_idx(), snapshot.snapshot_id);
 		MergeDeletesWithSnapshots(existing_deletions, file_info.existing_delete_begin_snapshot, deletions);
 	}
 
