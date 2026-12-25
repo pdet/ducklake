@@ -6160,9 +6160,6 @@ FROM main_results
 	if (!copied_entries.empty()) {
 		ReadEarlierDeleteFiles(table, end_snapshot, files, copied_entries, chain);
 	}
-	if (dates_copied_rows && !on_branch) {
-		SetPreviousDeleteFiles(files);
-	}
 	if (!has_inlined_table) {
 		return files;
 	}
