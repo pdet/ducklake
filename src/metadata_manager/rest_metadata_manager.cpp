@@ -633,6 +633,7 @@ idx_t RESTMetadataManager::GetNextColumnId(TableIndex table_id) {
 	// the server sends the catalog of its head with the number each table has at that moment
 	RESTGetLatestSnapshotRequest request;
 	request.include_catalog = true;
+	request.catalog_token = GetClient().CatalogToken();
 	auto response = GetClient().GetLatestSnapshot(request);
 	if (response.catalog) {
 		for (auto &table : response.catalog->tables) {
