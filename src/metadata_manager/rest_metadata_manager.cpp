@@ -1201,8 +1201,9 @@ void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLak
 	try {
 		if (flush_transaction.GetCatalog().OnBranch() && request.catalog_token.empty()) {
 			// LCOV_EXCL_START: a server of this version returns the token of a branch
-			throw NotImplementedException("The DuckLake REST server is older than this client and takes no commits at "
-			                              "a branch: update the server");
+			throw NotImplementedException("The DuckLake REST server this client attached to is older and takes no "
+			                              "commits at a branch: update the server, then detach the catalog and "
+			                              "attach it again");
 			// LCOV_EXCL_STOP
 		}
 		response = group_commit ? GetClient().GroupCommitTransaction(request) : GetClient().CommitTransaction(request);
