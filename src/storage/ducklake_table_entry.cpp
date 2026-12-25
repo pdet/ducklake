@@ -1149,11 +1149,18 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::TypePromotion(const DuckLakeFiel
 		    "Cannot change type of column %s from %s to %s - promoting a NULL column to a nested type is not supported",
 		    source_id.Name(), source_type, target);
 	}
+	bool widens_float = source_type.id() == LogicalTypeId::FLOAT && target.id() == LogicalTypeId::DOUBLE;
+	bool refines_timestamp = IsTimestampWithoutTimeZone(source_type) && IsTimestampWithoutTimeZone(target);
+	if ((widens_float || refines_timestamp) && ParentCatalog().Cast<DuckLakeCatalog>().OnBranch()) {
+		// the bounds of a file are one row for every lineage that reads it
+		DuckLakeCatalog::ThrowUnsupportedOnBranch("type changes that rewrite file statistics",
+		                                          "replace the table with CREATE OR REPLACE TABLE ... AS");
+	}
 	// field id is unchanged - but the column is changed
 	// we need to drop and recreate the column
 	// drop the field
 	result.DropField(source_id);
-	if (IsTimestampWithoutTimeZone(source_type) && IsTimestampWithoutTimeZone(target)) {
+	if (refines_timestamp) {
 		// added files can hold finer timestamps than the bounds kept at the coarser unit
 		result.refined_timestamp_fields.push_back(source_id.GetFieldIndex());
 	}
