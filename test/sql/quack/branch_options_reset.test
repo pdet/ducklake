@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_options_reset.test
-# description: on Quack an option of a branch is not written in a transaction that was open when its branch was reset
+# description: on Quack a transaction that was open at a reset of its branch or a drop of its table writes no option
 # group: [quack]
 
 require ducklake
@@ -48,6 +48,41 @@ statement error con1
 CALL dev.set_option('parquet_compression', 'zstd', table_name => 'born')
 ----
 The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement ok con1
+ROLLBACK
+
+foreach attach here there
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {attach} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+endloop
+
+statement ok
+CREATE TABLE here.gone (i INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM here.gone
+
+# the expiry takes the row that names the branch of the table
+statement ok
+DROP TABLE there.gone
+
+statement ok
+CREATE TABLE there.next (i INTEGER)
+
+statement ok
+CALL ducklake_expire_snapshots('there', older_than => now())
+
+statement error con1
+CALL here.set_option('parquet_compression', 'zstd', table_name => 'gone')
+----
+Transaction conflict - attempting to change an option of a table or schema - but another transaction has dropped it
 
 query I
 SELECT count(*) FROM meta.ducklake_metadata WHERE scope = 'table'

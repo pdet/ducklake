@@ -12103,7 +12103,8 @@ idx_t DuckLakeMetadataManager::GetCreatingBranch(const DuckLakeConfigOption &opt
 	for (auto &row : *result) {
 		return row.GetValue<idx_t>(0);
 	}
-	return 0;
+	throw TransactionException("Transaction conflict - attempting to change an option of a table or schema - but "
+	                           "another transaction has dropped it");
 }
 
 bool DuckLakeMetadataManager::ResetConfigOption(const DuckLakeConfigOption &option) {
