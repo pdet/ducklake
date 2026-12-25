@@ -103,6 +103,9 @@ INSERT INTO {branch}.t VALUES (8, 9)
 endloop
 
 statement ok
+INSERT INTO older.t VALUES (10, 11)
+
+statement ok
 INSERT INTO meta.ducklake_inlined_data_visibility (table_id, row_id, row_branch_id, row_snapshot, branch_id,
     end_snapshot) SELECT 1, 0, 0, getvariable('fork') - 1, branch_id, getvariable('fork') + 1 FROM meta.ducklake_branch
 WHERE branch_name = 'younger'
@@ -142,36 +145,31 @@ FROM older.t ORDER BY a
 ----
 1	2
 8	9
+10	11
 
-# older renames a by hand at the number 2 of its table, at which main exchanged the names, its change at 3 supersedes it
+# older renames a by hand at the number 2 of its table, at which main exchanged the names, and back at its next commit
 statement ok
 ALTER TABLE meta.ducklake_inlined_data_1_2_1 RENAME COLUMN a TO c
 
 statement ok
-INSERT INTO meta.ducklake_schema_versions (begin_snapshot, schema_version, table_id, branch_id) VALUES (4, 2, 1, 1)
+INSERT INTO meta.ducklake_schema_versions VALUES (4, 2, 1, 1), (5, 4, 1, 1)
 
 statement ok
-INSERT INTO meta.ducklake_column_visibility SELECT 1, table_id, column_id, branch_id, begin_snapshot, 4
-FROM meta.ducklake_column WHERE table_id = 1 AND begin_snapshot = 1 AND column_name = 'a'
+INSERT INTO meta.ducklake_column_visibility VALUES (1, 1, 1, 0, 1, 4), (1, 1, 1, 1, 4, 5)
 
 statement ok
-INSERT INTO meta.ducklake_column SELECT column_id, 4, table_id, column_order, 'c', column_type, initial_default,
-    default_value, nulls_allowed, parent_column, default_value_type, default_value_dialect, 1
-FROM meta.ducklake_column WHERE table_id = 1 AND begin_snapshot = 1 AND column_name = 'a'
-
-# main renames a as well, the row of older lands under these names
-statement ok
-ALTER TABLE lake.t RENAME COLUMN a TO c
+INSERT INTO meta.ducklake_column VALUES (1, 4, 1, 1, 'c', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb', 1),
+    (1, 5, 1, 1, 'a', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb', 1)
 
 query TTIII
-CALL ducklake_cherry_pick('lake', 'older', 4)
+CALL ducklake_cherry_pick('lake', 'older', 5)
 ----
 main	t	1	0	0
 
 query II
 FROM lake.t
 ----
-8	9
+10	11
 
 foreach branch younger older lake
 
