@@ -143,6 +143,12 @@ ATTACH 'ducklake:rest:{rest_server_dev}' AS writer (BRANCH 'dev', READ_WRITE)
 ----
 A DuckLake attached at a branch does not support writes through a REST catalog yet
 
+# a revert names no branch, it is refused with the text a client at main gets
+statement error
+CALL ducklake_revert('dev', 3)
+----
+Not implemented Error: DuckLake REST catalogs do not support reverting snapshots
+
 # the catalog is named by the option as well, and the branch in another case
 statement ok
 ATTACH 'ducklake:rest:{rest_address}' AS by_name (META_CATALOG 'rest_lake_dev', BRANCH 'DEV')
