@@ -1648,9 +1648,9 @@ void DuckLakeCatalog::VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &bra
 string DuckLakeCatalog::GetCatalogToken(DuckLakeTransaction &transaction) {
 	lock_guard<mutex> guard(catalog_token_lock);
 	if (OnBranch() && catalog_token.empty()) {
-		// a copy of the metadata has the same uuid, its files are in another data path
+		// a copy of the metadata has the same uuid, with another data path or another branch at the id
 		auto data_path = FileSystem::GetFileSystem(GetDatabase()).CanonicalizePath(DataPath());
-		catalog_token = StringUtil::Format("%llu %s %s", AttachedBranchId(),
+		catalog_token = StringUtil::Format("%llu %s %s %s", AttachedBranchId(), StringUtil::Lower(AttachedBranchName()),
 		                                   transaction.GetMetadataManager().GetFirstSchemaUUID(), data_path);
 	}
 	return catalog_token;

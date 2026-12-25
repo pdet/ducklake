@@ -146,10 +146,11 @@ one of the catalog, and the client has to attach again. The lists of snapshots, 
 are answered for the catalog that is served. An older server ignores the token. A client at `main` sends no token: its
 reads are answered for the other catalog, and its commits fail with a `400` if that is at a branch. A DuckLake keeps its
 token when it is attached again, served by another process or moved to another metadata database. A copy of it with a
-data path of its own has another token. A backup that is put back and a copy at the same data path have its token.
-A rebase ends its branch as a reset does and the rebased branch is another branch: behind a rebase the head read, a scan
-and a commit under the prefix fail as behind a reset, with a `400` in place of an answer, and `snapshots/at` by the name
-of the branch fails with a `501` where no snapshot tag answers for the name.
+data path of its own has another token. A backup that is put back and a copy at the same data path have its token where
+a branch of the same name has the same id. A rebase ends its branch as a reset does and the rebased branch is another
+branch: behind a rebase the head read, a scan and a commit under the prefix fail as behind a reset, with a `400` in
+place of an answer, and `snapshots/at` by the name of the branch fails with a `501` where no snapshot tag answers for
+the name.
 
 Branches are merged, rebased and reset on the served DuckLake. A client of a catalog at `main` creates and drops
 branches with `ducklake_create_branch` and `ducklake_drop_branch`. They are changes of its transaction and travel in its
