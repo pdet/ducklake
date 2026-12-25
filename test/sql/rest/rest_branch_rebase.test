@@ -1,0 +1,158 @@
+# name: test/sql/rest/rest_branch_rebase.test
+# description: A REST client rebases a branch, the rows of the call, what its COMMIT meets and the prefix of the branch
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT unnest([1, 2, 3]) AS i
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.o (i INTEGER)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS lake
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+include test/template/rest_branch_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+# the call returns the snapshots of dev above the head of main
+statement ok
+BEGIN
+
+query IIIII
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files FROM ducklake_rebase_branch('lake', 'DEV')
+----
+3	4	{tables_inserted_into=[1]}	NULL	0
+4	5	{tables_deleted_from=[1]}	NULL	0
+
+statement ok
+CALL ducklake_set_commit_message('lake', 'an author', 'a message')
+
+# main moves ahead of the COMMIT, dev gets another id and continues from the snapshot that main has by then
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.o VALUES (4)
+
+statement ok
+COMMIT
+
+query IIII
+SELECT snapshot_id, changes, author, commit_message FROM ducklake_snapshots('lake') WHERE snapshot_id > 3
+----
+4	{tables_inserted_into=[2]}	NULL	NULL
+5	{branches_created=[dev], branches_dropped=[dev]}	an author	a message
+
+query II
+SELECT branch_id, parent_branch_snapshot FROM ducklake_branches('lake') WHERE branch_name = 'dev'
+----
+2	4
+
+# the prefix of dev fails behind the rebase, it is stopped and the rebased branch is served again
+statement error
+FROM dev.t
+----
+The branch "dev" that DuckLake "rest_lake_dev" is attached at was reset: detach and attach it again
+
+statement ok
+DETACH dev
+
+query I rest_db:rest_server_con
+SELECT stopped FROM ducklake_rest_stop(getvariable('rest_dev_listen_uri'))
+----
+true
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake_dev
+
+include test/template/rest_branch_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i) FROM dev.o)
+----
+[2, 3, 10]	[4]
+
+# a commit on dev behind the call fails the COMMIT, the call that is made again returns it
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rebase_branch('lake', 'dev')
+
+statement ok con1
+INSERT INTO dev.t VALUES (11)
+
+statement error
+COMMIT
+----
+Transaction conflict - attempting to rebase branch with name dev - but another transaction has moved its head from snapshot 6 to 7 since the call: call it again
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('lake', 'dev')
+----
+5	6
+6	7
+7	8
+
+# the server refuses a branch that another one continues from
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'child', from_branch => 'dev')
+
+statement error
+CALL ducklake_rebase_branch('lake', 'dev', dry_run => true)
+----
+Cannot rebase branch "dev" yet, branch "child" continues from it
+
+statement ok
+CALL ducklake_drop_branch('lake', 'child')
+
+# a call fails with the conflict that a commit of main makes
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.t WHERE i = 3
+
+statement error
+CALL ducklake_rebase_branch('lake', 'dev')
+----
+Transaction conflict - attempting to rebase branch "dev" - but its snapshot 6 meets snapshot 9 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
+
+# the second rebase gave dev another id again, no refused call left a snapshot
+query II
+SELECT max(snapshot_id), (SELECT branch_id FROM ducklake_branches('lake') WHERE branch_name = 'dev')
+FROM ducklake_snapshots('lake')
+----
+9	3
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake
+
+include test/template/rest_teardown.test_template
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake_dev
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS direct (METADATA_CATALOG 'meta')
+
+include test/template/branch_write_invariants.test_template
