@@ -1,0 +1,164 @@
+# name: test/sql/branches/branch_revert_merged_alter.test
+# description: a revert undoes the ALTERs of the commits that a merge of a branch gave main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the columns of t as a reader sees them, each name with its NOT NULL, default and comment
+statement ok
+CREATE MACRO shape() AS (SELECT string_agg(column_name || CASE WHEN is_nullable THEN '' ELSE '!' END ||
+    coalesce('=' || column_default, '') || coalesce('#' || comment, ''), '|' ORDER BY column_index)
+    FROM duckdb_columns() WHERE database_name = 'lake' AND table_name = 't')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b')
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# 3 to 7 of dev, a rename, a row, NOT NULL beside a row, a default, a comment
+statement ok
+ALTER TABLE dev.t RENAME COLUMN v TO w
+
+statement ok
+INSERT INTO dev.t VALUES (10, 'x')
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.t ALTER COLUMN i SET NOT NULL
+
+statement ok
+INSERT INTO dev.t VALUES (11, 'y')
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dev.t ALTER COLUMN w SET DEFAULT 7
+
+statement ok
+COMMENT ON COLUMN dev.t.i IS 'c'
+
+statement ok
+DETACH dev
+
+query IIT
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('lake', 'dev')
+----
+3	4	{tables_altered=[1]}
+4	5	{tables_inserted_into=[1]}
+5	6	{tables_altered=[1], tables_inserted_into=[1]}
+6	7	{tables_altered=[1]}
+7	8	{tables_altered=[1]}
+
+query T
+SELECT shape()
+----
+i!#c|w='7'
+
+# the rename stands below other ALTERs of the merge
+statement error
+CALL ducklake_revert('lake', 4)
+----
+table "t" was altered since, undo that first or alter the table by a statement
+
+# from the last to the first, the commit with both gives its row and its NOT NULL back
+query TTIII
+CALL ducklake_revert('lake', 8)
+----
+main	t	0	0	0
+
+query T
+SELECT shape()
+----
+i!|w='7'
+
+query TTIII
+CALL ducklake_revert('lake', 7)
+----
+main	t	0	0	0
+
+query T
+SELECT shape()
+----
+i!|w
+
+query TTIII
+CALL ducklake_revert('lake', 6)
+----
+main	t	0	0	1
+
+query T
+SELECT shape()
+----
+i|w
+
+query TTIII
+CALL ducklake_revert('lake', 5)
+----
+main	t	0	0	1
+
+query TTIII
+CALL ducklake_revert('lake', 4)
+----
+main	t	0	0	0
+
+query T
+SELECT shape()
+----
+i|v
+
+query IIT
+SELECT rowid, i, v FROM lake.t ORDER BY i
+----
+0	1	a
+1	2	b
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 8
+ORDER BY snapshot_id
+----
+9	merged_branch:"dev"
+10	altered_table:1
+11	altered_table:1
+12	deleted_from_table:1,altered_table:1
+13	deleted_from_table:1
+14	altered_table:1
+
+# main at the merge reads as the branch left it, the feed of the revert of both holds the row it took
+query IT
+SELECT i, w FROM lake.t AT (VERSION => 9) ORDER BY i
+----
+1	a
+2	b
+10	x
+11	y
+
+query TIT
+SELECT change_type, i, w FROM ducklake_table_changes('lake', 'main', 't', 12, 12)
+----
+delete	11	y
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake
