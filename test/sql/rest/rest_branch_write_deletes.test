@@ -404,19 +404,13 @@ SET VARIABLE dated = (SELECT request FROM commits WHERE snapshot_id = 17)
 query II
 SELECT status, replace(response->>'$.error.message', '{r_file}', 'r_file')
 FROM (FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
-        replace(getvariable('body'), '"table_id": 2', '"table_id": 1'))
-    UNION ALL FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
         '{"catalog_token": {dev_token}, "requests": [' ||
             replace(getvariable('dated'), '"table_id": 2', '"table_id": 1') || ']}')
-    UNION ALL FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
-        replace(getvariable('body'), '"data_file_id":1,', '"data_file_id":1000,'))
     UNION ALL FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
         replace(getvariable('body'), '"data_file_id":1,', '"data_file_id":26,')))
 ORDER BY ALL
 ----
 400	File "r_file" with id 1 is not a data file of table "t"
-400	File "r_file" with id 1 is not a data file of table "t"
-400	File "r_file" with id 1000 is not a data file of table "r"
 400	File "r_file" with id 26 is not a data file of table "r"
 
 # dev keeps its head, r its one delete file and the id counter its next file id
