@@ -188,6 +188,12 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 CALL ducklake_create_branch('dl', 'second')
 
+# a revert names main as it is stored, not as the attach does
+statement error
+CALL ducklake_revert('dl', 99)
+----
+No snapshot found at version 99 of branch "main"
+
 # a read only transaction on the writable attach creates no branch
 statement ok
 BEGIN TRANSACTION READ ONLY

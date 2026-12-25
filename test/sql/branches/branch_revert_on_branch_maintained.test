@@ -134,7 +134,7 @@ SELECT i FROM dev.t ORDER BY i
 5
 7
 
-# main expires snapshot 2 and keeps snapshot 3 for the branch, whose first own commit reads it as the one before it
+# main expires snapshot 2 and keeps snapshot 3, which the branch continues from
 query I
 SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [2, 3])
 ----

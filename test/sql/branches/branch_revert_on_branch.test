@@ -36,13 +36,13 @@ DELETE FROM lake.t WHERE i = 4
 statement ok
 COMMIT
 
-# Dev is branch 1 and continues from snapshot 3 of main, its attach spells the name in lower case
+# Dev is branch 1 and continues from snapshot 3 of main, its attach spells the name in upper case
 statement ok
 CALL ducklake_create_branch('lake', 'Dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG 'meta', BRANCH 'DEV', DATA_INLINING_ROW_LIMIT 0)
 
 # snapshot 4 of the branch inserts a row, snapshot 5 updates a row and deletes a row it inherits
 statement ok
@@ -134,7 +134,7 @@ SELECT rowid, i, v FROM lake.t ORDER BY rowid
 statement error
 CALL ducklake_revert('dev', 3)
 ----
-Cannot revert snapshot 3 of branch "dev": it updated row 2 of table "t", which the attached branch holds with other
+Cannot revert snapshot 3 of branch "DEV": it updated row 2 of table "t", which the attached branch holds with other
 
 # the revert of a revert commits with the author, the message and the extra info of its transaction
 statement ok

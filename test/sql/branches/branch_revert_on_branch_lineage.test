@@ -14,7 +14,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
-# snapshot 2 of main inserts row 0, dev is branch 1 and continues from there
+# snapshot 2 of main inserts a row, dev is branch 1 and continues from there
 statement ok
 CREATE TABLE lake.t (i INTEGER)
 

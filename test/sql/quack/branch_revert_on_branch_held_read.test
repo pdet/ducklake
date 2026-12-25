@@ -221,6 +221,14 @@ SELECT first_behind('d')
 ----
 snapshot rows
 
+# it is the last read of them
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'd'
+    AND query LIKE '%''SELECT snapshot_id, branch_id FROM %' AND timestamp > (
+        SELECT max(timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'other')
+----
+1
+
 # a reset to a snapshot of the branch while the listing waits, the call reads its rows whole and the commit ends
 statement ok
 INSERT INTO e.t VALUES (21)
