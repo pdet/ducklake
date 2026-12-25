@@ -69,6 +69,18 @@ SELECT count(*) FILTER (contains(query, 'last_schema_change')),
 ----
 7	0
 
+# a revert promises no order, its plan holds no sort
+statement ok
+SET explain_output = 'optimized_only'
+
+query II
+EXPLAIN (FORMAT JSON) CALL ducklake_revert('lake', 5)
+----
+logical_opt	<!REGEX>:.*"ORDER_BY".*
+
+statement ok
+RESET explain_output
+
 # 6 undoes the pick
 query TTIII
 CALL ducklake_revert('lake', 5)
