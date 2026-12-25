@@ -268,10 +268,8 @@ struct DuckLakeConflictChecks {
 	std::function<void()> renames;
 	//! The tables whose inlined rows the commit deleted
 	set<TableIndex> tables_deleted_inlined_rows;
-	//! Whether a flush by another commit meets every inlined delete, as for a commit, or the tables above alone
-	bool flush_meets_every_inlined_delete = true;
-	//! Whether a flush of a table meets the inlined deletes and the flushes of another commit on that table
-	bool flush_meets_inlined_writers = true;
+	//! Whether a flush meets every inlined delete and flush of its table, or the deletes of the tables above alone
+	bool flush_meets_every_inlined_writer = true;
 	//! Whether a branch created meanwhile can read the files a compaction merged
 	bool branches_read_merged_files = true;
 };

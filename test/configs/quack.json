@@ -286,7 +286,8 @@
         "test/sql/branches/branch_write_inlined_statements_postgres.test",
         "test/sql/migration/postgres_branch_inlined_tables_concurrent_migration.test",
         "test/sql/branches/postgres_branch_merge_inlined_held_tables.test",
-        "test/sql/branches/postgres_branch_merge_children_inlined_held_tables.test"
+        "test/sql/branches/postgres_branch_merge_children_inlined_held_tables.test",
+        "test/sql/branches/branch_rebase_branch_flush_held_postgres.test"
       ]
     },
     {

@@ -1643,7 +1643,19 @@
         "test/sql/branches/sqlite_wal_branch_attached_branch_transactions.test",
         "test/sql/quack/branch_open_attach_filter_query.test",
         "test/sql/rest/rest_branch_attached_branch.test",
-        "test/sql/branches/branch_superseded_inlined_tables.test"
+        "test/sql/branches/branch_superseded_inlined_tables.test",
+        "test/sql/branches/branch_rebase_branch_flush_dated_vector.test",
+        "test/sql/branches/branch_rebase_branch_flush_encrypted.test",
+        "test/sql/branches/branch_rebase_branch_flush_ended.test",
+        "test/sql/branches/branch_rebase_branch_flush_inherited.test",
+        "test/sql/branches/branch_rebase_branch_flush_retried.test",
+        "test/sql/branches/branch_rebase_branch_flush_rules.test",
+        "test/sql/branches/branch_rebase_branch_flush_tables.test",
+        "test/sql/branches/branch_rebase_branch_flush_twice.test",
+        "test/sql/branches/sqlite_wal_branch_rebase_branch_flush_retried.test",
+        "test/sql/branches/branch_rebase_branch_flush_held_postgres.test",
+        "test/sql/branches/branch_rebase_branch_flush.test",
+        "test/sql/branches/branch_rebase_branch_flush_behind.test"
       ]
     },
     {

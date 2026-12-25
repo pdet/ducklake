@@ -1,0 +1,154 @@
+# name: test/sql/branches/branch_rebase_branch_flush_inherited.test
+# description: a rebase of a branch whose flush wrote its deletions beside those of main keeps the snapshots of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the delete files are read as parquet files
+statement ok
+SET ducklake_write_deletion_vectors = false
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with a data file of twenty rows, z is table 2
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(20)
+
+statement ok
+CREATE TABLE dl.z (i INTEGER)
+
+# main deletes a row at 3 and flushes the deletion to a delete file at 4, that of 5 stays inlined
+statement ok
+DELETE FROM dl.t WHERE i = 5
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+DELETE FROM dl.t WHERE i = 6
+
+# the creation is snapshot 6, dev is branch 1 and continues from 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+# dev deletes a row at 6 and one at 7, its flush at 8 writes them and both deletions of main into one delete file
+statement ok
+DELETE FROM dev.t WHERE i = 7
+
+statement ok
+DELETE FROM dev.t WHERE i = 8
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+DETACH dev
+
+# the delete file a branch added
+statement ok
+CREATE MACRO added_delete_file(branch) AS (
+    SELECT delete_file_id FROM meta.ducklake_delete_file_visibility WHERE branch_id = branch AND NOT is_delete)
+
+# the path of a delete file
+statement ok
+CREATE MACRO delete_file_path(added) AS (SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' || path
+    FROM meta.ducklake_delete_file WHERE delete_file_id = added)
+
+statement ok
+SET VARIABLE added = added_delete_file(1)
+
+statement ok
+SET VARIABLE delete_file = delete_file_path(getvariable('added'))
+
+query II
+SELECT pos, _ducklake_internal_snapshot_id FROM read_parquet(getvariable('delete_file')) ORDER BY ALL
+----
+5	3
+6	5
+7	6
+8	7
+
+# main commits 7 and 8, so the rebase moves the three snapshots of the branch by three
+statement ok
+INSERT INTO dl.z VALUES (0)
+
+statement ok
+INSERT INTO dl.z VALUES (1)
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
+----
+6	9	1
+7	10	0
+8	11	0
+
+# in the file written again the deletions of main keep the snapshots main gave them, those of dev move
+statement ok
+SET VARIABLE added = added_delete_file(2)
+
+statement ok
+SET VARIABLE delete_file = delete_file_path(getvariable('added'))
+
+query II
+SELECT pos, _ducklake_internal_snapshot_id FROM read_parquet(getvariable('delete_file')) ORDER BY ALL
+----
+5	3
+6	5
+7	9
+8	10
+
+query III
+SELECT delete_count, partial_max, snapshot_id FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 2
+----
+4	10	9
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+query IIIIII
+SELECT (SELECT count(*) FROM dev.t AT (VERSION => 2)), (SELECT count(*) FROM dev.t AT (VERSION => 3)),
+    (SELECT count(*) FROM dev.t AT (VERSION => 8)), (SELECT count(*) FROM dev.t AT (VERSION => 9)),
+    (SELECT count(*) FROM dev.t AT (VERSION => 10)), (SELECT count(*) FROM dev.t)
+----
+20	19	18	17	16	16
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_changes('dev', 'main', 't', 3, 11) WHERE change_type = 'delete' ORDER BY ALL
+----
+3	5
+5	6
+9	7
+10	8
+
+statement ok
+DETACH dev
+
+# main reads its own two deletions, one in its delete file and one inlined
+query I
+SELECT count(*) FROM dl.t
+----
+18
+
+query III
+SELECT row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
+----
+6	5	0
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

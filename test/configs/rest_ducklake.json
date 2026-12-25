@@ -1114,7 +1114,8 @@
         "test/sql/quack/server_side_commit_staged_branch_names.test",
         "test/sql/branches/postgres_branch_merge_inlined_held_tables.test",
         "test/sql/branches/postgres_branch_merge_children_inlined_held_tables.test",
-        "test/sql/branches/postgres_branch_merge_held_read.test"
+        "test/sql/branches/postgres_branch_merge_held_read.test",
+        "test/sql/branches/branch_rebase_branch_flush_held_postgres.test"
       ]
     },
     {
@@ -2217,7 +2218,17 @@
         "test/sql/branches/branch_merge_resolve_inlined_main_row_end_commit.test",
         "test/sql/branches/branch_merge_resolve_inlined_mixed_kinds.test",
         "test/sql/branches/branch_merge_resolve_inlined_rules.test",
-        "test/sql/branches/branch_merge_resolve_inlined_statements.test"
+        "test/sql/branches/branch_merge_resolve_inlined_statements.test",
+        "test/sql/branches/branch_rebase_branch_flush.test",
+        "test/sql/branches/branch_rebase_branch_flush_behind.test",
+        "test/sql/branches/branch_rebase_branch_flush_dated_vector.test",
+        "test/sql/branches/branch_rebase_branch_flush_encrypted.test",
+        "test/sql/branches/branch_rebase_branch_flush_ended.test",
+        "test/sql/branches/branch_rebase_branch_flush_inherited.test",
+        "test/sql/branches/branch_rebase_branch_flush_retried.test",
+        "test/sql/branches/branch_rebase_branch_flush_rules.test",
+        "test/sql/branches/branch_rebase_branch_flush_tables.test",
+        "test/sql/branches/branch_rebase_branch_flush_twice.test"
       ]
     }
   ]

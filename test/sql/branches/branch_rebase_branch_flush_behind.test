@@ -1,0 +1,194 @@
+# name: test/sql/branches/branch_rebase_branch_flush_behind.test
+# description: a rebased branch that had flushed is flushed again, expired, reset and dropped with its files
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with two inlined rows of main at 3, z is table 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.z (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# the creation is snapshot 4, dev is branch 1 and continues from 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+# dev at 4 to 6 inlines three rows and deletes one, the flush is 7
+statement ok
+INSERT INTO dev.t VALUES (41), (42)
+
+statement ok
+INSERT INTO dev.t VALUES (43)
+
+statement ok
+DELETE FROM dev.t WHERE i = 41
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+# at 8 to 10 it inlines two rows, deletes one of them and a row of its flushed file
+statement ok
+INSERT INTO dev.t VALUES (44), (45)
+
+statement ok
+DELETE FROM dev.t WHERE i = 45
+
+statement ok
+DELETE FROM dev.t WHERE i = 42
+
+statement ok
+CREATE TEMP TABLE want (v BIGINT, t_rows VARCHAR)
+
+foreach v 4 5 6 7 8 9 10
+
+statement ok
+INSERT INTO want SELECT {v} + 2, (SELECT list({'r': rowid, 'i': i} ORDER BY rowid)::VARCHAR
+    FROM dev.t AT (VERSION => {v}))
+
+endloop
+
+statement ok
+CREATE TEMP TABLE want_changes AS SELECT snapshot_id + 2 AS snapshot_id, rowid AS r, change_type, i
+FROM ducklake_table_changes('dev', 'main', 't', 4, 10)
+
+statement ok
+DETACH dev
+
+# main commits its snapshot 5, so the rebase moves the seven snapshots of the branch by two
+statement ok
+INSERT INTO dl.z VALUES (0)
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT min(snapshot), sum(rewritten_files) FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+6	2
+
+include test/template/branch_lake_state.test_template
+
+# the dry run counts the data file and the delete file and writes nothing
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+# the flush at 13 takes the rows and the deletions that were inlined when the branch moved
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+foreach v 6 7 8 9 10 11 12
+
+query I
+SELECT (SELECT t_rows FROM want WHERE v = {v}) = (SELECT list({'r': rowid, 'i': i} ORDER BY rowid)::VARCHAR
+    FROM dev.t AT (VERSION => {v}))
+----
+true
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM (FROM want_changes EXCEPT ALL SELECT snapshot_id, rowid, change_type, i
+    FROM ducklake_table_changes('dev', 'main', 't', 6, 13))),
+    (SELECT count(*) FROM (SELECT snapshot_id, rowid, change_type, i
+    FROM ducklake_table_changes('dev', 'main', 't', 6, 13) EXCEPT ALL FROM want_changes))
+----
+0	0
+
+# an expiry on the branch takes moved snapshots, a cleanup the files nothing names any more
+statement ok
+CALL ducklake_expire_snapshots('dev', versions => [6, 7, 8])
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+foreach v 9 10 11 12
+
+query I
+SELECT (SELECT t_rows FROM want WHERE v = {v}) = (SELECT list({'r': rowid, 'i': i} ORDER BY rowid)::VARCHAR
+    FROM dev.t AT (VERSION => {v}))
+----
+true
+
+endloop
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 43, 44]
+
+statement ok
+DETACH dev
+
+# a reset to a moved snapshot brings back what the branch read there
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+query II
+SELECT list(i ORDER BY i), (SELECT t_rows FROM want WHERE v = 10) = list({'r': rowid, 'i': i} ORDER BY rowid)::VARCHAR
+FROM dev.t
+----
+[1, 2, 42, 43, 44, 45]	true
+
+statement ok
+DETACH dev
+
+# a drop leaves no file of the branch, main reads on
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_data_file
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+0
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+statement ok
+DETACH dl
