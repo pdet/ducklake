@@ -776,6 +776,8 @@ public:
 	                                optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
 	//! Whether the inlined deletion table exists now, for the checks of a commit
 	bool CommittedInlinedDeletionTableExists(const Identifier &table_name);
+	//! Clear the listed inlined deletion tables, so the next lookup of a committed one lists them again
+	void ClearListedInlinedDeletionTables();
 	//! Whether a probe of one table costs a round trip, so that one listing per snapshot serves every probe
 	virtual bool ListsInlinedDeletionTables() const {
 		return false;

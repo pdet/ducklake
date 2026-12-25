@@ -11,10 +11,12 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 test-env DATA_PATH {TEST_DIR}
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/test_rewrite_beside_alter', METADATA_CATALOG 'meta')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/test_rewrite_beside_alter',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/test_rewrite_beside_alter', METADATA_CATALOG 'meta')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/test_rewrite_beside_alter',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 CREATE TABLE lake.t (i INTEGER)

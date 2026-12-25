@@ -1072,8 +1072,8 @@ void DuckLakeTransaction::ReleaseMetadataTransaction() {
 	lock_guard<mutex> lock(connection_lock);
 	if (connection && connection->HasActiveTransaction()) {
 		connection->Commit();
-		metadata_transaction_released = true;
 		state->released_metadata_transaction = true;
+		metadata_transaction_released = true;
 	}
 }
 
@@ -1801,6 +1801,8 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
                                         const TransactionChangeInformation &transaction_changes,
                                         const DuckLakeRetryConfig &retry_config) {
 	vector<unique_ptr<SQLStatement>> inlined_inserts;
+	// another client can have created an inlined deletion table since the plan of a merge listed them
+	metadata_manager->ClearListedInlinedDeletionTables();
 	DuckLakeCommitContext context;
 	context.conflict_query_executor = [&](string q) -> unique_ptr<QueryResult> {
 		auto result = metadata_manager->Query(transaction_snapshot, q);

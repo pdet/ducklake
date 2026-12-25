@@ -157,6 +157,8 @@
         "test/sql/compaction/compaction_per_thread_output.test",
         "test/sql/compaction/compaction_twice_in_transaction.test",
         "test/sql/compaction/merge_adjacent_after_add_files_schema_evolution.test",
+        "test/sql/compaction/merge_adjacent_and_ref_beside_inlined_delete.test",
+        "test/sql/compaction/merge_adjacent_beside_inlined_delete.test",
         "test/sql/compaction/merge_adjacent_cross_schema_isolated.test",
         "test/sql/compaction/merge_adjacent_keeps_row_ids.test",
         "test/sql/compaction/merge_adjacent_max_files_partitioned.test",

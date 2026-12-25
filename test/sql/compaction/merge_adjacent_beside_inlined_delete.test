@@ -1,0 +1,76 @@
+# name: test/sql/compaction/merge_adjacent_beside_inlined_delete.test
+# description: A merge of files beside a branch keeps the first inlined deletion that another attach commits meanwhile
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/merge_adjacent_beside_inlined_delete',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/merge_adjacent_beside_inlined_delete',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+# beside a branch the plan of a merge looks for inlined deletions
+statement ok
+CALL ducklake_create_branch('lake', 'before_files')
+
+statement ok
+INSERT INTO lake.t FROM range(20)
+
+statement ok
+INSERT INTO lake.t FROM range(20, 40)
+
+# the sort of the merge says in the log that it has begun and sleeps for two seconds
+statement ok
+ALTER TABLE lake.t SET SORTED BY (CASE WHEN i > 0 THEN i WHEN write_log('merge begun', return_value := true)
+    THEN COALESCE(sleep_ms(2000), i) END)
+
+statement ok
+CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
+
+concurrentloop threadid 0 2
+
+# it lands only where it ends ahead of the DELETE
+onlyif threadid=0
+statement maybe
+CALL ducklake_merge_adjacent_files('lake', 't')
+----
+another transaction has deleted from it
+
+onlyif threadid=1
+query I
+WITH RECURSIVE gate(done, i, z) AS (
+	SELECT false, 0, sleep_ms(0)
+	UNION ALL
+	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'merge begun'), i + 1, sleep_ms(10)
+	FROM gate
+	WHERE NOT done AND i < 2000
+)
+SELECT count(*) FROM gate WHERE done
+----
+1
+
+onlyif threadid=1
+statement ok
+DELETE FROM other.t WHERE i = 1
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i = 1) FROM lake.t
+----
+39	0

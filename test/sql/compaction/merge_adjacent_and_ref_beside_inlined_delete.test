@@ -1,0 +1,57 @@
+# name: test/sql/compaction/merge_adjacent_and_ref_beside_inlined_delete.test
+# description: A transaction that merges files and creates a tag or a branch is refused behind the first inlined deletion of another client
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/merge_adjacent_and_ref_beside_inlined_delete',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/merge_adjacent_and_ref_beside_inlined_delete',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# beside a branch the plan of a merge looks for inlined deletions
+statement ok
+CALL ducklake_create_branch('lake', 'before_files')
+
+foreach ref tag branch
+
+statement ok
+CREATE TABLE lake.merged_with_{ref} AS SELECT i FROM range(20) r(i)
+
+statement ok
+INSERT INTO lake.merged_with_{ref} FROM range(20, 40)
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('lake', 'merged_with_{ref}')
+----
+2	1
+
+statement ok con1
+CALL ducklake_create_{ref}('lake', 'with_merge')
+
+statement ok con2
+DELETE FROM other.merged_with_{ref} WHERE i = 1
+
+statement error con1
+COMMIT
+----
+another transaction has deleted from it
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i = 1) FROM lake.merged_with_{ref}
+----
+39	0
+
+endloop

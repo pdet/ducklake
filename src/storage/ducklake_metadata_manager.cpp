@@ -7733,6 +7733,10 @@ void DuckLakeMetadataManager::ClearInlinedTableCaches() {
 	delete_inlined_table_cache.clear();
 }
 
+void DuckLakeMetadataManager::ClearListedInlinedDeletionTables() {
+	committed_inlined_deletion_tables.reset();
+}
+
 map<idx_t, DuckLakeOverwrittenDeleteFile> DuckLakeMetadataManager::GetDeleteFiles(DuckLakeTableEntry &table,
                                                                                   DuckLakeSnapshot snapshot,
                                                                                   const set<idx_t> &data_file_ids) {
