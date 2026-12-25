@@ -1182,15 +1182,18 @@ vector<string> PickedSnapshotNames(const DuckLakePickedCommit &commit, const Sna
 	return names;
 }
 
-//! The tables a commit inserted into, each with every name of its changes there
-set<pair<string, TableIndex>> NamedInserts(const DuckLakePickedCommit &commit) {
-	auto changes = SnapshotChangeInformation::ParseChangesMade(commit.changes_made);
-	auto &tables = changes.inserted_tables;
-	tables.insert(changes.tables_inserted_inlined.begin(), changes.tables_inserted_inlined.end());
-	set<pair<string, TableIndex>> inserts;
-	for (auto &table_id : tables) {
-		for (auto &name : PickedSnapshotNames(commit, changes, table_id)) {
-			inserts.emplace(name, table_id);
+//! Every name of the inserts of a call with their table, and the snapshots of its commits that made them
+map<pair<string, TableIndex>, set<idx_t>> NamedInserts(const DuckLakePickedCommit &call) {
+	map<pair<string, TableIndex>, set<idx_t>> inserts;
+	for (auto snapshot_id = call.snapshot.snapshot_id; snapshot_id <= call.Last().snapshot.snapshot_id; snapshot_id++) {
+		auto &commit = call.At(snapshot_id);
+		auto changes = SnapshotChangeInformation::ParseChangesMade(commit.changes_made);
+		auto &tables = changes.inserted_tables;
+		tables.insert(changes.tables_inserted_inlined.begin(), changes.tables_inserted_inlined.end());
+		for (auto &table_id : tables) {
+			for (auto &name : PickedSnapshotNames(commit, changes, table_id)) {
+				inserts[make_pair(name, table_id)].insert(snapshot_id);
+			}
 		}
 	}
 	return inserts;
@@ -1500,7 +1503,7 @@ DuckLakeTransactionState::HeldInserts(const std::function<unique_ptr<QueryResult
 	auto inserts = NamedInserts(commit);
 	set<string> names;
 	for (auto &insert : inserts) {
-		names.insert(insert.first);
+		names.insert(insert.first.first);
 	}
 	if (names.empty()) {
 		// the check of the removed rows answers for a commit that inserted none
@@ -1517,34 +1520,39 @@ DuckLakeTransactionState::HeldInserts(const std::function<unique_ptr<QueryResult
 			copy.moved_from.emplace_back(row.GetValue<idx_t>(3), row.GetValue<idx_t>(4));
 		}
 		for (auto &insert : NamedInserts(copy)) {
-			if (inserts.count(insert) > 0) {
-				held[insert.second].emplace(copy.snapshot.snapshot_id, copy);
+			auto commits = inserts.find(insert.first);
+			if (commits != inserts.end()) {
+				auto &held_copy = held[insert.first.second].emplace(copy.snapshot.snapshot_id, copy).first->second;
+				held_copy.held_commits.insert(commits->second.begin(), commits->second.end());
 			}
 		}
 	}
 	return held;
 }
 
-bool DuckLakeTransactionState::InsertsPicked(const DuckLakePickedCommit &commit) const {
+optional_idx DuckLakeTransactionState::InsertsPicked(const DuckLakePickedCommit &commit) const {
 	TransactionChangeInformation changes;
 	AddDataChanges(changes);
 	auto inserts = NamedInserts(commit);
 	for (auto &earlier : picked_commits) {
 		for (auto &insert : NamedInserts(earlier)) {
+			auto commits = inserts.find(insert.first);
 			// the transaction can have deleted the rows of its pick again
-			if (inserts.count(insert) > 0 && (changes.tables_inserted_into.count(insert.second) > 0 ||
-			                                  changes.tables_inserted_inlined.count(insert.second) > 0)) {
-				return true;
+			if (commits != inserts.end() && (changes.tables_inserted_into.count(insert.first.second) > 0 ||
+			                                 changes.tables_inserted_inlined.count(insert.first.second) > 0)) {
+				return *commits->second.begin();
 			}
 		}
 	}
-	return false;
+	return optional_idx();
 }
 
 void DuckLakeTransactionState::CheckPickedOnce(const DuckLakeCommitContext &context) const {
 	for (auto &commit : picked_commits) {
-		if (!HeldInserts(context.conflict_query_executor, context.commit_chain, commit, true).empty()) {
-			ThrowPickConflict(commit, "added it to the attached branch already");
+		auto held = HeldInserts(context.conflict_query_executor, context.commit_chain, commit, true);
+		if (!held.empty()) {
+			auto &copy = held.begin()->second.begin()->second;
+			ThrowPickConflict(commit.At(*copy.held_commits.begin()), "added it to the attached branch already");
 		}
 	}
 }

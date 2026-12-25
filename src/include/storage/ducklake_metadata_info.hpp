@@ -887,6 +887,8 @@ struct DuckLakePickedCommit {
 	DuckLakeSnapshotCommit commit_info;
 	//! The commits behind it that its call picks with it as one range, oldest first, none for a pick of one commit
 	vector<DuckLakePickedCommit> range;
+	//! The snapshots of the commits of a picked call whose inserts a snapshot of the attached branch holds
+	set<idx_t> held_commits;
 
 	//! The last commit of the call
 	const DuckLakePickedCommit &Last() const {

@@ -327,12 +327,12 @@ public:
 	static void CheckPickedSnapshotRows(const DuckLakePickedCommit &commit, const set<pair<idx_t, idx_t>> &existing);
 	//! Fails when a commit picked by this transaction or the snapshot before it lost its snapshot row meanwhile
 	void CheckPickedSnapshotsExist(const DuckLakeCommitContext &context) const;
-	//! The snapshots of a chain that hold inserts of a picked commit by table and id, up to the read snapshot or since
+	//! The snapshots of a chain that hold inserts of a picked call by table and id, up to the read snapshot or since
 	static map<TableIndex, map<idx_t, DuckLakePickedCommit>>
 	HeldInserts(const std::function<unique_ptr<QueryResult>(string)> &executor, const DuckLakeBranchChain &chain,
 	            const DuckLakePickedCommit &commit, bool since_snapshot);
-	//! Whether an earlier pick of this transaction inserted for the commit into a table that still holds inserts
-	bool InsertsPicked(const DuckLakePickedCommit &commit) const;
+	//! A commit of a call that an earlier pick inserted for into a table this transaction still inserts into
+	optional_idx InsertsPicked(const DuckLakePickedCommit &commit) const;
 	//! Fails when a commit since the snapshot of this transaction holds inserts of a commit it picked
 	void CheckPickedOnce(const DuckLakeCommitContext &context) const;
 	//! Fails with a conflict when the branch row a cherry pick listed is gone or holds another name
