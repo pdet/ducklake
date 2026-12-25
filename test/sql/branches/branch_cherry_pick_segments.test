@@ -256,7 +256,7 @@ No snapshot found at version 11 of branch "dev"
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 5)
 ----
-Cannot cherry pick snapshot 5 of branch "dev": the attached branch holds it already by snapshot 5, delete the rows it inserted into table "c" first to cherry pick it again
+Cannot cherry pick snapshot 5 of branch "dev": the attached branch holds it already by snapshot 5, delete the rows that snapshot inserted into table "c" first to cherry pick it again
 
 statement ok
 DELETE FROM lake.c WHERE i < 3

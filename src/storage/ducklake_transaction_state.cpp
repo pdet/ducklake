@@ -562,10 +562,16 @@ void DuckLakeTransactionState::CheckPickedSnapshotsExist(const DuckLakeCommitCon
 	for (auto &commit : picked_commits) {
 		auto snapshots = PickedSnapshots(commit);
 		targets.insert(targets.end(), snapshots.begin(), snapshots.end());
+		targets.insert(targets.end(), commit.searched_snapshots.begin(), commit.searched_snapshots.end());
 	}
 	auto existing = ExistingSnapshots(context.conflict_query_executor, targets);
 	for (auto &commit : picked_commits) {
 		CheckPickedSnapshotRows(commit, existing);
+		for (auto &snapshot : commit.searched_snapshots) {
+			if (existing.find(snapshot) == existing.end()) {
+				ThrowPickConflict(commit, "removed a snapshot of the attached branch that the pick read");
+			}
+		}
 	}
 }
 
@@ -1129,22 +1135,31 @@ string PickedSnapshotName(idx_t branch_id, idx_t snapshot_id) {
 	return StringUtil::Format("%d.%d", branch_id, snapshot_id);
 }
 
-//! The tables a commit inserted into, each with every name under which its change there is known
+//! Every name under which the changes a commit made to a table are known
+vector<string> PickedSnapshotNames(const DuckLakePickedCommit &commit, const SnapshotChangeInformation &changes,
+                                   TableIndex table_id) {
+	vector<string> names {PickedSnapshotName(commit.snapshot.branch_id, commit.snapshot.snapshot_id)};
+	for (auto &moved : commit.moved_from) {
+		names.push_back(PickedSnapshotName(moved.first, moved.second));
+	}
+	// the commit can hold changes of a cherry pick itself, which stay named
+	for (auto &earlier : changes.picked_snapshots) {
+		if (earlier.second.count(table_id) > 0) {
+			names.push_back(earlier.first);
+		}
+	}
+	return names;
+}
+
+//! The tables a commit inserted into, each with every name of its changes there
 set<pair<string, TableIndex>> NamedInserts(const DuckLakePickedCommit &commit) {
 	auto changes = SnapshotChangeInformation::ParseChangesMade(commit.changes_made);
 	auto &tables = changes.inserted_tables;
 	tables.insert(changes.tables_inserted_inlined.begin(), changes.tables_inserted_inlined.end());
-	auto snapshots = commit.moved_from;
-	snapshots.emplace_back(commit.snapshot.branch_id, commit.snapshot.snapshot_id);
 	set<pair<string, TableIndex>> inserts;
 	for (auto &table_id : tables) {
-		for (auto &snapshot : snapshots) {
-			inserts.emplace(PickedSnapshotName(snapshot.first, snapshot.second), table_id);
-		}
-		for (auto &picked : changes.picked_snapshots) {
-			if (picked.second.count(table_id) > 0) {
-				inserts.emplace(picked.first, table_id);
-			}
+		for (auto &name : PickedSnapshotNames(commit, changes, table_id)) {
+			inserts.emplace(name, table_id);
 		}
 	}
 	return inserts;
@@ -1481,7 +1496,7 @@ bool DuckLakeTransactionState::InsertsPicked(const DuckLakePickedCommit &commit)
 	auto inserts = NamedInserts(commit);
 	for (auto &earlier : picked_commits) {
 		for (auto &insert : NamedInserts(earlier)) {
-			// a pick whose rows the transaction deleted again can leave no insert
+			// the transaction can have deleted the rows of its pick again
 			if (inserts.count(insert) > 0 && (changes.tables_inserted_into.count(insert.second) > 0 ||
 			                                  changes.tables_inserted_inlined.count(insert.second) > 0)) {
 				return true;
@@ -2166,10 +2181,6 @@ void AddChangeInfo(DuckLakeCommitState &commit_state, vector<string> &changes_ma
 void AddPickedChangeInfo(vector<string> &changes_made, const DuckLakePickedCommit &commit,
                          const TransactionChangeInformation &changes) {
 	auto picked = SnapshotChangeInformation::ParseChangesMade(commit.changes_made);
-	vector<string> names {PickedSnapshotName(commit.snapshot.branch_id, commit.snapshot.snapshot_id)};
-	for (auto &moved : commit.moved_from) {
-		names.push_back(PickedSnapshotName(moved.first, moved.second));
-	}
 	auto add_tables = [&](const set<TableIndex> &picked_tables, const set<TableIndex> &tables,
 	                      const char *change_type) {
 		for (auto &table_id : picked_tables) {
@@ -2177,14 +2188,8 @@ void AddPickedChangeInfo(vector<string> &changes_made, const DuckLakePickedCommi
 			if (tables.find(table_id) == tables.end()) {
 				continue;
 			}
-			for (auto &name : names) {
+			for (auto &name : PickedSnapshotNames(commit, picked, table_id)) {
 				changes_made.push_back(StringUtil::Format("%s:%d:%s", change_type, table_id.index, name));
-			}
-			// the picked snapshot can hold changes of a cherry pick itself, which stay named
-			for (auto &earlier : picked.picked_snapshots) {
-				if (earlier.second.find(table_id) != earlier.second.end()) {
-					changes_made.push_back(StringUtil::Format("%s:%d:%s", change_type, table_id.index, earlier.first));
-				}
 			}
 		}
 	};

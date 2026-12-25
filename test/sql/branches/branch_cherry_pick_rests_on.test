@@ -903,7 +903,7 @@ main	t	2	0	0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 8)
 ----
-snapshot 8 of branch "dev": the attached branch holds it already by snapshot 7, delete the rows it inserted into table "t" first to cherry pick it again
+snapshot 8 of branch "dev": the attached branch holds it already by snapshot 7, delete the rows that snapshot inserted into table "t" first to cherry pick it again
 
 statement ok
 INSERT INTO lake.t VALUES (10, 10, 10), (11, 11, 11)

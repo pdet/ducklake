@@ -453,7 +453,7 @@ public:
 	void BindWithoutPick(ClientContext &context, const string &function_name);
 	//! Whether the error refuses a function or a scan because a cherry pick runs beside it
 	static bool IsRefusedBesidePick(const std::exception &ex);
-	//! Notes that the steps of a cherry pick begin to run, the transaction commits only once the pick is recorded
+	//! Fails when this transaction picked the commit already, else it commits only once the begun pick is recorded
 	void BeginPick(const DuckLakePickedCommit &commit);
 	//! Records a pick, whose commit takes the author, message and extra info of the picked commit if it has none
 	void AddPickedCommit(const DuckLakePickedCommit &commit);

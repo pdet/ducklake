@@ -22,6 +22,7 @@
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/operator/logical_delete.hpp"
 #include "duckdb/planner/operator/logical_extension_operator.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
@@ -255,17 +256,17 @@ public:
 class DuckLakeCherryPickCheck : public PhysicalOperator {
 public:
 	DuckLakeCherryPickCheck(PhysicalPlan &physical_plan, const vector<LogicalType> &types,
-	                        DuckLakePickedCommit commit_p, string table_name_p, optional_idx held_by,
+	                        DuckLakePickedCommit commit_p, string table_name_p, string refusal_p,
 	                        PhysicalOperator &child)
 	    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, types, 1), commit(std::move(commit_p)),
-	      table_name(std::move(table_name_p)), held_by(held_by) {
+	      table_name(std::move(table_name_p)), refusal(std::move(refusal_p)) {
 		children.push_back(child);
 	}
 
 	DuckLakePickedCommit commit;
 	string table_name;
-	//! The snapshot whose inserted rows the child looks for on the attached branch, unset for the removed rows
-	optional_idx held_by;
+	//! Why a row of the child refuses the pick, empty where the child returns the removed rows
+	string refusal;
 
 public:
 	SourceResultType GetDataInternal(ExecutionContext &context, DataChunk &chunk,
@@ -281,11 +282,8 @@ public:
 	}
 
 	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const override {
-		if (held_by.IsValid()) {
-			DuckLakeTransaction::ThrowCannotCherryPick(
-			    commit, StringUtil::Format("the attached branch holds it already by snapshot %d, delete the rows it "
-			                               "inserted into table \"%s\" first to cherry pick it again",
-			                               held_by.GetIndex(), table_name));
+		if (!refusal.empty()) {
+			DuckLakeTransaction::ThrowCannotCherryPick(commit, refusal);
 		}
 		auto &gstate = input.global_state.Cast<DuckLakeCherryPickCheckState>();
 		gstate.row_count += chunk.size();
@@ -350,19 +348,19 @@ public:
 class DuckLakeLogicalCherryPickCheck : public DuckLakeLogicalPickOperator {
 public:
 	DuckLakeLogicalCherryPickCheck(TableIndex table_index, shared_ptr<DuckLakePickedCommit> commit_p,
-	                               string table_name_p, optional_idx held_by = optional_idx())
+	                               string table_name_p, string refusal_p = string())
 	    : DuckLakeLogicalPickOperator(table_index, {LogicalType::BIGINT}), commit(std::move(commit_p)),
-	      table_name(std::move(table_name_p)), held_by(held_by) {
+	      table_name(std::move(table_name_p)), refusal(std::move(refusal_p)) {
 	}
 
 	shared_ptr<DuckLakePickedCommit> commit;
 	string table_name;
-	optional_idx held_by;
+	string refusal;
 
 public:
 	PhysicalOperator &CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) override {
 		auto &child = planner.CreatePlan(*children[0]);
-		return planner.Make<DuckLakeCherryPickCheck>(types, *commit, table_name, held_by, child);
+		return planner.Make<DuckLakeCherryPickCheck>(types, *commit, table_name, refusal, child);
 	}
 
 	string GetName() const override {
@@ -624,37 +622,67 @@ static unique_ptr<LogicalOperator> ScanWrittenRows(ClientContext &context, Binde
 	return std::move(result);
 }
 
-//! The check that the attached branch holds no row that a snapshot of it inserted into the table for the commit
-static unique_ptr<LogicalOperator> PlanCopyCheck(ClientContext &context, Binder &binder,
-                                                 DuckLakeTransaction &transaction,
-                                                 const shared_ptr<DuckLakePickedCommit> &commit,
-                                                 DuckLakePickedCommit &copy, DuckLakeTableEntry &table) {
-	transaction.GetMetadataManager().ReadPickedCommit(copy);
-	if (copy.snapshot_expired) {
-		// a rewrite or a merge of files loses which rows an expired snapshot inserted
-		DuckLakeTransaction::ThrowCannotCherryPick(
-		    *commit, StringUtil::Format("the attached branch holds it already by snapshot %d, which was expired",
-		                                copy.snapshot.snapshot_id));
-	}
+//! The row ids of the rows that a snapshot inserted, the attached branch holds and the commit does not remove
+static unique_ptr<LogicalOperator> ScanHeldRows(ClientContext &context, Binder &binder,
+                                                DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
+                                                const DuckLakePickedCommit &copy, DuckLakeTableEntry &table) {
 	auto attached_rows = ScanAttachedRows(context, binder, table, false, {COLUMN_IDENTIFIER_ROW_ID});
 	auto attached = ColumnRefs(*attached_rows);
 	// a flush beside the pick can hide a row from a scan of insertions but not from a scan of the table
 	auto rows = ScanPickedChanges(context, binder, transaction, copy, table, DuckLakeScanType::SCAN_TABLE, false, true);
 	auto held = ColumnRefs(*rows);
-	auto written_rows = make_uniq<LogicalFilter>(CompareValues(
+	unique_ptr<LogicalOperator> inserted_rows = make_uniq<LogicalFilter>(CompareValues(
 	    context, binder, ExpressionType::COMPARE_EQUAL, std::move(held[1]),
 	    make_uniq<BoundConstantExpression>(Value::BIGINT(NumericCast<int64_t>(copy.snapshot.snapshot_id)))));
-	written_rows->children.push_back(std::move(rows));
-	// a row that the snapshot updated stands among the rows it removed as well
-	auto removed_rows =
-	    ScanPickedChanges(context, binder, transaction, copy, table, DuckLakeScanType::SCAN_DELETIONS, false, true);
-	auto removed = ColumnRefs(*removed_rows);
-	auto inserted_rows = JoinRowIds(context, binder, JoinType::ANTI, std::move(written_rows), *held[0],
-	                                std::move(removed_rows), *removed[0]);
+	inserted_rows->children.push_back(std::move(rows));
+	// a row that the snapshot removed too is one it updated, one that the commit removes cannot stand twice
+	for (auto removing : {&copy, &commit}) {
+		auto removed_rows = ScanPickedChanges(context, binder, transaction, *removing, table,
+		                                      DuckLakeScanType::SCAN_DELETIONS, false, true);
+		auto removed = ColumnRefs(*removed_rows);
+		inserted_rows = JoinRowIds(context, binder, JoinType::ANTI, std::move(inserted_rows), *held[0],
+		                           std::move(removed_rows), *removed[0]);
+	}
+	return JoinRowIds(context, binder, JoinType::SEMI, std::move(attached_rows), *attached[0], std::move(inserted_rows),
+	                  *held[0]);
+}
+
+//! The check that the attached branch holds no row that a snapshot of it inserted into the table for the commit
+static unique_ptr<LogicalOperator> PlanCopyCheck(ClientContext &context, Binder &binder,
+                                                 DuckLakeTransaction &transaction,
+                                                 const shared_ptr<DuckLakePickedCommit> &commit,
+                                                 DuckLakePickedCommit &copy, DuckLakeTableEntry &table,
+                                                 bool only_inserts) {
+	auto &metadata_manager = transaction.GetMetadataManager();
+	metadata_manager.ReadPickedCommit(copy);
+	auto snapshot_id = copy.snapshot.snapshot_id;
+	// a commit that only updated rows of the table inserted none that can stand twice
+	auto rows = ScanWrittenRows(context, binder, transaction, *commit, table, false);
+	string refusal;
+	if (copy.snapshot_expired) {
+		// a rewrite or a merge of files loses which rows an expired snapshot inserted
+		refusal = StringUtil::Format("snapshot %d of the attached branch inserted its rows already and was expired",
+		                             snapshot_id);
+	} else {
+		refusal = StringUtil::Format("the attached branch holds it already by snapshot %d", snapshot_id);
+		if (only_inserts) {
+			// behind a delete of the inserted rows the check of the removed rows refuses a commit that removed any
+			refusal += StringUtil::Format(", delete the rows that snapshot inserted into table \"%s\" first to cherry "
+			                              "pick it again",
+			                              table.name.GetIdentifierName());
+		}
+		if (metadata_manager.CommitsEachStatement()) {
+			// an expiry beside the pick can take files of either, its transaction looks for both again as it commits
+			for (auto &snapshot : {transaction.GetSnapshot(), copy.snapshot}) {
+				commit->searched_snapshots.emplace_back(snapshot.branch_id, snapshot.snapshot_id);
+			}
+		}
+		rows = LogicalCrossProduct::Create(std::move(rows),
+		                                   ScanHeldRows(context, binder, transaction, *commit, copy, table));
+	}
 	auto check = make_uniq<DuckLakeLogicalCherryPickCheck>(binder.GenerateTableIndex(), commit,
-	                                                       table.name.GetIdentifierName(), copy.snapshot.snapshot_id);
-	check->SetChild(JoinRowIds(context, binder, JoinType::SEMI, std::move(attached_rows), *attached[0],
-	                           std::move(inserted_rows), *held[0]));
+	                                                       table.name.GetIdentifierName(), std::move(refusal));
+	check->SetChild(std::move(rows));
 	return std::move(check);
 }
 
@@ -734,7 +762,8 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		auto &table = GetPickedTable(transaction, *commit, table_id);
 		for (auto &copy : copies[table_id]) {
 			steps.push_back(PlanStepResult(binder, table,
-			                               PlanCopyCheck(context, binder, transaction, commit, copy.second, table),
+			                               PlanCopyCheck(context, binder, transaction, commit, copy.second, table,
+			                                             changes.tables_deleted_from.empty()),
 			                               ROWS_CHECKED_COLUMN));
 		}
 		PlanPickedTable(context, binder, transaction, commit, table, changes.inserted_tables.count(table_id) > 0,

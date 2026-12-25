@@ -40,7 +40,7 @@ CALL ducklake_cherry_pick('side', 'dev', 2)
 statement error
 CALL ducklake_cherry_pick('dev', 'side', 2)
 ----
-Cannot cherry pick snapshot 2 of branch "side": the attached branch holds it already by snapshot 2, delete the rows it inserted into table "t" first to cherry pick it again
+Cannot cherry pick snapshot 2 of branch "side": the attached branch holds it already by snapshot 2, delete the rows that snapshot inserted into table "t" first to cherry pick it again
 
 statement ok
 DETACH dev
@@ -52,7 +52,7 @@ CALL ducklake_rebase_branch('lake', 'dev')
 statement error
 CALL ducklake_cherry_pick('side', 'dev', 4)
 ----
-Cannot cherry pick snapshot 4 of branch "dev": the attached branch holds it already by snapshot 2, delete the rows it inserted into table "t" first to cherry pick it again
+Cannot cherry pick snapshot 4 of branch "dev": the attached branch holds it already by snapshot 2, delete the rows that snapshot inserted into table "t" first to cherry pick it again
 
 # a merge moves it to snapshot 5 of main, the pick of side names it by the name it had first
 statement ok
@@ -61,13 +61,13 @@ CALL ducklake_merge_branch('lake', 'dev')
 statement error
 CALL ducklake_cherry_pick('lake', 'side', 2)
 ----
-Cannot cherry pick snapshot 2 of branch "side": the attached branch holds it already by snapshot 5, delete the rows it inserted into table "t" first to cherry pick it again
+Cannot cherry pick snapshot 2 of branch "side": the attached branch holds it already by snapshot 5, delete the rows that snapshot inserted into table "t" first to cherry pick it again
 
 # side asks for it under the id that the merge gave it
 statement error
 CALL ducklake_cherry_pick('side', 'main', 5)
 ----
-Cannot cherry pick snapshot 5 of branch "main": the attached branch holds it already by snapshot 2, delete the rows it inserted into table "t" first to cherry pick it again
+Cannot cherry pick snapshot 5 of branch "main": the attached branch holds it already by snapshot 2, delete the rows that snapshot inserted into table "t" first to cherry pick it again
 
 # next holds it below its fork
 statement ok
@@ -79,9 +79,9 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS next (METADATA_CATALOG 'meta', BRANCH
 statement error
 CALL ducklake_cherry_pick('next', 'side', 2)
 ----
-Cannot cherry pick snapshot 2 of branch "side": the attached branch holds it already by snapshot 5, delete the rows it inserted into table "t" first to cherry pick it again
+Cannot cherry pick snapshot 2 of branch "side": the attached branch holds it already by snapshot 5, delete the rows that snapshot inserted into table "t" first to cherry pick it again
 
-# snapshot 8 of main is a pick of snapshot 3 of side and holds its row inlined
+# snapshot 8 of main is a pick of snapshot 3 of side beside an update of another row, main holds both rows inlined
 statement ok
 INSERT INTO side.t VALUES (20)
 
@@ -89,9 +89,18 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
+BEGIN
+
+statement ok
+UPDATE inlining.t SET i = 1 WHERE i = 1
+
+statement ok
 CALL ducklake_cherry_pick('inlining', 'side', 3)
 
-# the row counts behind an update of it, a delete of another row changes nothing
+statement ok
+COMMIT
+
+# the picked row counts behind an update of it, a delete of another row changes nothing
 statement ok
 UPDATE inlining.t SET i = 21 WHERE i = 20
 
@@ -101,12 +110,12 @@ DELETE FROM inlining.t WHERE i = 10
 statement error
 CALL ducklake_cherry_pick('lake', 'side', 3)
 ----
-Cannot cherry pick snapshot 3 of branch "side": the attached branch holds it already by snapshot 8, delete the rows it inserted into table "t" first to cherry pick it again
+Cannot cherry pick snapshot 3 of branch "side": the attached branch holds it already by snapshot 8, delete the rows that snapshot inserted into table "t" first to cherry pick it again
 
 statement ok
 DELETE FROM inlining.t WHERE i = 21
 
-# behind a delete of the row the commit is picked again, also where the transaction itself picked and deleted it
+# behind a delete of that row the commit is picked again, also where the transaction itself picked and deleted it
 statement ok
 BEGIN
 
@@ -116,15 +125,15 @@ CALL ducklake_cherry_pick('inlining', 'side', 3)
 statement ok
 DELETE FROM inlining.t WHERE i = 20
 
-statement ok
+query TTIII
 CALL ducklake_cherry_pick('inlining', 'side', 3)
-
-query I
-SELECT list(i ORDER BY i) FROM inlining.t
 ----
-[1, 20]
+main	t	1	0	0
 
-# the transaction holds the row that its second pick inlined
+# the transaction holds the row that its second pick inlined, also behind a pick of another commit
+statement ok
+CALL ducklake_cherry_pick('inlining', 'side', 2)
+
 statement error
 CALL ducklake_cherry_pick('inlining', 'side', 3)
 ----
@@ -152,6 +161,12 @@ UPDATE inlining.t SET i = 1 WHERE i = 1
 statement ok
 CALL ducklake_cherry_pick('inlining', 'side', 4)
 
+# behind a delete of its row the commit is not picked again, so the error names no way on
+statement error
+CALL ducklake_cherry_pick('inlining', 'side', 4)
+----
+<REGEX>:.*Cannot cherry pick snapshot 4 of branch "side": the attached branch holds it already by snapshot 13\n
+
 statement ok
 DELETE FROM inlining.t WHERE i = 30
 
@@ -160,6 +175,76 @@ CALL ducklake_cherry_pick('lake', 'side', 4)
 ----
 Cannot cherry pick snapshot 4 of branch "side": it updates row 0 of table "t", which the attached branch holds with other values
 
+# snapshot 15 of main picks both commits of side, side still holds the row of the older one
+statement ok
+BEGIN
+
+loop k 2 4
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'side', {k})
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM side.t WHERE i = 20
+
+statement error
+CALL ducklake_cherry_pick('side', 'main', 15)
+----
+Cannot cherry pick snapshot 15 of branch "main": the attached branch holds it already by snapshot 2, delete the rows that snapshot inserted into table "t" first to cherry pick it again
+
+# the row that the commit updated is none it inserted, also where the snapshot before the pick of it was expired
+statement ok
+UPDATE inlining.t SET i = 1 WHERE i = 2
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [12])
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'side', 4)
+
+# a commit that only updated a row inserted none, snapshot 19 of main picks it beside an insert
+statement ok
+UPDATE side.t SET i = 3 WHERE i = 2
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (40)
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'side', 6)
+
+statement ok
+COMMIT
+
+# with the row set back it is picked again, beside an expiry of snapshot 19 and behind it
+statement ok
+UPDATE lake.t SET i = 2 WHERE i = 3
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_cherry_pick('lake', 'side', 6)
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [19])
+
+statement ok con1
+COMMIT
+
+statement ok
+UPDATE lake.t SET i = 2 WHERE i = 3
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'side', 6)
+
 # an expired snapshot does not tell which rows it inserted
 statement ok
 CALL ducklake_expire_snapshots('lake', versions => [8])
@@ -167,6 +252,6 @@ CALL ducklake_expire_snapshots('lake', versions => [8])
 statement error
 CALL ducklake_cherry_pick('lake', 'side', 3)
 ----
-Cannot cherry pick snapshot 3 of branch "side": the attached branch holds it already by snapshot 8, which was expired
+Cannot cherry pick snapshot 3 of branch "side": snapshot 8 of the attached branch inserted its rows already and was expired
 
 include test/template/branch_write_invariants.test_template

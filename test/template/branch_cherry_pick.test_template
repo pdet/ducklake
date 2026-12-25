@@ -307,7 +307,7 @@ COMMIT
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 5)
 ----
-Cannot cherry pick snapshot 5 of branch "dev": the attached branch holds it already by snapshot 6, delete the rows it inserted into table "t" first to cherry pick it again
+Cannot cherry pick snapshot 5 of branch "dev": the attached branch holds it already by snapshot 6, delete the rows that snapshot inserted into table "t" first to cherry pick it again
 
 # a message the transaction sets behind the pick replaces the one of the picked commit
 statement ok

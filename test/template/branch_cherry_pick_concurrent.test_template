@@ -747,6 +747,13 @@ INSERT INTO far.t10 VALUES (40, 40, 40)
 statement ok
 CALL ducklake_cherry_pick('late', 'far', 13)
 
+loop k 41 43
+
+statement ok
+INSERT INTO late.t10 VALUES ({k}, {k}, {k})
+
+endloop
+
 foreach name far late
 
 statement ok
@@ -754,12 +761,16 @@ DETACH {name}
 
 endloop
 
-# a merge brings the commit to main behind the call of a pick that takes it from late, whose commit ends
+# a merge brings snapshot 13 of late to main behind the picks of it and of the two behind it, whose commit ends
 statement ok con1
 BEGIN
 
+foreach k 14 13 15
+
 statement ok con1
-CALL ducklake_cherry_pick('lake', 'late', 13)
+CALL ducklake_cherry_pick('lake', 'late', {k})
+
+endloop
 
 statement ok
 CALL ducklake_merge_branch('lake', 'far')

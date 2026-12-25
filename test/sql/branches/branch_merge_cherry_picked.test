@@ -77,6 +77,25 @@ ORDER BY snapshot_id
 6	inserted_into_table:2,deleted_from_table:2,inserted_into_table:2:1.4,deleted_from_table:2:1.4
 7	deleted_from_table:2,deleted_from_table:2:1.5
 
+# behind a delete of its row of one table main still holds the row that 3 of dev inserted into the other
+foreach name t u
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.{name} WHERE i = 10
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+the attached branch holds it already by snapshot 5
+
+statement ok
+ROLLBACK
+
+endloop
+
 # an expiry of the snapshot of a pick keeps its list, it is snapshot 8
 statement ok
 CALL ducklake_expire_snapshots('lake', versions => [5])
