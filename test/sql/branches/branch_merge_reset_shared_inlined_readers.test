@@ -93,7 +93,7 @@ SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta
 WHERE branch_id <> 0 ORDER BY ALL
 ----
 5	8	1	ducklake_inlined_data_1_3_5	3
-6	9	1	ducklake_inlined_data_1_2_6	2
+6	9	1	ducklake_inlined_data_1_3_6	3
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',

@@ -6837,6 +6837,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	auto ended_branch_keys = dropped_branch_keys;
 	auto created_branches = new_branches;
 	map<idx_t, idx_t> moved_branches;
+	map<idx_t, idx_t> version_offsets;
 	for (auto &merge : branch_merges) {
 		try {
 			ReadMergedInlinedTables(merge, inlined_tables, context.registered_inlined_table_exists,
@@ -6856,6 +6857,15 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			}
 			throw;
 		}
+		if (merge.moved_parent.IsValid()) {
+			merge.schema_version_offset = version_offsets.at(merge.moved_parent.GetIndex());
+		}
+		if (std::any_of(merge.inlined_tables.begin(), merge.inlined_tables.end(),
+		                [](const DuckLakeMergedInlinedTable &table) { return table.after.IsValid(); })) {
+			// the later commits of a row register its tables at their first snapshot, which raises the schema version
+			merge.schema_version_offset++;
+		}
+		version_offsets.emplace(merge.branch.branch_id, merge.schema_version_offset);
 		batch_queries += WriteBranchMerge(merge, stats, context, inlined_tables, commit_state);
 		ended_branches.insert(merge.branch.branch_id);
 		if (!merge.nameless) {
