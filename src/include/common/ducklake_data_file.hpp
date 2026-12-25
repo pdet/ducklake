@@ -10,6 +10,7 @@
 
 #include "storage/ducklake_stats.hpp"
 #include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/set.hpp"
 #include "common/index.hpp"
 #include "duckdb/common/types/value.hpp"
 
@@ -59,6 +60,8 @@ struct DuckLakeDeleteFile {
 	//! Optional max_snapshot information for partial deletion files.
 	optional_idx max_snapshot;
 	DeleteFileSource source = DeleteFileSource::REGULAR;
+	//! The inlined deletions of the data file that the transaction read, only kept in memory
+	set<idx_t> inlined_deletions;
 
 	//! Whether the new deletes are dated to max_snapshot, which has to be the commit snapshot
 	bool DatesNewDeletes() const {

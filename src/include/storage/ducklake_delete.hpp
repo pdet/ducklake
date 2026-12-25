@@ -69,8 +69,10 @@ struct DuckLakeDeleteFileWriter {
 	                                        const std::function<void(const string &)> &on_create);
 };
 
-//! What a scan of a branch read about the deletes of a data file
+//! What a scan read about the deletes of a data file
 struct DuckLakeScannedDeletes {
+	//! The inlined deletions of the data file, those of other branches of the chain included
+	set<idx_t> inlined_deletions;
 	//! The snapshots of the inlined file deletions that other branches of the chain wrote, by row position
 	unordered_map<idx_t, idx_t> inherited_inlined_deletions;
 	//! The committed delete file the copy was read from, unset when the transaction holds one of its own
@@ -100,11 +102,6 @@ struct DuckLakeDeleteMap {
 		scanned_deletes_map.erase(filename);
 	}
 
-	void AddDeleteData(const string &filename, shared_ptr<DuckLakeDeleteData> delete_data) {
-		lock_guard<mutex> guard(lock);
-		delete_data_map.emplace(filename, std::move(delete_data));
-	}
-
 	//! The copy of a delete file is kept with the record of the same scan, the first scan of a data file wins both
 	void AddScannedDeletes(const string &filename, DuckLakeScannedDeletes scanned_deletes,
 	                       shared_ptr<DuckLakeDeleteData> delete_data) {
@@ -117,7 +114,7 @@ struct DuckLakeDeleteMap {
 		}
 	}
 
-	//! Empty for a data file the scan of a branch read no deletes of
+	//! Empty for a data file the scan read no deletes of
 	DuckLakeScannedDeletes GetScannedDeletes(const string &filename) {
 		lock_guard<mutex> guard(lock);
 		auto entry = scanned_deletes_map.find(filename);

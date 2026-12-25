@@ -677,17 +677,6 @@ bool LocalTableChanges::GetLocalDeleteFile(TableIndex table_id, const string &pa
 	return true;
 }
 
-bool LocalTableChanges::GetLocalDeleteForFile(TableIndex table_id, const string &path, DuckLakeFileData &result,
-                                              optional_idx &begin_snapshot) const {
-	DuckLakeDeleteFile delete_file;
-	if (!GetLocalDeleteFile(table_id, path, delete_file)) {
-		return false;
-	}
-	result = DuckLakeMultiFileList::GetDeleteData(delete_file);
-	begin_snapshot = delete_file.begin_snapshot;
-	return true;
-}
-
 bool LocalTableChanges::HasLocalInlinedFileDeletes(TableIndex table_id) const {
 	lock_guard<mutex> guard(lock);
 	auto table_changes = Find(table_id);
@@ -3684,11 +3673,6 @@ bool DuckLakeTransaction::HasAnyLocalChanges(TableIndex table_id) const {
 bool DuckLakeTransaction::GetLocalDeleteFile(TableIndex table_id, const string &path,
                                              DuckLakeDeleteFile &result) const {
 	return state->local_changes.GetLocalDeleteFile(table_id, path, result);
-}
-
-bool DuckLakeTransaction::GetLocalDeleteForFile(TableIndex table_id, const string &path, DuckLakeFileData &result,
-                                                optional_idx &begin_snapshot) const {
-	return state->local_changes.GetLocalDeleteForFile(table_id, path, result, begin_snapshot);
 }
 
 bool DuckLakeTransaction::HasLocalInlinedFileDeletes(TableIndex table_id) const {

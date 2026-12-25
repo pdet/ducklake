@@ -587,11 +587,13 @@ DuckLakeFileData DuckLakeMultiFileList::GetDeleteData(const DuckLakeDeleteFile &
 	return result;
 }
 
-static void SetDeleteBeginSnapshot(DuckLakeFileListEntry &entry, optional_idx begin_snapshot) {
+static void SetLocalDelete(DuckLakeFileListEntry &entry, const DuckLakeDeleteFile &local_delete) {
+	// inlined deletions that another transaction flushes move to a delete file, which the local one hides
+	entry.inlined_file_deletions.insert(local_delete.inlined_deletions.begin(), local_delete.inlined_deletions.end());
 }
 
-static void SetDeleteBeginSnapshot(DuckLakeFileListExtendedEntry &entry, optional_idx begin_snapshot) {
-	entry.delete_file_begin_snapshot = begin_snapshot;
+static void SetLocalDelete(DuckLakeFileListExtendedEntry &entry, const DuckLakeDeleteFile &local_delete) {
+	entry.delete_file_begin_snapshot = local_delete.begin_snapshot;
 }
 
 template <class ENTRY>
@@ -604,10 +606,10 @@ static void ApplyLocalFileChanges(DuckLakeTransaction &transaction, TableIndex t
 	// if the transaction has any local deletes - apply them to the file list
 	if (transaction.HasLocalDeletes(table_id)) {
 		for (auto &file_entry : entries) {
-			optional_idx begin_snapshot;
-			if (transaction.GetLocalDeleteForFile(table_id, file_entry.file.path, file_entry.delete_file,
-			                                      begin_snapshot)) {
-				SetDeleteBeginSnapshot(file_entry, begin_snapshot);
+			DuckLakeDeleteFile local_delete;
+			if (transaction.GetLocalDeleteFile(table_id, file_entry.file.path, local_delete)) {
+				file_entry.delete_file = DuckLakeMultiFileList::GetDeleteData(local_delete);
+				SetLocalDelete(file_entry, local_delete);
 			}
 		}
 	}

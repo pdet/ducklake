@@ -505,6 +505,7 @@ static DuckLakeDeleteFile WriteTableDeleteFile(const DuckLakeDelete &op, ClientC
 	auto written_file = DuckLakeDeleteFileWriter::Write(input, catalog.WriteDeletionVectors(op.table));
 	written_file.data_file_id = delete_file.data_file_id;
 	written_file.overwrites_existing_delete = delete_file.overwrites_existing_delete;
+	written_file.inlined_deletions = delete_file.inlined_deletions;
 	return written_file;
 }
 
@@ -626,11 +627,9 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 	// check if the file already has deletes
 	auto existing_delete_data = delete_map->GetDeleteData(filename);
 	auto &catalog = table.catalog.Cast<DuckLakeCatalog>();
+	auto scanned_deletes = delete_map->GetScannedDeletes(filename);
+	delete_file.inlined_deletions = std::move(scanned_deletes.inlined_deletions);
 	// a branch takes the committed delete file and the inlined deletions of its ancestors from what the scan read
-	DuckLakeScannedDeletes scanned_deletes;
-	if (catalog.OnBranch()) {
-		scanned_deletes = delete_map->GetScannedDeletes(filename);
-	}
 	bool copies_committed_deletes =
 	    scanned_deletes.delete_file.delete_file_id.IsValid() || !scanned_deletes.inherited_inlined_deletions.empty();
 
@@ -659,8 +658,8 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 		// the entry of the data file is of an earlier listing than the scan the deletes were copied from
 		write_with_snapshots = write_with_snapshots || copies_committed_deletes;
 	} else if (existing_delete_data) {
-		write_with_snapshots = write_with_snapshots || data_file_info.delete_file_id.IsValid() ||
-		                       data_file_info.delete_file_begin_snapshot.IsValid();
+		// the begin is unset where the delete file of the transaction holds deletes of the transaction alone
+		write_with_snapshots = write_with_snapshots || data_file_info.delete_file_begin_snapshot.IsValid();
 	}
 	if (write_with_snapshots) {
 		FlushDeleteWithSnapshots(transaction, context, global_state, tasks, filename, data_file_info,

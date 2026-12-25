@@ -100,6 +100,47 @@ COMMIT
 ----
 <REGEX>:.*onflict.*
 
+# a row that was deleted inlined stays deleted when the server flushes the deletion after a delete of the transaction
+statement ok con1
+CREATE TABLE dl.f AS SELECT i FROM range(6) t(i)
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.f WHERE i = 0
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dl.f WHERE i = 1
+
+statement ok rest_db:rest_server_con
+CALL ducklake_flush_inlined_data('rest_lake')
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.f
+----
+[2, 3, 4, 5]
+
+# the next delete replaces the delete file of the transaction
+statement ok con1
+DELETE FROM dl.f WHERE i = 2
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.f
+----
+[3, 4, 5]
+
+statement ok con1
+CREATE OR REPLACE TABLE dl.f AS FROM dl.f
+
+statement ok con1
+COMMIT
+
+query I con2
+SELECT list(i ORDER BY i) FROM dl.f
+----
+[3, 4, 5]
+
 statement ok con1
 DETACH dl
 
