@@ -1,0 +1,155 @@
+# name: test/sql/branches/branch_rebase_resolve_rows_maintained.test
+# description: a rebase tells rows that both sides brought back from those a rewrite or a flush of main moved
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# main and a write few rows inlined, b writes files, the tables t and u have the ids 1 and 2
+foreach name t u
+
+statement ok
+CREATE TABLE dl.{name} (id INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.{name} SELECT i, 'fork' FROM range(1, 13) r(i)
+
+statement ok
+INSERT INTO dl.{name} VALUES (13, 'fork')
+
+endloop
+
+foreach branch,row_limit a,10 b,0
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT {row_limit})
+
+endloop
+
+# main deletes the rows 1 and 2, in t each branch keeps another of them and in u both keep the row 1
+foreach name t u
+
+statement ok
+DELETE FROM dl.{name} WHERE id <= 2
+
+statement ok
+UPDATE a.{name} SET v = 'a' WHERE id = 1
+
+endloop
+
+statement ok
+UPDATE b.t SET v = 'b' WHERE id = 2
+
+statement ok
+UPDATE b.u SET v = 'b' WHERE id = 1
+
+foreach branch a b
+
+statement ok
+DETACH {branch}
+
+statement ok
+CALL ducklake_rebase_branch('dl', '{branch}', resolve_tables => MAP {1: 'prefer_branch', 2: 'prefer_branch'})
+
+endloop
+
+# the rewrite of main moves the row 5 that b updates behind its rebase
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'b', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+UPDATE b.t SET v = 'b' WHERE id = 5
+
+statement ok
+DETACH b
+
+statement ok
+CALL ducklake_merge_branch('dl', 'a')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+# the flush wrote the row 1 that a brought back into a file that begins in front of the fork of b
+query III
+SELECT data.table_id, event.snapshot_id, data.partial_max
+FROM meta.ducklake_data_file data JOIN meta.ducklake_file_visibility event USING (data_file_id)
+WHERE event.branch_id = 0 AND NOT event.is_delete ORDER BY ALL
+----
+1	2	NULL
+1	3	13
+1	17	NULL
+2	5	NULL
+2	6	14
+
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'b') ORDER BY ALL
+----
+1	[main, both]
+2	[main, prefer_main, prefer_branch]
+
+statement error
+CALL ducklake_rebase_branch('dl', 'b', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+Cannot rebase branch "b", table 2 cannot take both: both sides brought back the row with the id 0, which main had deleted by snapshot 11
+
+query IIT
+SELECT source_snapshot, snapshot, resolved
+FROM ducklake_rebase_branch('dl', 'b', resolve_tables => MAP {1: 'both', 2: 'prefer_branch'})
+----
+12	18	{both=[1]}
+13	19	{prefer_branch=[2]}
+14	20	{both=[1]}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'b', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM b.t WHERE id < 7),
+    (SELECT list(id || ' ' || v ORDER BY id) FROM b.u WHERE id < 7)
+----
+[1 a, 2 b, 3 fork, 4 fork, 5 b, 6 fork]	[1 b, 3 fork, 4 fork, 5 fork, 6 fork]
+
+query II
+SELECT (SELECT count(*) FROM b.t), (SELECT count(*) FROM b.u)
+----
+13	12
+
+statement ok
+DETACH b
+
+query III
+SELECT count(*), count(conflict), count(*) FILTER (resolved != MAP {}) FROM ducklake_merge_branch('dl', 'b')
+----
+3	0	0
+
+query TT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM dl.t WHERE id < 7),
+    (SELECT list(id || ' ' || v ORDER BY id) FROM dl.u WHERE id < 7)
+----
+[1 a, 2 b, 3 fork, 4 fork, 5 b, 6 fork]	[1 b, 3 fork, 4 fork, 5 fork, 6 fork]
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.u)
+----
+13	12
+
+statement ok
+DETACH dl

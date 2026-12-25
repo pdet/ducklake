@@ -814,32 +814,51 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 }
 
 void DuckLakeInsert::ScanStoredRowIds(ClientContext &context, const DuckLakeFileData &data_file,
-                                      const std::function<void(idx_t, idx_t)> &read_row) {
-	if (!TryScanStoredRowIds(context, data_file, read_row)) {
+                                      const std::function<void(idx_t, idx_t)> &read_row,
+                                      optional_ptr<vector<idx_t>> snapshots) {
+	if (!TryScanStoredRowIds(context, data_file, read_row, snapshots)) {
 		throw InvalidInputException("Cannot read the row ids of the data file %s, it stores none", data_file.path);
 	}
 }
 
 bool DuckLakeInsert::TryScanStoredRowIds(ClientContext &context, const DuckLakeFileData &data_file,
-                                         const std::function<void(idx_t, idx_t)> &read_row) {
+                                         const std::function<void(idx_t, idx_t)> &read_row,
+                                         optional_ptr<vector<idx_t>> snapshots) {
 	ParquetFileScanner scanner(context, data_file, true);
-	auto row_id_column =
-	    DuckLakeMultiFileReader::FindColumnByFieldId(scanner.GetColumns(), MultiFileReader::ROW_ID_FIELD_ID);
-	if (!row_id_column.IsValid() || scanner.GetTypes()[row_id_column.GetIndex()].id() != LogicalTypeId::BIGINT) {
+	auto find_column = [&](int32_t field_id) {
+		auto column = DuckLakeMultiFileReader::FindColumnByFieldId(scanner.GetColumns(), field_id);
+		bool found = column.IsValid() && scanner.GetTypes()[column.GetIndex()].id() == LogicalTypeId::BIGINT;
+		return found ? column : optional_idx();
+	};
+	auto row_id_column = find_column(MultiFileReader::ROW_ID_FIELD_ID);
+	if (!row_id_column.IsValid()) {
 		return false;
 	}
-	scanner.SetColumnIds({row_id_column.GetIndex()});
+	vector<column_t> column_ids {row_id_column.GetIndex()};
+	auto snapshot_column = find_column(MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID);
+	bool read_snapshots = snapshots && snapshot_column.IsValid();
+	if (read_snapshots) {
+		column_ids.push_back(snapshot_column.GetIndex());
+	}
 	DataChunk chunk;
-	chunk.Initialize(context, {LogicalType::BIGINT});
+	chunk.Initialize(context, vector<LogicalType>(column_ids.size(), LogicalType::BIGINT));
+	scanner.SetColumnIds(std::move(column_ids));
+	auto stored_value = [&](const VectorIterator<int64_t>::ValueEntry &value, const char *content) {
+		if (!value.IsValid() || value.GetValue() < 0) {
+			throw InvalidInputException("Cannot read the %s of the data file %s, a row stores none", content,
+			                            data_file.path);
+		}
+		return NumericCast<idx_t>(value.GetValue());
+	};
 	idx_t position = 0;
 	while (scanner.Scan(chunk)) {
 		auto row_ids = chunk.data[0].Values<int64_t>();
+		auto row_snapshots = chunk.data.back().Values<int64_t>();
 		for (idx_t row_idx = 0; row_idx < chunk.size(); row_idx++, position++) {
-			if (!row_ids[row_idx].IsValid() || row_ids[row_idx].GetValue() < 0) {
-				throw InvalidInputException("Cannot read the row ids of the data file %s, a row stores none",
-				                            data_file.path);
+			read_row(position, stored_value(row_ids[row_idx], "row ids"));
+			if (read_snapshots) {
+				snapshots->push_back(stored_value(row_snapshots[row_idx], "row snapshots"));
 			}
-			read_row(position, NumericCast<idx_t>(row_ids[row_idx].GetValue()));
 		}
 	}
 	return true;

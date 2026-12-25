@@ -473,6 +473,13 @@ struct DuckLakeRewriteFile {
 	bool branch_deletes = false;
 };
 
+//! The rows of a data file that stores their row ids, by position
+struct DuckLakeStoredRows {
+	vector<idx_t> row_ids;
+	//! The snapshot of each row, none for a file whose rows all count with its own snapshot
+	vector<idx_t> snapshots;
+};
+
 //! A data file that a merged branch deleted from or ended, whose rows the merge looks for in newer files
 struct DuckLakeRewriteSource {
 	//! The row id of its first row, which counts for a file that stores no row ids

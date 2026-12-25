@@ -186,7 +186,8 @@ bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, 
 		entry = ParseChangeValue(changes_made, pos);
 		if (!StringUtil::StartsWith(entry, "inserted_into_table:") &&
 		    !StringUtil::StartsWith(entry, "deleted_from_table:") &&
-		    !StringUtil::StartsWith(entry, "delete_attempted_on_table:")) {
+		    !StringUtil::StartsWith(entry, "delete_attempted_on_table:") &&
+		    !StringUtil::StartsWith(entry, "resolved_prefer_branch:")) {
 			return true;
 		}
 		pos++;
@@ -303,7 +304,8 @@ string SnapshotChangeInformation::WithoutRowChanges(const string &changes_made, 
 		bool maintenance = entry.change_type == ChangeType::FLUSHED_INLINE_DATA_FOR_TABLE ||
 		                   entry.change_type == ChangeType::MERGE_ADJACENT ||
 		                   entry.change_type == ChangeType::REWRITE_DELETE;
-		bool of_rows = row_change || maintenance;
+		// so does what an earlier rebase noted of them
+		bool of_rows = row_change || maintenance || entry.change_type == ChangeType::RESOLVED_PREFER_BRANCH;
 		if (!of_rows || tables.find(TableIndex(StringUtil::ToUnsigned(entry.change_value))) == tables.end()) {
 			if (!result.empty()) {
 				result += ",";

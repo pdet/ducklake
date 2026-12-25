@@ -1,0 +1,287 @@
+# name: test/sql/branches/branch_rebase_resolve_rows_inlined.test
+# description: a rebase with prefer_main or prefer_branch where the versions of a row are inlined or in a file each
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables have the ids 1 to 16, a name holds the answer and where the fork, main and the branch write, f or i
+foreach answer main branch
+
+foreach a f i
+
+foreach b f i
+
+foreach c f i
+
+statement ok
+CREATE TABLE dl.{answer}_{a}{b}{c} (id INTEGER, v VARCHAR)
+
+endloop
+
+endloop
+
+endloop
+
+endloop
+
+statement ok
+DETACH dl
+
+# the fork
+foreach kind,row_limit f,0 i,10
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT {row_limit})
+
+foreach answer main branch
+
+foreach a f i
+
+foreach b f i
+
+statement ok
+INSERT INTO dl.{answer}_{kind}{a}{b} SELECT i, 'fork' FROM range(1, 8) r(i)
+
+endloop
+
+endloop
+
+endloop
+
+statement ok
+DETACH dl
+
+endloop
+
+# the branch continues from snapshot 32
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+DETACH dl
+
+# main
+foreach kind,row_limit f,0 i,10
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT {row_limit})
+
+foreach answer main branch
+
+foreach a f i
+
+foreach b f i
+
+statement ok
+UPDATE dl.{answer}_{a}{kind}{b} SET v = 'main' WHERE id IN (1, 3, 5)
+
+statement ok
+DELETE FROM dl.{answer}_{a}{kind}{b} WHERE id IN (2, 4)
+
+endloop
+
+endloop
+
+endloop
+
+statement ok
+DETACH dl
+
+endloop
+
+# the branch
+foreach kind,row_limit f,0 i,10
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT {row_limit})
+
+foreach answer main branch
+
+foreach a f i
+
+foreach b f i
+
+statement ok
+UPDATE dev.{answer}_{a}{b}{kind} SET v = 'branch' WHERE id IN (1, 2, 6)
+
+statement ok
+DELETE FROM dev.{answer}_{a}{b}{kind} WHERE id IN (3, 4)
+
+endloop
+
+endloop
+
+endloop
+
+statement ok
+DETACH dev
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	[main, prefer_main, prefer_branch]
+2	[main, prefer_main, prefer_branch]
+3	[main, prefer_main, prefer_branch]
+4	[main, prefer_main, prefer_branch]
+5	[main, prefer_main, prefer_branch]
+6	[main, prefer_main, prefer_branch]
+7	[main, prefer_main, prefer_branch]
+8	[main, prefer_main, prefer_branch]
+9	[main, prefer_main, prefer_branch]
+10	[main, prefer_main, prefer_branch]
+11	[main, prefer_main, prefer_branch]
+12	[main, prefer_main, prefer_branch]
+13	[main, prefer_main, prefer_branch]
+14	[main, prefer_main, prefer_branch]
+15	[main, prefer_main, prefer_branch]
+16	[main, prefer_main, prefer_branch]
+
+query IIII
+SELECT count(*), min(snapshot), max(snapshot), count(conflict) FROM ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP(range(1, 17), repeat(['prefer_main'], 8) || repeat(['prefer_branch'], 8)))
+----
+32	66	97	0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach a f i
+
+foreach b f i
+
+foreach c f i
+
+query T
+SELECT list(id || ' ' || v ORDER BY id) FROM dl.branch_{a}{b}{c}
+----
+[1 main, 3 main, 5 main, 6 fork, 7 fork]
+
+query T
+SELECT list(id || ' ' || v ORDER BY id) FROM dev.main_{a}{b}{c}
+----
+[1 main, 3 main, 5 main, 6 branch, 7 fork]
+
+query ITIT
+SELECT rowid, change_type, id, v FROM ducklake_table_changes('dev', 'main', 'main_{a}{b}{c}', 66, 97) ORDER BY ALL
+----
+5	update_postimage	6	branch
+5	update_preimage	6	fork
+
+query T
+SELECT list(id || ' ' || v ORDER BY id) FROM dev.branch_{a}{b}{c}
+----
+[1 branch, 2 branch, 5 main, 6 branch, 7 fork]
+
+query ITIT
+SELECT rowid, change_type, id, v FROM ducklake_table_changes('dev', 'main', 'branch_{a}{b}{c}', 66, 97) ORDER BY ALL
+----
+0	update_postimage	1	branch
+0	update_preimage	1	main
+1	insert	2	branch
+2	delete	3	main
+5	update_postimage	6	branch
+5	update_preimage	6	fork
+
+endloop
+
+endloop
+
+endloop
+
+statement ok
+DETACH dev
+
+# a list names the kind of each deletion the snapshot holds now
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2 ORDER BY snapshot_id
+----
+66	inserted_into_table:1,deleted_from_table:1
+67	deleted_from_table:1
+68	inserted_into_table:3,deleted_from_table:3
+69	deleted_from_table:3
+70	inserted_into_table:5,inlined_delete:5
+71	inlined_delete:5
+72	inserted_into_table:7,inlined_delete:7
+73	inlined_delete:7
+74	inserted_into_table:9,deleted_from_table:9,resolved_prefer_branch:9
+75	deleted_from_table:9,resolved_prefer_branch:9
+76	inserted_into_table:11,deleted_from_table:11,inlined_delete:11,resolved_prefer_branch:11
+77	deleted_from_table:11,inlined_delete:11,resolved_prefer_branch:11
+78	inserted_into_table:13,inlined_delete:13,deleted_from_table:13,resolved_prefer_branch:13
+79	inlined_delete:13,deleted_from_table:13,resolved_prefer_branch:13
+80	inserted_into_table:15,inlined_delete:15,resolved_prefer_branch:15
+81	inlined_delete:15,resolved_prefer_branch:15
+82	inlined_insert:2,inlined_delete:2
+83	inlined_delete:2
+84	inlined_insert:4,inlined_delete:4
+85	inlined_delete:4
+86	inlined_insert:6,inlined_delete:6
+87	inlined_delete:6
+88	inlined_insert:8,inlined_delete:8
+89	inlined_delete:8
+90	inlined_insert:10,inlined_delete:10,deleted_from_table:10,resolved_prefer_branch:10
+91	inlined_delete:10,deleted_from_table:10,resolved_prefer_branch:10
+92	inlined_insert:12,inlined_delete:12,resolved_prefer_branch:12
+93	inlined_delete:12,resolved_prefer_branch:12
+94	inlined_insert:14,inlined_delete:14,deleted_from_table:14,resolved_prefer_branch:14
+95	inlined_delete:14,deleted_from_table:14,resolved_prefer_branch:14
+96	inlined_insert:16,inlined_delete:16,resolved_prefer_branch:16
+97	inlined_delete:16,resolved_prefer_branch:16
+
+query III
+SELECT count(*), count(conflict), count(*) FILTER (resolved != MAP {}) FROM ducklake_merge_branch('dl', 'dev')
+----
+32	0	0
+
+foreach a f i
+
+foreach b f i
+
+foreach c f i
+
+query T
+SELECT list(id || ' ' || v ORDER BY id) FROM dl.main_{a}{b}{c}
+----
+[1 main, 3 main, 5 main, 6 branch, 7 fork]
+
+query T
+SELECT list(id || ' ' || v ORDER BY id) FROM dl.branch_{a}{b}{c}
+----
+[1 branch, 2 branch, 5 main, 6 branch, 7 fork]
+
+query II
+SELECT (SELECT count(*) FROM dl.main_{a}{b}{c}), (SELECT count(*) FROM dl.branch_{a}{b}{c})
+----
+5	5
+
+endloop
+
+endloop
+
+endloop
+
+statement ok
+DETACH dl

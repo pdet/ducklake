@@ -1940,8 +1940,8 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.read_merged_delete_file = [&](const DuckLakeMergedDeleteFile &file) {
 		return DuckLakeDeleteFileWriter::ReadPositions(*GetConnection().context, file);
 	};
-	context.read_stored_row_ids = [&](const DuckLakeRewriteFile &file, bool required) {
-		return DuckLakeDeleteFileWriter::ReadStoredRowIds(*GetConnection().context, file, required);
+	context.read_stored_rows = [&](const DuckLakeRewriteFile &file, bool required) {
+		return DuckLakeDeleteFileWriter::ReadStoredRows(*GetConnection().context, file, required);
 	};
 	context.find_left_out_rows = [&](DuckLakeMergedRewrite &rewrite, idx_t offset) {
 		DuckLakeDeleteFileWriter::FindLeftOutRows(*GetConnection().context, *this, rewrite, offset);
@@ -2915,7 +2915,7 @@ DuckLakeTransaction::ReplayCommittedBranch(ClientContext &context, const vector<
 	    [&](TableIndex table_id, const DuckLakeRewriteFile &file, bool required) {
 		    auto stored_file = file;
 		    stored_file.path = stored_path(table_id, file.path, file.path_is_relative);
-		    return DuckLakeDeleteFileWriter::ReadStoredRowIds(context, stored_file, required);
+		    return DuckLakeDeleteFileWriter::ReadStoredRows(context, stored_file, required);
 	    },
 	    [&](idx_t delete_file_id, idx_t snapshot_id) {
 		    auto query = [&](string sql) {
@@ -3342,16 +3342,18 @@ void DuckLakeTransaction::ResolveMergedDeleteFilePath(DuckLakeSnapshot snapshot,
 	    ducklake_catalog.DataPath(), ducklake_catalog.Separator());
 }
 
-set<idx_t> DuckLakeTransaction::DeletedPositions(ClientContext &client, DuckLakeSnapshot snapshot,
-                                                 const std::function<unique_ptr<QueryResult>(string)> &query,
-                                                 idx_t branch_id, DataFileIndex data_file_id) {
+map<idx_t, idx_t> DuckLakeTransaction::DeletedPositions(ClientContext &client, DuckLakeSnapshot snapshot,
+                                                        const std::function<unique_ptr<QueryResult>(string)> &query,
+                                                        idx_t branch_id, DataFileIndex data_file_id) {
 	auto result = query(DuckLakeMetadataManager::DataFileDeleteFilesQuery(branch_id, data_file_id));
-	result->ThrowIfError("Failed to read the delete files of main on a data file for a merge from DuckLake: ");
-	set<idx_t> positions;
+	result->ThrowIfError("Failed to read the delete files of a branch on a data file for a merge from DuckLake: ");
+	map<idx_t, idx_t> positions;
 	for (auto &file : DuckLakeMetadataManager::ReadMergedDeleteFiles(*result)) {
 		ResolveMergedDeleteFilePath(snapshot, query, file);
 		for (const auto &position : DuckLakeDeleteFileWriter::ReadPositions(client, file)) {
-			positions.insert(position.first);
+			// a row without a stored snapshot is dated by the event of its file
+			positions.emplace(position.first,
+			                  position.second.IsValid() ? position.second.GetIndex() : file.begin_snapshot);
 		}
 	}
 	return positions;

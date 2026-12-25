@@ -648,10 +648,10 @@ private:
 	optional_idx FirstDeletionAfter(ClientContext &client, DuckLakeSnapshot snapshot,
 	                                const std::function<unique_ptr<QueryResult>(string)> &query, idx_t delete_file_id,
 	                                idx_t snapshot_id);
-	//! The positions a branch deleted from a data file by its delete files, read for the plan of a merge
-	set<idx_t> DeletedPositions(ClientContext &client, DuckLakeSnapshot snapshot,
-	                            const std::function<unique_ptr<QueryResult>(string)> &query, idx_t branch_id,
-	                            DataFileIndex data_file_id);
+	//! The positions a branch deleted from a data file by its delete files, each with the snapshot that deleted it
+	map<idx_t, idx_t> DeletedPositions(ClientContext &client, DuckLakeSnapshot snapshot,
+	                                   const std::function<unique_ptr<QueryResult>(string)> &query, idx_t branch_id,
+	                                   DataFileIndex data_file_id);
 	//! Sets the path a reader takes for a delete file a merge reads, from the path its row stores
 	void ResolveMergedDeleteFilePath(DuckLakeSnapshot snapshot,
 	                                 const std::function<unique_ptr<QueryResult>(string)> &query,

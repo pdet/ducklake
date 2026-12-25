@@ -1,0 +1,179 @@
+# name: test/sql/branches/branch_rebase_resolve_rows_back_changed.test
+# description: a row both sides brought back and the branch changed again, beside other rows and files of the branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the tables t and u have the ids 1 and 2, the row 12 is the first of the second file
+foreach name t u
+
+statement ok
+CREATE TABLE dl.{name} (id INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.{name} SELECT i, 'fork' FROM range(0, 12) r(i)
+
+statement ok
+INSERT INTO dl.{name} SELECT i, 'fork' FROM range(12, 24) r(i)
+
+endloop
+
+foreach branch a b
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name t u
+
+statement ok
+UPDATE {branch}.{name} SET v = '{branch}' WHERE id = 12
+
+endloop
+
+statement ok
+DETACH {branch}
+
+endloop
+
+# b continues from the inlined deletions, a brings the rows back to main behind them
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.t WHERE id = 12
+
+statement ok
+DELETE FROM dl.u WHERE id = 12
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'b', resolve_tables => MAP {1: 'prefer_branch', 2: 'prefer_branch'})
+
+statement ok
+CALL ducklake_merge_branch('dl', 'a', resolve_tables => MAP {1: 'prefer_branch', 2: 'prefer_branch'})
+
+query II
+SELECT (SELECT max(begin_snapshot) FROM meta.ducklake_inlined_delete_1),
+    (SELECT parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_name = 'b')
+----
+9	9
+
+# main adds rows in a data file of its own
+statement ok
+INSERT INTO dl.t SELECT i, 'fork' FROM range(24, 36) r(i)
+
+# b changes the row again, a row of each file of the fork and adds rows in a file of their own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'b', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name t u
+
+statement ok
+UPDATE b.{name} SET v = 'b again' WHERE id = 12
+
+statement ok
+UPDATE b.{name} SET v = 'b' WHERE id IN (0, 13)
+
+statement ok
+INSERT INTO b.{name} VALUES (99, 'b')
+
+endloop
+
+statement ok
+DETACH b
+
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'b') ORDER BY ALL
+----
+1	[main, prefer_main, prefer_branch]
+2	[main, prefer_main, prefer_branch]
+
+query IIT
+SELECT source_snapshot, snapshot, resolved FROM ducklake_rebase_branch('dl', 'b',
+    resolve_tables => MAP {1: 'prefer_branch', 2: 'prefer_main'})
+----
+10	15	{prefer_branch=[1]}
+11	16	{prefer_main=[2]}
+12	17	{prefer_branch=[1]}
+13	18	{prefer_branch=[1]}
+14	19	{prefer_branch=[1]}
+15	20	{prefer_main=[2]}
+16	21	{prefer_main=[2]}
+17	22	{prefer_main=[2]}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'b', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT list(id || ' ' || v ORDER BY id, v) FROM b.t WHERE v != 'fork'),
+    (SELECT list(id || ' ' || v ORDER BY id, v) FROM b.u WHERE v != 'fork')
+----
+[0 b, 12 b again, 13 b, 99 b]	[0 b, 12 a, 13 b, 99 b]
+
+# main gives up its version at the first change of b, not at the second one
+query ITIT
+SELECT snapshot_id, change_type, id, v FROM ducklake_table_changes('b', 'main', 't', 15, 22) ORDER BY ALL
+----
+15	update_postimage	12	b
+15	update_preimage	12	a
+17	update_postimage	12	b again
+17	update_preimage	12	b
+18	update_postimage	0	b
+18	update_postimage	13	b
+18	update_preimage	0	fork
+18	update_preimage	13	fork
+19	insert	99	b
+
+query ITIT
+SELECT snapshot_id, change_type, id, v FROM ducklake_table_changes('b', 'main', 'u', 15, 22) ORDER BY ALL
+----
+21	update_postimage	0	b
+21	update_postimage	13	b
+21	update_preimage	0	fork
+21	update_preimage	13	fork
+22	insert	99	b
+
+query T
+SELECT list(v) FROM b.t AT (VERSION => 15) WHERE id = 12
+----
+[b]
+
+query II
+SELECT (SELECT count(*) FROM b.t), (SELECT count(*) FROM b.u)
+----
+37	25
+
+statement ok
+DETACH b
+
+query II
+SELECT count(*), count(conflict) FROM ducklake_merge_branch('dl', 'b')
+----
+8	0
+
+query TT
+SELECT (SELECT list(id || ' ' || v ORDER BY id, v) FROM dl.t WHERE v != 'fork'),
+    (SELECT list(id || ' ' || v ORDER BY id, v) FROM dl.u WHERE v != 'fork')
+----
+[0 b, 12 b again, 13 b, 99 b]	[0 b, 12 a, 13 b, 99 b]
+
+statement ok
+DETACH dl

@@ -1,0 +1,124 @@
+# name: test/sql/branches/branch_rebase_resolve_rows_delete_file.test
+# description: a rebase with prefer_branch where one data file holds the versions of the fork and of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the tables t and u have the ids 1 and 2
+foreach name t u
+
+statement ok
+CREATE TABLE dl.{name} (id INTEGER, v VARCHAR)
+
+endloop
+
+foreach name t u
+
+statement ok
+INSERT INTO dl.{name} SELECT i, 'fork' FROM range(1, 5) r(i)
+
+endloop
+
+# the flush writes the versions of main and those of the fork into one data file for each table
+foreach name t u
+
+statement ok
+UPDATE dl.{name} SET v = 'main' WHERE id <= 2
+
+endloop
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# in t the branch deletes nothing that main had not deleted, in u it deletes the row 3 behind the row 1
+foreach name t u
+
+statement ok
+UPDATE dev.{name} SET v = 'branch' WHERE id = 1
+
+endloop
+
+statement ok
+DELETE FROM dev.u WHERE id = 3
+
+statement ok
+DETACH dev
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, resolved
+FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_branch', 2: 'prefer_branch'})
+----
+5	9	0	{prefer_branch=[1]}
+6	10	1	{prefer_branch=[2]}
+7	11	0	{prefer_branch=[2]}
+
+# the branch reads one delete file for each data file, which begins at its first deletion
+query IIII
+SELECT event.table_id, event.snapshot_id, deleted.delete_count, deleted.partial_max
+FROM meta.ducklake_delete_file deleted JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE event.branch_id = 2 ORDER BY ALL
+----
+1	9	3	9
+2	10	4	11
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM dev.t), (SELECT list(id || ' ' || v ORDER BY id) FROM dev.u)
+----
+[1 branch, 2 main, 3 fork, 4 fork]	[1 branch, 2 main, 4 fork]
+
+query TT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM dev.u AT (VERSION => 9)),
+    (SELECT list(id || ' ' || v ORDER BY id) FROM dev.u AT (VERSION => 10))
+----
+[1 main, 2 main, 3 fork, 4 fork]	[1 branch, 2 main, 3 fork, 4 fork]
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, id, v FROM ducklake_table_changes('dev', 'main', 'u', 9, 11) ORDER BY ALL
+----
+10	0	update_postimage	1	branch
+10	0	update_preimage	1	main
+11	2	delete	3	fork
+
+statement ok
+DETACH dev
+
+query III
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+9	10	NULL
+10	11	NULL
+11	12	NULL
+
+query TT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM dl.t), (SELECT list(id || ' ' || v ORDER BY id) FROM dl.u)
+----
+[1 branch, 2 main, 3 fork, 4 fork]	[1 branch, 2 main, 4 fork]
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.u)
+----
+4	3
+
+statement ok
+DETACH dl

@@ -2037,10 +2037,14 @@ string DuckLakeMetadataManager::DataFileDeleteFilesQuery(idx_t branch_id, DataFi
 }
 
 string DuckLakeMetadataManager::InlinedDeletionPositionsQuery(const Identifier &deletion_table, idx_t branch_id,
-                                                              DataFileIndex data_file_id) {
+                                                              DataFileIndex data_file_id, optional_idx last_snapshot) {
+	string filter;
+	if (last_snapshot.IsValid()) {
+		filter = StringUtil::Format("AND begin_snapshot <= %llu ", last_snapshot.GetIndex());
+	}
 	return StringUtil::Format("SELECT row_id FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND file_id = %llu "
-	                          "ORDER BY row_id;",
-	                          deletion_table, branch_id, data_file_id.index);
+	                          "%sORDER BY row_id;",
+	                          deletion_table, branch_id, data_file_id.index, filter);
 }
 
 vector<DuckLakeMergedDeleteFile> DuckLakeMetadataManager::ReadMergedDeleteFiles(QueryResult &result) {

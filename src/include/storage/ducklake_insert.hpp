@@ -142,12 +142,15 @@ public:
 	static DuckLakeDataFile MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
 	                                      const DuckLakeMergedDataFile &data_file, idx_t fork, idx_t offset,
 	                                      const std::function<void(const string &)> &on_create);
-	//! Reads the row id a committed data file stores for each of its rows, called with the position and the row id
+	//! Reads the row id a committed data file stores for each of its rows, called with the position and the row id, and
+	//! into snapshots the snapshot of each row if the file stores them
 	static void ScanStoredRowIds(ClientContext &context, const DuckLakeFileData &data_file,
-	                             const std::function<void(idx_t, idx_t)> &read_row);
-	//! The same for a file that may store none, which returns false and reads no row
+	                             const std::function<void(idx_t, idx_t)> &read_row,
+	                             optional_ptr<vector<idx_t>> snapshots = nullptr);
+	//! The same for a file that may store no row ids, which returns false and reads no row
 	static bool TryScanStoredRowIds(ClientContext &context, const DuckLakeFileData &data_file,
-	                                const std::function<void(idx_t, idx_t)> &read_row);
+	                                const std::function<void(idx_t, idx_t)> &read_row,
+	                                optional_ptr<vector<idx_t>> snapshots = nullptr);
 	//! The internal columns that data and delete files can hold besides the columns of the table
 	static constexpr const char *ROW_ID_COLUMN = "_ducklake_internal_row_id";
 	static constexpr const char *SNAPSHOT_ID_COLUMN = "_ducklake_internal_snapshot_id";

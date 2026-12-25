@@ -1,0 +1,207 @@
+# What a rebase that gives rows to one side does at its commit when main committed between its call and its commit
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a commit behind a commit of main is tried again, the default number of retries is set here
+statement ok
+SET ducklake_max_retry_count = 10
+
+# the tables m, b, im and ib have the ids 1 to 4, im and ib keep their rows inlined
+foreach name m b im ib
+
+statement ok
+CREATE TABLE dl.{name} (id INTEGER, v VARCHAR)
+
+endloop
+
+foreach name im ib
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => '{name}')
+
+endloop
+
+foreach name m b im ib
+
+statement ok
+INSERT INTO dl.{name} SELECT i, 'fork' FROM range(1, 8) r(i)
+
+endloop
+
+foreach branch dev dev2 dev3
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+foreach name m b im ib
+
+statement ok
+UPDATE dl.{name} SET v = 'main' WHERE id = 1
+
+statement ok
+UPDATE dev.{name} SET v = 'branch' WHERE id IN (1, 2, 3, 5)
+
+statement ok
+DELETE FROM dev.{name} WHERE id = 4
+
+statement ok
+UPDATE dev2.{name} SET v = 'second' WHERE id = 6
+
+statement ok
+UPDATE dev3.{name} SET v = 'third' WHERE id = 6
+
+endloop
+
+foreach branch dev dev2 dev3
+
+statement ok
+DETACH {branch}
+
+endloop
+
+# the row 1 of each table is in doubt at the call
+statement ok con1
+BEGIN
+
+query IIIT con1
+SELECT source_snapshot, snapshot, rewritten_files, resolved FROM ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_branch', 3: 'prefer_main', 4: 'prefer_branch'})
+----
+9	16	1	{prefer_main=[1]}
+10	17	0	{prefer_main=[1]}
+11	18	1	{prefer_branch=[2]}
+12	19	0	{prefer_branch=[2]}
+13	20	0	{prefer_main=[3]}
+14	21	0	{prefer_main=[3]}
+15	22	0	{prefer_branch=[4]}
+16	23	0	{prefer_branch=[4]}
+
+# main changes it once more behind the call, and three rows that the branch alone had changed
+foreach name m b im ib
+
+statement ok con2
+UPDATE dl.{name} SET v = 'main later' WHERE id IN (1, 2, 4)
+
+statement ok con2
+DELETE FROM dl.{name} WHERE id = 3
+
+endloop
+
+statement ok con1
+COMMIT
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the commit takes the answer of the table for each row that is in doubt by then
+query TT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM dev.m), (SELECT list(id || ' ' || v ORDER BY id) FROM dev.b)
+----
+[1 main later, 2 main later, 4 main later, 5 branch, 6 fork, 7 fork]	[1 branch, 2 branch, 3 branch, 5 branch, 6 fork, 7 fork]
+
+query TT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM dev.im), (SELECT list(id || ' ' || v ORDER BY id) FROM dev.ib)
+----
+[1 main later, 2 main later, 4 main later, 5 branch, 6 fork, 7 fork]	[1 branch, 2 branch, 3 branch, 5 branch, 6 fork, 7 fork]
+
+query T
+SELECT list(id || ' ' || v ORDER BY id) FROM dl.b
+----
+[1 main later, 2 main later, 4 main later, 5 fork, 6 fork, 7 fork]
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, id, v FROM ducklake_table_changes('dev', 'main', 'b', 24, 31) ORDER BY ALL
+----
+26	0	update_postimage	1	branch
+26	0	update_preimage	1	main later
+26	1	update_postimage	2	branch
+26	1	update_preimage	2	main later
+26	2	insert	3	branch
+26	4	update_postimage	5	branch
+26	4	update_preimage	5	fork
+27	3	delete	4	main later
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, id, v FROM ducklake_table_changes('dev', 'main', 'ib', 24, 31) ORDER BY ALL
+----
+30	0	update_postimage	1	branch
+30	0	update_preimage	1	main later
+30	1	update_postimage	2	branch
+30	1	update_preimage	2	main later
+30	2	insert	3	branch
+30	4	update_postimage	5	branch
+30	4	update_preimage	5	fork
+31	3	delete	4	main later
+
+statement ok
+DETACH dev
+
+# a row that another branch brings back on main between the call and the commit keeps both from the table
+foreach name m b im ib
+
+statement ok
+DELETE FROM dl.{name} WHERE id = 6
+
+endloop
+
+foreach branch dev2 dev3
+
+statement ok
+CALL ducklake_rebase_branch('dl', '{branch}', resolve_tables => MAP(range(1, 5), repeat(['prefer_branch'], 4)))
+
+endloop
+
+foreach name m b im ib
+
+statement ok
+UPDATE dl.{name} SET v = 'main' WHERE id = 7
+
+endloop
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rebase_branch('dl', 'dev3', resolve_tables => MAP(range(1, 5), repeat(['both'], 4)))
+
+statement ok con2
+CALL ducklake_merge_branch('dl', 'dev2', resolve_tables => MAP(range(1, 5), repeat(['both'], 4)))
+
+statement error con1
+COMMIT
+----
+table 1 cannot take both any more: both sides brought back the row with the id 5, which main had deleted by snapshot 29
+
+query IIT
+SELECT source_snapshot, snapshot, resolved FROM ducklake_merge_branch('dl', 'dev3',
+    resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_branch', 3: 'prefer_main', 4: 'prefer_branch'})
+----
+30	40	{prefer_main=[1]}
+31	41	{prefer_branch=[2]}
+32	42	{prefer_main=[3]}
+33	43	{prefer_branch=[4]}
+
+query TT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM dl.m), (SELECT list(id || ' ' || v ORDER BY id) FROM dl.b)
+----
+[1 main later, 2 main later, 4 main later, 5 fork, 6 second, 7 main]	[1 main later, 2 main later, 4 main later, 5 fork, 6 third, 7 main]
+
+query TT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM dl.im), (SELECT list(id || ' ' || v ORDER BY id) FROM dl.ib)
+----
+[1 main later, 2 main later, 4 main later, 5 fork, 6 second, 7 main]	[1 main later, 2 main later, 4 main later, 5 fork, 6 third, 7 main]
+
+# the catalog names every file
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0

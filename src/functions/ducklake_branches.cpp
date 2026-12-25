@@ -149,14 +149,9 @@ struct DuckLakeMergeBranchData : public TableFunctionData {
 	bool rebase = false;
 };
 
-//! The answers a call gives by table id, each table once, a rebase takes none for single rows
-static map<TableIndex, DuckLakeMergeAnswer> BindMergeAnswers(const TableFunctionBindInput &input, bool rebase) {
+//! The answers a call gives by table id, each table once
+static map<TableIndex, DuckLakeMergeAnswer> BindMergeAnswers(const TableFunctionBindInput &input) {
 	map<TableIndex, DuckLakeMergeAnswer> answers;
-	vector<DuckLakeMergeAnswer> known_answers {DuckLakeMergeAnswer::MAIN, DuckLakeMergeAnswer::BOTH};
-	if (!rebase) {
-		known_answers.push_back(DuckLakeMergeAnswer::PREFER_MAIN);
-		known_answers.push_back(DuckLakeMergeAnswer::PREFER_BRANCH);
-	}
 	Value option;
 	if (!DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "resolve_tables", "map", option)) {
 		return answers;
@@ -169,16 +164,16 @@ static map<TableIndex, DuckLakeMergeAnswer> BindMergeAnswers(const TableFunction
 		if (!table_id.IsNull() && !answer.IsNull() && table_id.GetValue<int64_t>() >= 0) {
 			TableIndex table(NumericCast<idx_t>(table_id.GetValue<int64_t>()));
 			auto &word = StringValue::Get(answer);
-			for (auto named : known_answers) {
+			for (auto named : {DuckLakeMergeAnswer::MAIN, DuckLakeMergeAnswer::BOTH, DuckLakeMergeAnswer::PREFER_MAIN,
+			                   DuckLakeMergeAnswer::PREFER_BRANCH}) {
 				if (StringUtil::CIEquals(word, MergeAnswerName(named))) {
 					taken = answers.emplace(table, named).second;
 				}
 			}
 		}
 		if (!taken) {
-			throw BinderException("The resolve_tables option must map table ids to %s, each table once",
-			                      rebase ? "'main' or 'both'"
-			                             : "'main', 'both', 'prefer_main' or 'prefer_branch'");
+			throw BinderException("The resolve_tables option must map table ids to 'main', 'both', 'prefer_main' or "
+			                      "'prefer_branch', each table once");
 		}
 	}
 	return answers;
@@ -216,7 +211,7 @@ static unique_ptr<FunctionData> ReplayBranchBind(ClientContext &context, TableFu
                                                  vector<LogicalType> &return_types, vector<Identifier> &names,
                                                  bool rebase) {
 	// the words of the answers are checked before the lake is looked at
-	auto answers = BindMergeAnswers(input, rebase);
+	auto answers = BindMergeAnswers(input);
 	auto result = BindMergedBranch(context, input, rebase);
 	auto &catalog = result->catalog;
 	result->dry_run = DuckLakeTableFunctionUtil::GetBooleanOption(input, "dry_run", false);

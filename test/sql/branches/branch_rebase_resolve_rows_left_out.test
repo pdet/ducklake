@@ -1,0 +1,180 @@
+# name: test/sql/branches/branch_rebase_resolve_rows_left_out.test
+# description: a version of a row that an answer left out brings no row back for a later merge
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.t SELECT i, 'fork' FROM range(1, 8) r(i)
+
+foreach branch a b c
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# main deletes the rows 1 to 3, a and b keep 1 and 2 each in a file with a row of its own, c keeps the row 3
+statement ok
+DELETE FROM dl.t WHERE id <= 3
+
+statement ok
+UPDATE a.t SET v = 'a' WHERE id IN (1, 2, 4)
+
+statement ok
+UPDATE b.t SET v = 'b' WHERE id IN (1, 2, 5)
+
+statement ok
+UPDATE c.t SET v = 'c' WHERE id = 3
+
+foreach branch a b c
+
+statement ok
+DETACH {branch}
+
+endloop
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'b', resolve_tables => MAP {1: 'prefer_branch'})
+
+# the merge of c brings the row 3 back on main, that of a leaves its rows 1 and 2 out
+statement ok
+CALL ducklake_merge_branch('dl', 'c', resolve_tables => MAP {1: 'prefer_branch'})
+
+statement ok
+CALL ducklake_merge_branch('dl', 'a', resolve_tables => MAP {1: 'prefer_main'})
+
+query T
+SELECT list(id || ' ' || v ORDER BY id) FROM dl.t
+----
+[3 c, 4 a, 5 fork, 6 fork, 7 fork]
+
+query IIII
+SELECT data.data_file_id, data.record_count, deleted.delete_count, event.snapshot_id
+FROM meta.ducklake_delete_file deleted JOIN meta.ducklake_data_file data USING (data_file_id)
+JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id) WHERE event.branch_id = 0 ORDER BY ALL
+----
+0	7	4	6
+2	3	2	10
+
+# only b brought the rows 1 and 2 back
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'b') ORDER BY ALL
+----
+1	[main, both]
+
+query IIT
+SELECT source_snapshot, snapshot, resolved
+FROM ducklake_merge_branch('dl', 'b', resolve_tables => MAP {1: 'prefer_main'})
+----
+7	12	{prefer_main=[1]}
+
+query T
+SELECT list(id || ' ' || v ORDER BY id) FROM dl.t
+----
+[1 b, 2 b, 3 c, 4 a, 5 b, 6 fork, 7 fork]
+
+# d brings the rows 6 and 7 back in a file with a row of its own, e the row 7 and g the row 6
+foreach branch,rows d,>=5 e,=7 g,=6
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+UPDATE {branch}.t SET v = '{branch}' WHERE id {rows}
+
+statement ok
+DETACH {branch}
+
+endloop
+
+statement ok
+DELETE FROM dl.t WHERE id IN (6, 7)
+
+# the second rebase of d leaves its row 7 out, which main then changes again
+statement ok
+CALL ducklake_rebase_branch('dl', 'd', resolve_tables => MAP {1: 'prefer_branch'})
+
+statement ok
+CALL ducklake_merge_branch('dl', 'e', resolve_tables => MAP {1: 'prefer_branch'})
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'd', resolve_tables => MAP {1: 'prefer_main'})
+
+statement ok
+UPDATE dl.t SET v = 'main' WHERE id = 7
+
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'd') ORDER BY ALL
+----
+1	[main, both]
+
+# d deletes the row 6 that it had brought back, its delete file holds the row 7 as well
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS d (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'd', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM d.t WHERE id = 6
+
+query T
+SELECT list(id || ' ' || v ORDER BY id) FROM d.t
+----
+[1 b, 2 b, 3 c, 4 a, 5 d, 7 e]
+
+statement ok
+DETACH d
+
+statement ok
+CALL ducklake_merge_branch('dl', 'g', resolve_tables => MAP {1: 'prefer_branch'})
+
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'd') ORDER BY ALL
+----
+1	[main, prefer_main, prefer_branch]
+
+query IIT
+SELECT source_snapshot, snapshot, resolved
+FROM ducklake_merge_branch('dl', 'd', resolve_tables => MAP {1: 'prefer_branch'})
+----
+21	25	{prefer_branch=[1]}
+22	26	{prefer_branch=[1]}
+
+query T
+SELECT list(id || ' ' || v ORDER BY id) FROM dl.t
+----
+[1 b, 2 b, 3 c, 4 a, 5 d, 7 main]
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, id, v FROM ducklake_table_changes('dl', 'main', 't', 23, 26) ORDER BY ALL
+----
+23	5	insert	6	g
+25	4	update_postimage	5	d
+25	4	update_preimage	5	b
+25	5	update_postimage	6	d
+25	5	update_preimage	6	g
+26	5	delete	6	d
+
+statement ok
+DETACH dl

@@ -1,0 +1,204 @@
+# name: test/sql/branches/branch_rebase_resolve_rows_dated_file.test
+# description: a rebase with answers for rows beside data files that main dated back in front of the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the tables t and u have the ids 1 and 2, each has twenty rows in a data file and two inlined ones, up to snapshot 6
+foreach name t u
+
+statement ok
+CREATE TABLE dl.{name} (id INTEGER, v VARCHAR)
+
+endloop
+
+foreach name t u
+
+statement ok
+INSERT INTO dl.{name} SELECT i, 'fork' FROM range(1, 21) r(i)
+
+endloop
+
+foreach name t u
+
+statement ok
+INSERT INTO dl.{name} VALUES (50, 'fork'), (60, 'fork')
+
+endloop
+
+# the flush writes the inlined rows of the fork and a row of main into one data file for each table, in t the row 1
+statement ok
+UPDATE dl.t SET v = 'main' WHERE id = 1
+
+statement ok
+INSERT INTO dl.u VALUES (70, 'main')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+UPDATE dl.u SET v = 'main' WHERE id = 1
+
+# both sides only delete the row 50 of u
+statement ok
+DELETE FROM dl.u WHERE id = 50
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch changes the row 1 ahead of its delete file on the flushed data file
+foreach name t u
+
+statement ok
+UPDATE dev.{name} SET v = 'branch' WHERE id = 1
+
+endloop
+
+foreach name t u
+
+statement ok
+DELETE FROM dev.{name} WHERE id = 50
+
+endloop
+
+statement ok
+DETACH dev
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, resolved
+FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_branch', 2: 'prefer_branch'})
+----
+7	13	0	{prefer_branch=[1]}
+8	14	0	{prefer_branch=[2]}
+9	15	0	{prefer_branch=[1]}
+10	16	0	{prefer_branch=[2]}
+
+# in t the delete file on the flushed data file begins with the row 1, in u it is gone with the row main deleted too
+query III
+SELECT event.table_id, event.snapshot_id, deleted.delete_count
+FROM meta.ducklake_delete_file deleted JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE event.branch_id = 2 ORDER BY ALL
+----
+1	13	2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the row 1 stands once at every snapshot of the branch
+query TTT
+SELECT (SELECT list(v ORDER BY v) FROM dev.t AT (VERSION => 12) WHERE id = 1),
+    (SELECT list(v ORDER BY v) FROM dev.t AT (VERSION => 13) WHERE id = 1),
+    (SELECT list(v ORDER BY v) FROM dev.t AT (VERSION => 15) WHERE id = 1)
+----
+[main]	[branch]	[branch]
+
+query TT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM dev.t WHERE id NOT BETWEEN 2 AND 20),
+    (SELECT list(id || ' ' || v ORDER BY id) FROM dev.u WHERE id NOT BETWEEN 2 AND 20)
+----
+[1 branch, 60 fork]	[1 branch, 60 fork, 70 main]
+
+query III
+SELECT (SELECT count(*) FROM dev.t AT (VERSION => 14)), (SELECT count(*) FROM dev.t), (SELECT count(*) FROM dev.u)
+----
+22	21	22
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, id, v FROM ducklake_table_changes('dev', 'main', 't', 13, 16) ORDER BY ALL
+----
+13	0	update_postimage	1	branch
+13	0	update_preimage	1	main
+15	20	delete	50	fork
+
+statement ok
+DETACH dev
+
+# main and b bring back the row 1 of w, the table 3, which the flush writes beside rows of the fork
+statement ok
+CREATE TABLE dl.w (id INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.w VALUES (1, 'fork'), (2, 'fork'), (3, 'fork')
+
+foreach branch a b
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+UPDATE {branch}.w SET v = '{branch}' WHERE id = 1
+
+statement ok
+DETACH {branch}
+
+endloop
+
+statement ok
+DELETE FROM dl.w WHERE id = 1
+
+foreach call rebase_branch('dl','b' merge_branch('dl','a'
+
+statement ok
+CALL ducklake_{call}, resolve_tables => MAP {3: 'prefer_branch'})
+
+endloop
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+# b changes the flushed file, which held the row 1 as deleted at its fork
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'b', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+UPDATE b.w SET v = 'b' WHERE id = 3
+
+statement ok
+DETACH b
+
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'b') ORDER BY ALL
+----
+3	[main, prefer_main, prefer_branch]
+
+query IIT
+SELECT source_snapshot, snapshot, resolved
+FROM ducklake_rebase_branch('dl', 'b', resolve_tables => MAP {3: 'prefer_main'})
+----
+19	23	{prefer_main=[3]}
+20	24	{prefer_main=[3]}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'b', DATA_INLINING_ROW_LIMIT 10)
+
+query TI
+SELECT list(id || ' ' || v ORDER BY id), count(*) FROM b.w
+----
+[1 a, 2 fork, 3 b]	3
+
+statement ok
+DETACH b
+
+statement ok
+DETACH dl

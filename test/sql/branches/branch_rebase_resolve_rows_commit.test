@@ -1,0 +1,13 @@
+# name: test/sql/branches/branch_rebase_resolve_rows_commit.test
+# description: a rebase with prefer_main and prefer_branch beside commits of main between its call and its commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_rebase_resolve_rows_commit.test_template

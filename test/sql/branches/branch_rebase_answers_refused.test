@@ -83,17 +83,11 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'de
 13	17	NULL
 14	18	snapshot 14 of main - attempting to insert into table with index "5" - but another transaction has dropped it
 
-# an answer is one of two words
+# an answer is one of four words
 statement error
 SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'branch'})
 ----
-The resolve_tables option must map table ids to 'main' or 'both', each table once
-
-# a rebase takes no answer for single rows
-statement error
-SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {3: 'prefer_branch'})
-----
-The resolve_tables option must map table ids to 'main' or 'both', each table once
+The resolve_tables option must map table ids to 'main', 'both', 'prefer_main' or 'prefer_branch', each table once
 
 # a table without a conflict takes no answer
 statement error

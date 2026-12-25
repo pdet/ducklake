@@ -59,8 +59,8 @@ struct DuckLakeCommitContext {
 	bool only_expires_snapshots = false;
 	//! Reads the positions of a committed delete file at its resolved path, each with the snapshot stored for it
 	std::function<map<idx_t, optional_idx>(const DuckLakeMergedDeleteFile &)> read_merged_delete_file;
-	//! Reads the row ids a data file of a rewrite of main stores at its resolved path, by position
-	std::function<vector<idx_t>(const DuckLakeRewriteFile &, bool)> read_stored_row_ids;
+	//! Reads the rows of a data file at its resolved path by the row ids it stores
+	std::function<DuckLakeStoredRows(const DuckLakeRewriteFile &, bool)> read_stored_rows;
 	//! Writes a delete file of a merged or rebased branch again with its snapshots above the fork moved by the offset
 	std::function<DuckLakeDeleteFile(const DuckLakeMergedDeleteFile &, idx_t, idx_t)> rewrite_merged_delete_file;
 	//! Finds the versions a merged branch gives up to main, in its files and inlined, by their row ids
@@ -70,8 +70,8 @@ struct DuckLakeCommitContext {
 	//! The oldest deletion a delete file of main holds above a snapshot, read from the file through the executor
 	std::function<optional_idx(const std::function<unique_ptr<QueryResult>(string)> &, idx_t, idx_t)>
 	    first_deletion_after;
-	//! The positions a branch deleted from a data file by its delete files, read from the files through the executor
-	std::function<set<idx_t>(const std::function<unique_ptr<QueryResult>(string)> &, idx_t, DataFileIndex)>
+	//! The positions a branch deleted from a data file by its delete files, each with the snapshot that deleted it
+	std::function<map<idx_t, idx_t>(const std::function<unique_ptr<QueryResult>(string)> &, idx_t, DataFileIndex)>
 	    deleted_positions;
 	//! Writes a data file of a merged or rebased branch again with its row snapshots above the fork moved by the offset
 	std::function<DuckLakeDataFile(const DuckLakeMergedDataFile &, idx_t, idx_t)> rewrite_merged_data_file;
@@ -431,9 +431,9 @@ public:
 	                const std::function<DuckLakeInlinedTables(const vector<idx_t> &)> &list_inlined_tables,
 	                const std::function<unique_ptr<QueryResult>(string)> &executor,
 	                const std::function<map<idx_t, optional_idx>(const DuckLakeMergedDeleteFile &)> &read_delete_file,
-	                const std::function<vector<idx_t>(TableIndex, const DuckLakeRewriteFile &, bool)> &read_row_ids,
+	                const std::function<DuckLakeStoredRows(TableIndex, const DuckLakeRewriteFile &, bool)> &read_rows,
 	                const std::function<optional_idx(idx_t, idx_t)> &first_deletion_after,
-	                const std::function<set<idx_t>(idx_t, DataFileIndex)> &deleted_positions);
+	                const std::function<map<idx_t, idx_t>(idx_t, DataFileIndex)> &deleted_positions);
 	//! The path a reader takes for a file of a table, from the path its row stores
 	static string StoredFilePath(TableIndex table_id, const DuckLakePath &path,
 	                             const std::function<string(TableIndex)> &known_path,

@@ -1,0 +1,208 @@
+# name: test/sql/branches/branch_rebase_resolve_rows_deleted_again.test
+# description: rows main brought back and deleted again stay with the branch, whether their snapshots expired or not
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the table f has the id 1, i has the id 2 and keeps its rows inlined
+foreach name f i
+
+statement ok
+CREATE TABLE dl.{name} (id INTEGER, v VARCHAR)
+
+endloop
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'i')
+
+foreach name f i
+
+statement ok
+INSERT INTO dl.{name} SELECT i, 'fork' FROM range(1, 6) r(i)
+
+endloop
+
+foreach branch a b c
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# the version of a of the row 1 has a file of its own
+foreach name f i
+
+statement ok
+DELETE FROM dl.{name} WHERE id <= 3
+
+statement ok
+UPDATE a.{name} SET v = 'a' WHERE id = 1
+
+statement ok
+UPDATE a.{name} SET v = 'a' WHERE id IN (2, 3)
+
+foreach branch b c
+
+statement ok
+UPDATE {branch}.{name} SET v = '{branch}' WHERE id <= 2
+
+endloop
+
+endloop
+
+foreach branch a b c
+
+statement ok
+DETACH {branch}
+
+endloop
+
+foreach call rebase_branch('dl','b' rebase_branch('dl','c' merge_branch('dl','a'
+
+statement ok
+CALL ducklake_{call}, resolve_tables => MAP {1: 'prefer_branch', 2: 'prefer_branch'})
+
+endloop
+
+# b changes the rows 4 and 5 behind its rebase
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'b', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name f i
+
+statement ok
+UPDATE b.{name} SET v = 'b' WHERE id >= 4
+
+endloop
+
+statement ok
+DETACH b
+
+# main deletes the rows 1 and 2 again and updates the row 4, and the row 5 of f with an inlined deletion
+foreach name f i
+
+statement ok
+DELETE FROM dl.{name} WHERE id <= 2
+
+statement ok
+UPDATE dl.{name} SET v = 'main' WHERE id = 4
+
+endloop
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'f')
+
+statement ok
+UPDATE dl.f SET v = 'main' WHERE id = 5
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1
+----
+1
+
+query TT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM dl.f), (SELECT list(id || ' ' || v ORDER BY id) FROM dl.i)
+----
+[3 a, 4 main, 5 main]	[3 a, 4 main, 5 fork]
+
+# at the head of main the rows 1 and 2 are deleted as at the fork, only the rows 4 and 5 were changed on both sides
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'b') ORDER BY ALL
+----
+1	[main, prefer_main, prefer_branch]
+2	[main, prefer_main, prefer_branch]
+
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'c') ORDER BY ALL
+----
+1	[main, both]
+2	[main, both]
+
+statement error
+CALL ducklake_rebase_branch('dl', 'b', resolve_tables => MAP {1: 'both', 2: 'prefer_main'})
+----
+Cannot rebase branch "b", table 1 cannot take both: snapshot 12 of the branch and snapshot 18 of main both deleted position 3 of data file 0, and snapshot 12 of the branch also inserted into the table
+
+statement error
+CALL ducklake_rebase_branch('dl', 'b', resolve_tables => MAP {1: 'prefer_main', 2: 'both'})
+----
+Cannot rebase branch "b", table 2 cannot take both: snapshot 13 of the branch and snapshot 20 of main both deleted the inlined row with the id 3, and snapshot 13 of the branch also inserted into the table
+
+query IIT
+SELECT source_snapshot, snapshot, resolved FROM ducklake_rebase_branch('dl', 'b',
+    resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_main'})
+----
+10	22	{prefer_main=[1]}
+11	23	{prefer_main=[2]}
+12	24	{prefer_main=[1]}
+13	25	{prefer_main=[2]}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'b', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM b.f), (SELECT list(id || ' ' || v ORDER BY id) FROM b.i)
+----
+[1 b, 2 b, 3 a, 4 main, 5 main]	[1 b, 2 b, 3 a, 4 main, 5 b]
+
+statement ok
+DETACH b
+
+# the snapshots that showed the two rows on main expire with what they alone read
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => range(12, 19))
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE table_id = 1 AND branch_id = 0 AND snapshot_id = 12),
+    (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id BETWEEN 12 AND 18)
+----
+0	0
+
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'c') ORDER BY ALL
+----
+1	[main, both]
+2	[main, both]
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved FROM ducklake_merge_branch('dl', 'c',
+    resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_main'})
+----
+11	24	NULL	{prefer_main=[1]}
+12	25	NULL	{prefer_main=[2]}
+
+query TT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM dl.f), (SELECT list(id || ' ' || v ORDER BY id) FROM dl.i)
+----
+[1 c, 2 c, 3 a, 4 main, 5 main]	[1 c, 2 c, 3 a, 4 main, 5 fork]
+
+query II
+SELECT (SELECT count(*) FROM dl.f), (SELECT count(*) FROM dl.i)
+----
+5	5
+
+# main holds the rows now, so they are in doubt for b
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'b') ORDER BY ALL
+----
+1	[main, prefer_main, prefer_branch]
+2	[main, prefer_main, prefer_branch]
+
+statement ok
+DETACH dl

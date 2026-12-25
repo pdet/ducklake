@@ -1,0 +1,206 @@
+# name: test/sql/branches/branch_rebase_resolve_rows.test
+# description: a rebase with prefer_main or prefer_branch gives the rows both sides changed to one side
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables m, b, im and ib have the ids 1 to 4, im and ib keep their rows inlined
+foreach name m b im ib
+
+statement ok
+CREATE TABLE dl.{name} (id INTEGER, v VARCHAR)
+
+endloop
+
+foreach name im ib
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => '{name}')
+
+endloop
+
+foreach name m b im ib
+
+statement ok
+INSERT INTO dl.{name} SELECT i, 'fork' FROM range(1, 8) r(i)
+
+endloop
+
+# the branch continues from snapshot 8
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# both sides change the rows 1 to 4, main alone the row 5, the branch alone 6 and nobody 7
+foreach name m b im ib
+
+statement ok
+UPDATE dl.{name} SET v = 'main' WHERE id IN (1, 3, 5)
+
+statement ok
+DELETE FROM dl.{name} WHERE id IN (2, 4)
+
+statement ok
+UPDATE dev.{name} SET v = 'branch' WHERE id IN (1, 2, 6)
+
+statement ok
+DELETE FROM dev.{name} WHERE id IN (3, 4)
+
+endloop
+
+statement ok
+DETACH dev
+
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	[main, prefer_main, prefer_branch]
+2	[main, prefer_main, prefer_branch]
+3	[main, prefer_main, prefer_branch]
+4	[main, prefer_main, prefer_branch]
+
+query IITTIT
+SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_branch', 3: 'prefer_main', 4: 'prefer_branch'})
+----
+9	18	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	1	{prefer_main=[1]}
+10	19	{tables_deleted_from=[1]}	NULL	0	{prefer_main=[1]}
+11	20	{tables_inserted_into=[2], tables_deleted_from=[2], tables_resolved_prefer_branch=[2]}	NULL	1	{prefer_branch=[2]}
+12	21	{tables_deleted_from=[2], tables_resolved_prefer_branch=[2]}	NULL	0	{prefer_branch=[2]}
+13	22	{inlined_insert=[3], inlined_delete=[3]}	NULL	0	{prefer_main=[3]}
+14	23	{inlined_delete=[3]}	NULL	0	{prefer_main=[3]}
+15	24	{inlined_insert=[4], inlined_delete=[4], tables_resolved_prefer_branch=[4]}	NULL	0	{prefer_branch=[4]}
+16	25	{inlined_delete=[4], tables_resolved_prefer_branch=[4]}	NULL	0	{prefer_branch=[4]}
+
+query IITTIT
+SELECT * FROM ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_branch', 3: 'prefer_main', 4: 'prefer_branch'})
+----
+9	18	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	1	{prefer_main=[1]}
+10	19	{tables_deleted_from=[1]}	NULL	0	{prefer_main=[1]}
+11	20	{tables_inserted_into=[2], tables_deleted_from=[2], tables_resolved_prefer_branch=[2]}	NULL	1	{prefer_branch=[2]}
+12	21	{tables_deleted_from=[2], tables_resolved_prefer_branch=[2]}	NULL	0	{prefer_branch=[2]}
+13	22	{inlined_insert=[3], inlined_delete=[3]}	NULL	0	{prefer_main=[3]}
+14	23	{inlined_delete=[3]}	NULL	0	{prefer_main=[3]}
+15	24	{inlined_insert=[4], inlined_delete=[4], tables_resolved_prefer_branch=[4]}	NULL	0	{prefer_branch=[4]}
+16	25	{inlined_delete=[4], tables_resolved_prefer_branch=[4]}	NULL	0	{prefer_branch=[4]}
+
+# main reads what it read before
+query TTTT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM dl.m), (SELECT list(id || ' ' || v ORDER BY id) FROM dl.b),
+    (SELECT list(id || ' ' || v ORDER BY id) FROM dl.im), (SELECT list(id || ' ' || v ORDER BY id) FROM dl.ib)
+----
+[1 main, 3 main, 5 main, 6 fork, 7 fork]	[1 main, 3 main, 5 main, 6 fork, 7 fork]	[1 main, 3 main, 5 main, 6 fork, 7 fork]	[1 main, 3 main, 5 main, 6 fork, 7 fork]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query TTTT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM dev.m), (SELECT list(id || ' ' || v ORDER BY id) FROM dev.b),
+    (SELECT list(id || ' ' || v ORDER BY id) FROM dev.im), (SELECT list(id || ' ' || v ORDER BY id) FROM dev.ib)
+----
+[1 main, 3 main, 5 main, 6 branch, 7 fork]	[1 branch, 2 branch, 5 main, 6 branch, 7 fork]	[1 main, 3 main, 5 main, 6 branch, 7 fork]	[1 branch, 2 branch, 5 main, 6 branch, 7 fork]
+
+# m and im show no version of the branch of a row in doubt, in b and ib the version of main goes with its first change
+query IITIT
+SELECT snapshot_id, rowid, change_type, id, v FROM ducklake_table_changes('dev', 'main', 'm', 18, 25) ORDER BY ALL
+----
+18	5	update_postimage	6	branch
+18	5	update_preimage	6	fork
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, id, v FROM ducklake_table_changes('dev', 'main', 'im', 18, 25) ORDER BY ALL
+----
+22	5	update_postimage	6	branch
+22	5	update_preimage	6	fork
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, id, v FROM ducklake_table_changes('dev', 'main', 'b', 18, 25) ORDER BY ALL
+----
+20	0	update_postimage	1	branch
+20	0	update_preimage	1	main
+20	1	insert	2	branch
+20	5	update_postimage	6	branch
+20	5	update_preimage	6	fork
+21	2	delete	3	main
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, id, v FROM ducklake_table_changes('dev', 'main', 'ib', 18, 25) ORDER BY ALL
+----
+24	0	update_postimage	1	branch
+24	0	update_preimage	1	main
+24	1	insert	2	branch
+24	5	update_postimage	6	branch
+24	5	update_preimage	6	fork
+25	2	delete	3	main
+
+statement ok
+DETACH dev
+
+# the lists of the branch keep the answer that can have brought rows back, the snapshot of the rebase every answer
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 16
+ORDER BY branch_id, snapshot_id
+----
+0	17	inlined_delete:4
+0	18	created_branch:"dev",dropped_branch:"dev",resolved_prefer_main:1,resolved_prefer_main:3,resolved_prefer_branch:2,resolved_prefer_branch:4
+1	17	NULL
+2	18	inserted_into_table:1,deleted_from_table:1
+2	19	deleted_from_table:1
+2	20	inserted_into_table:2,deleted_from_table:2,resolved_prefer_branch:2
+2	21	deleted_from_table:2,resolved_prefer_branch:2
+2	22	inlined_insert:3,inlined_delete:3
+2	23	inlined_delete:3
+2	24	inlined_insert:4,inlined_delete:4,resolved_prefer_branch:4
+2	25	inlined_delete:4,resolved_prefer_branch:4
+
+# the merge needs no answer and gives main what a merge with the answers had given it
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved FROM ducklake_merge_branch('dl', 'dev')
+----
+18	19	NULL	{}
+19	20	NULL	{}
+20	21	NULL	{}
+21	22	NULL	{}
+22	23	NULL	{}
+23	24	NULL	{}
+24	25	NULL	{}
+25	26	NULL	{}
+
+query TTTT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM dl.m), (SELECT list(id || ' ' || v ORDER BY id) FROM dl.b),
+    (SELECT list(id || ' ' || v ORDER BY id) FROM dl.im), (SELECT list(id || ' ' || v ORDER BY id) FROM dl.ib)
+----
+[1 main, 3 main, 5 main, 6 branch, 7 fork]	[1 branch, 2 branch, 5 main, 6 branch, 7 fork]	[1 main, 3 main, 5 main, 6 branch, 7 fork]	[1 branch, 2 branch, 5 main, 6 branch, 7 fork]
+
+query TIII
+SELECT 'm', count(*), min(id), max(id) FROM dl.m UNION ALL SELECT 'b', count(*), min(id), max(id) FROM dl.b
+UNION ALL SELECT 'im', count(*), min(id), max(id) FROM dl.im UNION ALL SELECT 'ib', count(*), min(id), max(id) FROM dl.ib
+ORDER BY 1
+----
+b	5	1	7
+ib	5	1	7
+im	5	1	7
+m	5	1	7
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+statement ok
+DETACH dl

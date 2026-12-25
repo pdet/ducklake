@@ -402,18 +402,18 @@ static DuckLakeFileData RewriteFileData(const DuckLakeRewriteFile &file) {
 	return file_data;
 }
 
-vector<idx_t> DuckLakeDeleteFileWriter::ReadStoredRowIds(ClientContext &context, const DuckLakeRewriteFile &file,
-                                                         bool required) {
-	vector<idx_t> row_ids;
+DuckLakeStoredRows DuckLakeDeleteFileWriter::ReadStoredRows(ClientContext &context, const DuckLakeRewriteFile &file,
+                                                            bool required) {
+	DuckLakeStoredRows rows;
 	auto read_row = [&](idx_t, idx_t row_id) {
-		row_ids.push_back(row_id);
+		rows.row_ids.push_back(row_id);
 	};
 	if (required) {
-		DuckLakeInsert::ScanStoredRowIds(context, RewriteFileData(file), read_row);
+		DuckLakeInsert::ScanStoredRowIds(context, RewriteFileData(file), read_row, rows.snapshots);
 	} else {
-		DuckLakeInsert::TryScanStoredRowIds(context, RewriteFileData(file), read_row);
+		DuckLakeInsert::TryScanStoredRowIds(context, RewriteFileData(file), read_row, rows.snapshots);
 	}
-	return row_ids;
+	return rows;
 }
 
 namespace {
@@ -672,15 +672,15 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 			DuckLakeInsert::ScanStoredRowIds(context, RewriteFileData(output), read_row);
 		}
 		deletions.Finalize();
+		if (deletions.Count() == 0 && inlined_ended_rows == 0) {
+			continue;
+		}
 		if (output.branch_deletes) {
 			// the successor of the delete file of the branch takes them in, a data file keeps one
 			auto &left_out = rewrite.left_out_rows[output.data_file_id];
 			deletions.ForEach([&](const PositionWithSnapshot &deletion) {
 				left_out.emplace(NumericCast<idx_t>(deletion.position), NumericCast<idx_t>(deletion.snapshot_id));
 			});
-			continue;
-		}
-		if (deletions.Count() == 0 && inlined_ended_rows == 0) {
 			continue;
 		}
 		last_snapshot = MaxValue(last_snapshot, deletions.MaxSnapshot());
