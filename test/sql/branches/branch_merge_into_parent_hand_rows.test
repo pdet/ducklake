@@ -92,6 +92,24 @@ SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'd
 ----
 Corrupt DuckLake - branch "kid" continues from snapshot 3, which branch "dev" does not hold
 
+# by hand main and dev have other names, a call that names side is told the name of dev and not its missing rows
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = CASE branch_id WHEN 0 THEN 'trunk' ELSE 'd''v' END WHERE branch_id < 2
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'side')
+----
+Cannot merge branch "kid" into "side", it continues from "d'v" and is merged there with into_branch => 'd''v'
+
+# the row of main is main under every name
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'side', into_branch => 'main', dry_run => true)
+----
+1
+
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = CASE branch_id WHEN 0 THEN 'main' ELSE 'dev' END WHERE branch_id < 2
+
 statement ok
 UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE branch_id = 99
 
