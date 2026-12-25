@@ -801,20 +801,25 @@ static vector<unique_ptr<LogicalOperator>> PlanInverseAlters(Binder &binder, Duc
 	auto &catalog = transaction.GetCatalog();
 	BoundAtClause previous("version", Value::BIGINT(NumericCast<int64_t>(commit.snapshot.snapshot_id - 1)));
 	auto previous_snapshot = transaction.GetSnapshot(&previous);
-	vector<unique_ptr<LogicalOperator>> steps;
+	string refusal;
+	// an ALTER of any table that has no inverse is told ahead of what later commits did
+	map<TableIndex, vector<unique_ptr<AlterInfo>>> inverse_alters;
 	for (auto &table_id : altered_tables) {
 		auto &before = catalog.GetEntryById(transaction, previous_snapshot, table_id)->Cast<DuckLakeTableEntry>();
 		auto &after = catalog.GetEntryById(transaction, commit.snapshot, table_id)->Cast<DuckLakeTableEntry>();
-		string refusal;
 		auto alters = GetInverseAlters(commit, before, after, refusal);
 		if (!refusal.empty()) {
 			DuckLakeTransaction::ThrowCannotCherryPick(commit, refusal);
 		}
-		if (alters.empty()) {
-			// the commit left the table as it was
-			continue;
+		// a table that the commit left as it was has nothing to undo
+		if (!alters.empty()) {
+			inverse_alters.emplace(table_id, std::move(alters));
 		}
-		auto &table = GetAttachedTable(transaction, commit, table_id);
+	}
+	vector<unique_ptr<LogicalOperator>> steps;
+	for (auto &entry : inverse_alters) {
+		auto &after = catalog.GetEntryById(transaction, commit.snapshot, entry.first)->Cast<DuckLakeTableEntry>();
+		auto &table = GetAttachedTable(transaction, commit, entry.first);
 		auto later_alters = GetInverseAlters(commit, after, table, refusal);
 		if (table.name.GetIdentifierName() != after.name.GetIdentifierName() || !later_alters.empty() ||
 		    !refusal.empty()) {
@@ -823,7 +828,7 @@ static vector<unique_ptr<LogicalOperator>> PlanInverseAlters(Binder &binder, Duc
 			    StringUtil::Format("table %s was altered since, undo that first or alter the table by a statement",
 			                       table.name));
 		}
-		for (auto &alter : alters) {
+		for (auto &alter : entry.second) {
 			steps.push_back(
 			    PlanStepResult(binder, table, make_uniq<LogicalAlter>(std::move(alter)), DConstants::INVALID_INDEX));
 		}

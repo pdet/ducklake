@@ -100,11 +100,6 @@ the sort key or the name of a column in the sort key of table "t", which a rever
 
 endloop
 
-statement error
-CALL ducklake_revert('lake', 10)
-----
-another column the name of column "a" of table "c", which a revert does not undo yet, ALTER TABLE .. RENAME COLUMN does
-
 # snapshot 12 renames a column, a later ALTER of the table holds its revert back until a statement takes it back
 statement ok
 CREATE TABLE lake.r (i INTEGER, v VARCHAR DEFAULT {'k': now()}::VARCHAR)
@@ -163,6 +158,15 @@ statement error
 CALL ducklake_revert('lake', 20)
 ----
 it holds the change dropped_table:6, CREATE TABLE .. AS FROM .. AT (VERSION => 19) writes its rows again
+
+# snapshot 21 alters the other table of snapshot 10, the exchanged names are told ahead of it
+statement ok
+COMMENT ON TABLE lake.t IS 'later'
+
+statement error
+CALL ducklake_revert('lake', 10)
+----
+another column the name of column "a" of table "c", which a revert does not undo yet, ALTER TABLE .. RENAME COLUMN does
 
 statement ok
 DETACH lake
