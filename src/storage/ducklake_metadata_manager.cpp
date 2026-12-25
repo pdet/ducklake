@@ -7754,10 +7754,9 @@ map<idx_t, DuckLakeOverwrittenDeleteFile> DuckLakeMetadataManager::GetDeleteFile
 		// a branch has the delete file that its file list chose, with the branch and the begin of that file
 		set<idx_t> unlisted_files = data_file_ids;
 		for (auto &file_entry : GetFilesForTable(table, snapshot, nullptr, false)) {
-			unlisted_files.erase(file_entry.file_id.index);
 			// a data file whose rows an ancestor deleted inline has an entry without a delete file
 			bool has_deletes = file_entry.delete_file_id.IsValid() || !file_entry.inherited_inlined_deletions.empty();
-			if (!has_deletes || data_file_ids.count(file_entry.file_id.index) == 0) {
+			if (unlisted_files.erase(file_entry.file_id.index) == 0 || !has_deletes) {
 				continue;
 			}
 			auto &delete_file = result[file_entry.file_id.index];
