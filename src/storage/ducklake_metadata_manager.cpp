@@ -1990,14 +1990,14 @@ string DuckLakeMetadataManager::MergedDeleteFileQuery(idx_t delete_file_id) {
 
 string DuckLakeMetadataManager::DataFileDeleteFilesQuery(idx_t branch_id, DataFileIndex data_file_id) {
 	return MainDeleteFilesSelect() + StringUtil::Format("WHERE file.data_file_id = %llu AND event.branch_id = %llu\n"
-	                                                    "ORDER BY file.delete_file_id;",
+	                                                    "ORDER BY file.delete_file_id ASC;",
 	                                                    data_file_id.index, branch_id);
 }
 
 string DuckLakeMetadataManager::InlinedDeletionPositionsQuery(const Identifier &deletion_table, idx_t branch_id,
                                                               DataFileIndex data_file_id) {
 	return StringUtil::Format("SELECT row_id FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND file_id = %llu "
-	                          "ORDER BY row_id;",
+	                          "ORDER BY row_id ASC;",
 	                          deletion_table, branch_id, data_file_id.index);
 }
 
@@ -2106,7 +2106,7 @@ string DuckLakeMetadataManager::SnapshotRecordQuery(idx_t branch_id, idx_t snaps
 
 string DuckLakeMetadataManager::SnapshotFileIdsQuery(idx_t branch_id, idx_t after_snapshot) {
 	return StringUtil::Format("SELECT snapshot_id, next_file_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE "
-	                          "branch_id = %llu AND snapshot_id > %llu ORDER BY snapshot_id;",
+	                          "branch_id = %llu AND snapshot_id > %llu ORDER BY snapshot_id ASC;",
 	                          branch_id, after_snapshot);
 }
 
@@ -2299,7 +2299,7 @@ SELECT event.is_delete, file.data_file_id, file.row_id_start, file.record_count,
 FROM {METADATA_CATALOG}.ducklake_file_visibility event
 JOIN {METADATA_CATALOG}.ducklake_data_file file ON file.data_file_id = event.data_file_id
 WHERE event.branch_id = %llu AND event.table_id = %llu AND event.snapshot_id = %llu
-ORDER BY file.data_file_id;)",
+ORDER BY file.data_file_id ASC;)",
 	                          table_id.index, branch_id, table_id.index, snapshot_id);
 }
 
@@ -2365,7 +2365,7 @@ string DuckLakeMetadataManager::MergedInlinedDeletionRowsQuery(const Identifier 
 SELECT branch_id, file_id, row_id, begin_snapshot
 FROM {METADATA_CATALOG}.%s
 WHERE (%s AND begin_snapshot <= %llu) OR (branch_id = %llu AND begin_snapshot > %llu)
-ORDER BY file_id, row_id, begin_snapshot, branch_id;)",
+ORDER BY file_id ASC, row_id ASC, begin_snapshot ASC, branch_id ASC;)",
 	                          deletion_table, ChainConjunct(merge.source, "", "begin_snapshot"), merge.head,
 	                          merge.branch.parent_id.GetIndex(), merge.branch.parent_branch_snapshot.GetIndex());
 }
@@ -2399,7 +2399,7 @@ WHERE file.data_file_id IN (%s)
   AND NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_delete_file_visibility ended
                   WHERE ended.delete_file_id = file.delete_file_id AND ended.branch_id = %llu
                     AND ended.is_delete = TRUE)
-ORDER BY file.delete_file_id;)",
+ORDER BY file.delete_file_id ASC;)",
 	                          branch_id, GenerateIDList(data_files), branch_id);
 }
 
