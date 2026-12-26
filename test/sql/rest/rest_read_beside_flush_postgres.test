@@ -37,7 +37,7 @@ statement ok
 COPY (SELECT unnest([1, 2]) AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet'
 
 # a table has 1 and 2 in an added file, whose mapping is read behind the list of the files, and inlines 3 and 4
-foreach tbl scanned inserted deleted altered branched
+foreach tbl scanned inserted deleted altered branched shared
 
 statement ok
 CREATE TABLE dl.{tbl} (i INTEGER)
@@ -76,6 +76,10 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_dev (METADATA_SCHEMA '{schema}', METADATA_CATALOG 'dev_meta',
     META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev')
 
+# an attach that names no level reads at the level of the metadata catalog that it shares with dl
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_shared (METADATA_SCHEMA '{schema}', METADATA_CATALOG 'dl_meta')
+
 statement ok
 SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl'))
 
@@ -86,12 +90,19 @@ SET VARIABLE dev_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl_dev',
     port := regexp_extract('{rest_uri}', ':([0-9]+)/', 1)::UBIGINT))
 
 statement ok
+SET VARIABLE shared_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl_shared',
+    port := regexp_extract('{rest_uri}', ':([0-9]+)/', 1)::UBIGINT))
+
+statement ok
 ATTACH 'ducklake:rest:{rest_uri}' AS lake
 
 statement ok
 ATTACH 'ducklake:rest:' || getvariable('dev_uri') AS lake_dev (BRANCH 'dev')
 
-foreach catalog,tbl lake,scanned lake,merged lake_dev,branched
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('shared_uri') AS lake_shared
+
+foreach catalog,tbl lake,scanned lake,merged lake_dev,branched lake_shared,shared
 
 statement ok
 CREATE VIEW {tbl}_answer AS SELECT list(i ORDER BY i)::VARCHAR AS answer FROM {catalog}.{tbl}
@@ -138,7 +149,7 @@ CREATE VIEW {schema}.ducklake_data_file AS
     SELECT * FROM {schema}.ducklake_data_file_rows WHERE (SELECT {schema}.hold_scan())', prepare=FALSE)
 
 # another attach commits while the server is between the files and the inlined rows of a table
-foreach tbl scanned inserted deleted altered branched merged
+foreach tbl scanned inserted deleted altered branched shared merged
 
 statement ok
 {arm}
@@ -206,8 +217,9 @@ deleted	[1, 2, 3, 4]
 inserted	[1, 2, 3, 4]
 merged	[1, 2, 3, 4]
 scanned	[1, 2, 3, 4]
+shared	[1, 2, 3, 4]
 
-foreach catalog lake lake_dev
+foreach catalog lake lake_dev lake_shared
 
 statement ok
 DETACH {catalog}
@@ -217,7 +229,7 @@ endloop
 statement ok
 SELECT * FROM ducklake_rest_stop(regexp_extract('{rest_uri}', '^(.*://[^/]+)', 1))
 
-foreach catalog dl dl_dev other
+foreach catalog dl_shared dl dl_dev other
 
 statement ok
 DETACH {catalog}

@@ -631,7 +631,8 @@ static void ReadBesideFlushes(DuckLakeRESTRequest &request, DuckLakeTableEntry &
 	auto &metadata_manager = request.GetMetadataManager();
 	auto &transaction = *request.transaction;
 	auto table_id = table.GetTableId();
-	if (metadata_manager.IsRemote() || !metadata_manager.ShowsConcurrentCommits() ||
+	if (metadata_manager.IsRemote() ||
+	    !(metadata_manager.CommitsEachStatement() || metadata_manager.MetadataCatalogIsReadCommitted()) ||
 	    (table.GetInlinedDataTables().empty() &&
 	     metadata_manager.GetInlinedDeletionTableName(table_id, snapshot).empty())) {
 		// all statements read the same state, or the table has nothing that a flush moves
