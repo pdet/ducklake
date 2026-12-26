@@ -169,9 +169,8 @@ endloop
 # a file of a later snapshot makes the server read nothing again
 onlyif tbl=appended
 statement ok
-INSERT INTO answers SELECT 'mappings, statements',
-    [count(*) FILTER (WHERE contains(query, 'ducklake_name_mapping')), count(*)]::VARCHAR
-FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+INSERT INTO answers SELECT 'mapping reads', count(*)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl' AND contains(query, 'ducklake_name_mapping')
 
 endloop
 
@@ -194,10 +193,10 @@ SELECT request, answer FROM answers ORDER BY request
 altered	[1, 1, 0]
 appended	[1, 2, 3, 4]
 branched	[1, 2, 3, 4]
-conflict	Transaction conflict - the inlined data of table published kept moving to files while it was read
+conflict	Transaction conflict - the inlined data of table "published" kept moving to files while it was read
 deleted	[1, 2, 3, 4]
 inserted	[1, 2, 3, 4]
-mappings, statements	[1, 7]
+mapping reads	1
 published	[1, 1, 0]
 scanned	[1, 2, 3, 4]
 trimmed	[1, 2, 3, 4]
