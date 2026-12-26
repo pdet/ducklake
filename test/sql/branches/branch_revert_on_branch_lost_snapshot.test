@@ -1,0 +1,73 @@
+# name: test/sql/branches/branch_revert_on_branch_lost_snapshot.test
+# description: a revert through a branch takes back inlined rows written after the catalog lost a snapshot
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE ducklake.scratch (i INTEGER)
+
+statement ok
+CREATE TABLE ducklake.approved (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('ducklake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.scratch VALUES (1)
+
+# dev holds the tables of this schema version from here on
+query II
+SELECT (SELECT count(*) FROM dev.scratch), (SELECT count(*) FROM dev.approved)
+----
+1	0
+
+# the catalog loses the snapshot of this insert and the table of its row
+statement ok
+SET VARIABLE lost = (SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1)
+
+set variable lost <variable:lost>
+
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id = 3 AND branch_id = 1
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 3 AND branch_id = 1
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1
+
+statement ok
+DROP TABLE meta."{lost}"
+
+# this commit takes the snapshot and the schema version of the lost one
+statement ok
+INSERT INTO other.approved VALUES (1), (2)
+
+query TTIII
+CALL ducklake_revert('dev', 3)
+----
+main	approved	0	0	2
+
+query II
+SELECT (SELECT count(*) FROM dev.approved), (SELECT count(*) FROM other.approved)
+----
+0	0
+
+include test/template/branch_write_invariants.test_template

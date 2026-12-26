@@ -436,6 +436,10 @@ static DuckLakeTableEntry &GetPickedTable(DuckLakeTransaction &transaction, cons
 //! Fails where the entry of the table lacks an inlined data table of the transaction, its scans would miss the rows
 static void CheckInlinedDataTables(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
                                    const DuckLakeTableEntry &table) {
+	if (transaction.GetCatalog().OnBranch()) {
+		// the scans of a branch attach take the list from the catalog and not from the entry
+		return;
+	}
 	// an entry loaded behind a flush or an ALTER of another transaction lacks the inlined data tables it dropped
 	auto missing_tables = transaction.GetMetadataManager().GetInlinedTableNames(table.GetTableId());
 	for (auto &inlined_table : table.GetInlinedDataTables()) {

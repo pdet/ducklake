@@ -655,6 +655,7 @@
         "test/sql/branches/branch_revert_inlined_later_commits.test",
         "test/sql/branches/branch_revert_inlined_superseded.test",
         "test/sql/branches/branch_revert_on_branch_inlined.test",
+        "test/sql/branches/branch_revert_on_branch_lost_snapshot.test",
         "test/sql/branches/branch_revert_undated_cumulative.test"
       ]
     },
