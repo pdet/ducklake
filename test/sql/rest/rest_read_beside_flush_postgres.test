@@ -231,10 +231,13 @@ CALL postgres_execute('pg', 'DROP TABLE {schema}.ducklake_inlined_data_1_1')
 
 loop i 0 26
 
-query I
-SELECT status FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl/tables/1/scan', '{}')
+query II
+SELECT scan.status, feed.status
+FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl/tables/1/scan', '{}') scan,
+    ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl/tables/1/changes',
+        '{"changes": "insertions", "start_snapshot_id": 0}') feed
 ----
-404
+404	404
 
 endloop
 
