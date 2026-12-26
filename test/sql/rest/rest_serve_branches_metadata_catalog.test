@@ -1,0 +1,197 @@
+# name: test/sql/rest/rest_serve_branches_metadata_catalog.test
+# description: The metadata catalog of a served DuckLake becomes that of another one under the clients of its branches
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+# two DuckLakes with branches of the same names and ids, the one that is attached as lake has the metadata catalog meta
+foreach name,row other,700 lake,1
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{name}.db' AS lake (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{name}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT {row} AS i
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+CALL ducklake_create_branch('lake', 'late')
+
+endloop
+
+statement ok
+SET VARIABLE lake_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+
+set variable lake_uri <variable:lake_uri>
+
+statement ok
+CREATE MACRO prefix_of(branch) AS TABLE SELECT response->>'$.overrides.prefix'
+FROM ducklake_rest_request('{lake_uri}', 'GET', '/v1/config?catalog=lake&serve_branch=true&branch=' || branch, '')
+
+statement ok
+SET VARIABLE dev_prefix = (FROM prefix_of('dev'))
+
+set variable dev_prefix <variable:dev_prefix>
+
+statement ok
+SET VARIABLE late_prefix = (FROM prefix_of('late'))
+
+set variable late_prefix <variable:late_prefix>
+
+statement ok
+ATTACH 'ducklake:rest:{lake_uri}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+# the metadata catalog alone is detached, becomes that of the other DuckLake and is its own again
+statement ok
+DETACH meta
+
+statement error
+FROM dev.t
+----
+Catalog "meta" does not exist!
+
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS meta (TYPE duckdb)
+
+statement error
+FROM dev.t
+----
+No branch of the DuckLake that is served under "lake" has the prefix "lake~1~
+
+statement error
+ATTACH 'ducklake:rest:{lake_uri}' AS refused (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+----
+No branch of the DuckLake that is served under "lake" has the prefix "lake~1~
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_lake.db' AS meta (TYPE duckdb)
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10]
+
+# the other DuckLake takes the name while requests run, a list of the branches takes more than a second here
+statement ok
+ALTER TABLE meta.ducklake_branch RENAME TO ducklake_branch_rows
+
+statement ok
+CREATE VIEW meta.ducklake_branch AS SELECT * FROM meta.ducklake_branch_rows WHERE (SELECT sleep_ms(1500)) IS NULL
+
+concurrentloop i 0 3
+
+# the first request at late looks for its branch, the one at dev has a branch that is attached and waits behind it
+onlyif i=0
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{lake_uri}', 'GET', '/v1/{late_prefix}/metadata', '')
+----
+400	DuckLake "lake@late" was detached or attached again while this request ran: run the transaction again
+
+onlyif i=1
+statement ok
+SELECT sleep_ms(400)
+
+onlyif i=1
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{lake_uri}', 'GET', '/v1/{dev_prefix}/metadata', '')
+----
+400	DuckLake "lake@dev" was detached or attached again while this request ran: run the transaction again
+
+onlyif i=2
+statement ok
+SELECT sleep_ms(800)
+
+onlyif i=2
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS lake (
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# the commit below fails for good, also where a rule for the errors of the metadata catalog finds its text
+statement ok
+CALL ducklake_register_metadata_profile('duckdb',
+    '{"commit_errors": [{"pattern": "attached again", "retryable": true}]}')
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db' AS lake (
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DROP VIEW meta.ducklake_branch
+
+statement ok
+ALTER TABLE meta.ducklake_branch_rows RENAME TO ducklake_branch
+
+statement ok
+SET GLOBAL ducklake_max_retry_count = 1
+
+statement ok
+SET GLOBAL ducklake_retry_wait_ms = 4000
+
+# the other DuckLake takes the name between two attempts, the first one fails on the row that this transaction holds
+statement ok holder
+BEGIN
+
+statement ok holder
+UPDATE meta.ducklake_id_counter SET next_file_id = next_file_id
+
+concurrentloop i 0 2
+
+onlyif i=0
+statement error
+INSERT INTO dev.t VALUES (20)
+----
+<REGEX>:.*Failed to commit DuckLake transaction\.\nDuckLake "lake@dev" was detached or attached again while.*
+
+onlyif i=1
+statement ok
+SELECT sleep_ms(1000)
+
+onlyif i=1
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS lake (
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+statement ok holder
+ROLLBACK
+
+# the other DuckLake has the one file that it had
+query II
+SELECT (SELECT list(i) FROM lake.t), (SELECT count(*) FROM meta.ducklake_data_file)
+----
+[700]	1
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db' AS lake (
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM lake.t), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+[1]	[1, 10]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract('{lake_uri}', '^(.*://[^/]+)', 1))
