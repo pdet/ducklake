@@ -268,10 +268,13 @@ static void CastInlinedData(ClientContext &context, DuckLakeInlinedData &inlined
 		DataChunk casted_chunk;
 		casted_chunk.Initialize(context, new_types);
 		for (idx_t col_idx = 0; col_idx < chunk.ColumnCount(); col_idx++) {
-			if (existing_types[col_idx] != new_types[col_idx]) {
+			if (existing_types[col_idx] == new_types[col_idx]) {
+				casted_chunk.data[col_idx].Reference(chunk.data[col_idx]);
+			} else if (VectorOperations::HasNotNull(chunk.data[col_idx])) {
 				VectorOperations::Cast(context, chunk.data[col_idx], casted_chunk.data[col_idx], chunk.size());
 			} else {
-				casted_chunk.data[col_idx].Reference(chunk.data[col_idx]);
+				// structs without a common field have no cast, a column of NULL values needs none
+				ConstantVector::SetNull(casted_chunk.data[col_idx], count_t(chunk.size()));
 			}
 		}
 		casted_chunk.SetChildCardinality(chunk.size());
@@ -1673,9 +1676,12 @@ void DuckLakeTransaction::FlushChanges(ClientContext &context) {
 	}
 	try {
 		state->local_changes.RecomputeOutdatedStats(context);
-	} catch (...) {
+	} catch (std::exception &) {
 		// a failed commit never reaches the rollback, so the files of the transaction go here
-		CleanupFiles();
+		try {
+			CleanupFiles();
+		} catch (std::exception &) { // NOLINT
+		}
 		throw;
 	}
 	auto retry_config = DuckLakeRetryConfig::FromContext(context);

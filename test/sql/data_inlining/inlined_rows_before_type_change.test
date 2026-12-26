@@ -71,6 +71,33 @@ SELECT count(*) FROM dl.t WHERE f = 0.1::FLOAT AND ts > TIMESTAMPTZ '2024-01-15 
 ----
 2
 
+# structs without a common field have no cast, NULL values need none
+statement ok
+CREATE TABLE dl.n (s STRUCT(a INTEGER))
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.n VALUES (NULL)
+
+statement ok
+ALTER TABLE dl.n ALTER COLUMN s TYPE STRUCT(b INTEGER)
+
+statement ok
+INSERT INTO dl.n VALUES (NULL)
+
+statement ok
+ALTER TABLE dl.n ALTER COLUMN s TYPE STRUCT(c INTEGER)
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM dl.n WHERE s IS NULL
+----
+2
+
 # a value that the new type cannot hold fails the commit, stored it would make the table unreadable
 statement ok
 CREATE TABLE dl.j (v VARCHAR)
