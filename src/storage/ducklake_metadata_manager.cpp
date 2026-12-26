@@ -4126,7 +4126,7 @@ WHERE table_id = %d AND %s)",
 		table.branch_id = row.GetValue<idx_t>(2);
 		VerifyInlinedTableName(table.table_name, table_id, table.branch_id, table.schema_version);
 		if (DuckLakeTableEntry::IsCurrentInlinedDataTable(table.schema_version, OptIdx(row, 3))) {
-			// the table entry of the reader holds the columns of a current table
+			// a current table has the columns of the table at the snapshot
 			table.schema_version = DConstants::INVALID_INDEX;
 		}
 		tables.push_back(std::move(table));
