@@ -599,7 +599,7 @@ static bool AnswerAggregates(DuckLakeRESTRequest &request, DuckLakeTableEntry &t
 	return all_answered;
 }
 
-//! Whether the snapshot shows a file from the next id on, which a flush wrote since, the next id moves behind it
+//! Whether the snapshot shows a file with the next id or a later one, moves the next id behind it
 static bool FindFlushedFile(DuckLakeMetadataManager &metadata_manager, TableIndex table_id, DuckLakeSnapshot snapshot,
                             idx_t &next_file_id) {
 	auto query = StringUtil::Format(R"(
@@ -612,7 +612,8 @@ FROM (
 WHERE table_id = %d AND file_id >= %d AND begin_snapshot <= {SNAPSHOT_ID})",
 	                                metadata_manager.DataFiles(table_id), metadata_manager.DeleteFiles(table_id),
 	                                table_id.index, next_file_id);
-	auto result = metadata_manager.Query(snapshot, query);
+	// a merge can replace a flushed file meanwhile, one state shows one of the two
+	auto result = metadata_manager.QueryOneState(snapshot, query);
 	result->ThrowIfError("Failed to look for flushed files in DuckLake: ");
 	for (auto &row : *result) {
 		if (!row.IsNull(0)) {

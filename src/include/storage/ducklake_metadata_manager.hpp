@@ -518,6 +518,10 @@ public:
 
 	virtual unique_ptr<QueryResult> Query(DuckLakeSnapshot snapshot, string &query);
 	virtual unique_ptr<QueryResult> Query(string &query);
+	//! Runs a query that reads all of its tables from one state at any isolation level
+	virtual unique_ptr<QueryResult> QueryOneState(DuckLakeSnapshot snapshot, string &query) {
+		return Query(snapshot, query);
+	}
 
 	//! Rvalue sugar so call sites can pass `R"(...)"` and `StringUtil::Format(...)` directly.
 	//! Named-rvalue decays to an lvalue inside, so the virtual dispatch still picks up the

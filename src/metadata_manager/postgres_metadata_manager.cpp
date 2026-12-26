@@ -577,6 +577,13 @@ static string PostgresQuery(const string &remote_query) {
 	                          SQLString(remote_query));
 }
 
+unique_ptr<QueryResult> PostgresMetadataManager::QueryOneState(DuckLakeSnapshot snapshot, string &query) {
+	// DuckDB reads each table of a query with statements of its own, which can see different states
+	SubstituteTransactionPlaceholders(snapshot, query);
+	SubstituteCatalogPlaceholders(query, SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
+	return Query(PostgresQuery(query));
+}
+
 bool PostgresMetadataManager::ProbeMetadataColumns() {
 	// the scanner lists the tables it cached, so the server is asked for the ones a commit created since
 	auto schema = SQLString::ToString(transaction.GetCatalog().MetadataSchemaName().GetIdentifierName());
