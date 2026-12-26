@@ -1396,7 +1396,31 @@
         "test/sql/branches/sqlite_wal_branch_merge_beside_older_retried.test",
         "test/sql/branches/branch_merge_beside_older_answers.test",
         "test/sql/branches/branch_rebase_beside_older_answers.test",
-        "test/sql/branches/branch_rebase_beside_older_reset.test"
+        "test/sql/branches/branch_rebase_beside_older_reset.test",
+        "test/sql/branches/branch_merge_into_reset.test",
+        "test/sql/branches/branch_merge_into_reset_answers.test",
+        "test/sql/branches/branch_merge_into_reset_backup.test",
+        "test/sql/branches/branch_merge_into_reset_both_reset.test",
+        "test/sql/branches/branch_merge_into_reset_children.test",
+        "test/sql/branches/branch_merge_into_reset_expired.test",
+        "test/sql/branches/branch_merge_into_reset_files.test",
+        "test/sql/branches/branch_merge_into_reset_hand_rows.test",
+        "test/sql/branches/branch_merge_into_reset_inlined.test",
+        "test/sql/branches/branch_merge_into_reset_later.test",
+        "test/sql/branches/branch_merge_into_reset_nested.test",
+        "test/sql/branches/branch_merge_into_reset_records.test",
+        "test/sql/branches/branch_merge_into_reset_retried.test",
+        "test/sql/branches/branch_merge_into_reset_rewritten.test",
+        "test/sql/branches/branch_merge_into_reset_tags.test",
+        "test/sql/branches/branch_merge_into_reset_twice.test",
+        "test/sql/branches/branch_rebase_onto_reset.test",
+        "test/sql/branches/sqlite_wal_branch_merge_into_reset_retried.test",
+        "test/sql/branches/branch_rebase_onto_reset_answers.test",
+        "test/sql/branches/branch_merge_into_reset_expired_records.test",
+        "test/sql/branches/branch_merge_into_reset_reads.test",
+        "test/sql/branches/branch_rebase_onto_reset_both.test",
+        "test/sql/branches/branch_merge_into_reset_tagged_records.test",
+        "test/sql/branches/branch_merge_into_reset_merged_before.test"
       ]
     }
   ]

@@ -1,0 +1,187 @@
+# name: test/sql/branches/branch_merge_into_reset_expired_records.test
+# description: a record that stays behind is expired by a commit that lands
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'mark', from_branch => 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+INSERT INTO at_dev.t VALUES (12)
+
+# the record of mark and the insert behind it
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_dev', versions => [4, 5]) ORDER BY ALL
+----
+4
+5
+
+statement ok
+INSERT INTO at_dev.t VALUES (13)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid', dry_run => true, into_branch => 'dev')
+ORDER BY branch_name, source_snapshot
+----
+5	4	kid	{tables_inserted_into=[1]}	{}	NULL
+6	5	kid	{tables_inserted_into=[1]}	{}	NULL
+7	6	kid	{snapshots_expired=[4, 5]}	{}	NULL
+8	7	kid	{tables_inserted_into=[1]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+ORDER BY branch_name, source_snapshot
+----
+5	4	kid	{tables_inserted_into=[1]}	{}	NULL
+6	5	kid	{tables_inserted_into=[1]}	{}	NULL
+7	6	kid	{snapshots_expired=[4, 5]}	{}	NULL
+8	7	kid	{tables_inserted_into=[1]}	{}	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the list names the insert by its new id and leaves the record out
+query ITI
+SELECT c.snapshot_id, c.changes_made, s.snapshot_id FROM meta.ducklake_snapshot_changes c
+JOIN meta.ducklake_branch b USING (branch_id)
+LEFT JOIN meta.ducklake_snapshot s USING (branch_id, snapshot_id)
+WHERE b.branch_name = 'dev' ORDER BY ALL
+----
+4	inserted_into_table:1	NULL
+5	inserted_into_table:1	5
+6	expired_snapshot:4	6
+7	inserted_into_table:1	7
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.t
+----
+[1, 2, 3, 10, 11, 12, 13]	[0, 1, 2, 3, 4, 5, 6]
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 3)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 6))
+----
+[1, 2, 3, 10]	[1, 2, 3, 10, 11, 12]	[1, 2, 3, 10, 11, 12]
+
+statement error
+SELECT i FROM at_dev.t AT (VERSION => 4)
+----
+No snapshot found at version 4
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+# edge continues from the record itself, so it reads no commit that moves
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_two.t VALUES (40)
+
+statement ok
+SET VARIABLE kept = (SELECT id FROM at_two.current_snapshot())
+
+statement ok
+CALL ducklake_create_branch('dl', 'mark_two', from_branch => 'two')
+
+statement ok
+INSERT INTO at_two.t VALUES (41)
+
+statement ok
+CALL ducklake_create_branch('dl', 'edge', from_branch => 'two', version => getvariable('kept') + 1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'two')
+
+statement ok
+DETACH at_two
+
+statement ok
+CALL ducklake_reset_branch('dl', 'two', version => getvariable('kept'))
+
+query III
+SELECT source_snapshot - getvariable('kept'), snapshot - getvariable('kept'), branch_name
+FROM ducklake_rebase_branch('dl', 'low', onto_branch => 'two') ORDER BY ALL
+----
+2	1	low
+3	2	low
+
+query TTI
+SELECT b.branch_name, p.branch_name, b.parent_branch_snapshot - getvariable('kept')
+FROM meta.ducklake_branch b JOIN meta.ducklake_branch p ON p.branch_id = b.parent_id
+WHERE b.branch_name IN ('two', 'mark_two', 'edge', 'low') ORDER BY ALL
+----
+edge	NULL	1
+low	NULL	0
+mark_two	NULL	0
+two	NULL	0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_edge (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'edge', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT list(i ORDER BY i) FROM at_edge.t WHERE i >= 40
+----
+[40]
+
+query T
+SELECT list(i ORDER BY i) FROM at_low.t WHERE i >= 40
+----
+[40, 41]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

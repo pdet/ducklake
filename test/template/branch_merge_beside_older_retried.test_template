@@ -650,7 +650,7 @@ Corrupt DuckLake - snapshot 155, which branch "one39" continues from, is gone
 statement ok
 UPDATE {branch_catalog}.ducklake_snapshot SET snapshot_id = 155 WHERE branch_id = 0 AND snapshot_id = -155
 
-# low and top continue from commits that a reset of dev kept, by hand the one in between lists an insert
+# low and top continue from commits that a reset of dev kept, by hand the one in between lists an insert and lands too
 statement ok
 CREATE TABLE dl.k (i INTEGER)
 
@@ -702,17 +702,15 @@ WHERE branch_id = getvariable('row_of_dev') AND snapshot_id = getvariable('kept'
 statement ok
 INSERT INTO dl.u VALUES (0)
 
-statement error con_call
-COMMIT
-----
-Cannot merge branch "top" into "low" yet, it continues from snapshot 212 of the commits a reset kept, which "low" reads up to snapshot 211
-
-statement ok
-UPDATE {branch_catalog}.ducklake_snapshot_changes SET changes_made = 'created_branch:"low"'
-WHERE branch_id = getvariable('row_of_dev') AND snapshot_id = getvariable('kept') + 1
-
 statement ok con_call
-CALL ducklake_merge_branch('dl', 'top', into_branch => 'low')
+COMMIT
+
+query TT
+SELECT list(c.snapshot_id - getvariable('kept') ORDER BY c.snapshot_id), list(c.changes_made ORDER BY c.snapshot_id)
+FROM {branch_catalog}.ducklake_snapshot_changes c JOIN {branch_catalog}.ducklake_branch b USING (branch_id)
+WHERE b.branch_name = 'low'
+----
+[1, 2]	['inserted_into_table:1', 'inserted_into_table:41']
 
 statement ok
 DETACH at_top
@@ -825,7 +823,7 @@ SELECT b.branch_name, string_agg((c.snapshot_id - b.parent_branch_snapshot)::VAR
 FROM {branch_catalog}.ducklake_branch b JOIN {branch_catalog}.ducklake_snapshot_changes c ON c.branch_id = b.branch_id
 WHERE b.branch_name <> '' AND b.parent_id IS NOT NULL GROUP BY ALL ORDER BY ALL
 ----
-low	1 inserted_into_table:41
+low	1 inserted_into_table:1, 2 inserted_into_table:41
 more22	1 inserted_into_table:23
 one1	1 inserted_into_table:2
 one10	1 inserted_into_table:11, 2 deleted_from_table:11

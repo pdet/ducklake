@@ -1,0 +1,143 @@
+# name: test/sql/branches/branch_merge_into_reset_inlined.test
+# description: undone deletions from files of main that hold inlined deletions land again
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 't')
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 120)
+
+statement ok
+DELETE FROM dl.t WHERE i = 100
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_3), (SELECT count(*) FROM meta.ducklake_inlined_delete_1)
+----
+2	1
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.u VALUES (10)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 101
+
+statement ok
+INSERT INTO at_dev.t SELECT range FROM range(200, 220)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 201
+
+statement ok
+DETACH at_kid
+
+statement ok
+DETACH at_dev
+
+statement ok
+SET VARIABLE kept = (SELECT parent_branch_snapshot + 1 FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => getvariable('kept'))
+
+# main goes on, the target does not read that
+statement ok
+DELETE FROM dl.t WHERE i = 102
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.u VALUES (11)
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+ORDER BY branch_name, source_snapshot
+----
+7	8	kid	{tables_deleted_from=[1]}	{}	NULL
+8	9	kid	{tables_inserted_into=[1]}	{}	NULL
+9	10	kid	{tables_deleted_from=[1]}	{}	NULL
+
+query III
+SELECT count(*), min(i), list(i ORDER BY i) FILTER (WHERE i BETWEEN 100 AND 103 OR i BETWEEN 200 AND 203) FROM at_dev.t
+----
+39	1	[102, 103, 200, 202, 203]
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i = 101) FROM at_dev.t AT (VERSION => getvariable('kept'))
+----
+21	1
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH at_dev
+
+query TTT
+SELECT branch_name, table_name, answers
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+dev	t	[main]
+dev	t	[main]
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+ORDER BY branch_name, source_snapshot
+----
+6	11	dev	{tables_inserted_into=[2]}	{}	NULL
+7	12	dev	{tables_inserted_into=[2]}	{}	NULL
+8	13	dev	{}	{main=[1]}	NULL
+9	14	dev	{}	{main=[1]}	NULL
+10	15	dev	{}	{main=[1]}	NULL
+
+query T
+SELECT (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[10, 11]
+
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 104) FROM dl.t
+----
+20	[1, 2, 101, 103]
+
+include test/template/branch_write_invariants.test_template

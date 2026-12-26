@@ -229,6 +229,12 @@ DuckLakeBranchChain DuckLakeBranchChain::From(idx_t snapshot_id) const {
 	return DuckLakeBranchChain(std::move(rows));
 }
 
+DuckLakeBranchChain DuckLakeBranchChain::Behind(idx_t snapshot_id) const {
+	auto rows = From(snapshot_id + 1).segments;
+	rows[0].after_snapshot = snapshot_id;
+	return DuckLakeBranchChain(std::move(rows));
+}
+
 optional_idx DuckLakeBranchChain::ForkSnapshot() const {
 	if (segments.size() < 2) {
 		return optional_idx();

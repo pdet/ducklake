@@ -1,0 +1,107 @@
+# name: test/sql/branches/branch_merge_into_reset_reads.test
+# description: the records ahead of an undone commit are read by the call and by the attempt of its commit once each
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+# one and kid stand behind records alone, late behind an insert too
+statement ok
+CALL ducklake_create_branch('dl', 'one', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+CALL ducklake_create_branch('dl', 'late', from_branch => 'dev')
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+DETACH at_kid
+
+foreach name,last kid,4 late,6
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('dl', '{name}', into_branch => 'one')
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%changes_made%' AND query LIKE '%WHERE branch_id = 1 AND snapshot_id > 3 AND snapshot_id <= {last}%'
+----
+1
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%changes_made%' AND query LIKE '%WHERE branch_id = 1 AND snapshot_id > 3 AND snapshot_id <= {last}%'
+----
+2
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_one.t
+----
+[1, 2, 3, 10, 11, 20]	[0, 1, 2, 3, 4, 5]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

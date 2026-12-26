@@ -2814,8 +2814,11 @@ vector<DuckLakeBranchMerge> DuckLakeTransaction::ReplayCommittedBranch(
 			remaining.push_back(row);
 		}
 	}
+	auto executor = [&](string query) {
+		return GetMetadataManager().Query(std::move(query));
+	};
 	auto merge = DuckLakeMetadataManager::NewBranchMerge(remaining, committed, target);
-	auto merges = DuckLakeMetadataManager::NewBranchMerges(remaining, committed, target, rebase);
+	auto merges = DuckLakeTransactionState::ListMovedRows(remaining, merge.branch, rebase, executor);
 	for (auto &moved : merges) {
 		if (state->ResetsBranch(moved.branch.branch_id)) {
 			throw InvalidInputException("Cannot %s branch \"%s\", this transaction reset it", moved.Verb(),
@@ -2824,9 +2827,6 @@ vector<DuckLakeBranchMerge> DuckLakeTransaction::ReplayCommittedBranch(
 		state->CheckMergeTarget(moved);
 	}
 	CheckIntoBranch(remaining, committed, *target, into_branch, rebase);
-	auto executor = [&](string query) {
-		return GetMetadataManager().Query(std::move(query));
-	};
 	DuckLakeTransactionState::CheckUnreadRecords(remaining, merges[0], executor);
 	for (auto &answer : answers.moved_along) {
 		bool moves_along = false;

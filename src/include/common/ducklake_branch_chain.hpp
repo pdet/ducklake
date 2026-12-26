@@ -85,6 +85,8 @@ public:
 	DuckLakeBranchChain Beyond(const DuckLakeBranchChain &other) const;
 	//! The rows from the one that holds the snapshot on
 	DuckLakeBranchChain From(idx_t snapshot_id) const;
+	//! What the chain reads behind a snapshot, which is not the last one of its row
+	DuckLakeBranchChain Behind(idx_t snapshot_id) const;
 	//! The snapshot of its parent the attached branch forks at, unset for a chain of one segment
 	optional_idx ForkSnapshot() const;
 	//! The segments from the root to the attached branch

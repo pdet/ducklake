@@ -1751,7 +1751,8 @@ string DuckLakeMetadataManager::LiveDataFileCountQuery(TableIndex table_id) {
 
 DuckLakeBranchMerge DuckLakeMetadataManager::NewBranchMerge(const vector<DuckLakeBranchInfo> &branches,
                                                             const DuckLakeBranchInfo &branch,
-                                                            optional_ptr<const DuckLakeBranchInfo> target) {
+                                                            optional_ptr<const DuckLakeBranchInfo> target,
+                                                            idx_t kept_records) {
 	DuckLakeBranchMerge merge;
 	merge.branch = branch;
 	auto chain = DuckLakeBranchChain::Resolve(branches, branch.branch_id);
@@ -1778,9 +1779,17 @@ DuckLakeBranchMerge DuckLakeMetadataManager::NewBranchMerge(const vector<DuckLak
 	merge.source_fork = oldest.parent_branch_snapshot.GetIndex();
 	auto target_cap = merge.target_rows.SegmentCap(chain.SharedRows(merge.target_rows) - 1);
 	if (target_cap.IsValid() && target_cap.GetIndex() < merge.source_fork) {
-		// a target that was created earlier reads the row up to its own fork
+		// a target that was created earlier or reset reads the row up to its own fork
 		merge.branch.parent_branch_snapshot = target_cap;
+		merge.target_is_behind = true;
 		merge.unread_records = merge.source_fork - target_cap.GetIndex();
+		auto &row = *DuckLakeBranchChain::FindBranch(branches, merge.fork_branch);
+		if (row.branch_id != 0 && row.name.empty() && kept_records < merge.unread_records) {
+			// a row without a name gets no further commit, what the target does not read of it lands first
+			merge.unread_records = kept_records;
+			merge.source_fork = target_cap.GetIndex() + kept_records;
+			merge.source = chain.Behind(merge.source_fork);
+		}
 	}
 	merge.moved_to = target->branch_id;
 	return merge;
@@ -1803,8 +1812,8 @@ FindBranchReaders(const vector<DuckLakeBranchInfo> &branches) {
 vector<DuckLakeBranchMerge> DuckLakeMetadataManager::NewBranchMerges(const vector<DuckLakeBranchInfo> &branches,
                                                                      const DuckLakeBranchInfo &branch,
                                                                      optional_ptr<const DuckLakeBranchInfo> target,
-                                                                     bool rebase) {
-	auto called = NewBranchMerge(branches, branch, target);
+                                                                     bool rebase, idx_t kept_records) {
+	auto called = NewBranchMerge(branches, branch, target, kept_records);
 	called.rebase = rebase;
 	auto readers = FindBranchReaders(branches);
 	auto last_reader = [&](idx_t branch_id) -> const DuckLakeBranchInfo & {
@@ -1839,7 +1848,7 @@ vector<DuckLakeBranchMerge> DuckLakeMetadataManager::NewBranchMerges(const vecto
 			moved.nameless = true;
 			moved.branch.name = reader.get().name;
 			for (auto &kept : called.source.Segments()) {
-				if (kept.branch_id != row.branch_id || after_snapshot.IsValid()) {
+				if (kept.branch_id != row.branch_id || kept.after_snapshot != after_snapshot) {
 					continue;
 				}
 				// the commits the branch reads are listed as its own
@@ -1855,13 +1864,24 @@ vector<DuckLakeBranchMerge> DuckLakeMetadataManager::NewBranchMerges(const vecto
 	};
 	bool shares_commits = false;
 	for (auto &kept : called.source.Segments()) {
-		shares_commits = shares_commits || (kept.last_snapshot.IsValid() && readers.at(kept.branch_id).size() > 1);
+		if (!kept.last_snapshot.IsValid()) {
+			continue;
+		}
+		idx_t row_readers = 0;
+		for (auto &entry : readers.at(kept.branch_id)) {
+			// a branch that reads the row up to where these commits begin shares none of them
+			auto fork = entry.second.get().parent_branch_snapshot.GetIndex();
+			if (!kept.after_snapshot.IsValid() || fork > kept.after_snapshot.GetIndex()) {
+				row_readers++;
+			}
+		}
+		shares_commits = shares_commits || row_readers > 1;
 	}
 	if (rebase && shares_commits) {
 		// commits another branch reads too stay on their row, so each branch is still merged into the one it was
 		optional_idx moved_parent;
 		for (auto &rows : called.source.Segments()) {
-			move_row(*DuckLakeBranchChain::FindBranch(branches, rows.branch_id), optional_idx(), moved_parent);
+			move_row(*DuckLakeBranchChain::FindBranch(branches, rows.branch_id), rows.after_snapshot, moved_parent);
 			moved_parent = rows.branch_id;
 		}
 	} else {
@@ -2450,11 +2470,19 @@ static string MovedSnapshotColumn(const string &column, const DuckLakeBranchMerg
 }
 
 string DuckLakeMetadataManager::RecordMergedSnapshotsSql(const DuckLakeBranchMerge &merge) {
-	return StringUtil::Format(
+	auto result = StringUtil::Format(
 	    "INSERT INTO {METADATA_CATALOG}.ducklake_snapshot_remap (branch_id, merge_snapshot_id, old_branch_id, "
 	    "old_snapshot_id, new_snapshot_id) SELECT %llu, {SNAPSHOT_ID}, branch_id, snapshot_id, snapshot_id + %lld FROM "
 	    "{METADATA_CATALOG}.ducklake_snapshot WHERE %s;\n",
 	    merge.moved_to, merge.snapshot_offset, ChainConjunct(merge.source.OwnSegment(), "", "snapshot_id"));
+	for (auto &rows : merge.source.Segments()) {
+		if (merge.target_rows.HoldsBranch(rows.branch_id)) {
+			// a row the target reads is not dropped, the records of the snapshots that leave it go here
+			result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.ducklake_snapshot_remap WHERE %s;\n",
+			                             ChainConjunct(DuckLakeBranchChain({rows}), "", "new_snapshot_id"));
+		}
+	}
+	return result;
 }
 
 string DuckLakeMetadataManager::MoveBranchSnapshotsSql(const DuckLakeBranchMerge &merge) {
@@ -2515,13 +2543,21 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 			                             moved_version, ChainConjunct(source, "", snapshot_column, column));
 		}
 	}
+	if (merge.unread_records > 0) {
+		// a record that stays behind changed nothing, a tag on it names the newest snapshot the target reads instead
+		DuckLakeBranchSegment records {merge.fork_branch, fork + merge.unread_records, fork};
+		result += StringUtil::Format(
+		    "UPDATE {METADATA_CATALOG}.ducklake_snapshot_tag SET snapshot_id = %llu WHERE branch_id = %llu AND %s;\n",
+		    fork, merge.moved_to,
+		    ChainConjunct(DuckLakeBranchChain({records}), "", "snapshot_id", "snapshot_branch_id"));
+	}
 	if (merge.LandsOnFork()) {
 		return result;
 	}
 	for (auto &snapshot : merge.snapshots) {
 		// the copies list no created branch, an expired snapshot is named by its id behind the move
-		auto changes_made =
-		    SnapshotChangeInformation::MoveExpiredSnapshots(snapshot.changes_made, fork, merge.snapshot_offset);
+		auto changes_made = SnapshotChangeInformation::MoveExpiredSnapshots(
+		    snapshot.changes_made, fork, merge.unread_records, merge.snapshot_offset);
 		// the copy of a snapshot still names the tables the merge leaves out
 		if (changes_made == snapshot.changes_made && snapshot.resolved_main.empty()) {
 			continue;
@@ -2534,11 +2570,11 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 	return result;
 }
 
-string DuckLakeMetadataManager::LeaveOutBranchTablesSql(idx_t branch_id, const set<TableIndex> &tables) {
+string DuckLakeMetadataManager::LeaveOutBranchTablesSql(const DuckLakeBranchChain &row, const set<TableIndex> &tables) {
 	string result;
 	for (auto &event_table : {"ducklake_file_visibility", "ducklake_delete_file_visibility"}) {
-		result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND table_id IN (%s);\n",
-		                             event_table, branch_id, GenerateIDList(tables));
+		result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s AND table_id IN (%s);\n", event_table,
+		                             ChainConjunct(row, "", "snapshot_id"), GenerateIDList(tables));
 	}
 	return result;
 }

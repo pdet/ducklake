@@ -1,0 +1,200 @@
+# name: test/sql/branches/branch_merge_into_reset_tags.test
+# description: the tags of the undone commits land with them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_tag('dl', 'first')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_tag('at_dev', 'kept')
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+CALL ducklake_create_tag('at_dev', 'undone')
+
+# names a snapshot the reset keeps
+statement ok
+CALL ducklake_create_tag('at_dev', 'back', version => 4)
+
+statement ok
+CALL ducklake_drop_tag('at_dev', 'kept')
+
+statement ok
+CALL ducklake_drop_tag('at_dev', 'first')
+
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('at_dev') ORDER BY ALL
+----
+back	4	8
+undone	6	7
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('at_dev') ORDER BY ALL
+----
+first	2	3
+kept	4	5
+
+statement ok
+INSERT INTO at_dev.t VALUES (12)
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	3
+2	kid	1	10
+3	dev	1	5
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+ORDER BY branch_name, source_snapshot
+----
+6	7	kid	{tables_inserted_into=[1]}	{}	NULL
+7	8	kid	{tags_created=[undone]}	{}	NULL
+8	9	kid	{tags_created=[back]}	{}	NULL
+9	10	kid	{tags_dropped=[kept]}	{}	NULL
+10	11	kid	{tags_dropped=[first]}	{}	NULL
+
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('at_dev') ORDER BY ALL
+----
+back	4	9
+undone	7	8
+
+query III
+SELECT (SELECT count(*) FROM at_dev.t AT (VERSION => 'undone')), (SELECT count(*) FROM at_dev.t AT (VERSION => 'back')),
+    (SELECT count(*) FROM at_dev.t)
+----
+6	4	6
+
+query I
+SELECT count(*) FROM dl.t AT (VERSION => 'first')
+----
+3
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_dev
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev')
+ORDER BY branch_name, source_snapshot
+----
+4	8	dev	{tables_inserted_into=[1]}	{}	NULL
+5	9	dev	{tags_created=[kept]}	{}	NULL
+6	10	dev	{tables_inserted_into=[1]}	{}	NULL
+7	11	dev	{tables_inserted_into=[1]}	{}	NULL
+8	12	dev	{tags_created=[undone]}	{}	NULL
+9	13	dev	{tags_created=[back]}	{}	NULL
+10	14	dev	{tags_dropped=[kept]}	{}	NULL
+11	15	dev	{tags_dropped=[first]}	{}	NULL
+
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl') ORDER BY ALL
+----
+back	8	13
+undone	11	12
+
+query III
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 'undone')), (SELECT count(*) FROM dl.t AT (VERSION => 'back')), (SELECT count(*) FROM dl.t)
+----
+6	4	6
+
+include test/template/branch_write_invariants.test_template
+
+# a name both sides gave is a conflict
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_two.t VALUES (20)
+
+statement ok
+SET VARIABLE kept = (SELECT id FROM at_two.current_snapshot())
+
+statement ok
+CALL ducklake_create_tag('at_two', 'both')
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'two')
+
+statement ok
+DETACH at_two
+
+statement ok
+CALL ducklake_reset_branch('dl', 'two', version => getvariable('kept'))
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_two.t VALUES (21)
+
+statement ok
+CALL ducklake_create_tag('at_two', 'both')
+
+statement error
+CALL ducklake_merge_branch('dl', 'low', into_branch => 'two')
+----
+attempting to merge branch "low" - but its snapshot 18 meets snapshot 19 of branch "two" - attempting to create tag with name both - but another transaction has created a tag with this name already
+
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('at_two') ORDER BY ALL
+----
+back	8	13
+both	18	19
+undone	11	12
+
+include test/template/branch_write_invariants.test_template

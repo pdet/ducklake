@@ -695,12 +695,13 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchesQuery());
 	listed_branches = DuckLakeMetadataManager::ReadBranches(*result);
 	auto &branches = listed_branches;
-	auto continuing = ContinuingBranches(branches);
+	auto moved_rows = ListMovedRows(branches, context.conflict_query_executor);
+	auto continuing = ContinuingBranches(branches, moved_rows);
 	CheckBranchConflicts(branches, continuing);
 	CheckBranchForksExist(context);
 	ReadInheritedHeads(context, branches, parent_heads);
 	try {
-		branch_merges = ReadBranchMerges(context, branches, latest_snapshot, parent_heads);
+		branch_merges = ReadBranchMerges(context, branches, std::move(moved_rows), latest_snapshot, parent_heads);
 	} catch (const std::exception &ex) {
 		// a refusal of the plan rests on rows read behind the listing, a drop or a reset since then is told first
 		if (IsMergeRefusal(ErrorData(ex)) && RecheckBranchConflicts(context)) {
@@ -770,16 +771,60 @@ bool DuckLakeTransactionState::ResetsBranch(const string &name) const {
 	return dropped && ResetsBranch(dropped->branch_id);
 }
 
-//! Plans the rows that a queued merge or rebase of the branch moves, a rebase passes no branch
-static vector<DuckLakeBranchMerge> ListMovedRows(const vector<DuckLakeBranchInfo> &branches,
-                                                 const DuckLakeBranchInfo &branch, bool rebase) {
+//! How many snapshots of the row record branches or an expiry alone, from the given one on without a gap
+static idx_t CountLeadingRecords(idx_t branch_id, idx_t after_snapshot, idx_t last_snapshot,
+                                 const std::function<unique_ptr<QueryResult>(string)> &executor) {
+	auto changes = executor(DuckLakeMetadataManager::BranchChangesQuery(DuckLakeBranchChain::OfBranch(branch_id),
+	                                                                    after_snapshot, last_snapshot));
+	changes->ThrowIfError("Failed to read the snapshot changes between two branches from DuckLake: ");
+	idx_t records = 0;
+	for (auto &snapshot : DuckLakeMetadataManager::ReadMergedSnapshots(*changes, 0)) {
+		if (snapshot.source_snapshot != after_snapshot + records + 1 ||
+		    !SnapshotChangeInformation::HoldsRecordsAlone(snapshot.changes_made)) {
+			break;
+		}
+		records++;
+	}
+	return records;
+}
+
+vector<DuckLakeBranchMerge>
+DuckLakeTransactionState::ListMovedRows(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch,
+                                        bool rebase, const std::function<unique_ptr<QueryResult>(string)> &executor) {
 	auto &row = *DuckLakeBranchChain::FindBranch(branches, branch.branch_id);
 	auto target = DuckLakeBranchChain::FindTarget(branches, row, branch.parent_id.GetIndex(), rebase);
-	return DuckLakeMetadataManager::NewBranchMerges(branches, row, target, rebase);
+	auto merges = DuckLakeMetadataManager::NewBranchMerges(branches, row, target, rebase);
+	auto &oldest = merges[0].source.Segments()[0];
+	if (!executor || !oldest.after_snapshot.IsValid()) {
+		return merges;
+	}
+	// a branch that reads no more of the row than the records ahead of the first commit shares no commit
+	auto records = CountLeadingRecords(oldest.branch_id, oldest.after_snapshot.GetIndex(),
+	                                   oldest.last_snapshot.GetIndex(), executor);
+	if (records == 0) {
+		return merges;
+	}
+	return DuckLakeMetadataManager::NewBranchMerges(branches, row, target, rebase, records);
+}
+
+vector<vector<DuckLakeBranchMerge>>
+DuckLakeTransactionState::ListMovedRows(const vector<DuckLakeBranchInfo> &branches,
+                                        const std::function<unique_ptr<QueryResult>(string)> &executor) const {
+	vector<vector<DuckLakeBranchMerge>> moved_rows;
+	for (auto &replayed : {std::cref(merged_branches), std::cref(rebased_branches)}) {
+		bool rebase = &replayed.get() == &rebased_branches;
+		for (auto &branch : replayed.get()) {
+			// what moves with the branch is planned from its row and from the branch it lands on
+			CheckMergedBranchRow(branches, branch, rebase);
+			moved_rows.push_back(ListMovedRows(branches, branch, rebase, executor));
+		}
+	}
+	return moved_rows;
 }
 
 map<idx_t, optional_ptr<const DuckLakeBranchInfo>>
-DuckLakeTransactionState::ContinuingBranches(const vector<DuckLakeBranchInfo> &branches) const {
+DuckLakeTransactionState::ContinuingBranches(const vector<DuckLakeBranchInfo> &branches,
+                                             const vector<vector<DuckLakeBranchMerge>> &moved_rows) const {
 	map<idx_t, optional_ptr<const DuckLakeBranchInfo>> continuing;
 	// the parents of a named branch are walked while they hold no name behind the commit, a reset takes the name
 	auto walk = [&](const DuckLakeBranchInfo &branch) {
@@ -798,27 +843,20 @@ DuckLakeTransactionState::ContinuingBranches(const vector<DuckLakeBranchInfo> &b
 		}
 	};
 	set<idx_t> moved_branches;
-	for (auto &replayed : {std::cref(merged_branches), std::cref(rebased_branches)}) {
-		bool rebase = &replayed.get() == &rebased_branches;
-		for (auto &branch : replayed.get()) {
-			// what moves with the branch is planned from its row and from the branch it lands on
-			CheckMergedBranchRow(branches, branch, rebase);
-			for (auto &moved : ListMovedRows(branches, branch, rebase)) {
-				if (moved.branch.branch_id != branch.branch_id) {
-					moved_branches.insert(moved.branch.branch_id);
-				}
-			}
+	for (auto &moved : moved_rows) {
+		for (auto &merge : moved) {
+			moved_branches.insert(merge.branch.branch_id);
 		}
 	}
 	for (auto &branch : branches) {
+		// a merged or rebased branch is walked from the branch it lands on, no row below it stays for it
+		auto replayed = DuckLakeBranchChain::FindBranch(merged_branches, branch.branch_id);
+		if (!replayed) {
+			replayed = DuckLakeBranchChain::FindBranch(rebased_branches, branch.branch_id);
+		}
 		// a row this commit drops, resets or moves with a merged branch is gone behind it or holds no name
 		if (!branch.name.empty() && !DuckLakeBranchChain::FindBranch(dropped_branches, branch.branch_id) &&
-		    moved_branches.find(branch.branch_id) == moved_branches.end()) {
-			// a merged or rebased branch is walked from the branch it lands on, no row below it stays for it
-			auto replayed = DuckLakeBranchChain::FindBranch(merged_branches, branch.branch_id);
-			if (!replayed) {
-				replayed = DuckLakeBranchChain::FindBranch(rebased_branches, branch.branch_id);
-			}
+		    (replayed || moved_branches.find(branch.branch_id) == moved_branches.end())) {
 			walk(replayed ? *replayed : branch);
 		}
 	}
@@ -830,7 +868,8 @@ DuckLakeTransactionState::ContinuingBranches(const vector<DuckLakeBranchInfo> &b
 
 optional_ptr<const DuckLakeBranchInfo>
 DuckLakeTransactionState::FindContinuingBranch(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id) const {
-	auto continuing = ContinuingBranches(branches);
+	// the commit refuses a drop beside a merge, so all that may move is enough here
+	auto continuing = ContinuingBranches(branches, ListMovedRows(branches, nullptr));
 	auto entry = continuing.find(branch_id);
 	if (entry == continuing.end()) {
 		return nullptr;
@@ -878,7 +917,7 @@ void DuckLakeTransactionState::CheckMergedBranchRow(const vector<DuckLakeBranchI
 bool DuckLakeTransactionState::MovedBranchLeft(const vector<DuckLakeBranchInfo> &listed,
                                                const vector<DuckLakeBranchInfo> &branches,
                                                const DuckLakeBranchInfo &branch, bool rebase) {
-	for (auto &moved : ListMovedRows(listed, branch, rebase)) {
+	for (auto &moved : ListMovedRows(listed, branch, rebase, nullptr)) {
 		auto moved_id = moved.branch.branch_id;
 		auto row = DuckLakeBranchChain::FindBranch(branches, moved_id);
 		if (!row || row->name != DuckLakeBranchChain::FindBranch(listed, moved_id)->name) {
@@ -961,7 +1000,8 @@ bool DuckLakeTransactionState::RecheckBranchConflicts(const DuckLakeCommitContex
 	if (!TryListBranches(context.conflict_query_executor, branches)) {
 		return false;
 	}
-	CheckBranchConflicts(branches, ContinuingBranches(branches));
+	CheckBranchConflicts(branches,
+	                     ContinuingBranches(branches, ListMovedRows(branches, context.conflict_query_executor)));
 	for (bool rebase : {false, true}) {
 		for (auto &branch : rebase ? rebased_branches : merged_branches) {
 			if (MovedBranchLeft(listed_branches, branches, branch, rebase)) {
@@ -973,7 +1013,8 @@ bool DuckLakeTransactionState::RecheckBranchConflicts(const DuckLakeCommitContex
 }
 
 vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(
-    const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches, const DuckLakeSnapshot &main_head,
+    const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches,
+    vector<vector<DuckLakeBranchMerge>> moved_rows, const DuckLakeSnapshot &main_head,
     const map<idx_t, unique_ptr<DuckLakeSnapshot>> &parent_heads) {
 	// a statement that the catalog fails is judged by the retry rule of the catalog
 	auto query = [&](string sql) {
@@ -1034,25 +1075,24 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(
 		                first_deletion_after, deleted_positions);
 		merges.push_back(std::move(merge));
 	};
-	for (auto &replayed : {std::cref(merged_branches), std::cref(rebased_branches)}) {
-		bool rebase = &replayed.get() == &rebased_branches;
-		for (auto &branch : replayed.get()) {
-			auto moved = ListMovedRows(branches, branch, rebase);
-			CheckUnreadRecords(branches, moved[0], context.conflict_query_executor);
-			for (auto &call : merge_calls) {
-				// the answers of a branch hold for the row and the snapshots the call read
-				CheckMergedBranchRow(branches, call.second.branch, true, false);
-				if (ListedRows(moved, call.second.branch.name) != call.second.rows) {
-					throw TransactionException(
-					    "Transaction conflict - attempting to rebase branch \"%s\" with answers - but a branch that "
-					    "shares commits with it has changed since the call, the answers would hold for other commits. "
-					    "Run the dry run again, in a new transaction",
-					    call.second.branch.name);
-				}
+	for (auto &moved : moved_rows) {
+		CheckUnreadRecords(branches, moved[0], context.conflict_query_executor);
+		for (auto &call : merge_calls) {
+			// the answers of a branch hold for the row and the snapshots the call read
+			CheckMergedBranchRow(branches, call.second.branch, true, false);
+			auto &name = call.second.branch.name;
+			if (ListedRows(moved, name) != call.second.rows) {
+				// what moves along with a merge is rebased
+				bool rebase = moved[0].rebase || name != moved[0].branch.name;
+				throw TransactionException(
+				    "Transaction conflict - attempting to %s branch \"%s\" with answers - but a branch that shares "
+				    "commits with it has changed since the call, the answers would hold for other commits. Run the dry "
+				    "run again, in a new transaction",
+				    DuckLakeBranchMerge::Verb(rebase), name);
 			}
-			for (auto &merge : moved) {
-				read_merge(merge);
-			}
+		}
+		for (auto &merge : moved) {
+			read_merge(merge);
 		}
 	}
 	ThrowMergeConflict(merges, ListMergedSnapshots(merges));
@@ -2138,10 +2178,9 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		                            merge.Verb(), name, own_committed - merge.snapshots.size(), own_committed,
 		                            source_fork, merge.Target());
 	}
-	if (source.Segments()[0].last_snapshot.IsValid()) {
-		// a reader leaves out what lies above the cap of a row without a name and takes the nearest delete file
+	auto read_kept_files = [&](const DuckLakeBranchChain &rows) {
 		map<idx_t, idx_t> next_file_ids;
-		for (auto &kept : source.Segments()) {
+		for (auto &kept : rows.Segments()) {
 			if (!kept.last_snapshot.IsValid()) {
 				continue;
 			}
@@ -2154,11 +2193,28 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				next_file_id = row.GetValue<idx_t>(1);
 			}
 		}
+		return read(DuckLakeMetadataManager::UnmergedKeptFilesQuery(rows, next_file_ids),
+		            "the files of the commits a reset kept");
+	};
+	auto &oldest = source.Segments()[0];
+	if (oldest.last_snapshot.IsValid() && merge.target_rows.HoldsBranch(oldest.branch_id)) {
+		// the target goes on reading the row up to its fork, a file from there can hold a commit that lands
+		DuckLakeBranchSegment kept {oldest.branch_id, fork, optional_idx()};
+		auto crossing = read_kept_files(DuckLakeBranchChain({kept}));
+		for (auto &row : *crossing) {
+			if (row.GetValue<string>(0) == "undone" && row.GetValue<idx_t>(1) > 0) {
+				throw NotImplementedException("Cannot %s branch \"%s\" yet, a file of the commits a reset kept holds "
+				                              "rows or deletions of the commits the reset undid",
+				                              merge.Verb(), name);
+			}
+		}
+	}
+	if (oldest.last_snapshot.IsValid()) {
+		// a reader leaves out what lies above the cap of a row without a name and takes the nearest delete file
 		// the rows of one branch hold the ends of their delete files themselves
 		bool folds_rows = source.Segments().size() > 1;
 		bool deleted_twice = false;
-		auto unmerged = read(DuckLakeMetadataManager::UnmergedKeptFilesQuery(source, next_file_ids),
-		                     "the files of the commits a reset kept");
+		auto unmerged = read_kept_files(source);
 		for (auto &row : *unmerged) {
 			if (row.GetValue<idx_t>(1) == 0) {
 				continue;
@@ -2207,7 +2263,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		return;
 	}
 	auto refusal = [&](const string &reader) {
-		if (merge.unread_records > 0) {
+		if (merge.target_is_behind) {
 			// a snapshot above the shared one is not the same on the target, also where that has not committed
 			return StringUtil::Format("Cannot %s branch \"%s\" yet, the snapshots above %d are others on %s, and ",
 			                          merge.Verb(), reader, fork, merge.Target());
@@ -2228,7 +2284,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		fork_found = true;
 	}
 	if (!fork_found) {
-		ThrowForkGone(fork, merge.unread_records > 0 ? merge.target_name : name);
+		ThrowForkGone(fork, merge.target_is_behind ? merge.target_name : name);
 	}
 	vector<MergeSideSnapshot> own;
 	for (auto &snapshot : merge.snapshots) {
@@ -3123,15 +3179,19 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	}
 }
 
-map<idx_t, optional_idx> DuckLakeTransactionState::ListedRows(const vector<DuckLakeBranchMerge> &merges,
-                                                              const string &branch_name) {
-	map<idx_t, optional_idx> result;
+map<idx_t, DuckLakeBranchSegment> DuckLakeTransactionState::ListedRows(const vector<DuckLakeBranchMerge> &merges,
+                                                                       const string &branch_name) {
+	map<idx_t, DuckLakeBranchSegment> result;
 	for (auto &merge : merges) {
+		bool reads_further = merge.named_last.IsValid() && merge.further_reader == branch_name;
+		if (!reads_further && merge.branch.name != branch_name) {
+			continue;
+		}
 		for (auto &rows : merge.source.Segments()) {
-			if (merge.named_last.IsValid() && merge.further_reader == branch_name) {
-				result[rows.branch_id] = rows.last_snapshot;
-			} else if (merge.branch.name == branch_name) {
-				result[rows.branch_id] = merge.named_last.IsValid() ? merge.named_last : rows.last_snapshot;
+			auto &listed = result[rows.branch_id];
+			listed = rows;
+			if (!reads_further && merge.named_last.IsValid()) {
+				listed.last_snapshot = merge.named_last;
 			}
 		}
 	}
@@ -3321,27 +3381,18 @@ void DuckLakeTransactionState::CheckUnreadRecords(const vector<DuckLakeBranchInf
 	if (merge.unread_records == 0) {
 		return;
 	}
-	auto cap = merge.branch.parent_branch_snapshot.GetIndex();
-	auto changes = executor(DuckLakeMetadataManager::BranchChangesQuery(
-	    DuckLakeBranchChain::OfBranch(merge.fork_branch), cap, merge.source_fork));
-	changes->ThrowIfError("Failed to read the snapshot changes between two branches from DuckLake: ");
-	idx_t records = 0;
-	for (auto &snapshot : DuckLakeMetadataManager::ReadMergedSnapshots(*changes, 0)) {
-		if (SnapshotChangeInformation::HoldsRecordsAlone(snapshot.changes_made)) {
-			records++;
-		}
+	auto &row = *DuckLakeBranchChain::FindBranch(branches, merge.fork_branch);
+	auto holder = row.branch_id == 0 ? "main" : row.name;
+	if (holder.empty()) {
+		// the source leaves out no more than the records of a row without a name
+		return;
 	}
-	if (records == merge.unread_records) {
+	auto cap = merge.branch.parent_branch_snapshot.GetIndex();
+	if (CountLeadingRecords(row.branch_id, cap, merge.source_fork, executor) == merge.unread_records) {
 		return;
 	}
 	auto call = StringUtil::Format("%s branch \"%s\" %s \"%s\"", merge.Verb(), merge.branch.name,
 	                               merge.rebase ? "onto" : "into", merge.target_name);
-	auto &row = *DuckLakeBranchChain::FindBranch(branches, merge.fork_branch);
-	if (row.branch_id != 0 && row.name.empty()) {
-		throw NotImplementedException("Cannot %s yet, it continues from snapshot %d of the commits a reset kept, which "
-		                              "\"%s\" reads up to snapshot %d",
-		                              call, merge.source_fork, merge.target_name, cap);
-	}
 	// the first branch with a name behind the shared row is the one to rebase
 	auto target_rows = merge.target_rows.From(cap + 1);
 	string behind;
@@ -3350,7 +3401,6 @@ void DuckLakeTransactionState::CheckUnreadRecords(const vector<DuckLakeBranchInf
 			behind = DuckLakeBranchChain::FindBranch(branches, rows.branch_id)->name;
 		}
 	}
-	auto holder = row.branch_id == 0 ? "main" : row.name;
 	throw InvalidInputException("Cannot %s, it continues from snapshot %d of \"%s\", which \"%s\" reads up to snapshot "
 	                            "%d: rebase \"%s\" onto \"%s\" first",
 	                            call, merge.source_fork, holder, merge.target_name, cap, behind, holder);
@@ -3546,7 +3596,7 @@ string DuckLakeTransactionState::LeftOutTablesSql(const DuckLakeBranchMerge &mer
 	}
 	// the files these commits added to the tables go as the files of a dropped branch go, all who read them move
 	auto files = context.list_added_files(merge.source, left_out);
-	return DuckLakeMetadataManager::LeaveOutBranchTablesSql(merge.branch.branch_id, left_out) +
+	return DuckLakeMetadataManager::LeaveOutBranchTablesSql(merge.source.OwnSegment(), left_out) +
 	       DropBranchFilesSql(files, context);
 }
 
@@ -6040,7 +6090,10 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	map<idx_t, idx_t> moved_branches;
 	for (auto &merge : branch_merges) {
 		batch_queries += WriteBranchMerge(merge, stats, context, inlined_tables, commit_state);
-		ended_branches.insert(merge.branch.branch_id);
+		if (!merge.target_rows.HoldsBranch(merge.branch.branch_id)) {
+			// a row the target reads keeps the commits ahead of those that move
+			ended_branches.insert(merge.branch.branch_id);
+		}
 		if (!merge.nameless) {
 			// no commit takes the next key of a row without a name
 			ended_branch_keys[merge.branch.branch_id] = merge.head + 1;

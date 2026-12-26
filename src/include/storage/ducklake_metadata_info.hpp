@@ -557,8 +557,8 @@ struct DuckLakeMergeCall {
 	//! The branch and its newest snapshot as the plan of the call read them
 	DuckLakeBranchInfo branch;
 	idx_t head = 0;
-	//! The rows with snapshots the call listed under the branch, each with the newest one its readers continue from
-	map<idx_t, optional_idx> rows;
+	//! The part of each row that the call listed under the branch
+	map<idx_t, DuckLakeBranchSegment> rows;
 	//! The answers the call applied
 	DuckLakeBranchAnswers answers;
 };
@@ -628,7 +628,9 @@ struct DuckLakeBranchMerge {
 	DuckLakeBranchChain target_rows = DuckLakeBranchChain::Main();
 	//! The row that holds that snapshot, that of the target or one it reads as well
 	idx_t fork_branch = 0;
-	//! How many snapshots further the source reads that row, they record nothing but branches and expired snapshots
+	//! Whether the source reads that row further than the target
+	bool target_is_behind = false;
+	//! How many snapshots ahead of the source the target does not read, each records branches or an expiry alone
 	idx_t unread_records = 0;
 	//! The rows the merge replays, all that the branch reads and the target does not
 	DuckLakeBranchChain source = DuckLakeBranchChain::Main();

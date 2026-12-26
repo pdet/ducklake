@@ -1,0 +1,302 @@
+# name: test/sql/branches/branch_merge_into_reset_rewritten.test
+# description: a rewrite and a merge of files that a reset undid land with the commits around them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t SELECT range FROM range(10, 15)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 10
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('at_dev', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+INSERT INTO at_dev.t VALUES (15)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('at_dev', 't')
+----
+2	1
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+DETACH at_kid
+
+statement ok
+DETACH at_dev
+
+# the reset gives back the file with its delete file
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.u VALUES (30)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.t
+----
+[1, 2, 3, 11, 12, 13, 14]	[0, 1, 2, 4, 5, 6, 7]
+
+# a rebase gives a rewrite no other snapshot
+statement error
+CALL ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
+----
+Cannot rebase branch "kid" yet, the snapshots above 5 are others on branch "dev", and snapshot 6 of the branch rewrote data files
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid', dry_run => true, into_branch => 'dev')
+ORDER BY branch_name, source_snapshot
+----
+6	7	kid	{rewrite_delete=[1]}	{}	NULL
+7	8	kid	{tables_inserted_into=[1]}	{}	NULL
+8	9	kid	{merge_adjacent=[1]}	{}	NULL
+9	10	kid	{tables_inserted_into=[1]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+ORDER BY branch_name, source_snapshot
+----
+6	7	kid	{rewrite_delete=[1]}	{}	NULL
+7	8	kid	{tables_inserted_into=[1]}	{}	NULL
+8	9	kid	{merge_adjacent=[1]}	{}	NULL
+9	10	kid	{tables_inserted_into=[1]}	{}	NULL
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.t
+----
+[1, 2, 3, 11, 12, 13, 14, 15, 20]	[0, 1, 2, 4, 5, 6, 7, 8, 9]
+
+query TTTTTTT
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 4)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 8)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 9)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 10))
+----
+[1, 2, 3, 10, 11, 12, 13, 14]	[1, 2, 3, 11, 12, 13, 14]	[1, 2, 3, 11, 12, 13, 14]	[1, 2, 3, 11, 12, 13, 14]	[1, 2, 3, 11, 12, 13, 14, 15]	[1, 2, 3, 11, 12, 13, 14, 15]	[1, 2, 3, 11, 12, 13, 14, 15, 20]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('at_dev', 'main', 't', 4, 10) ORDER BY ALL
+----
+4	3	insert	10
+4	4	insert	11
+4	5	insert	12
+4	6	insert	13
+4	7	insert	14
+5	3	delete	10
+8	8	insert	15
+10	9	insert	20
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 11
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.t
+----
+[1, 2, 3, 12, 13, 14, 15, 20]	[0, 1, 2, 5, 6, 7, 8, 9]
+
+statement ok
+DETACH at_dev
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev')
+ORDER BY branch_name, source_snapshot
+----
+4	8	dev	{tables_inserted_into=[1]}	{}	NULL
+5	9	dev	{tables_deleted_from=[1]}	{}	NULL
+6	10	dev	{tables_inserted_into=[2]}	{}	NULL
+7	11	dev	{rewrite_delete=[1]}	{}	NULL
+8	12	dev	{tables_inserted_into=[1]}	{}	NULL
+9	13	dev	{merge_adjacent=[1]}	{}	NULL
+10	14	dev	{tables_inserted_into=[1]}	{}	NULL
+11	15	dev	{tables_deleted_from=[1]}	{}	NULL
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 12, 13, 14, 15, 20]	[0, 1, 2, 5, 6, 7, 8, 9]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+# the target deleted from the file that the undone rewrite ended
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_two.t SELECT range FROM range(40, 45)
+
+statement ok
+SET VARIABLE kept = (SELECT id FROM at_two.current_snapshot())
+
+statement ok
+DELETE FROM at_two.t WHERE i = 40
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('at_two', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+INSERT INTO at_two.u VALUES (50)
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'two')
+
+statement ok
+DETACH at_two
+
+statement ok
+CALL ducklake_reset_branch('dl', 'two', version => getvariable('kept'))
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_two.t WHERE i = 41
+
+query TTT
+SELECT branch_name, table_name, answers
+FROM ducklake_merge_conflicts('dl', 'low', into_branch => 'two') ORDER BY ALL
+----
+low	t	[]
+
+query T
+SELECT rule FROM ducklake_merge_conflicts('dl', 'low', into_branch => 'two') ORDER BY ALL
+----
+attempting to delete from file with index "12" - but another transaction has deleted from it
+
+# a rewrite is left out by no answer
+statement error
+CALL ducklake_merge_branch('dl', 'low', into_branch => 'two', resolve_tables => MAP {1: 'main'})
+----
+Cannot merge branch "low" yet, table 1 cannot take main: snapshot 19 of the branch changed more than the rows of it
+
+statement error
+CALL ducklake_merge_branch('dl', 'low', into_branch => 'two')
+----
+attempting to merge branch "low" - but its snapshot 18 meets snapshot 18 of branch "two" - attempting to delete from file with index "12" - but another transaction has deleted from it
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_two.t),
+    (SELECT list(i ORDER BY i) FROM at_two.u)
+----
+[1, 2, 3, 12, 13, 14, 15, 20, 40, 42, 43, 44]	[30]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH at_two
+
+# a merge of files that reaches over the reset
+statement ok
+CALL ducklake_create_branch('dl', 'three')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_three (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'three', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_three.t VALUES (60)
+
+statement ok
+SET VARIABLE kept = (SELECT id FROM at_three.current_snapshot())
+
+statement ok
+INSERT INTO at_three.t VALUES (61)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('at_three', 't')
+----
+2	1
+
+statement ok
+CALL ducklake_create_branch('dl', 'top', from_branch => 'three')
+
+statement ok
+DETACH at_three
+
+statement ok
+CALL ducklake_reset_branch('dl', 'three', version => getvariable('kept'))
+
+statement error
+CALL ducklake_merge_branch('dl', 'top', into_branch => 'three')
+----
+Cannot merge branch "top" yet, a file of the commits a reset kept holds rows or deletions of the commits the reset undid
+
+statement error
+CALL ducklake_rebase_branch('dl', 'top', onto_branch => 'three')
+----
+Cannot rebase branch "top" yet, a file of the commits a reset kept holds rows or deletions of the commits the reset undid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_three (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'three', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT count(*) FILTER (WHERE i >= 60), max(i) FROM at_three.t
+----
+1	60
+
+include test/template/branch_write_invariants.test_template

@@ -1,0 +1,248 @@
+# name: test/sql/branches/branch_merge_into_reset_tagged_records.test
+# description: a tag on a record that stays behind names the snapshot both branches read
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+# two records, which dev reads no more once it is reset
+statement ok
+CALL ducklake_create_branch('dl', 'mark', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'mark_two', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_tag('at_dev', 'record', version => 4)
+
+statement ok
+CALL ducklake_create_tag('at_dev', 'dated', version => 5)
+
+statement ok
+CALL ducklake_set_tag_expiry('at_dev', 'dated', '2999-01-01'::TIMESTAMPTZ)
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+CALL ducklake_create_tag('at_dev', 'insert')
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('at_kid') ORDER BY ALL
+----
+dated	5	8
+insert	9	10
+record	4	6
+
+statement ok
+DETACH at_kid
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid', dry_run => true, into_branch => 'dev')
+ORDER BY branch_name, source_snapshot
+----
+6	4	kid	{tags_created=[record]}	{}	NULL
+7	5	kid	{tags_created=[dated]}	{}	NULL
+8	6	kid	{tags_created=[dated], tags_dropped=[dated]}	{}	NULL
+9	7	kid	{tables_inserted_into=[1]}	{}	NULL
+10	8	kid	{tags_created=[insert]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+ORDER BY branch_name, source_snapshot
+----
+6	4	kid	{tags_created=[record]}	{}	NULL
+7	5	kid	{tags_created=[dated]}	{}	NULL
+8	6	kid	{tags_created=[dated], tags_dropped=[dated]}	{}	NULL
+9	7	kid	{tables_inserted_into=[1]}	{}	NULL
+10	8	kid	{tags_created=[insert]}	{}	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('at_dev') ORDER BY ALL
+----
+dated	3	6
+insert	7	8
+record	3	4
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'record')),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'dated')),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'insert'))
+----
+[1, 2, 3, 10]	[1, 2, 3, 10]	[1, 2, 3, 10, 11]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+# dev goes into main with its tags
+statement ok
+DETACH at_dev
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'dev')
+ORDER BY branch_name, source_snapshot
+----
+3	9	dev	{tables_inserted_into=[1]}	{}	NULL
+4	10	dev	{tags_created=[record]}	{}	NULL
+5	11	dev	{tags_created=[dated]}	{}	NULL
+6	12	dev	{tags_created=[dated], tags_dropped=[dated]}	{}	NULL
+7	13	dev	{tables_inserted_into=[1]}	{}	NULL
+8	14	dev	{tags_created=[insert]}	{}	NULL
+4	10	mark_two	{branches_created=[mark]}	{}	NULL
+
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl') ORDER BY ALL
+----
+dated	9	12
+insert	13	14
+record	9	10
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'record')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dated')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'insert'))
+----
+[1, 2, 3, 10]	[1, 2, 3, 10]	[1, 2, 3, 10, 11]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+# low reads the insert alone, late the tag that a later commit put on the record too
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_two.t VALUES (40)
+
+statement ok
+SET VARIABLE kept = (SELECT id FROM at_two.current_snapshot())
+
+statement ok
+CALL ducklake_create_branch('dl', 'mark_three', from_branch => 'two')
+
+statement ok
+INSERT INTO at_two.t VALUES (41)
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'two')
+
+statement ok
+CALL ducklake_create_tag('at_two', 'later', version => getvariable('kept') + 1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'late', from_branch => 'two')
+
+statement ok
+DETACH at_two
+
+statement ok
+CALL ducklake_reset_branch('dl', 'two', version => getvariable('kept'))
+
+query III
+SELECT source_snapshot - getvariable('kept'), snapshot - getvariable('kept'), branch_name
+FROM ducklake_rebase_branch('dl', 'low', onto_branch => 'two') ORDER BY ALL
+----
+2	1	low
+3	2	late
+4	3	late
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT count(*) FROM ducklake_tags('at_low') WHERE tag_name = 'later'
+----
+0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT snapshot_id - getvariable('kept'), created_snapshot_id - getvariable('kept')
+FROM ducklake_tags('at_late') WHERE tag_name = 'later'
+----
+0	3
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_late.t AT (VERSION => 'later')), (SELECT list(i ORDER BY i) FROM at_late.t)
+----
+[1, 2, 3, 10, 11, 40]	[1, 2, 3, 10, 11, 40, 41]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH at_low
+
+statement ok
+DETACH at_late
+
+statement ok
+CALL ducklake_merge_branch('dl', 'late', into_branch => 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 'later')), (SELECT list(i ORDER BY i) FROM at_two.t)
+----
+[1, 2, 3, 10, 11, 40]	[1, 2, 3, 10, 11, 40, 41]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

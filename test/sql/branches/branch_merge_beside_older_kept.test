@@ -116,16 +116,22 @@ ORDER BY branch_name, source_snapshot
 7	4	three	{tables_inserted_into=[1]}	{}	NULL
 8	5	three	{tables_deleted_from=[1]}	{}	NULL
 
-# late reads a commit that wrote a row
-statement error
-CALL ducklake_merge_branch('dl', 'late', into_branch => 'one')
+# late reads a commit that wrote a row, which would land with it
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'late', dry_run => true, into_branch => 'one')
+ORDER BY branch_name, source_snapshot
 ----
-Cannot merge branch "late" into "one" yet, it continues from snapshot 8 of the commits a reset kept, which "one" reads up to snapshot 3
+8	5	late	{tables_inserted_into=[1]}	{}	NULL
+9	6	late	{tables_inserted_into=[1]}	{}	NULL
 
-statement error
-CALL ducklake_rebase_branch('dl', 'late', onto_branch => 'dev')
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'late', dry_run => true, onto_branch => 'dev')
+ORDER BY branch_name, source_snapshot
 ----
-Cannot rebase branch "late" onto "dev" yet, it continues from snapshot 8 of the commits a reset kept, which "dev" reads up to snapshot 3
+8	4	late	{tables_inserted_into=[1]}	{}	NULL
+9	5	late	{tables_inserted_into=[1]}	{}	NULL
 
 query ITII
 SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot

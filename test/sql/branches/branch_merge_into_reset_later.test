@@ -1,0 +1,132 @@
+# name: test/sql/branches/branch_merge_into_reset_later.test
+# description: an undone commit that no branch reads stays until the row goes that holds it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+foreach verb,word merge,into_branch rebase,onto_branch
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev_{verb}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev_{verb}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+SET VARIABLE kept = (SELECT id FROM at_dev.current_snapshot())
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid_{verb}', from_branch => 'dev_{verb}')
+
+# no branch reads these two once dev is reset
+statement ok
+DELETE FROM at_dev.t WHERE i = 10
+
+statement ok
+INSERT INTO at_dev.u VALUES (12)
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev_{verb}', version => getvariable('kept'))
+
+query II
+SELECT source_snapshot - getvariable('kept'), snapshot - getvariable('kept')
+FROM ducklake_{verb}_branch('dl', 'kid_{verb}', {word} => 'dev_{verb}') ORDER BY ALL
+----
+1	1
+
+endloop
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	3
+3	dev_merge	1	4
+4	NULL	0	7
+6	dev_rebase	4	8
+7	kid_rebase	4	8
+
+foreach name dev_merge dev_rebase kid_rebase
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev_merge.t
+----
+[2, 3, 10]	[1, 2, 3]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev_rebase.t
+----
+[1, 2, 3, 10]	[0, 1, 2, 4]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid_rebase.t
+----
+[2, 3, 10]	[1, 2, 4]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+query II
+SELECT count(*), count(DISTINCT path) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0	0
+
+foreach name dev_merge dev_rebase kid_rebase
+
+statement ok
+DETACH at_{name}
+
+endloop
+
+# the row without a name goes with its last reader, and the files of the commit nobody read with it
+statement ok
+CALL ducklake_drop_branch('dl', 'dev_merge')
+
+query II
+SELECT count(*), count(DISTINCT path) FROM meta.ducklake_files_scheduled_for_deletion
+----
+3	3
+
+query I
+SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = ''
+----
+1
+
+include test/template/branch_write_invariants.test_template

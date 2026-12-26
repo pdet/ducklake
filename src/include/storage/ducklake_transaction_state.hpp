@@ -340,13 +340,21 @@ public:
 	bool ResetsBranch(idx_t branch_id) const;
 	//! Whether this transaction resets the branch of the name
 	bool ResetsBranch(const string &name) const;
-	//! The first named branch that continues from each branch behind this commit, also through rows without a name,
-	//! fails when a merged or rebased branch, or the branch it lands on, is gone or lost its name
+	//! The first named branch that continues from each branch behind this commit, also through rows without a name
 	map<idx_t, optional_ptr<const DuckLakeBranchInfo>>
-	ContinuingBranches(const vector<DuckLakeBranchInfo> &branches) const;
+	ContinuingBranches(const vector<DuckLakeBranchInfo> &branches,
+	                   const vector<vector<DuckLakeBranchMerge>> &moved_rows) const;
 	//! The first named branch that continues from the branch behind this commit, if any
 	optional_ptr<const DuckLakeBranchInfo> FindContinuingBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                                            idx_t branch_id) const;
+	//! The rows each merge and each rebase moves, fails when its branch or its target is gone or lost its name
+	vector<vector<DuckLakeBranchMerge>>
+	ListMovedRows(const vector<DuckLakeBranchInfo> &branches,
+	              const std::function<unique_ptr<QueryResult>(string)> &executor) const;
+	//! The rows that a merge or a rebase of the branch moves onto its parent, without an executor all that may move
+	static vector<DuckLakeBranchMerge> ListMovedRows(const vector<DuckLakeBranchInfo> &branches,
+	                                                 const DuckLakeBranchInfo &branch, bool rebase,
+	                                                 const std::function<unique_ptr<QueryResult>(string)> &executor);
 	//! Fails when the row of a branch that a reset names is gone or holds another name
 	static void CheckResetBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
 	//! Fails when the row of a merged or rebased branch, or of the branch it lands on, is gone or lost its name
@@ -399,6 +407,7 @@ public:
 	//! The branches this commit merges or rebases with what the replay of each does on its target at the head it read
 	vector<DuckLakeBranchMerge> ReadBranchMerges(const DuckLakeCommitContext &context,
 	                                             const vector<DuckLakeBranchInfo> &branches,
+	                                             vector<vector<DuckLakeBranchMerge>> moved_rows,
 	                                             const DuckLakeSnapshot &main_head,
 	                                             const map<idx_t, unique_ptr<DuckLakeSnapshot>> &parent_heads);
 	//! Reads the snapshots a merge or a rebase replays, how far they move and the conflict each meets on its target
@@ -408,8 +417,9 @@ public:
 	                            const std::function<unique_ptr<QueryResult>(string)> &executor,
 	                            const std::function<optional_idx(idx_t, idx_t)> &first_deletion_after,
 	                            const std::function<set<idx_t>(idx_t, DataFileIndex)> &deleted_positions);
-	//! The rows with snapshots listed under a branch, which another reader of them that comes or goes changes
-	static map<idx_t, optional_idx> ListedRows(const vector<DuckLakeBranchMerge> &merges, const string &branch_name);
+	//! The part of each row that is listed under a branch, another reader of it that comes or goes changes it
+	static map<idx_t, DuckLakeBranchSegment> ListedRows(const vector<DuckLakeBranchMerge> &merges,
+	                                                    const string &branch_name);
 	//! Fails unless each answer of a call fits what the plans read of the snapshots it holds for
 	static void CheckMergeAnswers(const vector<DuckLakeBranchMerge> &merges);
 	//! Gives each conflict with a table its answers, the tables in the same snapshots and what main leaves out

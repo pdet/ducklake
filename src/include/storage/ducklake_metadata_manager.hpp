@@ -1130,13 +1130,15 @@ public:
 	//! The statement that counts the data files of a table that main reads at its head
 	static string LiveDataFileCountQuery(TableIndex table_id);
 	//! A branch to merge with the rows its lineage holds above the target, its head not read yet
+	//! Of a row without a name that the target reads less far, all but the given number of records land
 	static DuckLakeBranchMerge NewBranchMerge(const vector<DuckLakeBranchInfo> &branches,
 	                                          const DuckLakeBranchInfo &branch,
-	                                          optional_ptr<const DuckLakeBranchInfo> target);
+	                                          optional_ptr<const DuckLakeBranchInfo> target, idx_t kept_records = 0);
 	//! The rows a merge or a rebase of a branch moves, its own and those of each branch that shares a commit with it
 	static vector<DuckLakeBranchMerge> NewBranchMerges(const vector<DuckLakeBranchInfo> &branches,
 	                                                   const DuckLakeBranchInfo &branch,
-	                                                   optional_ptr<const DuckLakeBranchInfo> target, bool rebase);
+	                                                   optional_ptr<const DuckLakeBranchInfo> target, bool rebase,
+	                                                   idx_t kept_records = 0);
 	//! Takes the head of a branch to merge from the row of BranchHeadQuery
 	static void ReadBranchHead(DuckLakeBranchMerge &merge, QueryResult &result);
 	//! Reads the newest snapshot a branch to merge holds
@@ -1225,7 +1227,7 @@ public:
 	//! The statements that give it the other rows of the merged branch, the changes rows as copies
 	static string MoveBranchRowsSql(const DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables);
 	//! The statements that delete the file events of a branch for the tables a merge leaves out
-	static string LeaveOutBranchTablesSql(idx_t branch_id, const set<TableIndex> &tables);
+	static string LeaveOutBranchTablesSql(const DuckLakeBranchChain &row, const set<TableIndex> &tables);
 	//! Whether the catalog holds any branch besides main, false before 2.0
 	bool HasBranches();
 	//! The resolved chain of every branch other than main, checks the attach that read no head or lost its row

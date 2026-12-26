@@ -1,0 +1,214 @@
+# name: test/sql/branches/branch_merge_into_reset_files.test
+# description: a file with deletions of both sides of the reset keeps the branch from landing
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1, 9)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(1, 9)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 1
+
+statement ok
+INSERT INTO at_dev.u VALUES (20)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 2
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+DETACH at_dev
+
+# the delete file of the first commit holds the deletion of the third one too
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+Cannot merge branch "kid" yet, a file of the commits a reset kept holds rows or deletions of the commits the reset undid
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid', dry_run => true, into_branch => 'dev')
+----
+Cannot merge branch "kid" yet, a file of the commits a reset kept holds rows or deletions of the commits the reset undid
+
+statement error
+CALL ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
+----
+Cannot rebase branch "kid" yet, a file of the commits a reset kept holds rows or deletions of the commits the reset undid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.t
+----
+[2, 3, 4, 5, 6, 7, 8]	[1, 2, 3, 4, 5, 6, 7]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.t
+----
+[3, 4, 5, 6, 7, 8]	[2, 3, 4, 5, 6, 7]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH at_kid
+
+# ahead of that commit nothing is split, and all of it lands
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	4
+2	kid	1	7
+4	dev	0	4
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+ORDER BY branch_name, source_snapshot
+----
+5	5	kid	{tables_deleted_from=[1]}	{}	NULL
+6	6	kid	{tables_inserted_into=[2]}	{}	NULL
+7	7	kid	{tables_deleted_from=[1]}	{}	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.t
+----
+[3, 4, 5, 6, 7, 8]	[2, 3, 4, 5, 6, 7]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.u
+----
+[1, 2, 3, 4, 5, 6, 7, 8, 20]	[0, 1, 2, 3, 4, 5, 6, 7, 8]
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 4)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 7))
+----
+[1, 2, 3, 4, 5, 6, 7, 8]	[2, 3, 4, 5, 6, 7, 8]	[2, 3, 4, 5, 6, 7, 8]	[3, 4, 5, 6, 7, 8]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH at_dev
+
+# the end of a whole file and rows added to a file main wrote
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_two.u VALUES (30), (31)
+
+statement ok
+INSERT INTO at_two.t VALUES (40)
+
+statement ok
+DELETE FROM at_two.u WHERE i >= 30
+
+statement ok
+DELETE FROM at_two.t WHERE i = 40
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'two')
+
+query I
+SELECT max(snapshot_id) - min(snapshot_id) FROM meta.ducklake_snapshot s JOIN meta.ducklake_branch b USING (branch_id) WHERE b.branch_name = 'two'
+----
+4
+
+statement ok
+SET VARIABLE kept = (SELECT parent_branch_snapshot + 1 FROM ducklake_branches('dl') WHERE branch_name = 'two')
+
+statement ok
+DETACH at_two
+
+statement ok
+CALL ducklake_reset_branch('dl', 'two', version => getvariable('kept'))
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_two.u
+----
+[1, 2, 3, 4, 5, 6, 7, 8, 30, 31]	[0, 1, 2, 3, 4, 5, 6, 7, 9, 10]
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'low', into_branch => 'two')
+ORDER BY branch_name, source_snapshot
+----
+11	11	low	{tables_inserted_into=[1]}	{}	NULL
+12	12	low	{tables_deleted_from=[2]}	{}	NULL
+13	13	low	{tables_deleted_from=[1]}	{}	NULL
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_two.t
+----
+[1, 2, 3, 4, 5, 6, 7, 8]	[0, 1, 2, 3, 4, 5, 6, 7]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_two.u
+----
+[1, 2, 3, 4, 5, 6, 7, 8]	[0, 1, 2, 3, 4, 5, 6, 7]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

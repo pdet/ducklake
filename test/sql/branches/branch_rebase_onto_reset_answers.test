@@ -1,0 +1,178 @@
+# name: test/sql/branches/branch_rebase_onto_reset_answers.test
+# description: an answer for undone commits that another branch reads too leaves the kept commits as they are
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# what the reset keeps changed the table too
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 1
+
+# what it undoes, kid reads one of these commits and other all three
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+INSERT INTO at_dev.u VALUES (30)
+
+statement ok
+INSERT INTO at_dev.t VALUES (12)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev', version => 6)
+
+statement ok
+CALL ducklake_create_branch('dl', 'other', from_branch => 'dev', version => 8)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+DETACH at_kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'other', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_other.u VALUES (40)
+
+statement ok
+DETACH at_other
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 2
+
+statement ok
+DETACH at_dev
+
+# each commit is listed under the branch that is called where that reads it, else under the last one that does
+query IITT
+SELECT source_snapshot, snapshot, branch_name, conflict
+FROM ducklake_rebase_branch('dl', 'kid', dry_run => true, onto_branch => 'dev')
+ORDER BY ALL
+----
+6	7	kid	snapshot 6 of branch "dev" - attempting to insert into table with index "1" - but another transaction has deleted from it
+7	8	kid	snapshot 6 of branch "dev" - attempting to insert into table with index "1" - but another transaction has deleted from it
+7	8	other	NULL
+8	9	other	snapshot 6 of branch "dev" - attempting to insert into table with index "1" - but another transaction has deleted from it
+9	10	other	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'kid',
+    dry_run => true, onto_branch => 'dev',
+    resolve_tables => MAP {1: 'main'},
+    resolve_branches => MAP {'other': MAP {1: 'main'}})
+ORDER BY branch_name, source_snapshot
+----
+6	7	kid	{}	{main=[1]}	NULL
+7	8	kid	{}	{main=[1]}	NULL
+7	8	other	{tables_inserted_into=[2]}	{}	NULL
+8	9	other	{}	{main=[1]}	NULL
+9	10	other	{tables_inserted_into=[2]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev',
+    resolve_tables => MAP {1: 'main'},
+    resolve_branches => MAP {'other': MAP {1: 'main'}})
+ORDER BY branch_name, source_snapshot
+----
+6	7	kid	{}	{main=[1]}	NULL
+7	8	kid	{}	{main=[1]}	NULL
+7	8	other	{tables_inserted_into=[2]}	{}	NULL
+8	9	other	{}	{main=[1]}	NULL
+9	10	other	{tables_inserted_into=[2]}	{}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	3
+4	dev	1	5
+5	NULL	4	6
+6	kid	5	7
+7	other	5	9
+
+foreach name dev kid other
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# the row and the deletion of the kept commits stay
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t),
+    (SELECT list(i ORDER BY i) FROM at_dev.u)
+----
+[3, 10]	NULL
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_kid.t),
+    (SELECT list(i ORDER BY i) FROM at_kid.u)
+----
+[3, 10]	NULL
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_other.t),
+    (SELECT list(i ORDER BY i) FROM at_other.u)
+----
+[3, 10]	[30, 40]
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 4)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 6))
+----
+[1, 2, 3, 10]	[2, 3, 10]	[3, 10]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
