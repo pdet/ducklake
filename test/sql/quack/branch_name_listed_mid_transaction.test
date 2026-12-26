@@ -225,7 +225,9 @@ ROLLBACK
 
 include test/template/branch_name_replaced.test_template
 
-# a dry run notes the branch too, a later listing changes nothing, a cherry pick is refused as well
+# a dry run notes the branch too, a later listing changes nothing, a cherry pick and a merge into it are refused as well
+foreach call cherry_pick('dl','dev',4) merge_branch('dl','kid',into_branch=>'dev')
+
 statement ok con1
 BEGIN
 
@@ -245,18 +247,29 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_
 statement ok con2
 INSERT INTO at_dev.t VALUES (4)
 
+statement ok con2
+DETACH at_dev
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
 query I con1
 SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name = 'dev'
 ----
 1
 
 statement error con1
-CALL ducklake_cherry_pick('dl', 'dev', 4)
+CALL ducklake_{call}
 ----
 attempting to use branch with name dev - but another transaction has dropped, merged, rebased or reset it already
 
 statement ok con1
 ROLLBACK
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'kid')
+
+endloop
 
 # a comparison notes the branch it names and no other one
 statement ok con1

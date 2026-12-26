@@ -2919,6 +2919,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 	auto target = DuckLakeBranchChain::FindNamedParent(branches, committed);
 	if (!rebase && target) {
 		CheckIntoBranch(committed, *target, into_branch);
+		CheckNamedBranch(branches, *target);
 	}
 	auto merge = GetMetadataManager().LoadBranchMerge(branches, committed);
 	merge.rebase = rebase;
