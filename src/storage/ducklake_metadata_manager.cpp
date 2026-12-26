@@ -2205,10 +2205,10 @@ JOIN {METADATA_CATALOG}.ducklake_file_visibility added ON added.data_file_id = e
 JOIN {METADATA_CATALOG}.ducklake_data_file file ON file.data_file_id = event.data_file_id
 WHERE %s AND %s AND %s AND event.snapshot_id > %llu AND event.is_delete = TRUE
   AND %s AND added.snapshot_id <= %llu AND added.is_delete = FALSE
-  AND fresh.table_id IN (%s) AND file.mapping_id IS NOT NULL
-  AND (forked.column_type LIKE 'timestamp%%' OR EXISTS (
+  AND fresh.table_id IN (%s) AND EXISTS (
     SELECT 1 FROM {METADATA_CATALOG}.ducklake_name_mapping name
-    WHERE name.mapping_id = file.mapping_id AND name.target_field_id = fresh.column_id AND name.is_partition));)",
+    WHERE name.mapping_id = file.mapping_id AND name.target_field_id = fresh.column_id
+      AND (forked.column_type LIKE 'timestamp%%' OR name.is_partition));)",
 	                          ChainConjunct(rows, "fresh", "begin_snapshot"),
 	                          RowVisibility(target_rows, "forked", RowKind("column"), to_string(fork)),
 	                          ChainConjunct(target_rows, "event", "snapshot_id"), fork,
