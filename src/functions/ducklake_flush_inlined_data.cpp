@@ -355,15 +355,19 @@ static unique_ptr<TableDeleteInfo> GetTableDeletes(ClientContext &context, DuckL
 		// Initialize file info on first encounter
 		if (file_info.file_path.empty()) {
 			file_info.file_path = deletion.data_file_path;
-			file_info.existing_delete_file_id = deletion.delete_file_id;
-			file_info.existing_delete_file = deletion.delete_file;
-			file_info.existing_delete_begin_snapshot = deletion.delete_file_begin_snapshot;
 			file_info.deletions = make_uniq<DuckLakeDeletesWithSnapshots>(context);
 			DuckLakeDeleteFile local_delete;
 			if (transaction.GetLocalDeleteFile(table.GetTableId(), file_info.file_path, local_delete) &&
 			    local_delete.source == DeleteFileSource::REGULAR) {
 				file_info.local_delete_file = std::move(local_delete);
 			}
+		}
+		// of several delete files the one with the highest path is replaced, the one the file lists keep
+		if (deletion.delete_file_id.IsValid() && (!file_info.existing_delete_file_id.IsValid() ||
+		                                          file_info.existing_delete_file.path < deletion.delete_file.path)) {
+			file_info.existing_delete_file_id = deletion.delete_file_id;
+			file_info.existing_delete_file = deletion.delete_file;
+			file_info.existing_delete_begin_snapshot = deletion.delete_file_begin_snapshot;
 		}
 		file_info.max_snapshot = MaxValue(file_info.max_snapshot, begin_snapshot);
 		file_info.deletions->Add(deletion.row_id, begin_snapshot);

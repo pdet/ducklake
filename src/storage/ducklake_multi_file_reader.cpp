@@ -449,6 +449,9 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 				}
 				delete_filter->SetSnapshotFilter(filter_snapshot);
 			}
+			if (!file_entry.other_delete_files.empty()) {
+				delete_filter->AddDeleteFiles(context, file_entry.other_delete_files);
+			}
 			reader.deletion_filter = std::move(delete_filter);
 		}
 	} else {

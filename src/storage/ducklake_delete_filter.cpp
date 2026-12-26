@@ -304,6 +304,15 @@ void DuckLakeDeleteFilter::Initialize(const DuckLakeInlinedDataDeletes &inlined_
 	delete_data->snapshot_ids = std::move(merged_snapshot_ids);
 }
 
+void DuckLakeDeleteFilter::AddDeleteFiles(ClientContext &context, const vector<DuckLakeFileData> &delete_files) {
+	DuckLakeInlinedDataDeletes deletes;
+	for (auto &delete_file : delete_files) {
+		auto scan_result = ScanDeleteFile(context, delete_file, optional_idx(), snapshot_filter);
+		deletes.rows.insert(scan_result.deleted_rows.begin(), scan_result.deleted_rows.end());
+	}
+	Initialize(deletes);
+}
+
 //! The rows an undated delete file copied from the earlier files keep their dates, the range then applies to every row
 static void DateCopiedDeletes(ClientContext &context, const DuckLakeDeleteScanEntry &delete_scan,
                               const DeleteFileScanResult &current_deletes, unsafe_unique_array<bool> &rows_to_scan,
@@ -370,6 +379,10 @@ void DuckLakeDeleteFilter::Initialize(ClientContext &context, const DuckLakeDele
 			auto delete_snapshot = has_snapshot ? current_deletes.snapshot_ids[i] : delete_scan.snapshot_id.GetIndex();
 			if (delete_scan.insert_snapshot.IsValid() && delete_snapshot == delete_scan.insert_snapshot.GetIndex()) {
 				// a row deleted in the snapshot that inserted it was never visible
+				continue;
+			}
+			if (delete_snapshot < delete_scan.start_snapshot.GetIndex()) {
+				// a delete file without snapshots that began before the range holds no delete of the range
 				continue;
 			}
 			rows_to_scan[delete_idx] = true;
