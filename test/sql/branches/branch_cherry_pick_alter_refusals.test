@@ -179,9 +179,9 @@ CALL ducklake_cherry_pick('lake', 'dev', 11)
 ----
 of branch "dev": it changed the partition key, the sort key or the name of a column in the sort key of table "u", which a cherry pick does not take yet
 
-# 12 renames the table, another writer can list that as an ALTER, the list is set by hand
+# 12 renames the table in case alone, another writer can list that as an ALTER, the list is set by hand
 statement ok
-ALTER TABLE dev.u RENAME TO moved
+ALTER TABLE dev.u RENAME TO "U"
 
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:3' WHERE snapshot_id = 12
@@ -190,6 +190,36 @@ statement error
 CALL ducklake_cherry_pick('lake', 'dev', 12)
 ----
 <REGEX>:.*of branch "dev": it renamed table "u", which a cherry pick does not take yet\n
+
+# a range tells the rename of the range, also where a commit ahead of it changed the sort key
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 11, end_snapshot => 12)
+----
+<REGEX>:.*snapshot 11 of.*: its range to snapshot 12 renamed table "u", which a cherry pick does not take yet\n
+
+# 13 and 14 of dev create a view and comment on it, another writer can list a view or an unknown id as a table
+statement ok
+CREATE VIEW dev.v AS SELECT 1 AS i
+
+statement ok
+COMMENT ON VIEW dev.v IS 'by dev'
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = replace(changes_made, 'altered_view', 'altered_table')
+WHERE snapshot_id = 14
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 14)
+----
+does not exist at it or the snapshot before it
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:99' WHERE snapshot_id = 14
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 14)
+----
+of branch "dev": table 99 does not exist at it or the snapshot before it
 
 # where main gave the name to another table the refusal names both, a table that is gone is told as gone
 statement ok
