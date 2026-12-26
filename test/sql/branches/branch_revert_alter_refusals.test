@@ -90,7 +90,7 @@ CALL ducklake_revert('lake', 4)
 statement error
 CALL ducklake_revert('lake', 5)
 ----
-<REGEX>:.*it dropped a field of column "s" of table "t", .* from table "t" AT \(VERSION => 4\) write it again\n.*
+it dropped a field of column "s" of table "t", which a revert does not undo, ADD COLUMN and an UPDATE from table "t" AT
 
 foreach snapshot 6 10
 
