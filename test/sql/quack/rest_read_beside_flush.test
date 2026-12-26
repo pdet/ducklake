@@ -1,0 +1,207 @@
+# name: test/sql/quack/rest_read_beside_flush.test
+# description: on Quack a REST client reads every row of a table that another attach flushes while the server reads it
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require json
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# other is a second attach of main, the gate holds an armed read of a table in the server until its release
+include test/template/branch_cherry_pick_quack_read_gate.test_template
+
+statement ok
+COPY (SELECT unnest([1, 2]) AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet'
+
+# a table has 1 and 2 in an added file, whose mapping is read behind the list of the files, and inlines 3 and 4
+foreach tbl published scanned inserted deleted altered branched appended
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('dl', '{tbl}', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet')
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (3), (4)
+
+endloop
+
+statement ok
+DELETE FROM dl.deleted
+
+# trimmed has a file with eleven rows and inlines the deletions of seven
+statement ok
+CREATE TABLE dl.trimmed AS SELECT range::INTEGER AS i FROM range(1, 12)
+
+statement ok
+DELETE FROM dl.trimmed WHERE i > 4
+
+statement ok
+SET VARIABLE head = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+set variable head <variable:head>
+
+# dev inherits the rows that main flushes
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_dev (METADATA_CATALOG 'dev_meta', BRANCH 'dev')
+
+statement ok
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl', files_per_page := 1,
+    inlined_data_path := '{TEST_DIR}'))
+
+set variable rest_uri <variable:rest_uri>
+
+statement ok
+SET VARIABLE dev_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl_dev',
+    port := regexp_extract('{rest_uri}', ':([0-9]+)/', 1)::UBIGINT))
+
+statement ok
+ATTACH 'ducklake:rest:{rest_uri}' AS lake
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('dev_uri') AS lake_dev (BRANCH 'dev')
+
+foreach catalog,tbl lake,scanned lake,altered lake,appended lake,trimmed lake_dev,branched
+
+statement ok
+CREATE VIEW {tbl}_rows AS SELECT i FROM {catalog}.{tbl}
+
+endloop
+
+foreach feed,tbl insertions,inserted deletions,deleted
+
+statement ok
+CREATE VIEW {tbl}_rows AS SELECT i FROM ducklake_table_{feed}('lake', 'main', '{tbl}', 0, {head})
+
+endloop
+
+query I
+SELECT list(i ORDER BY i) FROM scanned_rows
+----
+[1, 2, 3, 4]
+
+statement ok
+FROM on_server(hold_reads('ducklake_name_mapping'))
+
+# the server reads the files of an update and publishes the inlined rows, another attach flushes them between the two
+statement ok
+FROM on_server(arm_read(1))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query III
+SELECT json_array_length(response->'$.extended_files'), json_array_length(response->'$.page_tokens'),
+    response->>'$.published_inlined_data.row_count'
+FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl/tables/1/scan',
+    '{"extended": true, "publish_inlined_data": true}')
+----
+1	1	0
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('other', table_name => 'published')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# scans and change feeds beside a commit between the files and the inlined rows
+foreach tbl scanned inserted deleted appended altered branched trimmed
+
+# the inlined deletions of the files are read behind the list of the files
+onlyif tbl=trimmed
+statement ok
+FROM on_server(hold_reads('ducklake_data_file'))
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+FROM on_server(arm_read(1))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query I
+SELECT list(i ORDER BY i) FROM {tbl}_rows
+----
+[1, 2, 3, 4]
+
+onlyif threadid=1
+statement ok
+{paused}
+
+# the flush drops the inlined table that the alter supersedes
+onlyif threadid=1
+onlyif tbl=altered
+statement ok
+ALTER TABLE other.altered ADD COLUMN j INTEGER
+
+onlyif threadid=1
+skipif tbl=appended
+statement ok
+CALL ducklake_flush_inlined_data('other', table_name => '{tbl}')
+
+onlyif threadid=1
+onlyif tbl=appended
+statement ok
+INSERT INTO other.appended SELECT range FROM range(20)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# a file of a later snapshot makes the server read nothing again
+onlyif tbl=appended
+query II
+SELECT count(*) FILTER (WHERE contains(query, 'ducklake_name_mapping')), count(*)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+1	7
+
+endloop
+
+# every read of the files shows another file at the snapshot of the first one
+statement ok
+FROM on_server('BEGIN;
+    INSERT INTO main.ducklake_data_file_rows SELECT * REPLACE (data_file_id + 1000 * range AS data_file_id)
+        FROM main.ducklake_data_file_rows, range(1, 100) WHERE table_id = 1;
+    INSERT INTO main.ducklake_file_visibility SELECT * REPLACE (data_file_id + 1000 * range AS data_file_id)
+        FROM main.ducklake_file_visibility, range(1, 100) WHERE table_id = 1;
+    CREATE OR REPLACE VIEW main.ducklake_data_file AS SELECT * FROM main.ducklake_data_file_rows
+        WHERE data_file_id < 1000 * (SELECT nextval(''main.read_began'')); COMMIT')
+
+statement error
+SELECT i FROM lake.published
+----
+Transaction conflict - the inlined data of table published kept moving to files while it was read
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract('{rest_uri}', '^(.*://[^/]+)', 1))

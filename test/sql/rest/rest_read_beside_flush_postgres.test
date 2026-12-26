@@ -1,0 +1,159 @@
+# name: test/sql/rest/rest_read_beside_flush_postgres.test
+# description: at READ COMMITTED a REST client reads every row of a table that is flushed while the server reads it
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+set variable schema rest_read_beside_flush
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS {schema} CASCADE')
+
+foreach catalog dl other
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {catalog} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA '{schema}', METADATA_CATALOG '{catalog}_meta', META_ISOLATION_LEVEL 'READ COMMITTED',
+    DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+statement ok
+COPY (SELECT unnest([1, 2]) AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet'
+
+# a table has 1 and 2 in an added file, whose mapping is read behind the list of the files, and inlines 3 and 4
+foreach tbl scanned inserted deleted altered branched
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('dl', '{tbl}', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet')
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (3), (4)
+
+endloop
+
+statement ok
+DELETE FROM dl.deleted
+
+statement ok
+SET VARIABLE head = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+set variable head <variable:head>
+
+# dev inherits the rows that main flushes
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_dev (METADATA_SCHEMA '{schema}', METADATA_CATALOG 'dev_meta',
+    META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev')
+
+statement ok
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl'))
+
+set variable rest_uri <variable:rest_uri>
+
+statement ok
+SET VARIABLE dev_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl_dev',
+    port := regexp_extract('{rest_uri}', ':([0-9]+)/', 1)::UBIGINT))
+
+statement ok
+ATTACH 'ducklake:rest:{rest_uri}' AS lake
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('dev_uri') AS lake_dev (BRANCH 'dev')
+
+foreach catalog,tbl lake,scanned lake,altered lake_dev,branched
+
+statement ok
+CREATE VIEW {tbl}_rows AS SELECT i FROM {catalog}.{tbl}
+
+endloop
+
+foreach feed,tbl insertions,inserted deletions,deleted
+
+statement ok
+CREATE VIEW {tbl}_rows AS SELECT i FROM ducklake_table_{feed}('lake', 'main', '{tbl}', 0, {head})
+
+endloop
+
+query I
+SELECT list(i ORDER BY i) FROM scanned_rows
+----
+[1, 2, 3, 4]
+
+set variable gated ducklake_name_mapping
+
+include test/template/branch_read_gate.test_template
+
+# scans and change feeds beside a flush between the files and the inlined rows
+foreach tbl scanned inserted deleted altered branched
+
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query I
+SELECT list(i ORDER BY i) FROM {tbl}_rows
+----
+[1, 2, 3, 4]
+
+onlyif threadid=1
+statement ok
+{began}
+
+# the flush drops the inlined table that the alter supersedes
+onlyif threadid=1
+onlyif tbl=altered
+statement ok
+ALTER TABLE other.altered ADD COLUMN j INTEGER
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('other', table_name => '{tbl}')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+endloop
+
+foreach catalog lake lake_dev
+
+statement ok
+DETACH {catalog}
+
+endloop
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract('{rest_uri}', '^(.*://[^/]+)', 1))
+
+foreach catalog dl dl_dev other
+
+statement ok
+DETACH {catalog}
+
+endloop
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA {schema} CASCADE')
