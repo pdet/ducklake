@@ -17,12 +17,13 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TE
 statement ok
 CREATE TABLE lake.t (i INTEGER, "a ""key" VARCHAR, d TIMESTAMP, s STRUCT(i INTEGER))
 
-# snapshots 2 to 4 set a partition key, another one and none, snapshots 5 to 7 do the same with a sort key
+# snapshots 2 to 4 set a partition key, another on the same columns and none, snapshots 5 to 7 the same with a sort key
 statement ok
 ALTER TABLE lake.t SET PARTITIONED BY ("a ""key", year(d), month(d), day(d), hour(d), bucket(1, i))
 
 statement ok
-ALTER TABLE lake.t SET PARTITIONED BY (epoch_year(d), epoch_month(d), epoch_day(d), epoch_hour(d), bucket(4, "a ""key"))
+ALTER TABLE lake.t SET PARTITIONED BY (bucket(2, "a ""key"), epoch_year(d), epoch_month(d), epoch_day(d),
+    epoch_hour(d), bucket(4, i))
 
 statement ok
 ALTER TABLE lake.t RESET PARTITIONED BY
@@ -117,8 +118,8 @@ FROM meta.ducklake_partition_column LEFT JOIN meta.ducklake_partition_visibility
 GROUP BY partition_id ORDER BY partition_id
 ----
 identity 2, year 3, month 3, day 3, hour 3, bucket(1) 1	3
-epoch_year 3, epoch_month 3, epoch_day 3, epoch_hour 3, bucket(4) 2	4
-epoch_year 3, epoch_month 3, epoch_day 3, epoch_hour 3, bucket(4) 2	12
+bucket(2) 2, epoch_year 3, epoch_month 3, epoch_day 3, epoch_hour 3, bucket(4) 1	4
+bucket(2) 2, epoch_year 3, epoch_month 3, epoch_day 3, epoch_hour 3, bucket(4) 1	12
 identity 2, year 3, month 3, day 3, hour 3, bucket(1) 1	13
 identity 1, identity 2	18
 identity 2, identity 3	19
