@@ -854,8 +854,8 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 	}
 	auto lost = from.GetNewFields(to);
 	if (!lost.empty()) {
-		return refuse((commit.revert ? "added " : "dropped ") + field_text(*from.GetFieldId(*lost.begin())),
-		              " yet, ALTER TABLE .. DROP COLUMN does");
+		// no statement is named, a DROP COLUMN loses the values that the commit or a later one moved into the column
+		return refuse((commit.revert ? "added " : "dropped ") + field_text(*from.GetFieldId(*lost.begin())), " yet");
 	}
 	if (!from.HasSameKeys(to)) {
 		return refuse("changed the partition key, the sort key or the name of a column in the sort key",
@@ -940,11 +940,6 @@ static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTr
 			                                           : "cherry pick does not take yet");
 		}
 		if (!refusal.empty()) {
-			// another table of the attached branch can have the name that the refusal gives
-			auto &table = GetAttachedTable(transaction, commit, table_id);
-			if (table.name.GetIdentifierName() != from->name.GetIdentifierName()) {
-				refusal += StringUtil::Format(", the attached branch calls the table %s", table.name);
-			}
 			DuckLakeTransaction::ThrowCannotCherryPick(commit, refusal);
 		}
 		// a table that the commit left as it was needs no ALTER

@@ -77,12 +77,12 @@ COMMIT
 statement error
 CALL ducklake_revert('lake', 3)
 ----
-it added column "a" of table "t", which a revert does not undo yet, ALTER TABLE .. DROP COLUMN does
+<REGEX>:.*it added column "a" of table "t", which a revert does not undo yet\n.*
 
 statement error
 CALL ducklake_revert('lake', 4)
 ----
-it added a field of column "s" of table "t", which a revert does not undo yet, ALTER TABLE .. DROP COLUMN does
+<REGEX>:.*it added a field of column "s" of table "t", which a revert does not undo yet\n.*
 
 statement error
 CALL ducklake_revert('lake', 5)
@@ -215,6 +215,19 @@ CALL ducklake_revert('lake', 26)
 ----
 Invalid Input Error: Cannot revert snapshot 26 of branch "main": table 12 does not exist at it or the snapshot before it
 
+# and a table that the snapshot created or dropped
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:6' WHERE snapshot_id IN (12, 24)
+
+foreach snapshot 12 24
+
+statement error
+CALL ducklake_revert('lake', {snapshot})
+----
+": table 6 does not exist at it or the snapshot before it
+
+endloop
+
 # snapshot 27 alters the other table of snapshot 11, the exchanged names are told ahead of it
 statement ok
 COMMENT ON TABLE lake.t IS 'later'
@@ -223,26 +236,6 @@ statement error
 CALL ducklake_revert('lake', 11)
 ----
 another column the name of column "a" of table "c", which a revert does not undo yet, ALTER TABLE .. RENAME COLUMN does
-
-# another table takes the name, its column "a" is not the one of snapshot 3
-statement ok
-ALTER TABLE lake.t RENAME TO t_old
-
-statement ok
-CREATE TABLE lake.t (a INTEGER)
-
-statement error
-CALL ducklake_revert('lake', 3)
-----
-<REGEX>:.*added column "a" of table "t", which.* DROP COLUMN does, the attached branch calls the table "t_old".*
-
-statement ok
-DROP TABLE lake.t_old
-
-statement error
-CALL ducklake_revert('lake', 3)
-----
-Invalid Input Error: Cannot revert snapshot 3 of branch "main": table 1 does not exist on the attached branch
 
 statement ok
 DETACH lake
