@@ -213,6 +213,10 @@ CREATE TABLE lake.r (i INTEGER)
 statement ok
 COMMIT
 
+# the text names the table as the snapshot left it
+statement ok
+ALTER TABLE lake.r RENAME TO r_next
+
 statement error
 CALL ducklake_revert('lake', 19)
 ----
