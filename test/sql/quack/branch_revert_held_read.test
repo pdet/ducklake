@@ -710,7 +710,7 @@ SELECT waited()
 ----
 snapshot rows 1
 
-# the call reads the two snapshot rows ahead of its refusal and behind it
+# the last request of the call reads the two snapshot rows again
 query T
 FROM requests()
 ----
