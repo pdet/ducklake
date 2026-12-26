@@ -109,6 +109,8 @@ vector<Value> TableRow(TableIndex table_id, const SideTableChanges &table,
 	bool moved = named && table.shared &&
 	             (named->schema_id != table.shared->schema_id || named->table_name != table.shared->table_name);
 	Value no_name(LogicalType::VARCHAR);
+	// a creation and a rename are known by their version rows alone
+	Value no_count(LogicalType::BIGINT);
 	vector<Value> row;
 	row.push_back(BigintValue(table_id.index));
 	row.push_back(named ? SchemaName(schema_keys, named->schema_id) : no_name);
@@ -118,13 +120,13 @@ vector<Value> TableRow(TableIndex table_id, const SideTableChanges &table,
 	row.push_back(Value::BOOLEAN(!table.shared));
 	row.push_back(Value::BOOLEAN(!table.head));
 	// the first version row of a table the side created is its creation
-	row.push_back(BigintValue(table.born - (table.born > 0 && !table.older ? 1 : 0)));
+	row.push_back(named ? BigintValue(table.born - (table.born > 0 && !table.older ? 1 : 0)) : no_count);
 	row.push_back(BigintValue(table.altered));
 	row.push_back(BigintValue(table.inserted_into));
 	row.push_back(BigintValue(table.deleted_from));
 	row.push_back(BigintValue(table.delete_attempted));
 	row.push_back(BigintValue(table.maintained));
-	row.push_back(BigintValue(table.snapshots.size()));
+	row.push_back(named ? BigintValue(table.snapshots.size()) : no_count);
 	return row;
 }
 

@@ -645,7 +645,7 @@ FROM ducklake_expire_snapshots('dl', versions => [44, 53, 84, 85, 86, 87, 88])
 ----
 [44, 53, 84, 85, 86, 87, 88]
 
-# the steps still count, a table that lives at a kept snapshot keeps its names, late and edge live at none
+# a table that lives at a kept snapshot keeps its names, its renames and its snapshots, late and edge live at none
 query ITTTTTTIIIIIII
 SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
     altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
@@ -653,8 +653,8 @@ FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id IN (13, 25) OR ta
 ----
 13	main	ren2	main	ren	false	true	1	0	0	0	0	0	2
 25	main	cr2	NULL	NULL	true	false	0	0	0	0	0	0	1
-42	NULL	NULL	NULL	NULL	true	true	0	0	1	0	0	0	2
-43	NULL	NULL	NULL	NULL	true	true	0	0	0	0	0	0	1
+42	NULL	NULL	NULL	NULL	true	true	NULL	0	1	0	0	0	NULL
+43	NULL	NULL	NULL	NULL	true	true	NULL	0	0	0	0	0	NULL
 
 # a transaction holds a rename, a creation and a drop
 statement ok
