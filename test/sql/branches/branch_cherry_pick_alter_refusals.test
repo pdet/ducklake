@@ -29,7 +29,7 @@ CALL ducklake_create_branch('lake', 'dev')
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# snapshot 4 of dev gives a column the name of another one beside comments that a pick could take, one on another table
+# snapshot 4 of dev gives a column the name of another one beside comments on all three tables, which a pick could take
 statement ok
 BEGIN
 
@@ -38,6 +38,9 @@ COMMENT ON TABLE dev.t IS 'by dev'
 
 statement ok
 COMMENT ON TABLE dev.w IS 'by dev'
+
+statement ok
+COMMENT ON TABLE dev.u IS NULL
 
 statement ok
 ALTER TABLE dev.t RENAME COLUMN a TO old_a
