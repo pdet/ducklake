@@ -243,6 +243,7 @@
         "test/sql/concurrent/postgres_expiry_retry_start_over.test",
         "test/sql/concurrent/postgres_expiry_retry_system_table.test",
         "test/sql/concurrent/postgres_expiry_retry_waits_for_retry.test",
+        "test/sql/concurrent/postgres_merge_retry_lock.test",
         "test/sql/concurrent/postgres_expiry_retry_writes_before_batch.test",
         "test/sql/concurrent/postgres_expiry_retry_zero_retries.test",
         "test/sql/concurrent/postgres_lock_timeout_without_tags.test",

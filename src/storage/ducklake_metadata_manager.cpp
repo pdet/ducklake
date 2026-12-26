@@ -1899,7 +1899,8 @@ string DuckLakeMetadataManager::MergedDeleteFilesQuery(const DuckLakeBranchChain
 SELECT own.delete_file_id, own_file.table_id, own_file.data_file_id, own.snapshot_id,
        theirs.delete_file_id, theirs.path, theirs.path_is_relative, theirs.snapshot_id,
        own_file.path, own_file.partial_max, own_file.path_is_relative, own_file.format, own_file.file_size_bytes,
-       own_file.footer_size, own_file.encryption_key, own_data.path, own_data.path_is_relative, own_end.snapshot_id
+       own_file.footer_size, own_file.encryption_key, own_data.path, own_data.path_is_relative, own_end.snapshot_id,
+       own_file.delete_count
 FROM {METADATA_CATALOG}.ducklake_delete_file_visibility own
 JOIN {METADATA_CATALOG}.ducklake_delete_file own_file ON own_file.delete_file_id = own.delete_file_id
 JOIN {METADATA_CATALOG}.ducklake_data_file own_data ON own_data.data_file_id = own_file.data_file_id
@@ -1952,6 +1953,9 @@ vector<DuckLakeMergedDeleteFile> DuckLakeMetadataManager::ReadMergedDeleteFiles(
 		file.data_file_path_is_relative = row.GetValue<bool>(16);
 		if (!row.IsNull(17)) {
 			file.end_snapshot = row.GetValue<idx_t>(17);
+		}
+		if (!row.IsNull(18)) {
+			file.delete_count = row.GetValue<idx_t>(18);
 		}
 		files.push_back(std::move(file));
 	}
@@ -2028,7 +2032,8 @@ string DuckLakeMetadataManager::MergedDatedDataFilesQuery(const DuckLakeBranchCh
 	return StringUtil::Format(R"(
 SELECT file.data_file_id, file.table_id, file.path, file.path_is_relative, event.snapshot_id, file.file_size_bytes,
        file.footer_size, file.encryption_key,
-       (SELECT MIN(tbl.schema_id) FROM {METADATA_CATALOG}.ducklake_table tbl WHERE tbl.table_id = file.table_id)
+       (SELECT MIN(tbl.schema_id) FROM {METADATA_CATALOG}.ducklake_table tbl WHERE tbl.table_id = file.table_id),
+       file.record_count
 FROM {METADATA_CATALOG}.ducklake_file_visibility event
 JOIN {METADATA_CATALOG}.ducklake_data_file file ON file.data_file_id = event.data_file_id
 WHERE %s AND event.is_delete = FALSE AND file.partial_max IS NOT NULL
@@ -2084,6 +2089,9 @@ vector<DuckLakeMergedDataFile> DuckLakeMetadataManager::ReadMergedDatedDataFiles
 		ReadEncryptionKey(row, 7, file.encryption_key);
 		if (!row.IsNull(8)) {
 			file.schema_id = SchemaIndex(row.GetValue<idx_t>(8));
+		}
+		if (!row.IsNull(9)) {
+			file.record_count = row.GetValue<idx_t>(9);
 		}
 		files.push_back(std::move(file));
 	}

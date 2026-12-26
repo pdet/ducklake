@@ -48,7 +48,7 @@ public:
 	unordered_set<string> ListInlinedDeletionTables() override;
 	void MigrateInlinedDataTypes() override;
 	bool IsRetryableCommitError(const string &message) const override;
-	unique_ptr<QueryResult> LockSnapshots(bool short_wait) override;
+	unique_ptr<QueryResult> LockSnapshots(bool short_wait, idx_t idle_ms) override;
 	bool IsLockTimeout(const ErrorData &error) const override;
 	DuckLakeCommitOutcome ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
 	                                        const vector<string> &created_files) override;

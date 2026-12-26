@@ -138,6 +138,8 @@ public:
 	static void GetRowGroupLimits(const DuckLakeCatalog &catalog, const DuckLakeOptionScope &scope,
 	                              idx_t &row_group_size, optional_idx &row_group_size_bytes);
 	static DuckLakeCopyOptions GetCopyOptions(ClientContext &context, DuckLakeCopyInput &copy_input);
+	//! Estimates the memory that a row group of a committed data file takes while the file is written again
+	static idx_t RowGroupMemory(const DuckLakeCatalog &catalog, const DuckLakeMergedDataFile &data_file);
 	//! Write a committed data file again with the snapshots of its rows above the fork moved
 	static DuckLakeDataFile MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
 	                                      const DuckLakeMergedDataFile &data_file, idx_t fork, idx_t offset,

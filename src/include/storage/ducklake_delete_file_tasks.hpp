@@ -16,7 +16,7 @@
 
 namespace duckdb {
 
-//! Reads and writes delete files side by side, as many at a time as fit in an eighth of the memory limit
+//! Reads and writes files side by side, as many at a time as fit in an eighth of the memory limit
 //! Flushes of inlined rows that run at the same time have a bound each
 //! Unless Finish succeeds, it removes the files named with AddFile
 class DeleteFileTasks {
@@ -46,7 +46,12 @@ public:
 
 	//! Adds a task that writes a delete file, the delete files that it replaces are read into memory
 	void Add(idx_t delete_count, idx_t replaced_file_size, std::function<void()> write_file) {
-		auto file_bytes = BYTES_PER_FILE + delete_count * BYTES_PER_DELETE + replaced_file_size;
+		Add(delete_count * BYTES_PER_DELETE + replaced_file_size, std::move(write_file));
+	}
+
+	//! Adds a task that writes a file and holds this many bytes of rows in memory
+	void Add(idx_t row_bytes, std::function<void()> write_file) {
+		auto file_bytes = BYTES_PER_FILE + row_bytes;
 		if (batch_bytes + file_bytes > max_bytes) {
 			RunBatch();
 		}

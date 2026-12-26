@@ -1,0 +1,144 @@
+# name: test/sql/branches/branch_merge_files_beside_writer.test
+# description: a rebase and a merge that write files again commit beside a connection that keeps committing
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+# every partition is one data file
+statement ok
+CREATE TABLE dl.t (i INTEGER, p INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (p)
+
+statement ok
+CREATE TABLE dl.w (a BIGINT, b BIGINT)
+
+# a branch that merges the files of two inserts has 16 files that a rebase and a merge write again, the last has none
+loop b 0 3
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev{b}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev{b}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t SELECT 100 * {b} + i, i % 16 FROM range(32) r(i)
+
+statement ok
+INSERT INTO dev.t SELECT 100 * {b} + i, i % 16 FROM range(32, 64) r(i)
+
+skipif b=2
+statement ok
+CALL ducklake_merge_adjacent_files('dev')
+
+statement ok
+DETACH dev
+
+endloop
+
+# the log carries the signals between the two connections
+statement ok
+CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
+
+# a commit that lost its snapshot id tries again at once, so the INSERTs leave no pause to a merge
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+concurrentloop threadid 0 2
+
+# it has rows until the other connection is done with its merges
+onlyif threadid=0
+statement ok
+PREPARE insert_rows AS INSERT INTO dl.w SELECT $1::BIGINT, $1::BIGINT FROM range(4)
+WHERE NOT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'merges done')
+
+loop i 0 500
+
+onlyif threadid=0
+statement ok
+EXECUTE insert_rows({i})
+
+# after 200 rounds they get slow, so the INSERTs go on for half a minute unless the merges are done
+onlyif threadid=0
+statement ok
+SELECT write_log('inserted'), sleep_ms(CASE WHEN {i} > 200 AND NOT EXISTS (
+	SELECT 1 FROM duckdb_logs() WHERE message = 'merges done') THEN 100 ELSE 0 END)
+
+endloop
+
+# the INSERTs outlasted the merges
+onlyif threadid=0
+query I
+EXECUTE insert_rows(500)
+----
+0
+
+# the retry of a merge keeps the other commits away
+onlyif threadid=1
+statement ok
+SET SESSION ducklake_max_retry_count = 2
+
+loop b 0 3
+
+# the INSERTs have begun, and go on after every merge
+onlyif threadid=1
+query I
+WITH RECURSIVE gate(done, seen, i, z) AS (
+	SELECT false, count(*), 0, sleep_ms(0) FROM duckdb_logs() WHERE message = 'inserted'
+	UNION ALL
+	SELECT (SELECT count(*) FROM duckdb_logs() WHERE message = 'inserted') >= seen + 2, seen, i + 1, sleep_ms(1)
+	FROM gate
+	WHERE NOT done AND i < 20000
+)
+SELECT count(*) FROM gate WHERE done
+----
+1
+
+onlyif threadid=1
+query I
+SELECT sum(rewritten_files) = CASE {b} WHEN 2 THEN 0 ELSE 16 END FROM ducklake_rebase_branch('dl', 'dev{b}')
+----
+true
+
+onlyif threadid=1
+query I
+SELECT sum(rewritten_files) = CASE {b} WHEN 2 THEN 0 ELSE 16 END FROM ducklake_merge_branch('dl', 'dev{b}')
+----
+true
+
+endloop
+
+onlyif threadid=1
+statement ok
+SELECT write_log('merges done')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+192	25248
+
+# every INSERT up to the last one is there with its four rows
+query II
+SELECT count(DISTINCT a) = max(a) + 1, count(*) = 4 * count(DISTINCT a) FROM dl.w
+----
+true	true
+
+statement ok
+DETACH dl

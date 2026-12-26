@@ -376,7 +376,7 @@ bool PostgresMetadataManager::IsRetryableCommitError(const string &message) cons
 	return false;
 }
 
-unique_ptr<QueryResult> PostgresMetadataManager::LockSnapshots(bool short_wait) {
+unique_ptr<QueryResult> PostgresMetadataManager::LockSnapshots(bool short_wait, idx_t idle_ms) {
 	// the long wait outlasts the default deadlock_timeout, after which an autovacuum of the table gives way
 	string lock = short_wait ? "SET LOCAL lock_timeout = '200ms';" : "SET LOCAL lock_timeout = '1500ms';";
 	// every commit inserts into the table, a transaction that begins with the lock sees the commits it waited for
@@ -384,7 +384,7 @@ unique_ptr<QueryResult> PostgresMetadataManager::LockSnapshots(bool short_wait) 
 	// a transaction that waits for the table can hold a lock this one needs, so this one waits for no other lock
 	lock += "SET LOCAL lock_timeout = 1;";
 	// the server does not see a wait inside this process, so it ends the session after this long without a statement
-	lock += "SET LOCAL idle_in_transaction_session_timeout = '10s';";
+	lock += StringUtil::Format("SET LOCAL idle_in_transaction_session_timeout = %llu;", 10000 + 2 * idle_ms);
 	return Execute(DuckLakeSnapshot(), lock);
 }
 

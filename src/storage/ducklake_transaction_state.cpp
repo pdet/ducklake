@@ -915,11 +915,8 @@ void DuckLakeTransactionState::KeepMergedFiles() {
 }
 
 void DuckLakeTransactionState::RemoveMergedFiles() {
-	auto &fs = FileSystem::GetFileSystem(db);
-	// only the committing thread changes the list, the files stay listed until they are gone
-	for (const auto &file_name : merged_files) {
-		fs.TryRemoveFile(file_name);
-	}
+	// no file is written meanwhile, so the list does not change, and the files stay listed until they are gone
+	FileSystem::GetFileSystem(db).RemoveFiles(merged_files);
 	KeepMergedFiles();
 }
 
@@ -929,6 +926,7 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 	merge_refused = true;
 	RemoveMergedFiles();
 	merge_refused = false;
+	auto start = std::chrono::steady_clock::now();
 	for (auto &merge : branch_merges) {
 		if (merge.snapshot_offset == 0) {
 			continue;
@@ -967,14 +965,23 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 			}
 		}
 		try {
-			for (auto &file : merge.data_files) {
+			vector<DuckLakeMergedDataFile> data_files;
+			for (const auto &file : merge.data_files) {
 				auto committed_file = file;
 				committed_file.column_types = column_types[file.table_id];
 				committed_file.path = DuckLakeMetadataManager::FromRelativePath(
 				    DuckLakePath {file.path, file.path_is_relative}, table_paths[file.table_id.index], separator);
-				file.rewritten = context.rewrite_merged_data_file(committed_file, fork, merge.snapshot_offset);
+				data_files.push_back(std::move(committed_file));
+			}
+			context.rewrite_merged_data_files(data_files, fork, merge.snapshot_offset);
+			for (idx_t file_idx = 0; file_idx < data_files.size(); file_idx++) {
+				auto &file = merge.data_files[file_idx];
+				file.rewritten = std::move(data_files[file_idx].rewritten);
 				moved_data_files[file.data_file_id.index] = file.rewritten.file_name;
 			}
+			// a delete file holds the name of its data file, so it is written behind it
+			vector<DuckLakeMergedDeleteFile> delete_files;
+			vector<reference<DuckLakeMergedDeleteFile>> planned_files;
 			for (auto &file : merge.delete_files) {
 				if (!file.HoldsSnapshots() && !file.data_file_moved) {
 					continue;
@@ -990,7 +997,13 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 				        : DuckLakeMetadataManager::FromRelativePath(
 				              DuckLakePath {file.data_file_path, file.data_file_path_is_relative}, table_path,
 				              separator);
-				file.rewritten = context.rewrite_merged_delete_file(committed_file, fork, merge.snapshot_offset);
+				delete_files.push_back(std::move(committed_file));
+				planned_files.push_back(file);
+			}
+			context.rewrite_merged_delete_files(delete_files, fork, merge.snapshot_offset);
+			for (idx_t file_idx = 0; file_idx < delete_files.size(); file_idx++) {
+				auto &file = planned_files[file_idx].get();
+				file.rewritten = std::move(delete_files[file_idx].rewritten);
 				if (!file.rewritten.file_name.empty()) {
 					continue;
 				}
@@ -1006,6 +1019,8 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 			throw;
 		}
 	}
+	auto elapsed = std::chrono::steady_clock::now() - start;
+	merged_files_ms = NumericCast<idx_t>(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
 }
 
 string DuckLakeTransactionState::MergedDataFilesSql(const DuckLakeBranchMerge &merge,

@@ -33,7 +33,17 @@ set variable writer_catalog meta_writer
 
 include test/template/inlined_tables_gate.test_template
 
+# a transaction that wrote into the table of the snapshots keeps its lock from every retry, so the branch can commit
+statement ok holder
+BEGIN
+
+statement ok holder
+CALL postgres_execute('pg', 'LOCK TABLE ducklake_snapshot IN ROW EXCLUSIVE MODE')
+
 include test/template/branch_rebase_held_read.test_template
+
+statement ok holder
+ROLLBACK
 
 include test/template/branch_write_invariants.test_template
 

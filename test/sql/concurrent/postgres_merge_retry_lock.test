@@ -1,0 +1,118 @@
+# name: test/sql/concurrent/postgres_merge_retry_lock.test
+# description: The retry of a rebase or a merge locks out other commits, and its session outlasts the files it writes
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# one data file with the rows of two commits, which a rebase and a merge write again
+statement ok
+INSERT INTO dev.t VALUES (1)
+
+statement ok
+INSERT INTO dev.t VALUES (2)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dev')
+
+statement ok
+DETACH dev
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE snapshots_sent')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE TABLE retry (mode VARCHAR, idle_ms INTEGER)')
+
+# the first attempt fails, the second one notes its lock and how long the server waits for a statement
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION note_retry() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+    IF nextval(''snapshots_sent'') = 1 THEN
+        RAISE EXCEPTION ''conflict'';
+    END IF;
+    INSERT INTO retry
+    SELECT mode, (SELECT setting::INTEGER FROM pg_settings WHERE name = ''idle_in_transaction_session_timeout'')
+    FROM pg_locks WHERE pid = pg_backend_pid() AND relation = ''ducklake_snapshot''::regclass AND mode LIKE ''Share%'';
+    RETURN NEW;
+END $f$')
+
+foreach call rebase merge
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+statement ok
+CALL postgres_execute('meta', 'CREATE TRIGGER note_retry BEFORE INSERT ON ducklake_snapshot
+    FOR EACH ROW EXECUTE FUNCTION note_retry()')
+
+# every open, read and write of a file takes 20 ms
+statement ok
+SET GLOBAL debug_local_file_system_delay_ms = 20
+
+query I
+SELECT sum(rewritten_files) FROM ducklake_{call}_branch('dl', 'dev')
+----
+1
+
+statement ok
+SET GLOBAL debug_local_file_system_delay_ms = 0
+
+query II
+SELECT DISTINCT mode, idle_ms > 10080 FROM postgres_query('meta', 'SELECT * FROM retry')
+----
+ShareRowExclusiveLock	true
+
+statement ok
+CALL postgres_execute('meta', 'DROP TRIGGER note_retry ON ducklake_snapshot')
+
+statement ok
+CALL postgres_execute('meta', 'DELETE FROM retry')
+
+statement ok
+CALL postgres_execute('meta', 'ALTER SEQUENCE snapshots_sent RESTART')
+
+endloop
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+statement ok
+CALL postgres_execute('meta', 'DROP FUNCTION note_retry()')
+
+statement ok
+CALL postgres_execute('meta', 'DROP TABLE retry')
+
+statement ok
+CALL postgres_execute('meta', 'DROP SEQUENCE snapshots_sent')
+
+statement ok
+DETACH dl

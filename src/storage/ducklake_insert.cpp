@@ -591,8 +591,8 @@ static Value FileFieldIds(const LogicalType &type, const MultiFileColumnDefiniti
 	auto field_id = column.identifier.DefaultCastAs(LogicalType::BIGINT);
 	if (!DuckLakeTypes::IsNested(type)) {
 		// the plain reader of a file widens timestamps of seconds and milliseconds, the catalog names what was written
-		auto column_type = data_file.column_types.find(field_id.GetValue<idx_t>());
-		bool widened = column_type != data_file.column_types.end() && type.id() == LogicalTypeId::TIMESTAMP &&
+		auto column_type = data_file.column_types->find(field_id.GetValue<idx_t>());
+		bool widened = column_type != data_file.column_types->end() && type.id() == LogicalTypeId::TIMESTAMP &&
 		               (column_type->second.id() == LogicalTypeId::TIMESTAMP_MS ||
 		                column_type->second.id() == LogicalTypeId::TIMESTAMP_SEC);
 		written_type = widened ? column_type->second : type;
@@ -650,6 +650,26 @@ static idx_t FindStatsField(const vector<string> &path, const vector<Identifier>
 		}
 	}
 	return field_id.GetIndex();
+}
+
+idx_t DuckLakeInsert::RowGroupMemory(const DuckLakeCatalog &catalog, const DuckLakeMergedDataFile &data_file) {
+	// what a row holds beside its values of a fixed size is taken as this many times its part of the file
+	static constexpr idx_t COMPRESSION_RATIO = 4;
+	auto row_count = MaxValue<idx_t>(data_file.record_count, 1);
+	idx_t row_bytes = COMPRESSION_RATIO * data_file.file_size_bytes / row_count;
+	for (auto &column_type : *data_file.column_types) {
+		row_bytes += GetTypeIdSize(column_type.second.InternalType());
+	}
+	idx_t row_group_size;
+	optional_idx row_group_size_bytes;
+	GetRowGroupLimits(catalog, DuckLakeOptionScope(data_file.schema_id, data_file.table_id), row_group_size,
+	                  row_group_size_bytes);
+	auto row_group_bytes = MinValue(row_count, row_group_size) * row_bytes;
+	if (row_group_size_bytes.IsValid()) {
+		row_group_bytes = MinValue(row_group_bytes, row_group_size_bytes.GetIndex());
+	}
+	// the rows of a row group and the pages made of them
+	return 2 * row_group_bytes;
 }
 
 DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,

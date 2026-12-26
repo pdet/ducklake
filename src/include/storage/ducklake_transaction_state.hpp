@@ -49,10 +49,10 @@ struct DuckLakeCommitContext {
 	    };
 	//! Whether expiring snapshots is the only change of the transaction
 	bool only_expires_snapshots = false;
-	//! Writes a delete file of a merged or rebased branch again with its snapshots above the fork moved by the offset
-	std::function<DuckLakeDeleteFile(const DuckLakeMergedDeleteFile &, idx_t, idx_t)> rewrite_merged_delete_file;
-	//! Writes a data file of a merged or rebased branch again with its row snapshots above the fork moved by the offset
-	std::function<DuckLakeDataFile(const DuckLakeMergedDataFile &, idx_t, idx_t)> rewrite_merged_data_file;
+	//! Writes delete files of a merged or rebased branch again side by side, their snapshots above the fork moved
+	std::function<void(vector<DuckLakeMergedDeleteFile> &, idx_t fork, idx_t offset)> rewrite_merged_delete_files;
+	//! Writes data files of a merged or rebased branch again side by side, the snapshots of their rows moved alike
+	std::function<void(vector<DuckLakeMergedDataFile> &, idx_t fork, idx_t offset)> rewrite_merged_data_files;
 	//! Rewrites the delete files whose new deletes are not dated to the commit snapshot.
 	std::function<void(idx_t)> set_delete_commit_snapshot = [](idx_t) {
 	};
@@ -95,11 +95,11 @@ struct DuckLakeCommitContext {
 	//! Throws when a failed attempt of the transaction cannot be retried.
 	std::function<void()> verify_retry = []() {
 	};
-	//! Joins the attempts of other connections before the batch, false while an expiry retries or waits to.
+	//! Joins the attempts of other connections before the batch, false while a retry runs alone or waits to.
 	std::function<bool(idx_t attempt)> try_join_attempts = [](idx_t) {
 		return true;
 	};
-	//! Waits until a retry can begin, that of an expiry until it runs alone and any other until no expiry retries.
+	//! Waits until a retry can begin, that of an expiry or a merge until it runs alone, others until no such one runs.
 	std::function<void()> wait_before_retry = []() {
 	};
 	//! Locks out the commits of other processes before a retry reads anything, false when it does without the lock.
@@ -403,6 +403,10 @@ public:
 	void RemoveMergedFiles();
 	//! Forgets the files the attempt wrote for the merged and rebased branches
 	void KeepMergedFiles();
+	//! How long the last attempt wrote files for the merged and rebased branches
+	idx_t MergedFilesMs() const {
+		return merged_files_ms;
+	}
 	//! The files this transaction wrote that no committed snapshot names yet, and on request those it only adds
 	void GetWrittenFiles(vector<string> &result, bool include_added_files) const;
 	//! The rows of the data files that were written again name the new files, the old files are scheduled for deletion
@@ -584,8 +588,9 @@ public:
 	set<TableIndex> merged_stats_tables;
 	//! The files the commit attempt wrote for the merged and rebased branches, which a retry or CleanupFiles removes
 	vector<string> merged_files;
-	//! Guards the list against the listing of written files by another transaction
+	//! Files are written side by side, and another transaction can list the written files
 	mutable mutex merged_files_lock;
+	idx_t merged_files_ms = 0;
 	//! The schema version of main that a merge of the commit attempt left behind, unset when it kept the version
 	optional_idx merged_schema_version;
 	//! Whether the commit attempt ended with a refusal of a merge or a rebase, a text that no rule for a retry reads

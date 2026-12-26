@@ -1,0 +1,378 @@
+# name: test/sql/branches/branch_merge_files_in_parallel.test
+# description: a rebase and a merge write files with snapshot ids again side by side, a failure of one leaves none
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# every partition is one data file
+statement ok
+CREATE TABLE dl.t (i INTEGER, p INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (p)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER, p INTEGER)
+
+statement ok
+ALTER TABLE dl.u SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO dl.u SELECT i, i % 16 FROM range(160) r(i)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch merges the files of two inserts into 16 data files, and 16 delete files hold two of its deletes each
+statement ok
+INSERT INTO dev.t SELECT i, i % 16 FROM range(32) r(i)
+
+statement ok
+INSERT INTO dev.t SELECT i, i % 16 FROM range(32, 64) r(i)
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dev')
+----
+32	16
+
+statement ok
+DELETE FROM dev.u WHERE i < 16
+
+statement ok
+DELETE FROM dev.u WHERE i < 32
+
+statement ok
+DETACH dev
+
+# another commit of main moves the ids
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+statement ok
+SET threads = 4
+
+# an eighth holds the upload buffers of four files
+statement ok
+SET memory_limit = '260MiB'
+
+statement ok
+CALL enable_logging('AsyncTaskSchedule')
+
+query I
+SELECT sum(rewritten_files) FROM ducklake_rebase_branch('dl', 'dev')
+----
+32
+
+query II
+SELECT count(*), max(task_count) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'SYNCHRONOUS_ASYNC'
+----
+8	4
+
+statement ok
+INSERT INTO dl.o VALUES (2)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query I
+SELECT sum(rewritten_files) FROM ducklake_merge_branch('dl', 'dev')
+----
+32
+
+query II
+SELECT count(*), max(task_count) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'SYNCHRONOUS_ASYNC'
+----
+8	4
+
+statement ok
+CALL disable_logging()
+
+# every row keeps the commit that wrote or deleted it
+query IIII
+SELECT count(*), sum(i), (SELECT count(*) FROM dl.u), (SELECT sum(i) FROM dl.u) FROM dl.t
+----
+64	2016	128	12224
+
+statement ok
+SET VARIABLE head = (SELECT id FROM dl.current_snapshot())
+
+query I
+SELECT list(changes ORDER BY snapshot_id) FROM (
+    SELECT snapshot_id, count(*) AS changes FROM dl.table_changes('t', 0, getvariable('head')) GROUP BY ALL)
+----
+[32, 32]
+
+query I
+SELECT list(changes ORDER BY snapshot_id) FROM (
+    SELECT snapshot_id, count(*) AS changes FROM dl.table_changes('u', 0, getvariable('head')) GROUP BY ALL)
+----
+[160, 16, 16]
+
+# another writer adds a file without field ids, by hand the catalog dates it by its rows
+statement ok
+CALL ducklake_create_branch('dl', 'foreign_file')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'foreign_file', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t SELECT i, i % 16 FROM range(64, 80) r(i)
+
+statement ok
+INSERT INTO dev.t SELECT i, i % 16 FROM range(80, 96) r(i)
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dev')
+----
+32	16
+
+statement ok
+COPY (SELECT 7 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_foreign.parquet' (FORMAT PARQUET)
+
+statement ok
+CALL ducklake_add_data_files('dev', 'o', '{TEST_DIR}/{BASE_TEST_NAME}_foreign.parquet')
+
+statement ok
+SET VARIABLE added = (SELECT id FROM dev.current_snapshot())
+
+statement ok
+DETACH dev
+
+statement ok
+UPDATE meta.ducklake_data_file SET partial_max = getvariable('added') WHERE path LIKE '%_foreign.parquet'
+
+statement ok
+INSERT INTO dl.o VALUES (3)
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement error
+CALL ducklake_merge_branch('dl', 'foreign_file')
+----
+<REGEX>:.*Cannot write the data file \S+_foreign.parquet again, its column "i" holds no field id.*
+
+# the files written beside it are gone
+query I
+SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+statement ok
+UPDATE meta.ducklake_data_file SET partial_max = NULL WHERE path LIKE '%_foreign.parquet'
+
+query I
+SELECT sum(rewritten_files) FROM ducklake_merge_branch('dl', 'foreign_file')
+----
+16
+
+query III
+SELECT count(*), sum(i), (SELECT list(i ORDER BY i) FROM dl.o) FROM dl.t
+----
+96	4560	[1, 2, 3, 7]
+
+statement ok
+RESET memory_limit
+
+# a data file counts with a row group, a delete file with its deletions
+# four data files of one row group are written one by one, those of smaller ones and the delete files in pairs
+foreach rows,bytes,pairs 122880,1GB,2 30720,1GB,4 122880,3MB,4
+
+statement ok
+CREATE TABLE dl.r{rows}_{bytes} (h UBIGINT, p INTEGER)
+WITH (parquet_row_group_size = {rows}, parquet_row_group_size_bytes = '{bytes}')
+
+statement ok
+ALTER TABLE dl.r{rows}_{bytes} SET PARTITIONED BY (p)
+
+statement ok
+CALL ducklake_create_branch('dl', 'r{rows}_{bytes}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'r{rows}_{bytes}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.r{rows}_{bytes} SELECT hash(i), i % 4 FROM range(240000) r(i)
+
+statement ok
+INSERT INTO dev.r{rows}_{bytes} SELECT hash(i), i % 4 FROM range(240000, 480000) r(i)
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dev')
+----
+8	4
+
+statement ok
+DELETE FROM dev.r{rows}_{bytes} WHERE h % 2 = 0
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.o VALUES (4)
+
+statement ok
+SET memory_limit = '260MiB'
+
+statement ok
+CALL enable_logging('AsyncTaskSchedule')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query I
+SELECT sum(rewritten_files) FROM ducklake_merge_branch('dl', 'r{rows}_{bytes}')
+----
+8
+
+query II
+SELECT count(*) = {pairs}, max(task_count) FROM duckdb_logs_parsed('AsyncTaskSchedule')
+WHERE pool = 'SYNCHRONOUS_ASYNC'
+----
+true	2
+
+statement ok
+CALL disable_logging()
+
+statement ok
+RESET memory_limit
+
+endloop
+
+# text that a file holds in a small part of its size, four files of it do not fit beside each other
+statement ok
+CREATE TABLE dl.v (t VARCHAR, p INTEGER) WITH (parquet_compression = 'zstd')
+
+statement ok
+ALTER TABLE dl.v SET PARTITIONED BY (p)
+
+statement ok
+CALL ducklake_create_branch('dl', 'text')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'text', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.v SELECT repeat('x', 100000) || i, i % 4 FROM range(600) r(i)
+
+statement ok
+INSERT INTO dev.v SELECT repeat('x', 100000) || i, i % 4 FROM range(600, 1200) r(i)
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dev')
+----
+8	4
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.o VALUES (4)
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement ok
+SET memory_limit = '260MiB'
+
+query I
+SELECT sum(rewritten_files) FROM ducklake_merge_branch('dl', 'text')
+----
+4
+
+# a file that ran out of memory beside the others is written again alone, what it had written is gone
+query I
+SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+4
+
+statement ok
+RESET memory_limit
+
+query II
+SELECT count(*), sum(length(t)) FROM dl.v
+----
+1200	120003690
+
+# each file is written with the types of its own table
+statement ok
+CREATE TABLE dl.ms (ts TIMESTAMP_MS)
+
+statement ok
+CREATE TABLE dl.us (ts TIMESTAMP)
+
+statement ok
+CALL ducklake_create_branch('dl', 'types')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'types', DATA_INLINING_ROW_LIMIT 0)
+
+loop i 1 4
+
+statement ok
+INSERT INTO dev.ms VALUES (TIMESTAMP '2026-01-0{i} 00:00:00.123')
+
+statement ok
+INSERT INTO dev.us VALUES (TIMESTAMP '2026-01-0{i} 00:00:00.123456')
+
+endloop
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dev')
+----
+6	2
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.o VALUES (5)
+
+# another writer can leave a file without a record count
+statement ok
+UPDATE meta.ducklake_data_file SET record_count = NULL WHERE record_count = 3
+
+query I
+SELECT sum(rewritten_files) FROM ducklake_rebase_branch('dl', 'types')
+----
+2
+
+statement ok
+UPDATE meta.ducklake_data_file SET record_count = 3 WHERE record_count IS NULL
+
+statement ok
+INSERT INTO dl.o VALUES (6)
+
+query I
+SELECT sum(rewritten_files) FROM ducklake_merge_branch('dl', 'types')
+----
+2
+
+query II
+SELECT max(ts), (SELECT max(ts) FROM dl.us) FROM dl.ms
+----
+2026-01-03 00:00:00.123	2026-01-03 00:00:00.123456
+
+statement ok
+DETACH dl

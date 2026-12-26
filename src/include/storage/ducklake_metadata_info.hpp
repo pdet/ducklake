@@ -436,6 +436,7 @@ struct DuckLakeMergedDeleteFile {
 	optional_idx end_snapshot;
 	//! What a reader of the file and the writer of its successor need
 	DeleteFileFormat format = DeleteFileFormat::PARQUET;
+	idx_t delete_count = 0;
 	idx_t file_size_bytes = 0;
 	idx_t footer_size = 0;
 	string encryption_key;
@@ -467,11 +468,12 @@ struct DuckLakeMergedDataFile {
 	bool path_is_relative = false;
 	//! The snapshot of the add event of the file
 	idx_t begin_snapshot = 0;
+	idx_t record_count = 0;
 	idx_t file_size_bytes = 0;
 	idx_t footer_size = 0;
 	string encryption_key;
 	//! The types of the columns of its table by field id, as the branch holds them at its head
-	map<idx_t, LogicalType> column_types;
+	optional_ptr<const map<idx_t, LogicalType>> column_types;
 	//! The variant columns the catalog holds shredded fields of this file for
 	set<idx_t> variant_columns;
 	//! The file the merge wrote in place of this one

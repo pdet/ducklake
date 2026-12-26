@@ -660,6 +660,8 @@
         "test/sql/branches/branch_merge_maintained_between.test",
         "test/sql/branches/branch_merge_written_concurrent.test",
         "test/sql/branches/branch_merge_written_encrypted.test",
+        "test/sql/branches/branch_merge_files_beside_writer.test",
+        "test/sql/branches/branch_merge_files_in_parallel.test",
         "test/sql/branches/branch_merge_written_inlined_deletions.test",
         "test/sql/branches/branch_merge_written_partitioned.test",
         "test/sql/branches/branch_merge_written_stats.test",

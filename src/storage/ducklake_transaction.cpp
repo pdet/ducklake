@@ -1822,21 +1822,10 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	};
 	vector<DuckLakeSnapshotInfo> committed_expiry;
 	bool expired_by_statements = false;
-	bool snapshot_lock_failed = false;
 	if (ExpiresSnapshotsOnCommit()) {
 		context.get_expired_snapshots = [&](idx_t attempt, idx_t latest_snapshot_id) {
 			expired_by_statements = attempt == 0 && !metadata_manager->CommitsEachStatement();
 			return ExpiredSnapshotsForCommit(attempt, latest_snapshot_id);
-		};
-		context.lock_snapshots = [&]() {
-			// every other commit waits behind the request, so it is short once this lock was not free in time
-			auto result = metadata_manager->LockSnapshots(snapshot_lock_failed);
-			if (!result) {
-				return false;
-			}
-			snapshot_lock_failed = snapshot_lock_failed || result->HasError();
-			result->ThrowIfError("Failed to lock the snapshots: ");
-			return true;
 		};
 		context.cleanup_expired_snapshots = [&](const vector<DuckLakeSnapshotInfo> &expired) {
 			if (expired_by_statements) {
@@ -1856,19 +1845,71 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		};
 		context.only_expires_snapshots = !ChangesMadeBesidesExpiry();
 	}
+	// an expiry or a merge needs longer for an attempt than a small commit in all, so its retry runs without others
+	const bool retries_alone =
+	    ExpiresSnapshotsOnCommit() || !state->merged_branches.empty() || !state->rebased_branches.empty();
+	bool snapshot_lock_failed = false;
+	if (retries_alone) {
+		context.lock_snapshots = [&]() {
+			// every other commit waits behind the request, so it is short once this lock was not free in time
+			auto result = metadata_manager->LockSnapshots(snapshot_lock_failed, state->MergedFilesMs());
+			if (!result) {
+				return false;
+			}
+			snapshot_lock_failed = snapshot_lock_failed || result->HasError();
+			result->ThrowIfError("Failed to lock the snapshots: ");
+			return true;
+		};
+	}
 	// a file a merge or a rebase writes is listed among the written files of the transaction ahead of its creation
 	auto add_merged_file = [&](const string &path) {
 		state->AddMergedFile(path);
 	};
-	context.rewrite_merged_delete_file = [&, add_merged_file](const DuckLakeMergedDeleteFile &file, idx_t fork,
-	                                                          idx_t offset) {
+	context.rewrite_merged_delete_files = [&, add_merged_file](vector<DuckLakeMergedDeleteFile> &files, idx_t fork,
+	                                                           idx_t offset) {
 		// the client context has no active transaction during the commit
-		return DuckLakeDeleteFileWriter::MoveSnapshots(*GetConnection().context, *this, file, fork, offset,
-		                                               add_merged_file);
+		auto &write_context = *GetConnection().context;
+		DeleteFileTasks tasks(write_context, *this);
+		for (auto &file : files) {
+			tasks.Add(file.delete_count, file.file_size_bytes, [&]() {
+				file.rewritten =
+				    DuckLakeDeleteFileWriter::MoveSnapshots(write_context, *this, file, fork, offset, add_merged_file);
+			});
+		}
+		tasks.Finish();
 	};
-	context.rewrite_merged_data_file = [&, add_merged_file](const DuckLakeMergedDataFile &file, idx_t fork,
-	                                                        idx_t offset) {
-		return DuckLakeInsert::MoveSnapshots(*GetConnection().context, *this, file, fork, offset, add_merged_file);
+	context.rewrite_merged_data_files = [&, add_merged_file](vector<DuckLakeMergedDataFile> &files, idx_t fork,
+	                                                         idx_t offset) {
+		auto &write_context = *GetConnection().context;
+		DeleteFileTasks tasks(write_context, *this);
+		for (auto &file : files) {
+			tasks.Add(DuckLakeInsert::RowGroupMemory(GetCatalog(), file), [&]() {
+				string created_file;
+				auto on_create = [&](const string &path) {
+					created_file = path;
+					add_merged_file(path);
+				};
+				try {
+					file.rewritten = DuckLakeInsert::MoveSnapshots(write_context, *this, file, fork, offset, on_create);
+				} catch (const std::exception &ex) {
+					if (ErrorData(ex).Type() != ExceptionType::OUT_OF_MEMORY) {
+						throw;
+					}
+					// the rows can take more memory than expected, the file is written again below
+					if (!created_file.empty()) {
+						FileSystem::GetFileSystem(write_context).TryRemoveFile(created_file);
+					}
+				}
+			});
+		}
+		tasks.Finish();
+		for (auto &file : files) {
+			// a file that ran out of memory beside others may fit alone
+			if (file.rewritten.file_name.empty()) {
+				file.rewritten =
+				    DuckLakeInsert::MoveSnapshots(write_context, *this, file, fork, offset, add_merged_file);
+			}
+		}
 	};
 	context.set_delete_commit_snapshot = [&](idx_t commit_snapshot) {
 		// the client context has no active transaction during the commit
@@ -1932,14 +1973,13 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 			metadata_manager->ClearCache();
 		}
 	};
-	// an expiry reads more in an attempt than a small commit needs in all, so its retry runs without other attempts
 	CommitAttemptGuard attempt_guard;
 	auto &commit_attempt_lock = ducklake_catalog.GetCommitAttemptLock();
 	context.try_join_attempts = [&](idx_t attempt) {
 		if (attempt_guard.shared.owns_lock()) {
 			return true;
 		}
-		if (attempt > 0 && ExpiresSnapshotsOnCommit()) {
+		if (attempt > 0 && retries_alone) {
 			// it runs alone, or it started over and holds nothing, as it can wait without an end
 			return true;
 		}
@@ -1948,17 +1988,16 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		return attempt_guard.shared.owns_lock();
 	};
 	// what a retry writes before its batch can wait for another transaction or for the storage
-	bool writes_before_batch = WroteMetadata() || !state->merged_branches.empty() || !state->rebased_branches.empty() ||
-	                           state->local_changes.HasDatedNewDeletes();
+	bool writes_before_batch = WroteMetadata() || state->local_changes.HasDatedNewDeletes();
 	context.wait_before_retry = [&]() {
-		if (ExpiresSnapshotsOnCommit()) {
+		if (retries_alone) {
 			attempt_guard.alone = annotated_unique_lock<StorageLock>(commit_attempt_lock);
 			return;
 		}
-		annotated_shared_lock<StorageLock> no_expiry_retries(commit_attempt_lock);
+		annotated_shared_lock<StorageLock> no_retry_alone(commit_attempt_lock);
 		if (!writes_before_batch) {
-			// the retry of the next expiry waits for this attempt, so it cannot send the commit back again
-			attempt_guard.shared = std::move(no_expiry_retries);
+			// the next retry that runs alone waits for this attempt, so it cannot send the commit back again
+			attempt_guard.shared = std::move(no_retry_alone);
 		}
 	};
 	context.commit_connection = [&]() {
