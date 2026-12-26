@@ -1116,7 +1116,8 @@
         "test/sql/branches/postgres_branch_merge_inlined_held_tables.test",
         "test/sql/branches/postgres_branch_merge_children_inlined_held_tables.test",
         "test/sql/branches/postgres_branch_merge_held_read.test",
-        "test/sql/branches/branch_rebase_branch_flush_held_postgres.test"
+        "test/sql/branches/branch_rebase_branch_flush_held_postgres.test",
+        "test/sql/branches/branch_drop_beside_expiry_postgres.test"
       ]
     },
     {
@@ -1459,7 +1460,8 @@
         "test/sql/branches/branch_write_inlined_attach_replace_reads.test",
         "test/sql/branches/branch_write_inlined_snapshot_tags.test",
         "test/sql/branches/branch_write_inlined_snapshot_tags_merge.test",
-        "test/sql/branches/branch_superseded_inlined_tables.test"
+        "test/sql/branches/branch_superseded_inlined_tables.test",
+        "test/sql/branches/branch_attach_after_lost_snapshot.test"
       ]
     },
     {

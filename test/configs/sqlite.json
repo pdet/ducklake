@@ -330,7 +330,8 @@
         "test/sql/partitioning/postgres_identity_partition_lookup.test",
         "test/sql/branches/postgres_branch_merge_resolve_held_read.test",
         "test/sql/branches/postgres_branch_merge_resolve_held_call.test",
-        "test/sql/branches/postgres_branch_merge_resolve_held_listing.test"
+        "test/sql/branches/postgres_branch_merge_resolve_held_listing.test",
+        "test/sql/branches/branch_drop_beside_expiry_postgres.test"
       ]
     },
     {

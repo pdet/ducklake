@@ -437,7 +437,7 @@ public:
 	                                    const std::function<unique_ptr<QueryResult>(string)> &executor);
 	//! Refuses a merge where a table its branch registered was bound at other columns than main reads
 	static void
-	CheckMergedInlinedColumns(const DuckLakeBranchMerge &merge, const DuckLakeBranchChain &chain,
+	CheckMergedInlinedColumns(DuckLakeBranchMerge &merge, const DuckLakeBranchChain &chain,
 	                          const DuckLakeSnapshot &target_snapshot, bool row_visibility,
 	                          const std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string)> &executor);
 	//! The snapshots a merge or a rebase moves as its result lists them, those of one branch stand together
