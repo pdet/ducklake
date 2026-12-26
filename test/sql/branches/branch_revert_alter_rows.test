@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_revert_alter_rows.test
-# description: a revert of a commit that changed rows and altered tables undoes the rows first, then the ALTERs
+# description: a revert of a commit that changed rows and altered tables undoes both
 # group: [branches]
 
 require ducklake
@@ -79,6 +79,19 @@ query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 5
 ----
 inserted_into_table:1,deleted_from_table:1,altered_table:1
+
+# the call ends both keys, its two files have the partition key of snapshot 3
+query II
+SELECT p.end_snapshot, s.end_snapshot FROM meta.ducklake_partition_visibility p, meta.ducklake_sort_visibility s
+----
+5	5
+
+query I
+SELECT f.partition_id = k.partition_id FROM meta.ducklake_partition_column k, meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE v.snapshot_id = 5 AND NOT v.is_delete
+----
+true
+true
 
 # a revert of that revert writes the NULLs of snapshot 3 again, ahead of the ALTER that takes them
 statement ok
