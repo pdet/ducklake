@@ -76,3 +76,21 @@ Transaction conflict - attempting to use tag with name latest - but another tran
 
 statement ok con1
 ROLLBACK
+
+# a tag that both transactions created fails as at the commit
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_tag('dl', 'latest', version => 3)
+
+statement ok con2
+CALL ducklake_create_tag('dl', 'LATEST', version => 2)
+
+statement error con1
+CALL ducklake_create_branch('dl', 'fork', version => 'latest')
+----
+Transaction conflict - attempting to create tag with name latest - but another transaction has created a tag with this name already
+
+statement ok con1
+ROLLBACK

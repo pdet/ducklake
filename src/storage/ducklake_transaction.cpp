@@ -2466,12 +2466,15 @@ void DuckLakeTransaction::NoteReadTag(const string &name, idx_t snapshot_id) {
 }
 
 void DuckLakeTransaction::CheckReadTag(const string &name, vector<DuckLakeSnapshotTagInfo> &tags) {
+	auto tag = FindCommittedSnapshotTag(name, tags);
+	if (state->new_snapshot_tags.count(name) && tag && tag->created_snapshot_id.IsValid()) {
+		DuckLakeTransactionState::ThrowNameConflict(name, "create tag", "created a tag with this name already");
+	}
 	if (state->new_snapshot_tags.count(name) || state->dropped_snapshot_tags.count(name) ||
 	    state->expired_snapshot_tags.count(name)) {
 		// the name stands for what this transaction made of the tag
 		return;
 	}
-	auto tag = FindCommittedSnapshotTag(name, tags);
 	set<idx_t> current {tag ? tag->snapshot_id : DConstants::INVALID_INDEX};
 	lock_guard<mutex> guard(read_tags_lock);
 	auto read = read_tags.find(name);

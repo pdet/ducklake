@@ -567,7 +567,7 @@ private:
 	//! The committed tag that matches the name and this transaction did not drop
 	optional_ptr<const DuckLakeSnapshotTagInfo> FindCommittedSnapshotTag(const string &name,
 	                                                                     vector<DuckLakeSnapshotTagInfo> &tags);
-	//! Fails when others changed what the attached chain lists under the name of a tag since a read of the name
+	//! Fails when others created the tag that this transaction creates or changed the tag that its reads found
 	void CheckReadTag(const string &name, vector<DuckLakeSnapshotTagInfo> &tags);
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTagsInternal(bool with_snapshot_time = true, bool one_state = false);
 	//! The snapshot of a name under which this transaction changed a tag or a branch, unset when it changed neither
@@ -700,7 +700,7 @@ private:
 	unique_ptr<DuckLakeTransactionState> state;
 	//! Snapshot cache for the AT (...) conditions that are referenced in the transaction
 	value_map_t<DuckLakeSnapshot> snapshot_cache;
-	//! Reads note the tag of a name while they hold the tag lock or the snapshot lock
+	//! The tag lock and the snapshot lock each cover only some of the reads that note a tag
 	mutex read_tags_lock;
 	//! The snapshots of the tags that reads found under each name, an invalid index where no tag had the name
 	case_insensitive_map_t<set<idx_t>> read_tags;
