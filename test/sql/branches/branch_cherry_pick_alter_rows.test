@@ -21,7 +21,16 @@ statement ok
 INSERT INTO lake.t VALUES (1, 10, 100), (2, NULL, 200)
 
 statement ok
-CREATE TABLE lake.u (a INTEGER)
+BEGIN
+
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+CREATE TABLE lake.s.u (a INTEGER)
+
+statement ok
+COMMIT
 
 statement ok
 CALL ducklake_create_branch('lake', 'dev')
@@ -29,7 +38,7 @@ CALL ducklake_create_branch('lake', 'dev')
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# snapshot 4 of dev deletes the last NULL behind the rename of its column and changes a second table
+# snapshot 4 of dev deletes the last NULL behind the rename of its column and changes a table of another schema
 statement ok
 BEGIN
 
@@ -43,16 +52,19 @@ statement ok
 ALTER TABLE dev.t ALTER cents SET NOT NULL
 
 statement ok
+ALTER TABLE dev.t ALTER cents SET DEFAULT 3
+
+statement ok
 COMMENT ON COLUMN dev.t.cents IS 'of dev'
 
 statement ok
 INSERT INTO dev.t VALUES (3, 30, 300)
 
 statement ok
-INSERT INTO dev.u VALUES (4)
+INSERT INTO dev.s.u VALUES (4)
 
 statement ok
-ALTER TABLE dev.u ALTER a SET DEFAULT 5
+ALTER TABLE dev.s.u ALTER a SET DEFAULT 5
 
 statement ok
 COMMIT
@@ -74,10 +86,10 @@ statement ok
 BEGIN
 
 statement ok
-INSERT INTO dev.u VALUES (6)
+INSERT INTO dev.s.u VALUES (6)
 
 statement ok
-ALTER TABLE dev.u ALTER a SET NOT NULL
+ALTER TABLE dev.s.u ALTER a SET NOT NULL
 
 statement ok
 COMMIT
@@ -87,10 +99,10 @@ statement ok
 BEGIN
 
 statement ok
-INSERT INTO dev.u VALUES (7)
+INSERT INTO dev.s.u VALUES (7)
 
 statement ok
-ALTER TABLE dev.u ALTER a SET DEFAULT 5
+ALTER TABLE dev.s.u ALTER a SET DEFAULT 5
 
 statement ok
 COMMIT
@@ -107,7 +119,7 @@ statement ok
 BEGIN
 
 statement ok
-ALTER TABLE lake.u ALTER a SET NOT NULL
+ALTER TABLE lake.s.u ALTER a SET NOT NULL
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 4)
@@ -127,7 +139,7 @@ query TTIII rowsort
 CALL ducklake_cherry_pick('lake', 'dev', 4)
 ----
 main	moved	1	0	1
-main	u	1	0	0
+s	u	1	0	0
 
 query III
 SELECT i, cents, k FROM lake.moved ORDER BY i
@@ -135,13 +147,13 @@ SELECT i, cents, k FROM lake.moved ORDER BY i
 1	10	100
 3	30	300
 
-query TTTT
-SELECT table_name, column_name, is_nullable, comment FROM duckdb_columns()
+query TTTTT
+SELECT table_name, column_name, is_nullable, comment, column_default FROM duckdb_columns()
 WHERE database_name = 'lake' AND (column_name IN ('j', 'cents') OR column_default IS NOT NULL) ORDER BY ALL
 ----
-moved	cents	false	of dev
-t	j	true	NULL
-u	a	true	NULL
+moved	cents	false	of dev	3
+t	j	true	NULL	NULL
+u	a	true	NULL	5
 
 # a commit lands whole or not at all, its rows are written to the table as it stands
 statement error
@@ -150,7 +162,7 @@ CALL ducklake_cherry_pick('lake', 'dev', 5)
 Constraint Error: NOT NULL constraint failed: moved.k
 
 statement ok
-INSERT INTO lake.u VALUES (NULL)
+INSERT INTO lake.s.u VALUES (NULL)
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 6)
@@ -161,10 +173,10 @@ Catalog Error: Cannot SET NOT NULL on column "a" - the column has NULL values
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 7)
 ----
-main	u	1	0	0
+s	u	1	0	0
 
 query I
-SELECT a FROM lake.u ORDER BY a
+SELECT a FROM lake.s.u ORDER BY a
 ----
 4
 7
