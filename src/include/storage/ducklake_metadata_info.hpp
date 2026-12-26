@@ -678,6 +678,8 @@ struct DuckLakeMergedInlinedTable {
 	bool holds_rows = false;
 	//! The begin of its registration, a snapshot of the target when a rebase kept the columns the target had there
 	idx_t begin_snapshot = DConstants::INVALID_INDEX;
+	//! The top level columns of the table, read by the check of its columns
+	vector<Identifier> columns;
 };
 
 //! What a merge or a rebase with answers keeps from its call for the attempts of its commit
