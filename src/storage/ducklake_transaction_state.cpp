@@ -1138,6 +1138,8 @@ struct MergeSideSnapshot {
 	set<TableIndex> tables_deleted_inlined_rows;
 	//! The data files that were deleted from or ended, other than by the drop of their table
 	set<DataFileIndex> files;
+	//! The tables of which the snapshot shows finer values than a compaction of the other side kept, with its snapshot
+	map<TableIndex, idx_t> refined_tables;
 	//! The names of the macros of the fork that were dropped and not made again
 	identifier_set_t lost_macros;
 	//! Whether the other side deleted from or compacted a table this snapshot deleted from
@@ -1727,6 +1729,25 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			entry->second = snapshot_id;
 		}
 	}
+	if (!own_altered_tables.empty() &&
+	    !(all_others.tables_merge_adjacent.empty() && all_others.tables_rewrite_delete.empty())) {
+		auto refined_columns = read(DuckLakeMetadataManager::MergedRefinedColumnsQuery(
+		                                source, target_rows, fork, fork_next_file_id, own_altered_tables),
+		                            "the column types of the branch");
+		for (auto &row : *refined_columns) {
+			TableIndex table_id(row.GetValue<idx_t>(0));
+			auto &other = side_snapshot(target, row.GetValue<idx_t>(2));
+			bool deleted = false;
+			bool compacted = false;
+			GetOtherFileChanges({table_id}, other.changes, deleted, compacted);
+			if (!compacted) {
+				continue;
+			}
+			auto &refined_tables = side_snapshot(source.BranchId(), row.GetValue<idx_t>(1)).refined_tables;
+			auto entry = refined_tables.emplace(table_id, other.snapshot_id).first;
+			entry->second = MinValue(entry->second, other.snapshot_id);
+		}
+	}
 	map<idx_t, idx_t> other_inlined_files;
 	for (auto &table_id : own_deleted_tables) {
 		if (!deletion_table_exists(table_id)) {
@@ -1909,6 +1930,15 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			conflict = StringUtil::Format("snapshot %d of main - attempting to delete from file with index \"%d\" - "
 			                              "but another transaction has %s",
 			                              other_snapshot, file.index, conflict_action);
+		}
+		for (auto &table : snapshot.refined_tables) {
+			if (table.second >= conflict_snapshot) {
+				continue;
+			}
+			conflict_snapshot = table.second;
+			conflict = StringUtil::Format("snapshot %d of main - attempting to alter table with index \"%d\" - but "
+			                              "another transaction has compacted it",
+			                              table.second, table.first.index);
 		}
 		conflicts = conflicts || !conflict.empty();
 	}

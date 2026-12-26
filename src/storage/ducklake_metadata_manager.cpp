@@ -2191,6 +2191,28 @@ WHERE %s AND fresh.parent_column IS NULL
 	                          ChainConjunct(rows, "fresh", "begin_snapshot"));
 }
 
+string DuckLakeMetadataManager::MergedRefinedColumnsQuery(const DuckLakeBranchChain &rows,
+                                                          const DuckLakeBranchChain &target_rows, idx_t fork,
+                                                          idx_t fork_next_file_id, const set<TableIndex> &tables) {
+	// an added file holds timestamps, and its path any value, as fine as it was written
+	return StringUtil::Format(R"(
+SELECT DISTINCT fresh.table_id, fresh.begin_snapshot, event.snapshot_id
+FROM {METADATA_CATALOG}.ducklake_column fresh
+JOIN {METADATA_CATALOG}.ducklake_column forked
+  ON forked.table_id = fresh.table_id AND forked.column_id = fresh.column_id AND forked.column_type <> fresh.column_type
+JOIN {METADATA_CATALOG}.ducklake_file_visibility event ON event.table_id = fresh.table_id
+JOIN {METADATA_CATALOG}.ducklake_data_file file ON file.data_file_id = event.data_file_id
+WHERE %s AND %s AND %s AND event.snapshot_id > %llu AND event.is_delete = TRUE
+  AND fresh.table_id IN (%s) AND file.mapping_id IS NOT NULL AND file.data_file_id < %llu
+  AND (forked.column_type LIKE 'timestamp%%' OR EXISTS (
+    SELECT 1 FROM {METADATA_CATALOG}.ducklake_name_mapping name
+    WHERE name.mapping_id = file.mapping_id AND name.target_field_id = fresh.column_id AND name.is_partition));)",
+	                          ChainConjunct(rows, "fresh", "begin_snapshot"),
+	                          RowVisibility(target_rows, "forked", RowKind("column"), to_string(fork)),
+	                          ChainConjunct(target_rows, "event", "snapshot_id"), fork, GenerateIDList(tables),
+	                          fork_next_file_id);
+}
+
 string DuckLakeMetadataManager::MergedInlinedRowEndsQuery(const DuckLakeBranchChain &rows) {
 	return StringUtil::Format("SELECT DISTINCT table_id, end_snapshot FROM {METADATA_CATALOG}.%s WHERE %s;",
 	                          RowVisibilityTableName("inlined_data"), ChainConjunct(rows, "", "end_snapshot"));
@@ -6745,6 +6767,18 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 				file.has_inlined_deletions = true;
 			}
 		}
+	}
+
+	// a type change of a branch can show finer values of an added file it inherits than a file written from it keeps
+	auto is_added = [](const DuckLakeCompactionFileEntry &file) {
+		return file.file.mapping_id.IsValid();
+	};
+	if (std::any_of(files.begin(), files.end(), is_added) && HasBranches()) {
+		auto caps = LoadBranchCaps(transaction.GetCatalog().AttachedBranchId());
+		auto inherited = [&](const DuckLakeCompactionFileEntry &file) {
+			return is_added(file) && !caps.empty() && file.file.begin_snapshot <= *caps.rbegin();
+		};
+		files.erase(std::remove_if(files.begin(), files.end(), inherited), files.end());
 	}
 
 	SetPartitionSchemaVersions(table, files);

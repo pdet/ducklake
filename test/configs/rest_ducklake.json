@@ -1763,6 +1763,8 @@
         "test/sql/branches/branch_ddl_type_changes.test",
         "test/sql/branches/branch_ddl_type_change_bounds.test",
         "test/sql/branches/branch_ddl_type_changes_merge.test",
+        "test/sql/branches/branch_ddl_type_changes_added_files.test",
+        "test/sql/branches/branch_ddl_type_changes_compacted.test",
         "test/sql/branches/branch_ddl_specs_defaults.test",
         "test/sql/branches/branch_ddl_column_ids.test",
         "test/sql/branches/branch_ddl_no_table_stats.test",

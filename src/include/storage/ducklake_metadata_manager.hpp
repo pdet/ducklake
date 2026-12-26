@@ -1191,6 +1191,9 @@ public:
 	                                     idx_t target, idx_t fork);
 	//! The statement that reads the tables in which the branch set a column that allowed NULL to NOT NULL
 	static string MergedNotNullColumnsQuery(const DuckLakeBranchChain &rows);
+	//! The statement that reads the columns whose values the branch can show finer than the files main compacted
+	static string MergedRefinedColumnsQuery(const DuckLakeBranchChain &rows, const DuckLakeBranchChain &target_rows,
+	                                        idx_t fork, idx_t fork_next_file_id, const set<TableIndex> &tables);
 	//! The statement that reads the tables whose inlined rows the branch ended
 	static string MergedInlinedRowEndsQuery(const DuckLakeBranchChain &rows);
 	//! The statement that reads every schema with its name and the schema it lies in

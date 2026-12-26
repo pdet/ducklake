@@ -1,0 +1,103 @@
+# name: test/sql/branches/branch_ddl_type_changes_added_files.test
+# description: main compacts no added file that a branch inherits, a type change of the branch shows its finer values
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, ts TIMESTAMP_S, p FLOAT)
+
+# the timestamps of both files and the values of their paths are finer than the columns
+statement ok
+COPY (SELECT i::INTEGER AS id, TIMESTAMP '2026-01-01 10:00:00.35' AS ts, CASE WHEN i < 4 THEN 0.1 ELSE 0.3 END AS p
+      FROM range(1, 6) r(i))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_hive' (FORMAT parquet, PARTITION_BY (p))
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}_hive/*/*.parquet', hive_partitioning => true)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE dev.t ALTER COLUMN ts TYPE TIMESTAMP
+
+statement ok
+ALTER TABLE dev.t ALTER COLUMN p TYPE DOUBLE
+
+statement ok
+DELETE FROM dl.t WHERE id = 2
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('dl', 't') WHERE data_file LIKE '%/p=%'
+----
+2	1
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query ITR
+SELECT id, ts::VARCHAR, p FROM dl.t ORDER BY id
+----
+1	2026-01-01 10:00:00.35	0.1
+3	2026-01-01 10:00:00.35	0.1
+4	2026-01-01 10:00:00.35	0.3
+5	2026-01-01 10:00:00.35	0.3
+
+# main compacts an added file again once no branch inherits it
+statement ok
+CREATE TABLE dl.u (id INTEGER)
+
+statement ok
+COPY (SELECT i::INTEGER AS id FROM range(1, 4) r(i)) TO '{DATA_PATH}/{BASE_TEST_NAME}.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 'u', '{DATA_PATH}/{BASE_TEST_NAME}.parquet')
+
+statement ok
+CALL ducklake_create_branch('dl', 'later')
+
+statement ok
+DELETE FROM dl.u WHERE id = 2
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0)
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('dl', 'u')
+----
+1	1
+
+statement ok
+CALL ducklake_drop_branch('dl', 'later')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0)
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('dl', 'u')
+----
+1	0

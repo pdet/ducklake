@@ -1,0 +1,84 @@
+# name: test/sql/branches/branch_ddl_type_changes_compacted.test
+# description: a branch with finer values of an added file than the file main wrote from it is not merged or rebased
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, ts TIMESTAMP_S, retyped TIMESTAMP_S)
+
+statement ok
+ALTER TABLE dl.t ALTER COLUMN retyped TYPE TIMESTAMP
+
+statement ok
+COPY (SELECT i::INTEGER AS id, TIMESTAMP '2026-01-01 10:00:00.35' AS ts, ts AS retyped FROM range(1, 4) r(i))
+TO '{DATA_PATH}/{BASE_TEST_NAME}.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}.parquet')
+
+statement ok
+DELETE FROM dl.t WHERE id = 2
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0)
+
+# both continue from the snapshot ahead of the rewrite, which still reads the added file
+foreach name dev renamed
+
+statement ok
+CALL ducklake_create_branch('dl', '{name}', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+statement ok
+ALTER TABLE dev.t ALTER COLUMN ts TYPE TIMESTAMP
+
+query IT
+SELECT id, ts::VARCHAR FROM dev.t ORDER BY id
+----
+1	2026-01-01 10:00:00.35
+3	2026-01-01 10:00:00.35
+
+# a new name shows no value finer than main, also of a column whose type main changed
+statement ok
+ALTER TABLE renamed.t RENAME COLUMN retyped TO other
+
+foreach name dev renamed
+
+statement ok
+DETACH {name}
+
+endloop
+
+foreach verb merge rebase
+
+statement error
+CALL ducklake_{verb}_branch('dl', 'dev')
+----
+attempting to alter table with index "1" - but another transaction has compacted it
+
+endloop
+
+statement ok
+CALL ducklake_merge_branch('dl', 'renamed')
+
+query ITT
+SELECT id, ts::VARCHAR, other::VARCHAR FROM dl.t ORDER BY id
+----
+1	2026-01-01 10:00:00	2026-01-01 10:00:00.35
+3	2026-01-01 10:00:00	2026-01-01 10:00:00.35
