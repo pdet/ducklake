@@ -77,8 +77,8 @@ snapshot	BIGINT
 changes	MAP(VARCHAR, VARCHAR[])
 conflict	VARCHAR
 rewritten_files	BIGINT
+resolved	MAP(VARCHAR, VARCHAR[])
 
-# the server finds no branch of the name
 statement error
 FROM ducklake_merge_conflicts('dl', 'dev')
 ----
@@ -94,6 +94,7 @@ DESCRIBE SELECT * FROM ducklake_merge_conflicts('dl', 'dev')
 ----
 DuckLake REST catalogs do not support branches
 
+# the server finds no branch of the name
 statement error
 CALL ducklake_rebase_branch('dl', 'dev')
 ----
