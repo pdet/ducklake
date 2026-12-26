@@ -1,4 +1,4 @@
-# Held since functions, needs dl, gate_wait, a listing gate, attach variables, arm_side, began_side, branch_table
+# Held since functions, needs dl, gate_wait, a gate, attach variables, arm_side, arm_tables, began_side, branch_table
 
 statement ok
 CREATE TABLE dl.o (i INTEGER)
@@ -1133,6 +1133,42 @@ endloop
 
 statement ok
 CALL ducklake_drop_branch('dl', 'base')
+
+endloop
+
+# the branch of an attach is dropped with its head once the call has read the tables
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS compared (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'compared', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO compared.r VALUES (12)
+
+statement ok
+DETACH compared
+
+statement ok
+{arm_tables}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+FROM ducklake_tables_changed_since('compared_reader', 'main')
+----
+The branch "compared" that DuckLake "compared_reader" is attached at was dropped
+
+onlyif threadid=1
+statement ok
+{began_side}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'compared')
+
+onlyif threadid=1
+statement ok
+{release}
 
 endloop
 

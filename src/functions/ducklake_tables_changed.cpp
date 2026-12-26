@@ -162,6 +162,8 @@ unique_ptr<FunctionData> DuckLakeTablesChangedSinceBind(ClientContext &context, 
 	auto versions = metadata_manager.LoadTableVersions(side);
 	transaction.VerifyAttachedBranchRow();
 	AddVersions(tables, versions, side.after_snapshot);
+	// an expiry of either end takes the version rows of the tables that no other snapshot holds
+	transaction.VerifySideEnds(side);
 	for (auto &entry : tables) {
 		auto &table = entry.second;
 		// a table of the shared snapshot that the head no longer holds is listed without a step that names it

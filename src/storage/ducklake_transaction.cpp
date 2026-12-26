@@ -3395,6 +3395,31 @@ void DuckLakeTransaction::VerifyBaseBranch(ClientContext &context, const string 
 	}
 }
 
+void DuckLakeTransaction::VerifySideEnds(const DuckLakeBranchSide &side) {
+	if (!metadata_manager->ShowsConcurrentCommits()) {
+		return;
+	}
+	vector<pair<idx_t, idx_t>> ends;
+	for (auto snapshot_id : {side.last_snapshot, side.after_snapshot}) {
+		ends.emplace_back(side.chain.OwnerOf(snapshot_id), snapshot_id);
+	}
+	auto existing = DuckLakeTransactionState::ExistingSnapshots(
+	    [&](string query) {
+		    auto result = metadata_manager->Query(query);
+		    result->ThrowIfError("Failed to look up the snapshots at the ends of a branch in DuckLake: ");
+		    return result;
+	    },
+	    ends);
+	for (auto &end : ends) {
+		if (existing.find(end) == existing.end()) {
+			// a drop or a reset of the attached branch is told first
+			VerifyAttachedBranchRow();
+			throw InvalidInputException("Snapshot %llu of the DuckLake catalog has been expired by another connection",
+			                            end.second);
+		}
+	}
+}
+
 void DuckLakeTransaction::VerifyAttachedBranchRow(bool allow_missing) {
 	VerifyAttachedBranchRowIn(nullptr, allow_missing);
 }

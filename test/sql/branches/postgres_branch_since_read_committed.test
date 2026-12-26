@@ -303,16 +303,23 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl
 ----
 [14, 15, 16, 17]
 
-# the second call lists x by its insert alone, as dropped and without names, and y not at all
-query ITTTTTTIIIIIII con1
-SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
-    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
-FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id > 1
+# the version rows of x and y are gone, the second call is refused
+statement error con1
+FROM ducklake_tables_changed_since('dl', 'dev')
 ----
-2	NULL	NULL	NULL	NULL	true	true	0	0	1	0	0	0	1
+Snapshot 16 of the DuckLake catalog has been expired by another connection
 
 statement ok con1
 ROLLBACK
+
+# by hand, the snapshot that main shares with newer is gone
+statement ok
+CALL postgres_execute('pg', 'DELETE FROM branch_since_rc.ducklake_snapshot WHERE snapshot_id = 6')
+
+statement error
+FROM ducklake_tables_changed_since('dl', 'newer')
+----
+Snapshot 6 of the DuckLake catalog has been expired by another connection
 
 statement ok
 DETACH dl
