@@ -40,13 +40,13 @@ statement ok
 ALTER TABLE dev.t ALTER COLUMN p TYPE DOUBLE
 
 statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+statement ok
 DELETE FROM dl.t WHERE id = 2
 
 statement ok
 CALL ducklake_rewrite_data_files('dl', delete_threshold => 0)
-
-statement ok
-CALL ducklake_merge_adjacent_files('dl')
 
 query II
 SELECT count(*), count(delete_file) FROM ducklake_list_files('dl', 't') WHERE data_file LIKE '%/p=%'
