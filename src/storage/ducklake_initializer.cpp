@@ -135,7 +135,7 @@ void DuckLakeInitializer::Initialize() {
 	// probe the metadata server for optional capabilities (e.g. server-side commit retries) once per attach
 	current_metadata_manager.ProbeServerCapabilities();
 	// an attach at a branch reads through the fork, which a cache kept from another attach does not
-	if (metadata_cache_stale || !options.branch_name.empty()) {
+	if (metadata_cache_stale || (!options.branch_name.empty() && !options.shared_metadata_oid.IsValid())) {
 		current_metadata_manager.ClearCache();
 	}
 	if (!options.branch_name.empty() && !catalog.SupportsBranching()) {
@@ -274,12 +274,16 @@ void DuckLakeInitializer::CheckMetadataCatalogName(DuckLakeTransaction &transact
 }
 
 void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
-	CheckMetadataCatalogName(transaction);
-	const string attach_query =
-	    "ATTACH OR REPLACE {METADATA_PATH} AS {METADATA_CATALOG_NAME_IDENTIFIER}" + GetAttachOptions();
-	auto result = transaction.GetMetadataManager().AttachMetadata(attach_query);
-	result->ThrowIfError("Failed to attach DuckLake MetaData \"" + catalog.MetadataDatabaseName() + "\" at path + \"" +
-	                     catalog.MetadataPath() + "\"");
+	if (options.shared_metadata_oid.IsValid()) {
+		catalog.VerifySharedMetadata(transaction);
+	} else {
+		CheckMetadataCatalogName(transaction);
+		const string attach_query =
+		    "ATTACH OR REPLACE {METADATA_PATH} AS {METADATA_CATALOG_NAME_IDENTIFIER}" + GetAttachOptions();
+		auto result = transaction.GetMetadataManager().AttachMetadata(attach_query);
+		result->ThrowIfError("Failed to attach DuckLake MetaData \"" + catalog.MetadataDatabaseName() +
+		                     "\" at path + \"" + catalog.MetadataPath() + "\"");
+	}
 	// the extension of the metadata database registers its profile when the ATTACH loads it
 	auto catalog_type = transaction.GetMetadataCatalog().GetCatalogType();
 	catalog.SetMetadataCatalogType(catalog_type);

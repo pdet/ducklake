@@ -29,6 +29,7 @@ class Server;
 
 namespace duckdb {
 class DuckLakeCatalog;
+class DuckLakeRESTBranches;
 class DuckLakeTransaction;
 class DuckLakeMetadataManager;
 class DuckLakeRESTServer;
@@ -41,6 +42,10 @@ struct DuckLakeRESTRequestContext {
 	string prefix;
 	//! The branch the catalog was served at under the prefix when the request arrived, 0 for main
 	idx_t branch_id = 0;
+	//! The branches that the prefix of main serves besides it, nullptr if it serves none
+	shared_ptr<DuckLakeRESTBranches> branches;
+	//! What the prefix has behind the prefix of main, empty unless one of these branches is asked for
+	string branch_suffix;
 	//! The directory this catalog publishes inline rows to, empty if disabled
 	string inlined_data_path;
 	//! Whether the lists of the response are Arrow IPC streams in a multipart response, rather than JSON
@@ -116,6 +121,8 @@ public:
 	//! Throws unless the client of the request connected to the DuckLake and branch of the catalog, main has no token
 	void VerifyCatalogToken(const string &catalog_token);
 
+	//! The attach of a branch that the server made, released behind the transaction
+	shared_ptr<AttachedDatabase> attached_branch;
 	Connection connection;
 	DuckLakeCatalog *catalog;
 	DuckLakeTransaction *transaction;
@@ -157,6 +164,33 @@ private:
 	map<string, shared_ptr<DuckLakeRESTPlan>> plans;
 };
 
+//! The branches of a served DuckLake that the server attaches for its clients, no list of the database has them
+class DuckLakeRESTBranches {
+public:
+	explicit DuckLakeRESTBranches(shared_ptr<DatabaseInstance> db);
+
+	//! What the prefix of a branch has behind the prefix of main, its token makes it differ from every other branch
+	static string PrefixSuffix(idx_t branch_id, const string &catalog_token);
+	//! Reads the id of the branch and the suffix from a prefix, returns 0 if it is not the prefix of a branch
+	static idx_t ParsePrefix(const string &prefix, string &suffix);
+	//! The attach of the branch, made if there is none, nullptr if the suffix is not one of the DuckLake
+	shared_ptr<AttachedDatabase> Attach(ClientContext &context, DuckLakeCatalog &catalog, idx_t branch_id,
+	                                    const string &suffix);
+
+private:
+	struct Branch {
+		shared_ptr<AttachedDatabase> attached;
+		std::chrono::steady_clock::time_point used;
+	};
+
+	//! The attaches end ahead of the database
+	shared_ptr<DatabaseInstance> db;
+	mutex lock;
+	//! The oids of the DuckLake and of its metadata database that the branches were attached for
+	pair<idx_t, idx_t> attached_for;
+	map<string, Branch> branches;
+};
+
 //! An HTTP server that exposes DuckLake catalogs through the DuckLake REST API. The URLs of a catalog have its prefix
 //! after the version (`/v1/<prefix>/...`). The URLs without a prefix refer to the catalog that the server serves, if it
 //! serves exactly one.
@@ -167,7 +201,7 @@ public:
 
 	//! Serves a catalog at its branch under the prefix, replacing the catalog that was served under it
 	void AddCatalog(const string &prefix, shared_ptr<DatabaseInstance> db, string catalog_name, idx_t branch_id,
-	                string inlined_data_path);
+	                string inlined_data_path, bool serves_branches);
 	//! Stops serving the catalog under the prefix, returns whether there was one
 	bool RemoveCatalog(const string &prefix);
 	//! The number of files of the first response of a scan, and of every other page of the scan
@@ -227,6 +261,8 @@ private:
 		shared_ptr<DuckLakeRESTCommitQueue> commit_queue;
 		//! The branch the catalog was attached at when it was served, 0 for main
 		idx_t branch_id = 0;
+		shared_ptr<DuckLakeRESTBranches> branches;
+		string branch_suffix;
 	};
 	//! The catalog of a request, throws if there is none
 	ServedCatalog GetCatalog(optional_ptr<const string> prefix);

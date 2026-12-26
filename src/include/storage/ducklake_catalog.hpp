@@ -429,6 +429,13 @@ public:
 	}
 	//! Identifies the DuckLake and the branch it is attached at to the clients of a REST server, empty for main
 	string GetCatalogToken(DuckLakeTransaction &transaction);
+	//! The token of the DuckLake at one of its branches
+	string GetBranchToken(DuckLakeTransaction &transaction, idx_t branch_id, const string &branch_name);
+	//! A catalog at a branch that reads the metadata database of this one
+	unique_ptr<DuckLakeCatalog> CopyAtBranch(AttachedDatabase &branch_db, const string &branch_name,
+	                                         idx_t metadata_oid);
+	//! Fails when a transaction of a copy at a branch reads another metadata database than the one it was made for
+	void VerifySharedMetadata(DuckLakeTransaction &transaction) const;
 	//! The branches the attached branch reads through, main alone by default
 	const DuckLakeBranchChain &AttachedChain() const {
 		return attached_chain;
@@ -481,7 +488,7 @@ public:
 	}
 
 	std::recursive_mutex &GetMetadataQueryLock() {
-		return metadata_query_lock;
+		return *metadata_query_lock;
 	}
 	StorageLock &GetCommitAttemptLock() {
 		return commit_attempt_lock;
@@ -692,7 +699,7 @@ private:
 	mutex catalog_token_lock;
 	string catalog_token;
 	//! Serializes metadata statements on the shared metadata connection
-	std::recursive_mutex metadata_query_lock;
+	shared_ptr<std::recursive_mutex> metadata_query_lock = make_shared_ptr<std::recursive_mutex>();
 	//! Shared by the attempts of commits, the retry of an expiry holds it alone
 	StorageLock commit_attempt_lock;
 	//! Optional callback for instrumenting metadata queries

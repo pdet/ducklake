@@ -101,7 +101,7 @@ statement error rest_db:rest_server_con
 SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db', attach_options := 'BRANCH ''dev''',
     prefix := 'dev', port := regexp_extract(getvariable('dev_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
 ----
-Serving a branch from a path is not supported: attach the DuckLake at the branch and serve it by its name
+Serving a branch from a path is not supported: serve the DuckLake without BRANCH, a client attaches at the branch with BRANCH
 
 query II
 SELECT status, response->>'$.snapshot.snapshot_id'

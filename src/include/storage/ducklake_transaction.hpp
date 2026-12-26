@@ -66,6 +66,19 @@ public:
 	const DuckLakeCatalog &catalog;
 };
 
+//! Marks the connection of a REST server that attaches a branch with the catalog that the server serves
+class DuckLakeServedBranchState : public ClientContextState {
+public:
+	static constexpr const char *KEY = "ducklake_served_branch";
+	DuckLakeServedBranchState(DuckLakeCatalog &catalog, string branch_name, idx_t metadata_oid)
+	    : catalog(catalog), branch_name(std::move(branch_name)), metadata_oid(metadata_oid) {
+	}
+	DuckLakeCatalog &catalog;
+	string branch_name;
+	//! The oid of the metadata database that the catalog reads
+	idx_t metadata_oid;
+};
+
 struct FlushedInlinedTableInfo {
 	DuckLakeInlinedTableInfo inlined_table;
 	idx_t flush_snapshot_id;

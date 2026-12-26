@@ -411,7 +411,9 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 			options.config_options["write_deletion_vectors"] = write_deletion_vectors ? "true" : "false";
 		}
 	}
-	RegisterCatalog(*context);
+	if (!options.shared_metadata_oid.IsValid()) {
+		RegisterCatalog(*context);
+	}
 	DuckLakeInitializer initializer(*context, *this, options);
 	try {
 		initializer.Initialize();
@@ -1648,12 +1650,45 @@ void DuckLakeCatalog::VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &bra
 string DuckLakeCatalog::GetCatalogToken(DuckLakeTransaction &transaction) {
 	lock_guard<mutex> guard(catalog_token_lock);
 	if (OnBranch() && catalog_token.empty()) {
-		// a copy of the metadata has the same uuid, with another data path or another branch at the id
-		auto data_path = FileSystem::GetFileSystem(GetDatabase()).CanonicalizePath(DataPath());
-		catalog_token = StringUtil::Format("%llu %s %s %s", AttachedBranchId(), StringUtil::Lower(AttachedBranchName()),
-		                                   transaction.GetMetadataManager().GetFirstSchemaUUID(), data_path);
+		catalog_token = GetBranchToken(transaction, AttachedBranchId(), AttachedBranchName());
 	}
 	return catalog_token;
+}
+
+string DuckLakeCatalog::GetBranchToken(DuckLakeTransaction &transaction, idx_t branch_id, const string &branch_name) {
+	// a copy of the metadata has the same uuid, with another data path or another branch at the id
+	auto data_path = FileSystem::GetFileSystem(GetDatabase()).CanonicalizePath(DataPath());
+	return StringUtil::Format("%llu %s %s %s", branch_id, StringUtil::Lower(branch_name),
+	                          transaction.GetMetadataManager().GetFirstSchemaUUID(), data_path);
+}
+
+unique_ptr<DuckLakeCatalog> DuckLakeCatalog::CopyAtBranch(AttachedDatabase &branch_db, const string &branch_name,
+                                                          idx_t metadata_oid) {
+	DuckLakeOptions branch_options;
+	branch_options.metadata_database = options.metadata_database;
+	branch_options.metadata_path = options.metadata_path;
+	branch_options.metadata_schema = options.metadata_schema;
+	branch_options.metadata_parameters = options.metadata_parameters;
+	// the load takes the path that the metadata stores unless the attach overrides it
+	branch_options.data_path = options.override_data_path ? options.data_path : string();
+	branch_options.override_data_path = options.override_data_path;
+	branch_options.branch_name = branch_name;
+	branch_options.shared_metadata_oid = metadata_oid;
+	auto result = make_uniq<DuckLakeCatalog>(branch_db, std::move(branch_options));
+	result->metadata_query_lock = metadata_query_lock;
+	return result;
+}
+
+void DuckLakeCatalog::VerifySharedMetadata(DuckLakeTransaction &transaction) const {
+	if (!options.shared_metadata_oid.IsValid()) {
+		return;
+	}
+	auto metadata_catalog = Catalog::GetCatalogEntry(*transaction.GetConnection().context, MetadataDatabaseName());
+	if (!metadata_catalog || metadata_catalog->GetOid() != options.shared_metadata_oid.GetIndex()) {
+		throw InvalidInputException("DuckLake \"%s\" was detached or attached again while this request ran: run the "
+		                            "transaction again",
+		                            GetName().GetIdentifierName());
+	}
 }
 
 void DuckLakeCatalog::VerifyAttachedChain(const vector<DuckLakeBranchInfo> &branches) const {

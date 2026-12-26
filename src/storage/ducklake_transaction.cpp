@@ -2153,6 +2153,10 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.commit_chain = ducklake_catalog.AttachedChain();
 	if (ducklake_catalog.OnBranch()) {
 		context.verify_branch_writes = [&]() {
+			// what the check of the metadata database finds is final
+			branch_check_failed = true;
+			ducklake_catalog.VerifySharedMetadata(*this);
+			branch_check_failed = false;
 			VerifyBranchWrites(branch_check_failed);
 		};
 		context.verify_commit_chain = [&]() {

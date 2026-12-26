@@ -150,6 +150,35 @@ static vector<DuckLakeColumnMappingInfo> GetColumnMappings(DuckLakeRESTRequest &
 //===--------------------------------------------------------------------===//
 // Read Endpoints
 //===--------------------------------------------------------------------===//
+static void VerifySupportsBranches(DuckLakeRESTRequest &request) {
+	if (!request.transaction->SupportsBranches()) {
+		ThrowUnsupportedByVersion(request.catalog->GetDuckLakeVersion(), "branches");
+	}
+}
+
+//! Answers a client that names a branch at the prefix of main with the prefix of that branch
+static void ServeBranch(DuckLakeRESTRequest &request, const string &branch_name, RESTConfigResponse &result) {
+	auto &catalog = *request.catalog;
+	if (catalog.IsREST()) {
+		throw NotImplementedException("The DuckLake REST server has the DuckLake under \"%s\" from another server: "
+		                              "attach at branch \"%s\" on that server",
+		                              request.prefix, branch_name);
+	}
+	if (!request.branches) {
+		// the client refuses an answer that names no branch
+		return;
+	}
+	VerifySupportsBranches(request);
+	auto branches = request.transaction->GetBranches();
+	auto branch = DuckLakeBranchChain::FindBranch(branches, branch_name);
+	if (!branch) {
+		throw InvalidInputException("No branch with the name \"%s\" exists", branch_name);
+	}
+	result.branch_name = branch->name;
+	result.catalog_token = catalog.GetBranchToken(*request.transaction, branch->branch_id, branch->name);
+	result.overrides["prefix"] += DuckLakeRESTBranches::PrefixSuffix(branch->branch_id, result.catalog_token);
+}
+
 RESTConfigResponse DuckLakeRESTEndpoints::Config(DuckLakeRESTRequest &request, const RESTConfigRequest &parameters) {
 	RESTConfigResponse result;
 	result.defaults = request.server->ClientDefaults();
@@ -172,6 +201,9 @@ RESTConfigResponse DuckLakeRESTEndpoints::Config(DuckLakeRESTRequest &request, c
 		}
 		result.branch_name = served;
 		result.catalog_token = request.catalog->GetCatalogToken(*request.transaction);
+	} else if (parameters.serve_branch.value && !parameters.branch_name.empty() &&
+	           !StringUtil::CIEquals(parameters.branch_name, "main")) {
+		ServeBranch(request, parameters.branch_name, result);
 	}
 	return result;
 }
@@ -680,12 +712,6 @@ RESTListBranchesResponse DuckLakeRESTEndpoints::ListBranches(DuckLakeRESTRequest
 	RESTListBranchesResponse result;
 	result.branches = request.transaction->GetBranches();
 	return result;
-}
-
-static void VerifySupportsBranches(DuckLakeRESTRequest &request) {
-	if (!request.transaction->SupportsBranches()) {
-		ThrowUnsupportedByVersion(request.catalog->GetDuckLakeVersion(), "branches");
-	}
 }
 
 //! Fails unless the prefix still serves the DuckLake that the client is attached to

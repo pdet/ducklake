@@ -2,7 +2,9 @@
 #include "rest/ducklake_rest_arrow.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/common/crypto/md5.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database.hpp"
@@ -138,13 +140,29 @@ DuckLakeRESTRequest::DuckLakeRESTRequest(DatabaseInstance &db, const string &cat
 	}
 	RefuseServedBranch(entry);
 	catalog = &entry.Cast<DuckLakeCatalog>();
-	if (catalog->AttachedBranchId() != branch_id) {
+	if (catalog->AttachedBranchId() != (branch_suffix.empty() ? branch_id : 0)) {
 		throw NotImplementedException("DuckLake \"%s\" was attached again at another branch than the one it is served "
 		                              "at: attach it as it was served, or serve the other branch under a prefix of "
 		                              "its own",
 		                              catalog->GetName().GetIdentifierName());
 	}
+	if (catalog->IsREST() || catalog->CatalogSnapshot() || catalog->GetAttached().IsReadOnly()) {
+		// such a DuckLake serves main alone
+		branches = nullptr;
+	}
+	if (!branch_suffix.empty()) {
+		attached_branch = branches ? branches->Attach(context, *catalog, branch_id, branch_suffix) : nullptr;
+		if (!attached_branch) {
+			auto main_prefix = prefix.substr(0, prefix.size() - branch_suffix.size());
+			throw InvalidInputException("No branch of the DuckLake that is served under \"%s\" has the prefix \"%s\": "
+			                            "detach the catalog and attach it again under \"%s\" with the name of the "
+			                            "branch",
+			                            main_prefix, prefix, main_prefix);
+		}
+		catalog = &attached_branch->GetCatalog().Cast<DuckLakeCatalog>();
+	}
 	transaction = &DuckLakeTransaction::Get(context, *catalog);
+	catalog->VerifySharedMetadata(*transaction);
 	GetMetadataManager();
 }
 
@@ -186,21 +204,123 @@ void DuckLakeRESTRequest::VerifyCatalogToken(const string &catalog_token) {
 }
 
 //===--------------------------------------------------------------------===//
+// Branches
+//===--------------------------------------------------------------------===//
+//! The number of branches of a DuckLake that stay attached between requests
+static constexpr idx_t MAX_ATTACHED_BRANCHES = 32;
+
+//! Removes the oldest entries until there is room for a new one
+template <class MAP, class GET_TIME>
+static void MakeRoom(MAP &entries, idx_t max_entries, const GET_TIME &get_time) {
+	while (entries.size() >= max_entries) {
+		auto oldest = entries.begin();
+		for (auto entry = entries.begin(); entry != entries.end(); entry++) {
+			if (get_time(entry->second) < get_time(oldest->second)) {
+				oldest = entry;
+			}
+		}
+		entries.erase(oldest);
+	}
+}
+
+DuckLakeRESTBranches::DuckLakeRESTBranches(shared_ptr<DatabaseInstance> db_p) : db(std::move(db_p)) {
+}
+
+string DuckLakeRESTBranches::PrefixSuffix(idx_t branch_id, const string &catalog_token) {
+	MD5Context md5;
+	md5.Add(catalog_token);
+	return StringUtil::Format("~%llu~%s", branch_id, md5.FinishHex());
+}
+
+idx_t DuckLakeRESTBranches::ParsePrefix(const string &prefix, string &suffix) {
+	auto parts = StringUtil::Split(prefix, '~');
+	idx_t branch_id;
+	if (parts.size() < 3 || !TryCast::Operation<string_t, idx_t>(string_t(parts[parts.size() - 2]), branch_id)) {
+		return 0;
+	}
+	suffix = "~" + parts[parts.size() - 2] + "~" + parts.back();
+	return branch_id;
+}
+
+//! Attaches a branch of the DuckLake outside of the list of databases, nullptr if the suffix is not the one it has
+static shared_ptr<AttachedDatabase> AttachBranch(DuckLakeCatalog &catalog, idx_t metadata_oid, idx_t branch_id,
+                                                 const string &suffix) {
+	Connection connection(catalog.GetDatabase());
+	connection.BeginTransaction();
+	auto &context = *connection.context;
+	auto branches = DuckLakeTransaction::Get(context, catalog).GetBranches();
+	auto branch = DuckLakeBranchChain::FindBranch(branches, branch_id);
+	if (!branch) {
+		return nullptr;
+	}
+	// one metadata transaction at a time, a connection pool can have no room for a second one
+	connection.Commit();
+	connection.BeginTransaction();
+	context.GetContext().GetRegisteredState().GetOrCreate<DuckLakeServedBranchState>(
+	    DuckLakeServedBranchState::KEY, catalog, branch->name, metadata_oid);
+	AttachInfo info;
+	info.name = Identifier(catalog.GetName().GetIdentifierName() + "@" + branch->name);
+	AttachOptions options(DBConfig::GetConfig(context).options);
+	options.db_type = "ducklake";
+	auto result = catalog.GetDatabase().CreateAttachedDatabase(context, info, options);
+	// a detached database closes with its last reference
+	result->MarkDetached(DatabaseCloseAction::SKIP_CHECKPOINT);
+	result->Initialize(context);
+	result->FinalizeLoad(context);
+	// the token differs in another DuckLake, with another data path and for a branch that has the name since a reset
+	auto &branch_catalog = result->GetCatalog().Cast<DuckLakeCatalog>();
+	auto token = branch_catalog.GetCatalogToken(DuckLakeTransaction::Get(context, branch_catalog));
+	if (suffix != DuckLakeRESTBranches::PrefixSuffix(branch_id, token)) {
+		return nullptr;
+	}
+	connection.Commit();
+	return result;
+}
+
+shared_ptr<AttachedDatabase> DuckLakeRESTBranches::Attach(ClientContext &context, DuckLakeCatalog &catalog,
+                                                          idx_t branch_id, const string &suffix) {
+	auto &metadata_catalog = Catalog::GetCatalog(context, catalog.MetadataDatabaseName());
+	auto databases = make_pair(catalog.GetOid(), metadata_catalog.GetOid());
+	// a request that waits finds the attach of another one
+	lock_guard<mutex> guard(lock);
+	if (attached_for != databases) {
+		// the DuckLake was attached again
+		branches.clear();
+		attached_for = databases;
+	}
+	auto entry = branches.find(suffix);
+	// a fatal error ends an attach
+	if (entry == branches.end() || ValidChecker::IsInvalidated(*entry->second.attached)) {
+		auto attached = AttachBranch(catalog, databases.second, branch_id, suffix);
+		if (!attached) {
+			return nullptr;
+		}
+		// the branch that was used least recently goes, its next request attaches it again
+		MakeRoom(branches, MAX_ATTACHED_BRANCHES, [](const Branch &branch) { return branch.used; });
+		branches[suffix].attached = std::move(attached);
+	}
+	auto &branch = branches[suffix];
+	branch.used = std::chrono::steady_clock::now();
+	return branch.attached;
+}
+
+//===--------------------------------------------------------------------===//
 // Server
 //===--------------------------------------------------------------------===//
 DuckLakeRESTServer::DuckLakeRESTServer() {
 }
 
 void DuckLakeRESTServer::AddCatalog(const string &prefix, shared_ptr<DatabaseInstance> db, string catalog_name,
-                                    idx_t branch_id, string inlined_data_path) {
+                                    idx_t branch_id, string inlined_data_path, bool serves_branches) {
 	if (prefix.empty() || prefix.find('/') != string::npos) {
 		throw InvalidInputException("The prefix of a catalog has to be a name without slashes, not \"%s\"", prefix);
 	}
 	auto commit_queue = DuckLakeRESTServerRegistry::Get().GetCommitQueue(*db, catalog_name);
+	auto branches = serves_branches && branch_id == 0 ? make_shared_ptr<DuckLakeRESTBranches>(db) : nullptr;
 	lock_guard<mutex> guard(catalog_lock);
 	catalogs[prefix] = ServedCatalog {
-	    prefix,   std::move(db), std::move(catalog_name), std::move(inlined_data_path), std::move(commit_queue),
-	    branch_id};
+	    prefix,    std::move(db),      std::move(catalog_name), std::move(inlined_data_path), std::move(commit_queue),
+	    branch_id, std::move(branches)};
 }
 
 //! Plans expire after this many seconds
@@ -219,16 +339,7 @@ string DuckLakeRESTPlans::Add(shared_ptr<DuckLakeRESTPlan> plan) {
 			entry++;
 		}
 	}
-	while (plans.size() >= MAX_PLANS) {
-		// the oldest plan goes
-		auto oldest = plans.begin();
-		for (auto entry = plans.begin(); entry != plans.end(); entry++) {
-			if (entry->second->created < oldest->second->created) {
-				oldest = entry;
-			}
-		}
-		plans.erase(oldest);
-	}
+	MakeRoom(plans, MAX_PLANS, [](const shared_ptr<DuckLakeRESTPlan> &kept) { return kept->created; });
 	plans.emplace(id, std::move(plan));
 	return id;
 }
@@ -273,10 +384,22 @@ DuckLakeRESTServer::ServedCatalog DuckLakeRESTServer::GetCatalog(optional_ptr<co
 	lock_guard<mutex> guard(catalog_lock);
 	if (prefix) {
 		auto entry = catalogs.find(*prefix);
-		if (entry == catalogs.end()) {
+		if (entry != catalogs.end()) {
+			return entry->second;
+		}
+		string suffix;
+		auto branch_id = DuckLakeRESTBranches::ParsePrefix(*prefix, suffix);
+		if (branch_id != 0) {
+			entry = catalogs.find(prefix->substr(0, prefix->size() - suffix.size()));
+		}
+		if (entry == catalogs.end() || !entry->second.branches) {
 			throw CatalogException("The server serves no catalog under the prefix \"%s\"", *prefix);
 		}
-		return entry->second;
+		auto served = entry->second;
+		served.prefix = *prefix;
+		served.branch_id = branch_id;
+		served.branch_suffix = std::move(suffix);
+		return served;
 	}
 	if (catalogs.size() != 1) {
 		throw CatalogException(
@@ -352,6 +475,8 @@ int32_t DuckLakeRESTServer::HandleRequest(const RESTRoute &route, optional_ptr<c
 		context.server = this;
 		context.prefix = served.prefix;
 		context.branch_id = served.branch_id;
+		context.branches = served.branches;
+		context.branch_suffix = served.branch_suffix;
 		context.inlined_data_path = served.inlined_data_path;
 		if (RESTMultipart::IsMultipart(request_content_type)) {
 			// the JSON document is a part of the request, the other parts are tables
@@ -644,8 +769,8 @@ static string IsolatedAttachQuery(ClientContext &context, const string &path, co
 	auto &statement = parser.statements[0]->Cast<AttachStatement>();
 	auto branch = ResolveAttachBranchOption(context, *statement.info);
 	if (!branch.IsNull() && !StringUtil::CIEquals(branch.ToString(), "main")) {
-		throw NotImplementedException("Serving a branch from a path is not supported: attach the DuckLake at the "
-		                              "branch and serve it by its name");
+		throw NotImplementedException("Serving a branch from a path is not supported: serve the DuckLake without "
+		                              "BRANCH, a client attaches at the branch with BRANCH");
 	}
 	// rendered with the resolved branch, the isolated connection would resolve the expression on its own state
 	return statement.ToString();
@@ -798,6 +923,8 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 	}
 	auto files_per_page_val = GetNamedParameter(input, "files_per_page");
 	auto page_size_val = GetNamedParameter(input, "page_size");
+	auto branches_val = GetNamedParameter(input, "branches");
+	bool serves_branches = branches_val.IsNull() || BooleanValue::Get(branches_val);
 	// the arguments are checked before a server starts
 	if (!page_size_val.IsNull() && page_size_val.GetValue<idx_t>() == 0) {
 		throw BinderException("ducklake_rest_serve: page_size has to be larger than 0");
@@ -857,7 +984,7 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 	if (!defaults_val.IsNull() || !overrides_val.IsNull()) {
 		server->SetClientProperties(std::move(defaults), std::move(overrides));
 	}
-	server->AddCatalog(prefix, std::move(db), catalog_name, branch_id, std::move(inlined_data_path));
+	server->AddCatalog(prefix, std::move(db), catalog_name, branch_id, std::move(inlined_data_path), serves_branches);
 	auto listen_uri = server->ListenURI() + "/" + prefix;
 	if (wait) {
 		server->Wait(); // LCOV_EXCL_LINE
@@ -988,6 +1115,7 @@ DuckLakeRESTServeFunction::DuckLakeRESTServeFunction()
 		    .Add("inlined_data_path", LogicalType::VARCHAR)
 		    .Add("files_per_page", LogicalType::UBIGINT)
 		    .Add("page_size", LogicalType::UBIGINT)
+		    .Add("branches", LogicalType::BOOLEAN)
 		    .Add("defaults", LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR))
 		    .Add("overrides", LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR));
 	});

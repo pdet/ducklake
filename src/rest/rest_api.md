@@ -38,6 +38,7 @@ SELECT listen_uri FROM ducklake_rest_serve('ducklake:metadata.ducklake', port :=
 | `page_size`      | The number of entries of a page of a list if the request has no `page_size` (default 1000). |
 | `defaults`       | A `MAP` of the properties that clients use unless they have a value of their own.        |
 | `overrides`      | A `MAP` of the properties that clients use instead of their own values.                  |
+| `branches`       | Whether clients attach at the branches of a DuckLake that is served at `main` (default `true`). |
 
 The function returns the `listen_uri` of the catalog: the address of the server and the prefix of the catalog
 (`http://localhost:8181/lake`). A server can serve several catalogs: serving a catalog on the port of a server of the same
@@ -92,23 +93,29 @@ client directly, so the data path has to be accessible from both the client and 
 
 ### Branches
 
-A served catalog reads one branch of its DuckLake: `main`, or the branch that it is attached at. A branch is served as
-`main` is: a catalog that is attached with `BRANCH` in the database of the server is served by its name, under a prefix
-of its own, and the requests under that prefix answer for that branch. No request but `config` names the branch that it
-is for: the prefix does. A branch is not served from a `ducklake:` path, and a server whose catalog is on another
-server serves `main` alone. The server has no request that lists its prefixes: the operator tells the clients the prefix
-of each branch.
+The requests under a prefix answer for one branch of a DuckLake. No request but `config` names the branch that it is
+for: the prefix does. A DuckLake that is served at `main` serves its branches as well, unless `branches` is `false`. A
+client names the branch in its `config` and gets the prefix of the branch, `<prefix of main>~<id>~<digest>` with the MD5
+digest of its `catalog_token`. The first request under that prefix attaches the branch in the server, on the metadata
+database and with the data path of the served catalog. No list of databases shows the attachment, no statement finds it,
+and the texts of errors name it `<catalog>@<branch>`. A prefix of `main` keeps at most 32 of them, a branch that was let
+go is attached again by its next request, and they end when the prefix of `main` is stopped or served again. A proxy
+that selects requests by their prefix has to pass those of the branches as well. A catalog that is on another server, at
+a snapshot or attached with `READ_ONLY` serves `main` alone.
+
+A branch can also be served by hand: a catalog that is attached with `BRANCH` in the database of the server is served by
+its name, under a prefix of its own. Clients of `main` are not led to such a prefix, the operator tells it to them.
 
 On a DuckDB file all attachments of one DuckLake are in one database, and each names the `METADATA_CATALOG` of the
 first (`__ducklake_metadata_<name>` if the first names none). A DuckLake on a DuckDB file that is served from a
 `ducklake:` path is attached nowhere else in the process: two databases on one file lose commits.
 
-A client attaches such a catalog with the same branch. It names the branch once, in `config`. A catalog at a branch
-fails a `config` that names another branch or none, and returns the name of its branch and a `catalog_token`, which the
-client sends with its reads of a snapshot, scans, requests for changes and commits. A catalog at `main` returns neither
+A client names its branch once, in `config`. A catalog at a branch fails a `config` that names another branch or none.
+The response for a branch has the name of the branch and a `catalog_token`, which the client sends with its reads of a
+snapshot, scans, requests for changes and commits. A catalog at `main` that does not serve the branch returns neither
 and an older server the name alone, and a client that named a branch does not connect without both. So a client that
-names no branch connects to a catalog at `main` only. A branch that no catalog is served at is read through a catalog at
-`main` by its name, as long as its head is a snapshot of `main`.
+names no branch connects to a catalog at `main` only. A client at `main` reads a branch by its name as long as its head
+is a snapshot of `main`.
 
 A catalog at a branch differs from a catalog at `main` in this. It takes commits that add data files, add delete files
 or end data files, and a client at a branch is writable. A commit fails with a `400` unless it carries the
@@ -123,7 +130,7 @@ at a snapshot, one with `READ_ONLY`, or one whose metadata catalog reads at READ
 `main`. The tables `files`, `insertions` and `deletions` end with the columns of the members that only a catalog at a
 branch sets (see [Arrow](#arrow)). The inlined rows of a `scan` and of `insertions` have no end snapshot.
 
-The commits of `main` and of a branch wait in two queues and meet at the id counters, where the commit that comes later
+The commits of `main` and of a branch served by hand wait in two queues and meet at the id counters, where the later
 is retried with the retry settings of its client (see [Commit scheduling](#commit-scheduling)). With the default retry
 count a commit at a branch can fail after its retries while clients of `main` commit in a row, with a `409` that names
 the `ducklake_max_retry_count` setting. The server writes a delete file that carries snapshots again when the commit
@@ -136,7 +143,9 @@ removes it once its time bound reaches the file.
 A prefix keeps its branch. When the served catalog is attached again at another branch while the server runs, every
 request under its prefix fails with a `501` until it is attached at the branch it was served at. A branch that was
 dropped, merged or reset fails every request under its prefix, with a `400` in place of an answer, and a branch that was
-reset or created again is another branch. Such a prefix is stopped with `ducklake_rest_stop`, and the other branch is
+reset or created again is another branch: a client that attached at the address of `main` attaches again with the same
+statement and gets its prefix. A prefix of the form above that no branch has, or has any longer, fails with a `400` in
+place of a `404`. A prefix that was served by hand is stopped with `ducklake_rest_stop`, and the other branch is
 served under a prefix of its own: clients that are attached to a prefix keep what they loaded for its branch. Once
 another branch or another DuckLake is served under the prefix, the reads of a snapshot, scans, requests for changes and
 commits of a client at the former branch, and the further pages of its file lists, fail with a `400`, as their
@@ -166,12 +175,13 @@ to, by the uuid of its schema `main` and its data path, and fail with a `400` if
 branch by then, or with a `409` if the commit finds another one in a retry. A backup that is put back, a copy whose data
 path has the same text and any copy that a commit finds in a retry are not told from the DuckLake: they take the commit
 if the branch has the same newest snapshot there. A DuckLake that is attached again with another spelling of its data
-path counts as another one. Behind the commit the prefix of the branch fails as described above, also for a client that
-attaches again: it is stopped, and a rebased branch is attached and served again.
+path counts as another one. Behind the commit the prefix of the branch fails as described above. A client attaches again
+at `main` by the name of the rebased branch. A prefix that was served by hand is stopped, and a rebased branch is
+attached and served again.
 
 ### Commit scheduling
 
-The requests of `commit_transaction` and `group_commit_transaction` for the same attached catalog wait in one queue within the server process and run one at a time. The queue is shared across URL prefixes and listeners that serve that catalog. The metadata transaction of a commit starts when it is its turn, so it sees earlier publications.
+The requests of `commit_transaction` and `group_commit_transaction` for the same attached catalog wait in one queue within the server process and run one at a time. The queue is shared across URL prefixes and listeners that serve that catalog. A branch that the server attaches waits in the queue of `main`. The metadata transaction of a commit starts when it is its turn, so it sees earlier publications.
 
 The commit at the front of the queue runs next. A `commit_transaction` runs alone and publishes a snapshot of its own. One that merges or rebases a branch also makes the plan again and writes the files that it changes, while the commits behind it wait. A `group_commit_transaction` that only appends rows or files runs together with the other such requests in the queue, also those behind requests that cannot join: they are published as one snapshot. A group has at most 256 requests. Its requests came in through the same listener and prefix, which was served at the same [branch](#branches) when each came in, and ask for the same response format (Arrow or JSON). Requests that differ in one of these wait for a group of their own. The responses of a group return the same snapshot, which has the commit information of the first of its requests. Conflicts of a group are checked against the oldest snapshot that one of its transactions started from. If the group cannot commit, its commits run one by one.
 

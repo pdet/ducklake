@@ -115,6 +115,11 @@ static void CheckRESTPath(const DuckLakeOptions &options) {
 static unique_ptr<Catalog> DuckLakeAttach(optional_ptr<StorageExtensionInfo> storage_info, ClientContext &context,
                                           AttachedDatabase &db, const string &name, AttachInfo &info,
                                           AttachOptions &attach_options) {
+	auto served =
+	    context.GetContext().GetRegisteredState().Get<DuckLakeServedBranchState>(DuckLakeServedBranchState::KEY);
+	if (served) {
+		return served->catalog.CopyAtBranch(db, served->branch_name, served->metadata_oid);
+	}
 	DuckLakeOptions options;
 	unique_ptr<SecretEntry> secret;
 	if (info.path.empty()) {

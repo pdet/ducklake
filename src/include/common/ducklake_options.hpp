@@ -45,6 +45,8 @@ struct DuckLakeOptions {
 	DuckLakeVersion ducklake_version = DuckLakeVersion::UNSET;
 	//! The branch the catalog is attached at, empty for main
 	string branch_name;
+	//! The oid of the metadata database of another attach that this one reads, unset when it attaches its own
+	optional_idx shared_metadata_oid;
 };
 
 } // namespace duckdb
