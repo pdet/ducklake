@@ -274,13 +274,15 @@ DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext 
 			throw InvalidInputException("Branch \"%s\" holds no snapshot", described);
 		}
 		head = described_head->snapshot_id;
+		transaction.VerifyNamedBranch(context, described, chain, head);
 	}
+	auto base_chain = DuckLakeBranchChain::Resolve(branches, base_id);
+	transaction.VerifyNamedBranch(context, name, base_chain);
 	optional_idx shared;
-	if (!DuckLakeBranchChain::SharedSnapshot(chain, DuckLakeBranchChain::Resolve(branches, base_id), shared)) {
+	if (!DuckLakeBranchChain::SharedSnapshot(chain, base_chain, shared)) {
 		throw InvalidInputException("Branch \"%s\" shares no snapshot with %s", name,
 		                            attached ? "the attached branch" : "branch \"" + described + "\"");
 	}
-	transaction.VerifyBaseBranch(context, name, base_id, shared);
 	// one branch shares its head
 	return DuckLakeBranchSide(std::move(chain), base_id, shared.IsValid() ? shared.GetIndex() : head, head);
 }

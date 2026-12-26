@@ -3555,21 +3555,24 @@ DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 	return *snapshot;
 }
 
-void DuckLakeTransaction::VerifyBaseBranch(ClientContext &context, const string &name, idx_t branch_id,
-                                           optional_idx shared_snapshot) {
+void DuckLakeTransaction::VerifyNamedBranch(ClientContext &context, const string &name,
+                                            const DuckLakeBranchChain &chain, optional_idx head) {
 	auto query = context.transaction.GetActiveQuery();
-	auto found = make_pair(branch_id, shared_snapshot);
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	auto &lookups = base_lookups[context];
+	auto &lookups = branch_lookups[context];
 	// a client that describes a statement runs no query, its lookups are not compared
 	if (lookups.query != query || query == MAXIMUM_QUERY_ID) {
+		lookups = DuckLakeBranchLookups();
 		lookups.query = query;
-		lookups.branches.clear();
 	}
-	if (lookups.branches.emplace(name, found).first->second != found) {
-		throw InvalidInputException("Branch \"%s\" was changed by another connection while the changes since it were "
-		                            "read: call the function again",
-		                            name);
+	bool same = lookups.chains.emplace(name, chain).first->second.Segments() == chain.Segments();
+	if (same && head.IsValid()) {
+		same = lookups.heads.emplace(name, head.GetIndex()).first->second == head.GetIndex();
+	}
+	if (!same) {
+		throw InvalidInputException("Branch \"%s\" was changed by another connection while %s were read: call the "
+		                            "function again",
+		                            name, head.IsValid() ? "its changes" : "the changes since it");
 	}
 }
 
