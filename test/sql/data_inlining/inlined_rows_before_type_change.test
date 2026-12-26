@@ -71,32 +71,34 @@ SELECT count(*) FROM dl.t WHERE f = 0.1::FLOAT AND ts > TIMESTAMPTZ '2024-01-15 
 ----
 2
 
-# structs without a common field have no cast, NULL values need none
+# a struct that shares no field with its new type reads as in a row of an earlier commit
 statement ok
-CREATE TABLE dl.n (s STRUCT(a INTEGER))
+CREATE TABLE dl.n (i INTEGER, s STRUCT(a INTEGER), l STRUCT(a INTEGER)[])
 
 statement ok
 BEGIN
 
 statement ok
-INSERT INTO dl.n VALUES (NULL)
+INSERT INTO dl.n VALUES (1, {'a': 1}, []), (2, NULL, [{'a': 1}, NULL])
 
 statement ok
 ALTER TABLE dl.n ALTER COLUMN s TYPE STRUCT(b INTEGER)
 
 statement ok
-INSERT INTO dl.n VALUES (NULL)
+INSERT INTO dl.n VALUES (3, {'b': 3}, NULL)
 
 statement ok
-ALTER TABLE dl.n ALTER COLUMN s TYPE STRUCT(c INTEGER)
+ALTER TABLE dl.n ALTER COLUMN l TYPE STRUCT(b INTEGER)[]
 
 statement ok
 COMMIT
 
-query I
-SELECT count(*) FROM dl.n WHERE s IS NULL
+query III
+FROM dl.n ORDER BY i
 ----
-2
+1	{'b': NULL}	[]
+2	NULL	[{'b': NULL}, NULL]
+3	{'b': 3}	NULL
 
 # a value that the new type cannot hold fails the commit, stored it would make the table unreadable
 statement ok

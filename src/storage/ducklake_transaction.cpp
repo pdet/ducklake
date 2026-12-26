@@ -268,13 +268,13 @@ static void CastInlinedData(ClientContext &context, DuckLakeInlinedData &inlined
 		DataChunk casted_chunk;
 		casted_chunk.Initialize(context, new_types);
 		for (idx_t col_idx = 0; col_idx < chunk.ColumnCount(); col_idx++) {
-			if (existing_types[col_idx] == new_types[col_idx]) {
-				casted_chunk.data[col_idx].Reference(chunk.data[col_idx]);
-			} else if (VectorOperations::HasNotNull(chunk.data[col_idx])) {
-				VectorOperations::Cast(context, chunk.data[col_idx], casted_chunk.data[col_idx], chunk.size());
+			if (existing_types[col_idx] != new_types[col_idx]) {
+				// a cast of structs needs a common field, the type with the fields of both has one with each
+				Vector combined(LogicalType::DefaultForceMaxLogicalType(existing_types[col_idx], new_types[col_idx]));
+				VectorOperations::Cast(context, chunk.data[col_idx], combined, chunk.size());
+				VectorOperations::Cast(context, combined, casted_chunk.data[col_idx], chunk.size());
 			} else {
-				// structs without a common field have no cast, a column of NULL values needs none
-				ConstantVector::SetNull(casted_chunk.data[col_idx], count_t(chunk.size()));
+				casted_chunk.data[col_idx].Reference(chunk.data[col_idx]);
 			}
 		}
 		casted_chunk.SetChildCardinality(chunk.size());
