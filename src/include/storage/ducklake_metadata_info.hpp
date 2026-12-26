@@ -665,6 +665,8 @@ struct DuckLakeMergedInlinedTable {
 	idx_t schema_version = 0;
 	//! Whether the table holds a row, a table without one goes with the branch
 	bool holds_rows = false;
+	//! The top level columns of the table, read by the check of its columns
+	vector<Identifier> columns;
 };
 
 //! What a merge with answers keeps from its call for the attempts of its commit
