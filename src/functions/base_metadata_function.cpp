@@ -240,6 +240,8 @@ DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext 
 	if (!DuckLakeBranchChain::SharedSnapshot(chain, DuckLakeBranchChain::Resolve(branches, base_id), shared)) {
 		throw InvalidInputException("Branch \"%s\" shares no snapshot with the attached branch", name);
 	}
+	// the calls of one statement look up the base one after the other and have to find the same
+	transaction.VerifyBaseBranch(context, name, base_id, shared);
 	// one branch shares its head
 	return DuckLakeBranchSide(chain, shared.IsValid() ? shared.GetIndex() : head, head);
 }

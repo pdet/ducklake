@@ -3377,6 +3377,24 @@ DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 	return *snapshot;
 }
 
+void DuckLakeTransaction::VerifyBaseBranch(ClientContext &context, const string &name, idx_t branch_id,
+                                           optional_idx shared_snapshot) {
+	auto query = context.transaction.GetActiveQuery();
+	auto found = make_pair(branch_id, shared_snapshot);
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	auto &lookups = base_lookups[context];
+	// a client that describes a statement runs no query, its lookups are not compared
+	if (lookups.query != query || query == MAXIMUM_QUERY_ID) {
+		lookups.query = query;
+		lookups.branches.clear();
+	}
+	if (lookups.branches.emplace(name, found).first->second != found) {
+		throw InvalidInputException("Branch \"%s\" was changed by another connection while the changes since it were "
+		                            "read: call the function again",
+		                            name);
+	}
+}
+
 void DuckLakeTransaction::VerifyAttachedBranchRow(bool allow_missing) {
 	VerifyAttachedBranchRowIn(nullptr, allow_missing);
 }

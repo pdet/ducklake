@@ -15,6 +15,7 @@
 #include "common/ducklake_data_file.hpp"
 #include "common/ducklake_snapshot.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/types/value_map.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/context.hpp"
@@ -199,6 +200,12 @@ private:
 	vector<string> pending_files;
 };
 
+//! The branch row and the shared snapshot that a query found for each base branch
+struct DuckLakeBaseLookups {
+	transaction_t query = MAXIMUM_QUERY_ID;
+	case_insensitive_map_t<pair<idx_t, optional_idx>> branches;
+};
+
 struct SnapshotAndStats {
 	vector<DuckLakeGlobalStatsInfo> stats;
 	DuckLakeSnapshot snapshot;
@@ -276,6 +283,8 @@ public:
 	void VerifyAttachedBranchRow(bool allow_missing = false);
 	//! The same check on branch rows the caller has listed, without them it lists the branches itself
 	void VerifyAttachedBranchRowIn(optional_ptr<const vector<DuckLakeBranchInfo>> listed, bool allow_missing = false);
+	//! Fails when an earlier lookup of the base branch by the same query found another row or shared snapshot
+	void VerifyBaseBranch(ClientContext &context, const string &name, idx_t branch_id, optional_idx shared_snapshot);
 
 	static DuckLakeTransaction &Get(ClientContext &context, Catalog &catalog);
 
@@ -689,6 +698,8 @@ private:
 	unique_ptr<DuckLakeSchemaPinState> schema_pins;
 	//! The query that checked the attached branch last, a later one checks it again
 	transaction_t branch_checked_query = MAXIMUM_QUERY_ID;
+	//! The base branches that the last query of each client looked up
+	reference_map_t<ClientContext, DuckLakeBaseLookups> base_lookups;
 	//! Per-transaction mutable change state (new/dropped/renamed entries, local file changes, flushed
 	//! inlined tables) and the Commit loop. Owns the data formerly held directly on the transaction.
 	unique_ptr<DuckLakeTransactionState> state;
