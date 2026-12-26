@@ -106,7 +106,7 @@ foreach snapshot 7 8 9
 statement error
 CALL ducklake_revert('lake', {snapshot})
 ----
-<REGEX>:.*it changed the partition key, the sort key or the name of a column in the sort key of table "t".* TABLE does.*
+table "t" was altered since, undo that first or alter the table by a statement
 
 endloop
 
@@ -251,12 +251,17 @@ ALTER TABLE lake.t SET SORTED BY (l)
 statement ok
 COMMIT
 
-statement error
+query TTIII
 CALL ducklake_revert('lake', 28)
 ----
-<REGEX>:.*it gave another column the name of column "l" of table "t", .* beside a sort key yet, ALTER TABLE does\n.*
+main	t	0	0	0
 
-# snapshot 29 hands the name of a table on to one that loses a column, the text names it as it was called before
+query T
+SELECT expression FROM meta.ducklake_sort_expression WHERE table_id = 1 ORDER BY sort_id DESC LIMIT 1
+----
+l
+
+# snapshot 30 hands the name of a table on to one that loses a column, the text names it as it was called before
 statement ok
 BEGIN
 
@@ -273,40 +278,27 @@ statement ok
 COMMIT
 
 statement error
-CALL ducklake_revert('lake', 29)
+CALL ducklake_revert('lake', 30)
 ----
-<REGEX>:.*it dropped column "s" of table "c", .* from table "t" AT \(VERSION => 28\) write it again\n.*
+<REGEX>:.*it dropped column "s" of table "c", .* from table "t" AT \(VERSION => 29\) write it again\n.*
 
-# snapshots 30 and 31 sort by a column they add, no statement is named, the next one to type would be a DROP COLUMN
-foreach change key name
-
+# snapshot 31 changes a type beside a column it adds, no statement is named, the next one to type would be a DROP COLUMN
 statement ok
 BEGIN
-
-onlyif change=name
-statement ok
-ALTER TABLE lake.c RENAME COLUMN n TO o
 
 statement ok
 ALTER TABLE lake.c ADD COLUMN n INTEGER
 
 statement ok
-ALTER TABLE lake.c SET SORTED BY (n)
+ALTER TABLE lake.c ALTER l TYPE BIGINT
 
 statement ok
 COMMIT
 
-endloop
-
-statement error
-CALL ducklake_revert('lake', 30)
-----
-<REGEX>:.*or the name of a column in the sort key of table "c", which a revert does not undo yet\n.*
-
 statement error
 CALL ducklake_revert('lake', 31)
 ----
-<REGEX>:.*it gave another column the name of column "n" of table "c", .* does not undo beside a sort key yet\n.*
+<REGEX>:.*it changed the type or a field name of column "l" of table "c", which a revert does not undo\n.*
 
 statement ok
 DETACH lake

@@ -21,6 +21,7 @@ struct DuckLakeSort {
 	idx_t sort_id = 0;
 	vector<DuckLakeSortFieldInfo> fields;
 
+	void RenameColumn(const Identifier &old_name, const Identifier &new_name);
 	//! Build a SQL ORDER BY clause from the bound sort orders, mapping inlined columns
 	static string BuildSortOrderSQL(ClientContext &context, const vector<BoundOrderByNode> &orders,
 	                                const DuckLakeTableEntry &current_table, const DuckLakeTableEntry &inlined_table);

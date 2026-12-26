@@ -1,3 +1,4 @@
+#include "functions/ducklake_compaction_functions.hpp"
 #include "functions/ducklake_table_functions.hpp"
 #include "common/ducklake_types.hpp"
 #include "common/index.hpp"
@@ -17,6 +18,7 @@
 #include "duckdb/parallel/meta_pipeline.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/comment_on_column_info.hpp"
+#include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -825,10 +827,6 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 		              StringUtil::Format(", ADD COLUMN and an UPDATE from table %s AT (VERSION => %d) write it again",
 		                                 to.name, commit.snapshot.snapshot_id - 1));
 	}
-	if (!from.HasSameKeys(to)) {
-		return refuse("changed the partition key, the sort key or the name of a column in the sort key", " yet",
-		              ", ALTER TABLE does");
-	}
 	vector<unique_ptr<AlterInfo>> alters;
 	AlterEntryData entry(from.ParentSchema().GetQualifiedName(from.name), OnEntryNotFound::THROW_EXCEPTION);
 	// an added column goes first, a renamed one can take its name back
@@ -857,11 +855,6 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 			              ", ALTER TABLE .. RENAME COLUMN does for a field");
 		}
 		if (column.Name().GetIdentifierName() != new_name.GetIdentifierName()) {
-			if (from.GetSortData() && from.ColumnExists(new_name) && column.Name() != new_name) {
-				// sort keys hold column names, equal ones can mean other columns
-				return refuse(StringUtil::Format("gave another column the name of column %s", new_name),
-				              " beside a sort key yet", ", ALTER TABLE does");
-			}
 			renames.emplace_back(column.Name(), new_name);
 		}
 		vector<Identifier> path {column.Name()};
@@ -887,6 +880,35 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 	if (!OrderRenames(renames)) {
 		return refuse("exchanged column names", " yet", ", ALTER TABLE .. RENAME COLUMN does by way of a third name");
 	}
+	auto partition = to.GetPartitionData() ? *to.GetPartitionData() : DuckLakePartition();
+	if ((from.GetPartitionData() ? *from.GetPartitionData() : DuckLakePartition()).fields != partition.fields) {
+		vector<unique_ptr<ParsedExpression>> keys;
+		for (auto &field : partition.fields) {
+			auto column = from.GetFieldId(field.field_id);
+			if (!column || &*column != &column->TopLevelField()) {
+				return refuse("changed a partition key that names no column", "");
+			}
+			auto buckets = field.transform.bucket_count > 0 ? to_string(field.transform.bucket_count) + ", " : "";
+			auto key = StringUtil::Format("%s%s", buckets, column->Name());
+			if (field.transform.type != DuckLakeTransformType::IDENTITY) {
+				key = StringUtil::Format("%s(%s)", DuckLakePartitionUtils::GetTransformName(field.transform.type), key);
+			}
+			keys.push_back(Parser::GetBuiltinParser().ParseSingleExpression(key));
+		}
+		alters.push_back(make_uniq<SetPartitionedByInfo>(entry, std::move(keys)));
+	}
+	// the sort key is set ahead of the renames, so they are taken back in it, the last one first
+	auto sort = to.GetSortData() ? *to.GetSortData() : DuckLakeSort();
+	for (auto rename = renames.rbegin(); rename != renames.rend(); rename++) {
+		sort.RenameColumn(rename->second.Name(), rename->first.Name());
+	}
+	if ((from.GetSortData() ? *from.GetSortData() : DuckLakeSort()).fields != sort.fields) {
+		auto orders = DuckLakeCompactor::ParseSortOrders(sort);
+		if (orders.size() != sort.fields.size()) {
+			return refuse("changed the non-DuckDB sort key", "");
+		}
+		alters.push_back(make_uniq<SetSortedByInfo>(entry, std::move(orders)));
+	}
 	for (auto &rename : renames) {
 		alters.push_back(make_uniq<RenameColumnInfo>(entry, rename.first.Name(), rename.second.Name()));
 	}
@@ -900,6 +922,7 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 //! The steps that undo the ALTERs and created tables of the commit, fails unless the tables stand as it left them
 static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTransaction &transaction,
                                                       DuckLakePickedCommit &commit,
+                                                      vector<unique_ptr<LogicalOperator>> &key_steps,
                                                       vector<pair<TableIndex, FieldIndex>> &drops) {
 	auto &catalog = transaction.GetCatalog();
 	BoundAtClause previous("version", Value::BIGINT(NumericCast<int64_t>(commit.snapshot.snapshot_id) - 1));
@@ -979,7 +1002,11 @@ static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTr
 					open_table = unique_ptr_cast<CatalogEntry, DuckLakeTableEntry>(std::move(opened));
 				}
 			}
-			steps.push_back(
+			auto partitioned_by = dynamic_cast<SetPartitionedByInfo *>(alter.get());
+			auto sorted_by = dynamic_cast<SetSortedByInfo *>(alter.get());
+			// a key goes ahead of the rows, a table with rows that the transaction inlined takes no new one
+			auto &target = partitioned_by || sorted_by ? key_steps : steps;
+			target.push_back(
 			    PlanStepResult(binder, table, make_uniq<LogicalAlter>(std::move(alter)), DConstants::INVALID_INDEX));
 		}
 		// an ALTER returns no row, the table has one in the answer all the same
@@ -1004,7 +1031,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 			                            commit->snapshot.snapshot_id - 1);
 		} else if (commit->revert) {
 			reason = "only inserts, updates and deletes of rows, created tables, added columns, renames, NOT NULL, "
-			         "defaults and comments of tables are reverted";
+			         "defaults, comments, partition keys and sort keys of tables are reverted";
 		}
 		DuckLakeTransaction::ThrowCannotCherryPick(
 		    *commit, StringUtil::Format("it holds the change %s, %s", other_change, reason));
@@ -1012,10 +1039,11 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	auto changes = SnapshotChangeInformation::ParseChangesMade(commit->changes_made);
 	// what the commit did to its tables is told ahead of what holds back its rows
 	vector<unique_ptr<LogicalOperator>> alter_steps;
+	vector<unique_ptr<LogicalOperator>> steps;
 	// each added column with its table, a created table without one
 	vector<pair<TableIndex, FieldIndex>> drops;
 	if (!changes.altered_tables.empty() || !changes.created_tables.empty()) {
-		alter_steps = PlanAlters(binder, transaction, *commit, drops);
+		alter_steps = PlanAlters(binder, transaction, *commit, steps, drops);
 		commit->runs_alters = !alter_steps.empty();
 	}
 	// each request of a metadata catalog that commits each statement reads the commits of its moment
@@ -1047,7 +1075,6 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		entries.push_back(GetPickedTable(transaction, *commit, table_id));
 	}
 	// the steps of a table run one after the other, as the members of an ordered union
-	vector<unique_ptr<LogicalOperator>> steps;
 	for (auto &drop : drops) {
 		steps.push_back(PlanDropCheck(context, binder, transaction, commit, inserted_tables, drop.first, drop.second));
 	}
@@ -1060,7 +1087,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		PlanPickedTable(context, binder, transaction, commit, table, written_tables.count(table_id) > 0,
 		                removed_tables.count(table_id) > 0, steps);
 	}
-	// the rows are written to the columns the commit left, so the ALTERs run behind them
+	// the rows are planned for the tables as they stand, so the other ALTERs run behind them
 	for (auto &alter_step : alter_steps) {
 		steps.push_back(std::move(alter_step));
 	}

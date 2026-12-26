@@ -22,9 +22,15 @@ CREATE OR REPLACE TABLE lake.t (i INTEGER NOT NULL, v VARCHAR)
 statement ok
 INSERT INTO lake.t VALUES (1, 'a'), (2, 'b')
 
-# one commit renames a column between two rows it inlines, takes a NULL in the other one and deletes a row
+# one commit sets both keys, renames a column between two rows it inlines, takes a NULL in the other and deletes a row
 statement ok
 BEGIN
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (i)
+
+statement ok
+ALTER TABLE lake.t SET SORTED BY (v)
 
 statement ok
 INSERT INTO lake.t VALUES (3, 'c')
