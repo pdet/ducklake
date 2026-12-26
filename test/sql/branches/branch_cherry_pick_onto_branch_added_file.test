@@ -154,7 +154,7 @@ SELECT rowid, id, part, s FROM dev.p ORDER BY id
 0	1	1	a
 2	20	9	z
 
-# the altered tables of main are no commits of rows
+# main partitioned t at snapshot 9, a key is not taken yet
 statement error
 CALL ducklake_cherry_pick('dev', 'main', 9)
 ----

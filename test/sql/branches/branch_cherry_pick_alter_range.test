@@ -26,7 +26,7 @@ CALL ducklake_create_branch('lake', 'dev')
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# snapshots 3 to 7 of dev insert, rename, update one of those rows, fill the last NULL beside SET NOT NULL and rename
+# snapshots 3 to 7 of dev insert, rename, update one of those rows, fill both NULLs beside SET NOT NULL and rename
 statement ok
 INSERT INTO dev.t VALUES (3, 30), (4, NULL)
 

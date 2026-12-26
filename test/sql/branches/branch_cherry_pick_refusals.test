@@ -109,7 +109,7 @@ INSERT INTO meta.ducklake_snapshot_changes VALUES (12, 'created_table:"main"."x"
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_at (METADATA_CATALOG 'meta', BRANCH 'dev')
 
-# a commit that holds another kind than an insert or a delete of rows is refused, the text names the entry of its list
+# a commit that holds another kind than rows and the ALTERs of a table is refused, the text names the entry of its list
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 12)
 ----
