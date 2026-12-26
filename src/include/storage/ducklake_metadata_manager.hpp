@@ -1187,10 +1187,9 @@ public:
 	static string SnapshotDataFilesQuery(idx_t branch_id, TableIndex table_id, idx_t snapshot_id);
 	//! The data files a rewrite ended, and the files it wrote that store the row ids of their rows
 	static DuckLakeMergedRewrite ReadRewriteFiles(QueryResult &result);
-	//! The data files the rows of a merge ended after a snapshot that hold a row born after it, with the end
-	//! A file added by one of the read rows is none of them
-	static string EndedLaterRowFilesQuery(const DuckLakeBranchChain &rows, const DuckLakeBranchChain &read_rows,
-	                                      idx_t after_snapshot);
+	//! The data files added by a branch that hold rows from behind the snapshot and that the rows of a merge ended,
+	//! with the end
+	static string EndedLaterRowFilesQuery(const DuckLakeBranchChain &rows, idx_t added_by, idx_t after_snapshot);
 	//! The statement that reads the data files with inlined deletions of a branch above a snapshot, newest first
 	static string MergedInlinedFileChangesQuery(const Identifier &deletion_table, const DuckLakeBranchChain &rows,
 	                                            idx_t after_snapshot);
