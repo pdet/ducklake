@@ -1515,7 +1515,6 @@
         "test/sql/branches/branch_ref_names_attach.test",
         "test/sql/branches/branch_ref_names_expired_tag.test",
         "test/sql/branches/branch_ref_names_other_connection.test",
-        "test/sql/branches/branch_since_moved_base.test",
         "test/sql/branches/branch_since_other_connection.test",
         "test/sql/branches/branch_reset.test",
         "test/sql/branches/branch_reset_below_fork.test",
