@@ -64,6 +64,38 @@ FROM ducklake_table_changes_since('dl', 'main', 't', 'again')
 ----
 Branch "again" was changed by another connection
 
+# a connection that joined the transaction of another one is compared by its own statements
+statement ok
+CREATE OR REPLACE SEQUENCE meta.listings
+
+statement ok
+BEGIN
+
+# this connection starts the transaction of the lake
+query I
+SELECT i FROM dl.t
+----
+11
+
+statement ok
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:txid>
+
+statement ok con2
+JOIN TRANSACTION '{txid}'
+
+statement error con2
+FROM ducklake_table_changes_since('dl', 'main', 't', 'moved')
+----
+Branch "moved" was changed by another connection
+
+statement ok con2
+ROLLBACK
+
+statement ok
+ROLLBACK
+
 # a call inside a view belongs to the statement that reads the view, the case of the name does not matter
 statement ok
 CREATE VIEW commits AS FROM ducklake_snapshots_since('dl', 'moved')
