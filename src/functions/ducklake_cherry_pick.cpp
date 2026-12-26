@@ -881,7 +881,7 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 		return refuse("exchanged column names", " yet", ", ALTER TABLE .. RENAME COLUMN does by way of a third name");
 	}
 	auto partition = to.GetPartitionData() ? *to.GetPartitionData() : DuckLakePartition();
-	if ((from.GetPartitionData() ? *from.GetPartitionData() : DuckLakePartition()).fields != partition.fields) {
+	if (!FieldsMatch<const DuckLakePartition>(from.GetPartitionData(), partition)) {
 		vector<unique_ptr<ParsedExpression>> keys;
 		for (auto &field : partition.fields) {
 			auto column = from.GetFieldId(field.field_id);
@@ -906,7 +906,7 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 	} catch (ParserException &) {
 		return refuse("changed the non-DuckDB sort key", "");
 	}
-	if ((from.GetSortData() ? *from.GetSortData() : DuckLakeSort()).fields != sort.fields) {
+	if (!FieldsMatch<const DuckLakeSort>(from.GetSortData(), sort)) {
 		auto orders = DuckLakeCompactor::ParseSortOrders(sort);
 		if (orders.size() != sort.fields.size()) {
 			return refuse("changed the non-DuckDB sort key", "");
