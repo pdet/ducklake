@@ -1275,7 +1275,9 @@
         "test/sql/branches/branch_merge_inlined_ddl_versions.test",
         "test/sql/branches/branch_merge_inlined_ddl_one_transaction.test",
         "test/sql/branches/branch_merge_inlined_ddl_rebased.test",
-        "test/sql/rest/rest_branch_merge_inlined_ddl.test"
+        "test/sql/rest/rest_branch_merge_inlined_ddl.test",
+        "test/sql/branches/branch_attach_after_lost_snapshot.test",
+        "test/sql/branches/branch_drop_beside_expiry_postgres.test"
       ]
     }
   ]

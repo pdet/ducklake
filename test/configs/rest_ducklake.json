@@ -253,7 +253,8 @@
         "test/sql/table_changes/table_changes_rewrite_data_files.test",
         "test/sql/table_changes/table_changes_rewrite_merged_twice.test",
         "test/sql/table_changes/table_deletions_unchanged_range.test",
-        "test/sql/transaction/drop_altered_table_local_changes.test"
+        "test/sql/transaction/drop_altered_table_local_changes.test",
+        "test/sql/data_inlining/data_inlining_alter_beside_open_transaction.test"
       ]
     },
     {
@@ -1080,7 +1081,9 @@
         "test/sql/quack/server_side_commit_staged_branch_names.test",
         "test/sql/branches/postgres_branch_merge_inlined_held_tables.test",
         "test/sql/branches/postgres_branch_merge_held_read.test",
-        "test/sql/branches/branch_merge_inlined_ddl_held_postgres.test"
+        "test/sql/branches/branch_merge_inlined_ddl_held_postgres.test",
+        "test/sql/data_inlining/open_transaction_dropped_inlined_table_read_committed_postgres.test",
+        "test/sql/branches/branch_drop_beside_expiry_postgres.test"
       ]
     },
     {
@@ -1427,7 +1430,8 @@
         "test/sql/branches/branch_born_rows_reset_writer.test",
         "test/sql/branches/branch_drop_born_inlined.test",
         "test/sql/branches/branch_snapshot_tags_inlined.test",
-        "test/sql/branches/branch_superseded_inlined_tables.test"
+        "test/sql/branches/branch_superseded_inlined_tables.test",
+        "test/sql/branches/branch_attach_after_lost_snapshot.test"
       ]
     },
     {

@@ -288,7 +288,9 @@
         "test/sql/branches/postgres_branch_merge_held_read.test",
         "test/sql/partitioning/postgres_identity_partition_lookup.test",
         "test/sql/branches/postgres_branch_ddl_read_committed.test",
-        "test/sql/branches/branch_merge_inlined_ddl_held_postgres.test"
+        "test/sql/branches/branch_merge_inlined_ddl_held_postgres.test",
+        "test/sql/data_inlining/open_transaction_dropped_inlined_table_read_committed_postgres.test",
+        "test/sql/branches/branch_drop_beside_expiry_postgres.test"
       ]
     },
     {
@@ -468,7 +470,8 @@
         "test/sql/branches/branch_merge_inlined_branch_ends.test",
         "test/sql/branches/branch_merge_inlined_failed_table_read.test",
         "test/sql/branches/branch_merge_inlined_branch_reset.test",
-        "test/sql/branches/branch_merge_inlined_ddl_retried.test"
+        "test/sql/branches/branch_merge_inlined_ddl_retried.test",
+        "test/sql/data_inlining/data_inlining_alter_beside_open_transaction.test"
       ]
     }
   ]
