@@ -7651,7 +7651,7 @@ string DuckLakeMetadataManager::WriteNewInlinedDeletes(const vector<DuckLakeDele
 			return deleted_rows + StringUtil::Format(R"(UPDATE {METADATA_CATALOG}.%s
 SET %s = {SNAPSHOT_ID}
 FROM deleted_row_list
-WHERE %s=deleted_row_id AND %s IS NULL AND %s != {SNAPSHOT_ID};
+WHERE %s=deleted_row_list.deleted_row_id AND %s IS NULL AND %s != {SNAPSHOT_ID};
 )",
 			                                         entry.table_name, col_names.end_snapshot, col_names.row_id,
 			                                         col_names.end_snapshot, col_names.begin_snapshot);
