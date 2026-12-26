@@ -239,6 +239,7 @@
         "test/sql/data_inlining/data_inlining_nested_nul_byte.test",
         "test/sql/data_inlining/data_inlining_time_ns.test",
         "test/sql/data_inlining/flush_drop_superseded_with_reader.test",
+        "test/sql/data_inlining/inlining_struct_column_alias_name.test",
         "test/sql/data_inlining/inlined_negative_interval.test",
         "test/sql/data_inlining/inlined_reserved_column_names.test",
         "test/sql/partitioning/long_partition_value_path.test",

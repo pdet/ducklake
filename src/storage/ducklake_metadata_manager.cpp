@@ -11603,12 +11603,15 @@ string DuckLakeMetadataManager::GenerateDeleteFlushedInlinedData(const vector<Fl
 		}
 		// the ends of main up to the flush go first, the delete file of the flushed file dates its deletes by them
 		auto kind = InlinedRowKind(table_name, col_names);
+		// only the keys are read, a STRUCT column of the table can be named like the alias of the ends
+		auto row_keys =
+		    StringUtil::Format("%s, %s, %s", col_names.row_id, col_names.branch_id, col_names.begin_snapshot);
 		result += StringUtil::Format(R"(DELETE FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility AS e
 WHERE e.branch_id = 0 AND e.end_snapshot <= %d AND EXISTS (
-    SELECT 1 FROM {METADATA_CATALOG}.%s d
+    SELECT 1 FROM (SELECT %s FROM {METADATA_CATALOG}.%s) d
     WHERE %s AND d.%s = e.row_branch_id AND d.%s = e.row_snapshot);
 )",
-		                             flushed.flush_snapshot_id, table_name, KeyMatches(kind, "e", "d"),
+		                             flushed.flush_snapshot_id, row_keys, table_name, KeyMatches(kind, "e", "d"),
 		                             col_names.branch_id, col_names.begin_snapshot);
 		if (!flushed.rehomed_ends.empty()) {
 			// the ends of other branches on the moved versions, rehomed as deletion rows of the written files
