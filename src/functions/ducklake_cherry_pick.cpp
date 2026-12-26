@@ -482,10 +482,11 @@ static DuckLakeTableEntry &GetPickedTable(DuckLakeTransaction &transaction, cons
 		               Value::NotDistinctFrom(column->second.initial_default, picked.second.initial_default);
 	}
 	if (!same_columns) {
+		auto when = snapshot.snapshot_id < commit.snapshot.snapshot_id ? "before" : "at";
 		DuckLakeTransaction::ThrowCannotCherryPick(
 		    commit, StringUtil::Format("the columns of table \"%s\" on the attached branch are not the columns it had "
-		                               "at that snapshot",
-		                               table.name.GetIdentifierName()));
+		                               "%s that snapshot",
+		                               table.name.GetIdentifierName(), when));
 	}
 	return table;
 }
