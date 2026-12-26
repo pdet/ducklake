@@ -9392,10 +9392,10 @@ SnapshotChangeInfo DuckLakeMetadataManager::ParseSnapshotAndStatsAndChanges(Quer
 	return change_info;
 }
 
-string DuckLakeMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot, bool include_exactness) const {
-	auto &catalog = transaction.GetCatalog();
-	return SnapshotAndStatsAndChangesQuery(include_exactness, catalog.SupportsBranching(),
-	                                       catalog.AttachedChain().Predicate(""), catalog.AttachedBranchId());
+string DuckLakeMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot, bool include_exactness,
+                                                                   const DuckLakeBranchChain &chain) const {
+	return SnapshotAndStatsAndChangesQuery(include_exactness, transaction.GetCatalog().SupportsBranching(),
+	                                       chain.Predicate(""), chain.BranchId());
 }
 
 SnapshotChangeInfo DuckLakeMetadataManager::GetSnapshotAndStatsAndChanges(
