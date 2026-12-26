@@ -286,4 +286,25 @@ attempting to use branch with name dev - but another transaction has dropped, me
 statement ok con1
 ROLLBACK
 
+# the branch it describes is noted as well
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM ducklake_shared_snapshot('dl', 'dev', branch => 'newer')
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'newer')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'newer', version => 3)
+
+statement error con1
+CALL ducklake_drop_branch('dl', 'newer')
+----
+attempting to use branch with name newer - but another transaction has dropped
+
+statement ok con1
+ROLLBACK
+
 include test/template/tags_listed_changed.test_template
