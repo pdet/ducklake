@@ -935,12 +935,11 @@ static void PlanRestoredNames(ClientContext &context, Binder &binder, DuckLakeTr
 static string CopyRefusal(const DuckLakePickedInserts &inserts, const DuckLakePickedInserts &copy,
                           const string &table_name, bool only_inserts) {
 	bool exact = inserts.exact && copy.exact;
-	auto inserted = exact ? "inserted" : "can have inserted";
 	auto snapshot_id = copy.commit.snapshot.snapshot_id;
 	string refusal;
 	string way_on;
 	if (copy.local) {
-		refusal = StringUtil::Format("this transaction %s its rows already", inserted);
+		refusal = StringUtil::Format("this transaction %s its rows already", exact ? "inserted" : "can have inserted");
 	} else if (copy.commit.revert) {
 		refusal = StringUtil::Format(
 		    "it %s back rows that snapshot %d deleted from table \"%s\", which the attached branch %s",
@@ -955,8 +954,8 @@ static string CopyRefusal(const DuckLakePickedInserts &inserts, const DuckLakePi
 		                            table_name);
 	} else {
 		// a rewrite or a merge of files loses which rows an expired snapshot inserted
-		refusal = StringUtil::Format("snapshot %d of the attached branch %s its rows already and was expired",
-		                             snapshot_id, inserted);
+		refusal = StringUtil::Format("the attached branch may hold it already by snapshot %d, which was expired",
+		                             snapshot_id);
 	}
 	// behind a delete of the inserted rows the check of the removed rows refuses a commit that removed any
 	return only_inserts ? refusal + way_on : refusal;
