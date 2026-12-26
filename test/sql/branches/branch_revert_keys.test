@@ -79,7 +79,7 @@ CALL ducklake_revert('lake', 16)
 ----
 main	n	0	0	0
 
-# snapshot 18 hands the names of both columns on, the sort key keeps its text and both keys hold an added column
+# snapshot 18 hands both names on, the sort key keeps its text, both keys hold an added column, and lake.t is sorted
 statement ok
 BEGIN
 
@@ -99,12 +99,16 @@ statement ok
 ALTER TABLE lake.n SET SORTED BY (a, b)
 
 statement ok
+ALTER TABLE lake.t SET SORTED BY (i)
+
+statement ok
 COMMIT
 
-query TTIII
+query TTIII rowsort
 CALL ducklake_revert('lake', 18)
 ----
 main	n	0	0	0
+main	t	0	0	0
 
 # a key that a call gave back is a new one, the last column is the snapshot that ended it
 query TI
@@ -133,6 +137,7 @@ GROUP BY sort_id ORDER BY sort_id
 a ASC NULLS_LAST, b ASC NULLS_LAST	16
 c ASC NULLS_LAST, b ASC NULLS_LAST	17
 a ASC NULLS_LAST, b ASC NULLS_LAST	NULL
+i ASC NULLS_LAST	19
 
 # another engine wrote a sort field in its own dialect, one partition key on field s.i and one on a column that is gone
 statement ok
