@@ -1219,9 +1219,9 @@ public:
 		bool has_table = false;
 		bool has_branch_column = false;
 		bool has_rebuild = false;
-		bool has_old = false;
 		//! Whether the old table is a rebuilt one, which the rename of a late client took away
 		bool old_has_branch_column = false;
+		bool has_old = false;
 	};
 	//! The snapshot additions of 2.0 a catalog is missing, probed so an interrupted migration resumes
 	struct V2_0SnapshotAdditions {
