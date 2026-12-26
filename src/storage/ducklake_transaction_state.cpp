@@ -2896,7 +2896,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		}
 		if (!later_row_ends_read) {
 			later_row_ends_read = true;
-			auto ends = read(DuckLakeMetadataManager::EndedLaterRowFilesQuery(merge.called_rows, fork),
+			auto ends = read(DuckLakeMetadataManager::EndedLaterRowFilesQuery(merge.called_rows, target, fork),
 			                 "the data files the branch ended");
 			for (auto &row : *ends) {
 				later_row_ends.emplace(DataFileIndex(row.GetValue<idx_t>(0)), row.GetValue<idx_t>(1));
