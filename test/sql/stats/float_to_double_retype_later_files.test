@@ -103,3 +103,24 @@ query II
 SELECT id, v FROM dl.in_path WHERE v = 0.1
 ----
 1	0.1
+
+# DuckDB takes equal bounds of a table for the value of every row and packs its text by their length
+statement ok
+CREATE TABLE dl.one_value (id INTEGER, v FLOAT)
+
+statement ok
+INSERT INTO dl.one_value VALUES (1, 0.1), (2, 0.1)
+
+statement ok
+ALTER TABLE dl.one_value ALTER COLUMN v TYPE DOUBLE
+
+statement ok
+DELETE FROM dl.one_value WHERE id = 2
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'one_value', delete_threshold => 0)
+
+query T
+SELECT DISTINCT v::VARCHAR FROM dl.one_value
+----
+0.10000000149011612
