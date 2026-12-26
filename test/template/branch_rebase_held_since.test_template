@@ -1384,6 +1384,45 @@ CALL ducklake_drop_branch('dl', 'base')
 
 endloop
 
+# a branch that the branch option names is dropped with its head once the call has read the tables
+statement ok
+CALL ducklake_create_branch('dl', 'base')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS base (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'base', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO base.r VALUES (12)
+
+statement ok
+DETACH base
+
+statement ok
+{arm_tables}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+FROM ducklake_tables_changed_since('compared_reader', 'main', branch => 'base')
+----
+A branch with the name "base" does not exist
+
+onlyif threadid=1
+statement ok
+{began_side}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'base')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
 # the branch of an attach is dropped with its head once the call has read the tables
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS compared (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',

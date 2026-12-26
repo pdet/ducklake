@@ -170,8 +170,14 @@ unique_ptr<FunctionData> DuckLakeTablesChangedSinceBind(ClientContext &context, 
 	auto versions = metadata_manager.LoadTableVersions(side);
 	DuckLakeTableFunctionUtil::VerifyBranchSide(context, catalog, side, input);
 	AddVersions(tables, versions, side.after_snapshot);
-	// an expiry of either end takes the version rows of the tables that no other snapshot holds
-	transaction.VerifySideEnds(side);
+	try {
+		// an expiry of either end takes the version rows of the tables that no other snapshot holds
+		transaction.VerifySideEnds(side);
+	} catch (InvalidInputException &) {
+		// a drop or a reset of the described branch is told first
+		DuckLakeTableFunctionUtil::VerifyBranchSide(context, catalog, side, input);
+		throw;
+	}
 	for (auto &entry : tables) {
 		auto &table = entry.second;
 		// a table of the shared snapshot that the head no longer holds is listed without a step that names it
