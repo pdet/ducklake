@@ -1396,6 +1396,19 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 
 } // namespace
 
+//! The tables that the snapshots of a side of a merge wrote data files for
+static set<TableIndex> GetWrittenTables(const vector<MergeSideSnapshot> &side) {
+	set<TableIndex> result;
+	for (auto &snapshot : side) {
+		auto &changes = snapshot.changes;
+		for (auto tables : {&changes.inserted_tables, &changes.tables_flushed_inlined, &changes.tables_compacted,
+		                    &changes.tables_merge_adjacent, &changes.tables_rewrite_delete}) {
+			result.insert(tables->begin(), tables->end());
+		}
+	}
+	return result;
+}
+
 //! Whether other transactions deleted from or compacted one of the tables
 static void GetOtherFileChanges(const set<TableIndex> &tables, const SnapshotChangeInformation &other_changes,
                                 bool &deleted, bool &compacted) {
@@ -1653,13 +1666,21 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	for (auto &row : *own_file_rows) {
 		side_snapshot(source.BranchId(), row.GetValue<idx_t>(1)).files.insert(DataFileIndex(row.GetValue<idx_t>(0)));
 	}
-	auto paths_added_twice =
-	    read(DuckLakeMetadataManager::MergedPathsAddedTwiceQuery(source, target_rows, fork, fork_next_file_id),
-	         "the data files both branches added");
-	for (auto &row : *paths_added_twice) {
-		auto table_id = TableIndex(row.GetValue<idx_t>(1));
-		side_snapshot(source.BranchId(), row.GetValue<idx_t>(2))
-		    .paths_added_twice.push_back({row.GetValue<string>(0), table_id, row.GetValue<idx_t>(3)});
+	auto own_written_tables = GetWrittenTables(own);
+	auto other_written_tables = GetWrittenTables(others);
+	bool both_wrote_table =
+	    std::any_of(own_written_tables.begin(), own_written_tables.end(), [&](const TableIndex &table_id) {
+		    return other_written_tables.find(table_id) != other_written_tables.end();
+	    });
+	if (both_wrote_table) {
+		auto paths_added_twice =
+		    read(DuckLakeMetadataManager::MergedPathsAddedTwiceQuery(source, target_rows, fork, fork_next_file_id),
+		         "the data files both branches added");
+		for (auto &row : *paths_added_twice) {
+			auto table_id = TableIndex(row.GetValue<idx_t>(1));
+			side_snapshot(source.BranchId(), row.GetValue<idx_t>(2))
+			    .paths_added_twice.push_back({row.GetValue<string>(0), table_id, row.GetValue<idx_t>(3)});
+		}
 	}
 	map<idx_t, idx_t> other_files;
 	auto other_file_rows = read(DuckLakeMetadataManager::MergedFileChangesQuery(target_rows, fork, fork_next_file_id),
