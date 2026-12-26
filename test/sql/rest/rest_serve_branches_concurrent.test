@@ -59,7 +59,7 @@ CALL disable_logging()
 # the clients of a branch share one attach of it
 query TI
 SELECT catalog, count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE starts_with(query, 'SELECT schema_uuid') AND catalog <> 'lake' GROUP BY ALL ORDER BY ALL
+WHERE contains(query, 'SELECT schema_uuid') AND catalog <> 'lake' GROUP BY ALL ORDER BY ALL
 ----
 lake@b0	1
 lake@b1	1
