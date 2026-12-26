@@ -35,6 +35,9 @@ unique_ptr<CatalogEntry> DuckLakeViewEntry::AlterEntry(ClientContext &context, A
 	case AlterType::SET_COMMENT: {
 		auto &alter = info.Cast<SetCommentInfo>();
 		auto info = GetInfo();
+		if (Value::NotDistinctFrom(info->comment, alter.comment_value)) {
+			return nullptr;
+		}
 		info->comment = alter.comment_value;
 		auto &view_info = info->Cast<CreateViewInfo>();
 		return make_uniq<DuckLakeViewEntry>(*this, view_info, LocalChangeType::SET_COMMENT);
@@ -45,6 +48,9 @@ unique_ptr<CatalogEntry> DuckLakeViewEntry::AlterEntry(ClientContext &context, A
 		case AlterViewType::RENAME_VIEW: {
 			auto &rename_view = alter_view.Cast<RenameViewInfo>();
 			auto create_info = GetInfo();
+			if (rename_view.new_view_name.GetIdentifierName() == name.GetIdentifierName()) {
+				return nullptr;
+			}
 			auto &view_info = create_info->Cast<CreateViewInfo>();
 			view_info.SetViewName(rename_view.new_view_name);
 			// create a complete copy of this view with only the name changed
@@ -77,7 +83,11 @@ unique_ptr<CatalogEntry> DuckLakeViewEntry::Alter(ClientContext &context, DuckLa
 	auto column_name = ResolveColumnName(info.column_name);
 	auto create_info = GetInfo();
 	auto &view_info = create_info->Cast<CreateViewInfo>();
-	view_info.column_comments_map[column_name] = info.comment_value;
+	auto &column_comment = view_info.column_comments_map[column_name];
+	if (Value::NotDistinctFrom(column_comment, info.comment_value)) {
+		return nullptr;
+	}
+	column_comment = info.comment_value;
 	return make_uniq<DuckLakeViewEntry>(*this, view_info, LocalChange::SetViewColumnComment(column_name));
 }
 

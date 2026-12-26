@@ -476,6 +476,9 @@ idx_t DuckLakeTableEntry::GetNetInlinedRowCount(DuckLakeTransaction &transaction
 }
 
 unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &transaction, RenameTableInfo &info) {
+	if (info.new_table_name.GetIdentifierName() == name.GetIdentifierName()) {
+		return nullptr;
+	}
 	auto create_info = GetInfo();
 	auto &table_info = create_info->Cast<CreateTableInfo>();
 	table_info.SetTableName(info.new_table_name);
@@ -760,6 +763,9 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 		throw CatalogException("Failed to rename column - column %s does not exist", info.old_name);
 	}
 	auto &col = table_info.columns.GetColumn(info.old_name);
+	if (info.new_name.GetIdentifierName() == col.Name().GetIdentifierName()) {
+		return nullptr;
+	}
 	auto &field_id = GetFieldId(col.Physical());
 
 	// create a new list with the renamed column
@@ -944,6 +950,32 @@ static void ExtractDefaultValue(const DuckLakeColumnData &col_data, DuckLakeColu
 		info.default_value = Value(LogicalTypeId::VARCHAR);
 		info.default_value_type = "literal";
 	}
+}
+
+//! Whether a new default leaves a column as it is, in this transaction and once the catalog loads the default
+static bool KeepsDefault(ClientContext &context, optional_ptr<const ParsedExpression> current_default,
+                         optional_ptr<const ParsedExpression> new_default, const LogicalType &type) {
+	const string no_default = "NULL";
+	const auto current_text = current_default ? current_default->ToString() : no_default;
+	if (current_text == (new_default ? new_default->ToString() : no_default)) {
+		return true;
+	}
+	Value new_value;
+	if (!new_default || !DuckLakeUtil::TryGetLiteralValue(*new_default, new_value)) {
+		return false;
+	}
+	if (new_value.IsNull()) {
+		return current_text == no_default;
+	}
+	// the catalog stores the text of a literal
+	Value stored_text(new_value.ToString());
+	if (current_text != DuckLakeUtil::LiteralDefaultExpression(stored_text, type)->ToString()) {
+		return false;
+	}
+	// this transaction writes the literal itself, for a FLOAT in a DOUBLE column that is another value than its text
+	auto written_value = new_value.TryCastAs(context, type);
+	auto stored_value = stored_text.TryCastAs(context, type);
+	return written_value && stored_value && Value::NotDistinctFrom(*written_value, *stored_value);
 }
 
 //! The catalog info of a field under the given name and type, without its children
@@ -1214,6 +1246,10 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	auto new_field_id = TypePromotion(field_id, info.target_type, *change_info, optional_idx(), next_id);
 	ValidateAddedFieldsCanSkipStats(field_id, *new_field_id);
 	CheckSupportedType(new_field_id->Type());
+	if (change_info->new_fields.empty() && change_info->dropped_fields.empty()) {
+		// the column has this type
+		return nullptr;
+	}
 	auto new_default = new_field_id->GetDefault();
 	if (new_default) {
 		col.SetDefaultValue(std::move(new_default));
@@ -1384,7 +1420,8 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	auto &table_info = create_info->Cast<CreateTableInfo>();
 	auto &col = table_info.columns.GetColumnMutable(GetColumnIndex(info.column_path[0]));
 	auto field_index = GetFieldId(col.Physical()).GetFieldIndex();
-	col.SetDefaultValue(std::move(info.expression));
+	// a prepared statement runs with the same info again
+	col.SetDefaultValue(info.expression ? info.expression->Copy() : nullptr);
 	// ADD COLUMN with an expression default arrives as ADD COLUMN, UPDATE and SET DEFAULT
 	bool new_column = AddedColumn(field_index);
 
@@ -1392,6 +1429,12 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	    make_uniq<DuckLakeTableEntry>(*this, table_info, LocalChange(LocalChangeType::SET_DEFAULT, field_index));
 	auto &new_col = result->GetColumnByFieldId(field_index);
 	result->field_data = DuckLakeFieldData::SetDefault(*field_data, field_index, new_col, context, new_column);
+	auto new_default =
+	    new_col.HasDefaultValue() ? optional_ptr<const ParsedExpression>(new_col.DefaultValue()) : nullptr;
+	auto &current_default = GetFieldId(field_index)->GetColumnData().default_value;
+	if (KeepsDefault(context, current_default.get(), new_default, new_col.Type())) {
+		return nullptr;
+	}
 	return std::move(result);
 }
 
@@ -1607,6 +1650,9 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterEntry(ClientContext &context, 
 }
 
 unique_ptr<CatalogEntry> DuckLakeTableEntry::Alter(DuckLakeTransaction &transaction, SetCommentInfo &info) {
+	if (Value::NotDistinctFrom(comment, info.comment_value)) {
+		return nullptr;
+	}
 	auto create_info = GetInfo();
 	create_info->comment = info.comment_value;
 	auto &table_info = create_info->Cast<CreateTableInfo>();
@@ -1618,6 +1664,9 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::Alter(DuckLakeTransaction &transact
 	auto create_info = GetInfo();
 	auto &table_info = create_info->Cast<CreateTableInfo>();
 	auto &col = table_info.columns.GetColumnMutable(GetColumnIndex(info.column_name));
+	if (Value::NotDistinctFrom(col.Comment(), info.comment_value)) {
+		return nullptr;
+	}
 	col.SetComment(info.comment_value);
 	LocalChange local_change(LocalChangeType::SET_COLUMN_COMMENT, GetFieldId(col.Physical()).GetFieldIndex());
 	return make_uniq<DuckLakeTableEntry>(*this, table_info, local_change);

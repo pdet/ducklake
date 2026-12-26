@@ -1,0 +1,308 @@
+# name: test/sql/alter/alter_changes_nothing.test
+# description: an ALTER or a COMMENT that leaves a table or a view as it is writes no snapshot
+# group: [alter]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, v VARCHAR DEFAULT 'd', n DOUBLE DEFAULT 5, p INTERVAL DEFAULT '30 days',
+    ts TIMESTAMP DEFAULT now()::TIMESTAMP, tz TIMESTAMPTZ DEFAULT '2020-01-01 00:00:00+00', z DOUBLE DEFAULT 0,
+    s STRUCT(a INTEGER, b VARCHAR))
+
+statement ok
+CREATE TABLE dl.d (b BLOB DEFAULT 'abc', q VARCHAR DEFAULT 'it''s
+a "line"', x VARIANT, n DOUBLE DEFAULT 0.1, k INTEGER DEFAULT true)
+
+statement ok
+COMMENT ON TABLE dl.t IS 'orders'
+
+statement ok
+COMMENT ON TABLE dl.d IS ''
+
+statement ok
+COMMENT ON COLUMN dl.t.v IS 'a value'
+
+statement ok
+CREATE VIEW dl.w AS SELECT i, v FROM dl.t
+
+statement ok
+CREATE VIEW dl.x AS SELECT 1 AS one
+
+statement ok
+CREATE VIEW dl.y AS SELECT 2 AS two
+
+statement ok
+COMMENT ON VIEW dl.w IS 'a view'
+
+statement ok
+COMMENT ON VIEW dl.x IS ''
+
+statement ok
+SET VARIABLE snapshots = (SELECT count(*) FROM ducklake_snapshots('dl'))
+
+# comments
+statement ok
+COMMENT ON TABLE dl.t IS 'orders'
+
+statement ok
+COMMENT ON TABLE dl.d IS ''
+
+statement ok
+COMMENT ON COLUMN dl.t.v IS 'a value'
+
+statement ok
+COMMENT ON COLUMN dl.t.i IS NULL
+
+statement ok
+COMMENT ON VIEW dl.w IS 'a view'
+
+statement ok
+COMMENT ON VIEW dl.x IS ''
+
+statement ok
+COMMENT ON VIEW dl.y IS NULL
+
+# the name a table, a column or a view has, however the statement writes the old one
+statement ok
+ALTER TABLE dl.T RENAME TO t
+
+statement ok
+ALTER TABLE dl.t RENAME COLUMN I TO i
+
+statement ok
+ALTER VIEW dl.W RENAME TO w
+
+# types, the catalog keeps the order of the fields of a struct
+statement ok
+ALTER TABLE dl.t ALTER v SET DATA TYPE VARCHAR
+
+statement ok
+ALTER TABLE dl.t ALTER s SET DATA TYPE STRUCT(b VARCHAR, a INTEGER)
+
+statement ok
+ALTER TABLE dl.d ALTER x SET DATA TYPE VARIANT
+
+# defaults
+statement ok
+ALTER TABLE dl.t ALTER v SET DEFAULT 'd'
+
+statement ok
+ALTER TABLE dl.t ALTER n SET DEFAULT 5
+
+statement ok
+ALTER TABLE dl.t ALTER p SET DEFAULT '30 days'
+
+statement ok
+ALTER TABLE dl.t ALTER ts SET DEFAULT now()::TIMESTAMP
+
+statement ok
+ALTER TABLE dl.t ALTER tz SET DEFAULT '2020-01-01 00:00:00+00'
+
+statement ok
+ALTER TABLE dl.t ALTER i DROP DEFAULT
+
+statement ok
+ALTER TABLE dl.t ALTER i SET DEFAULT NULL
+
+statement ok
+ALTER TABLE dl.t ALTER i SET DEFAULT NULL::INTEGER
+
+statement ok
+ALTER TABLE dl.d ALTER b SET DEFAULT 'abc'
+
+statement ok
+ALTER TABLE dl.d ALTER q SET DEFAULT 'it''s
+a "line"'
+
+statement ok
+ALTER TABLE dl.d ALTER n SET DEFAULT 0.1
+
+query I
+SELECT count(*) - getvariable('snapshots') FROM ducklake_snapshots('dl')
+----
+0
+
+# a column that does not exist is still an error
+statement error
+ALTER TABLE dl.t RENAME COLUMN nope TO nope
+----
+Failed to rename column - column "nope" does not exist
+
+statement error
+COMMENT ON COLUMN dl.t.nope IS NULL
+----
+Table "t" does not have a column with name "nope"
+
+# beside a change of the same transaction they are not listed
+statement ok
+BEGIN
+
+statement ok
+COMMENT ON TABLE dl.t IS 'orders'
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+COMMENT ON TABLE dl.u IS NULL
+
+statement ok
+ALTER VIEW dl.w RENAME TO w
+
+statement ok
+COMMIT
+
+query T
+SELECT changes FROM ducklake_snapshots('dl') ORDER BY snapshot_id DESC LIMIT 1
+----
+{tables_created=[main.u]}
+
+# what looks alike and is not the same is a change
+statement ok
+SET VARIABLE snapshots = (SELECT count(*) FROM ducklake_snapshots('dl'))
+
+statement ok
+COMMENT ON TABLE dl.t IS 'Orders'
+
+statement ok
+COMMENT ON TABLE dl.t IS NULL
+
+statement ok
+COMMENT ON TABLE dl.u IS 'NULL'
+
+statement ok
+COMMENT ON COLUMN dl.t.v IS NULL
+
+statement ok
+COMMENT ON VIEW dl.w IS ''
+
+statement ok
+COMMENT ON VIEW dl.w IS NULL
+
+statement ok
+ALTER TABLE dl.T RENAME TO T
+
+statement ok
+ALTER TABLE dl.t RENAME COLUMN I TO I
+
+statement ok
+ALTER VIEW dl.W RENAME TO W
+
+statement ok
+ALTER TABLE dl.t ALTER s SET DATA TYPE STRUCT(b VARCHAR, a BIGINT)
+
+statement ok
+ALTER TABLE dl.t ALTER s SET DATA TYPE STRUCT(a BIGINT, b VARCHAR, c INTEGER)
+
+statement ok
+ALTER TABLE dl.t ALTER s SET DATA TYPE STRUCT(a BIGINT, c INTEGER)
+
+statement ok
+ALTER TABLE dl.t ALTER p SET DEFAULT '1 month'
+
+statement ok
+ALTER TABLE dl.t ALTER z SET DEFAULT '-0.0'
+
+statement ok
+ALTER TABLE dl.t ALTER v SET DEFAULT 'D'
+
+statement ok
+ALTER TABLE dl.t ALTER v DROP DEFAULT
+
+statement ok
+ALTER TABLE dl.t ALTER n SET DEFAULT NULL
+
+statement ok
+ALTER TABLE dl.d ALTER n SET DEFAULT CAST('0.1' AS BLOB)
+
+query I
+SELECT count(*) - getvariable('snapshots') FROM ducklake_snapshots('dl')
+----
+18
+
+# a literal that writes another value than its text is a change in its transaction
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.d ALTER n SET DEFAULT CAST(0.1 AS FLOAT)
+
+statement ok
+ALTER TABLE dl.d ALTER k SET DEFAULT true
+
+statement ok
+INSERT INTO dl.d (b) VALUES ('x')
+
+query II
+SELECT n = 0.1::DOUBLE, k FROM dl.d
+----
+false	1
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+
+statement ok
+INSERT INTO dl.t (i) VALUES (1)
+
+query TTTTT
+SELECT p, v, n, z::VARCHAR, typeof(s) FROM dl.t
+----
+1 month	NULL	NULL	-0.0	STRUCT(a BIGINT, c INTEGER)
+
+query TTI
+SELECT table_name, comment, comment IS NULL FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY table_name
+----
+T	NULL	true
+d	(empty)	false
+u	NULL	false
+
+statement ok
+DETACH dl
+
+# another writer can store a literal as an expression
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_other')
+
+statement ok
+CREATE TABLE other.t (i INTEGER)
+
+statement ok
+DETACH other
+
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS meta
+
+statement ok
+UPDATE meta.ducklake_column SET default_value = 'CAST(''5'' AS INTEGER)', default_value_type = 'expression'
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other
+
+statement ok
+ALTER TABLE other.t ALTER i SET DEFAULT 5
+
+query T
+SELECT column_default FROM duckdb_columns() WHERE database_name = 'other'
+----
+5
+
+statement ok
+DETACH other

@@ -114,3 +114,32 @@ query I
 SELECT comment FROM duckdb_columns() WHERE database_name = 'ducklake' AND table_name = 'ev'
 ----
 empty name
+
+# the comment that a column has, or NULL on a column without one, writes no snapshot
+statement ok
+SET VARIABLE snapshots = (SELECT count(*) FROM ducklake_snapshots('ducklake'))
+
+statement ok
+COMMENT ON COLUMN ducklake.pv.y IS 'note'
+
+statement ok
+COMMENT ON COLUMN ducklake.pv.a1 IS NULL
+
+query I
+SELECT count(*) - getvariable('snapshots') FROM ducklake_snapshots('ducklake')
+----
+0
+
+statement error
+COMMENT ON COLUMN ducklake.pv.x IS NULL
+----
+View "pv" does not have a column with name "x"
+
+# a comment that is taken back is a change
+statement ok
+COMMENT ON COLUMN ducklake.pv.y IS NULL
+
+query I
+SELECT count(*) - getvariable('snapshots') FROM ducklake_snapshots('ducklake')
+----
+1

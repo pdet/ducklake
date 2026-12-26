@@ -43,3 +43,27 @@ query II
 FROM ducklake.json_default
 ----
 1	{"k": 1}
+
+# a DATE casts to a JSON string, its stored text does not, so a transaction that sets it again writes its own cast
+statement ok
+CREATE TABLE ducklake.date_default(i INTEGER, j JSON)
+
+statement ok
+ALTER TABLE ducklake.date_default ALTER j SET DEFAULT DATE '2020-01-01'
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.date_default ALTER j SET DEFAULT DATE '2020-01-01'
+
+statement ok
+INSERT INTO ducklake.date_default (i) VALUES (1)
+
+query II
+FROM ducklake.date_default
+----
+1	"2020-01-01"
+
+statement ok
+ROLLBACK

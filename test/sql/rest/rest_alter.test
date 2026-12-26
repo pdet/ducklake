@@ -152,6 +152,18 @@ FROM dl.v2
 ----
 1
 
+# the comment that the view has writes no snapshot
+statement ok rest_db:rest_server_con
+SET VARIABLE snapshots = (SELECT count(*) FROM ducklake_snapshots('rest_lake'))
+
+statement ok
+COMMENT ON VIEW dl.v2 IS 'a view'
+
+query I rest_db:rest_server_con
+SELECT count(*) - getvariable('snapshots') FROM ducklake_snapshots('rest_lake')
+----
+0
+
 # several alters in one transaction
 statement ok
 BEGIN

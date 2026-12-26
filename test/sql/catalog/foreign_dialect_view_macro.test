@@ -167,7 +167,17 @@ COMMENT ON VIEW lake.v IS 'x'
 View v has no definition that DuckDB can run
 
 statement error
+COMMENT ON VIEW lake.v IS NULL
+----
+View v has no definition that DuckDB can run
+
+statement error
 ALTER VIEW lake.v RENAME TO v2
+----
+View v has no definition that DuckDB can run
+
+statement error
+ALTER VIEW lake.v RENAME TO v
 ----
 View v has no definition that DuckDB can run
 

@@ -276,9 +276,18 @@ DELETE FROM dl.idle WHERE i = 99
 statement ok
 INSERT INTO dl.low VALUES (1)
 
-# a rename to its own name
+# a rename away and back in one snapshot
 statement ok
-ALTER TABLE dl.self RENAME TO self
+BEGIN
+
+statement ok
+ALTER TABLE dl.self RENAME TO away
+
+statement ok
+ALTER TABLE dl.away RENAME TO self
+
+statement ok
+COMMIT
 
 statement ok
 DROP TABLE dl.gone

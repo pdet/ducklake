@@ -558,9 +558,7 @@ ORDER BY table_id, begin_snapshot
 5	t_rr	10
 5	t_rr2	11
 6	t_same	12
-6	t_same	14
 7	t_same_add	15
-7	t_same_add	17
 8	t_case	19
 8	T_CASE	21
 10	t_rev	23
