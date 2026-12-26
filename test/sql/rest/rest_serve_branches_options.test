@@ -1,6 +1,8 @@
 # name: test/sql/rest/rest_serve_branches_options.test
-# description: A client attaches at a branch by the address of main whatever the settings of the server are
+# description: A server attaches a branch with the options of its DuckLake whatever the settings of the server are
 # group: [rest]
+
+require json
 
 include test/template/rest_setup.test_template
 
@@ -32,3 +34,219 @@ statement ok
 DETACH dev
 
 include test/template/rest_teardown.test_template
+
+# an encrypted DuckLake in a schema of its own whose files were moved since it was created
+statement ok
+SET force_mbedtls_unsafe = 'true'
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_moved.db' AS moved (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_before',
+    METADATA_SCHEMA 'lake_schema', ENCRYPTED)
+
+statement ok
+DETACH moved
+
+statement ok
+CREATE SECRET moved_secret (TYPE ducklake, METADATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_moved.db',
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_moved_files')
+
+statement ok
+ATTACH 'ducklake:moved_secret' AS moved (OVERRIDE_DATA_PATH true, METADATA_SCHEMA 'lake_schema',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE moved.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('moved', 'dev')
+
+statement ok
+SET VARIABLE moved_uri = (SELECT listen_uri FROM ducklake_rest_serve('moved'))
+
+set variable moved_uri <variable:moved_uri>
+
+statement ok
+SET VARIABLE port = regexp_extract('{moved_uri}', ':([0-9]+)/', 1)::UBIGINT
+
+# the attach of the branch reads the secret no more
+statement ok
+DROP SECRET moved_secret
+
+statement ok
+ATTACH 'ducklake:rest:{moved_uri}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (2)
+
+# the client writes an encrypted file to where the files are now
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dev.t),
+    (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_moved_files/main/t/*.parquet')),
+    (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_before/**')),
+    (SELECT count(*) FROM __ducklake_metadata_moved.lake_schema.ducklake_data_file WHERE encryption_key IS NULL)
+----
+[1, 2]	2	0	0
+
+# a DuckLake that is served from its path serves its branches as well
+statement ok
+DETACH moved
+
+statement ok
+SET VARIABLE path_uri = (SELECT listen_uri FROM ducklake_rest_serve(
+    'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_moved.db', prefix := 'moved', port := getvariable('port'),
+    attach_options := 'METADATA_SCHEMA ''lake_schema'', OVERRIDE_DATA_PATH true,
+        DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_moved_files'''))
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2]
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+SET VARIABLE lake_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake', port := getvariable('port')))
+
+set variable lake_uri <variable:lake_uri>
+
+# a config reads the branches and the uuid, the first request at the prefix attaches the branch for the next one
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+SET VARIABLE dev_prefix = (SELECT response->>'$.overrides.prefix' FROM ducklake_rest_request('{lake_uri}', 'GET',
+    '/v1/config?catalog=lake&branch=dev&serve_branch=true', ''))
+
+loop request 0 2
+
+query I
+SELECT status FROM ducklake_rest_request('{lake_uri}', 'GET', '/v1/' || getvariable('dev_prefix') || '/metadata', '')
+----
+200
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query TI
+SELECT catalog, list(regexp_extract(query, '\.(ducklake_[a-z_]+)', 1) ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata') GROUP BY ALL ORDER BY ALL
+----
+lake	[ducklake_branch, ducklake_schema, ducklake_branch]
+lake@dev	[ducklake_metadata, ducklake_branch, ducklake_schema, ducklake_metadata, ducklake_branch, ducklake_metadata, ducklake_branch]
+
+# an option that an open transaction sets at main is none of a branch that is attached meanwhile
+statement ok
+CALL ducklake_create_branch('lake', 'late')
+
+statement ok operator
+BEGIN
+
+statement ok operator
+CALL lake.set_option('require_commit_message', true)
+
+statement ok
+ATTACH 'ducklake:rest:{lake_uri}' AS late (BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok operator
+ROLLBACK
+
+statement ok
+INSERT INTO late.t VALUES (20)
+
+# the branch is served by hand as well, the clients of both prefixes write to it
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake_dev (
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SELECT * FROM ducklake_rest_serve('lake_dev', port := getvariable('port'))
+
+statement ok
+ATTACH 'ducklake:rest:{lake_uri}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:rest:{lake_uri}_dev' AS by_hand (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach client,row dev,10 by_hand,11
+
+statement ok
+INSERT INTO {client}.t VALUES ({row})
+
+endloop
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM by_hand.t)
+----
+[1, 10, 11]	[1, 10, 11]
+
+statement ok
+DETACH by_hand
+
+# the DuckLake is attached again with another path while the branch by hand keeps its metadata catalog attached
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (METADATA_CATALOG 'meta', OVERRIDE_DATA_PATH true,
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_moved_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+FROM dev.t
+----
+No branch of the DuckLake that is served under "lake" has the prefix "lake~1~
+
+statement ok
+DETACH lake_dev
+
+# a DuckLake that is attached READ_ONLY serves main alone
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (METADATA_CATALOG 'meta', READ_ONLY)
+
+statement error
+FROM dev.t
+----
+No branch of the DuckLake that is served under "lake" has the prefix "lake~1~
+
+statement error
+ATTACH 'ducklake:rest:{lake_uri}' AS refused (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+----
+The DuckLake REST server does not serve branch "dev" under "lake": a branch is served under a prefix of its own
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM late.t)
+----
+[1, 10, 11]	[1, 20]
+
+include test/template/branch_write_invariants.test_template
+
+foreach client dev late
+
+statement ok
+DETACH {client}
+
+endloop
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract('{lake_uri}', '^(.*://[^/]+)', 1))
