@@ -27,11 +27,11 @@ CALL ducklake_flush_inlined_data('lake')
 statement ok
 INSERT INTO lake.t VALUES (2, 20)
 
-# snapshot 5 of main renames the column, dev and rel continue from snapshot 4
+# snapshot 5 of main renames the column, the three branches continue from snapshot 4
 statement ok
 ALTER TABLE lake.t RENAME COLUMN total TO own
 
-foreach name dev rel
+foreach name dev rel whole
 
 statement ok
 CALL ducklake_create_branch('lake', '{name}', version => 4)
@@ -92,15 +92,25 @@ CALL ducklake_cherry_pick('rel', 'dev', 7)
 ----
 main	t	0	1	0
 
+# a range reads the inlined data tables of its three commits, each under the names it was made with
+query TTIII
+CALL ducklake_cherry_pick('whole', 'dev', 5, end_snapshot => 7)
+----
+main	t	2	1	0
+
+foreach name rel whole
+
 query II
-SELECT i, amount FROM rel.t ORDER BY i
+SELECT i, amount FROM {name}.t ORDER BY i
 ----
 1	11
 2	20
 3	30
 4	40
 
-foreach name dev rel lake
+endloop
+
+foreach name dev rel whole lake
 
 statement ok
 DETACH {name}
