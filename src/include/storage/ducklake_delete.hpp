@@ -127,7 +127,7 @@ struct DuckLakeDeleteMap {
 		return entry->second;
 	}
 
-	//! The file lists of the scans, read again for a file that a concurrent flush or compaction added to a scan
+	//! The file lists of the scans, read again for a file that the statement, a flush or a compaction added to a scan
 	vector<shared_ptr<MultiFileList>> file_lists;
 
 private:

@@ -225,6 +225,8 @@ DuckLakeMultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &dynam
 		return nullptr;
 	}
 
+	// the scan starts here, each iteration of a recursion takes its list from this one
+	RefreshLocalData(context);
 	return CopyWithFilters(std::move(pushdown_info));
 }
 
@@ -542,7 +544,6 @@ unique_ptr<DuckLakeMultiFileList> DuckLakeMultiFileList::CopyWithFilters(unique_
 	                                               std::move(filters));
 	result->connection_id = connection_id;
 	result->planned_changes = planned_changes;
-	result->reads_planned_change = reads_planned_change;
 	return result;
 }
 
@@ -710,9 +711,18 @@ shared_ptr<DuckLakeInlinedData> DuckLakeMultiFileList::RefreshLocalData(ClientCo
 		auto transaction = read_info.GetTransaction();
 		transaction_local_files = transaction->GetTransactionLocalFiles(read_info.table_id);
 		transaction_local_data = transaction->GetTransactionLocalInlinedData(context, read_info.table_id);
-		// the optimizer can have read the file list already
-		files.clear();
-		read_file_list = false;
+		if (read_file_list) {
+			// the committed files that the optimizer listed stay, both scans of a LIMIT read the same ones
+			files.erase(std::remove_if(files.begin(), files.end(),
+			                           [](const DuckLakeFileListEntry &entry) {
+				                           return !entry.file_id.IsValid() &&
+				                                  entry.data_type != DuckLakeDataType::INLINED_DATA;
+			                           }),
+			            files.end());
+			AddLocalEntries(*transaction);
+		}
+		// a recursion starts its scan again for each iteration
+		reads_planned_change = false;
 	}
 	return transaction_local_data;
 }
@@ -805,6 +815,18 @@ void DuckLakeMultiFileList::GetFilesForTable() const {
 	if (!files_first && !IsTransactionLocal(read_info.table_id)) {
 		files = ReadCommittedFiles(transaction, inlined_rows);
 	}
+	for (auto &table : inlined_data_tables) {
+		auto file_entry = InlinedDataEntry(table);
+		auto rows = inlined_rows.find(table.table_name);
+		if (rows != inlined_rows.end()) {
+			file_entry.inlined_rows = rows->second;
+		}
+		files.push_back(std::move(file_entry));
+	}
+	AddLocalEntries(transaction);
+}
+
+void DuckLakeMultiFileList::AddLocalEntries(DuckLakeTransaction &transaction) const {
 	if (read_info.include_local_changes) {
 		ApplyLocalChanges(transaction);
 	}
@@ -816,15 +838,8 @@ void DuckLakeMultiFileList::GetFilesForTable() const {
 		file_entry.delete_file = GetDeleteData(file);
 		file_entry.mapping_id = file.mapping_id;
 		transaction_row_start += file.row_count;
-		files.emplace_back(std::move(file_entry));
-	}
-	for (auto &table : inlined_data_tables) {
-		auto file_entry = InlinedDataEntry(table);
-		auto rows = inlined_rows.find(table.table_name);
-		if (rows != inlined_rows.end()) {
-			file_entry.inlined_rows = rows->second;
-		}
-		files.push_back(std::move(file_entry));
+		// the inlined data tables stay behind the files
+		files.insert(files.end() - NumericCast<int64_t>(inlined_data_tables.size()), std::move(file_entry));
 	}
 	if (transaction_local_data) {
 		// we have transaction local inlined data - create the dummy file entry

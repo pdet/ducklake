@@ -79,6 +79,8 @@ private:
 	//! The list of the same scan with other filters
 	unique_ptr<DuckLakeMultiFileList> CopyWithFilters(unique_ptr<FilterPushdownInfo> filters) const;
 	void ApplyLocalChanges(DuckLakeTransaction &transaction) const;
+	//! Adds the changes, files and rows of the transaction to the committed files
+	void AddLocalEntries(DuckLakeTransaction &transaction) const;
 	void GetFilesForTable() const;
 	//! Read the committed files, and the committed inlined rows before them when each metadata query commits
 	vector<DuckLakeFileListEntry>
@@ -141,7 +143,7 @@ private:
 	mutable vector<DuckLakeDataFile> transaction_local_files;
 	//! Inlined transaction-local data
 	mutable shared_ptr<DuckLakeInlinedData> transaction_local_data;
-	//! The connection that bound the scan and how many changes of the table it had planned, unset for given files
+	//! The connection that bound the scan and how many changes of the table it had planned, unset without local changes
 	connection_t connection_id = 0;
 	optional_idx planned_changes;
 	//! Whether the statement changes the table before the scan starts

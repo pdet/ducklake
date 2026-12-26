@@ -191,5 +191,26 @@ WITH s AS MATERIALIZED (FROM lake.ahead ORDER BY v DESC LIMIT 1), d AS (DELETE F
 ----
 2	30
 
+# a LIMIT lists a table of the same transaction before its rows are deleted
+query I
+WITH d AS (DELETE FROM lake.ahead WHERE i = 2) SELECT count(*) FROM (FROM lake.ahead LIMIT 1000)
+----
+1
+
 statement ok
 COMMIT
+
+# both scans of a LIMIT read one list of the committed files, also in a recursion, the delete reads two more
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+WITH d AS (DELETE FROM lake.t WHERE i = 99) SELECT count(*) FROM (
+	WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r, (FROM lake.t LIMIT 1 OFFSET 1) WHERE n < 5) FROM r)
+----
+5
+
+query I
+SELECT count(*) <= 3 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%data.data_file_id%'
+----
+true
