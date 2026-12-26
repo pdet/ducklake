@@ -1177,8 +1177,9 @@ public:
 	static string MergedFileChangesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot, idx_t next_file_id);
 	//! The statement that reads the data files a branch ended above a snapshot, each with its table
 	static string EndedDataFilesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot);
-	//! The data files of others a branch ended after a snapshot that hold a row born after it, with the end
-	static string EndedLaterRowFilesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot);
+	//! The data files added by a branch that hold rows from behind the snapshot and that the rows of a merge ended,
+	//! with the end
+	static string EndedLaterRowFilesQuery(const DuckLakeBranchChain &rows, idx_t added_by, idx_t after_snapshot);
 	//! The statement that reads the data files with inlined deletions of a branch above a snapshot, newest first
 	static string MergedInlinedFileChangesQuery(const Identifier &deletion_table, const DuckLakeBranchChain &rows,
 	                                            idx_t after_snapshot);
