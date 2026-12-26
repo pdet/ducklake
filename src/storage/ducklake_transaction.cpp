@@ -3396,7 +3396,8 @@ void DuckLakeTransaction::VerifyBaseBranch(ClientContext &context, const string 
 }
 
 void DuckLakeTransaction::VerifySideEnds(const DuckLakeBranchSide &side) {
-	if (!metadata_manager->ShowsConcurrentCommits()) {
+	// attaches that share a metadata catalog share its isolation level
+	if (!metadata_manager->CommitsEachStatement() && !metadata_manager->MetadataCatalogIsReadCommitted()) {
 		return;
 	}
 	vector<pair<idx_t, idx_t>> ends;

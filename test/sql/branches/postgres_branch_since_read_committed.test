@@ -281,6 +281,19 @@ INSERT INTO dl.x VALUES (1)
 statement ok
 CREATE TABLE dl.y (i INTEGER)
 
+# shared names no level and takes READ COMMITTED from dl
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shared (METADATA_CATALOG '__ducklake_metadata_dl',
+    METADATA_SCHEMA 'branch_since_rc')
+
+statement ok con3
+BEGIN
+
+query I con3
+SELECT count(*) FROM ducklake_tables_changed_since('shared', 'dev') WHERE table_id > 1
+----
+2
+
 statement ok con1
 BEGIN
 
@@ -311,6 +324,17 @@ Snapshot 16 of the DuckLake catalog has been expired by another connection
 
 statement ok con1
 ROLLBACK
+
+statement error con3
+FROM ducklake_tables_changed_since('shared', 'dev')
+----
+Snapshot 16 of the DuckLake catalog has been expired by another connection
+
+statement ok con3
+ROLLBACK
+
+statement ok
+DETACH shared
 
 # a transaction that expired its head itself is told so
 statement ok
