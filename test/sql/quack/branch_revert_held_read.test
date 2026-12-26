@@ -668,7 +668,7 @@ include test/template/branch_revert_held_read_round.test_template
 
 concurrentloop threadid 0 2
 
-# the bind refuses the change and reads the two rows again, the loss is told first
+# the bind finds no snapshot 1 and reads the two rows again, the loss is told first
 onlyif threadid=0
 statement error
 CALL ducklake_revert('lake', 2)
@@ -707,7 +707,7 @@ SELECT waited()
 ----
 snapshot rows 1
 
-# the call reads the two snapshot rows ahead of its refusal and behind it
+# the last request of the call reads the two snapshot rows again
 query T
 FROM requests()
 ----

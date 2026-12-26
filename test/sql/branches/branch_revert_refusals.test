@@ -91,7 +91,7 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes ORDER BY sn
 
 include test/template/branch_lake_state.test_template
 
-# a commit is refused whole by the first entry of its list that a revert does not take
+# a commit is refused whole by a change that a revert does not undo
 statement error
 CALL ducklake_revert('lake', 0)
 ----
