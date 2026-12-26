@@ -389,16 +389,19 @@ void LocalTableChanges::SetOutdatedStatsTable(TableIndex table_id, DuckLakeTable
 	}
 }
 
-//! The types to commit inlined rows with, a DATE stays where it reads as the same TIMESTAMP and takes less space
-static vector<LogicalType> GetCommitTypes(const DuckLakeInlinedData &inlined_data, const DuckLakeTableEntry &table) {
-	auto result = table.GetColumns().GetColumnTypes();
-	auto &old_types = inlined_data.data->Types();
-	for (idx_t col_idx = 0; col_idx < result.size(); col_idx++) {
-		if (old_types[col_idx].id() == LogicalTypeId::DATE && !StatsBoundsRequireOffset(result[col_idx])) {
-			result[col_idx] = LogicalType::DATE;
+//! Cast inlined rows to the types of the table and fail for a value that its new type cannot hold
+static void CastToTableTypes(ClientContext &context, DuckLakeInlinedData &inlined_data,
+                             const DuckLakeTableEntry &table) {
+	auto old_types = inlined_data.data->Types();
+	auto new_types = table.GetColumns().GetColumnTypes();
+	CastInlinedData(context, inlined_data, new_types);
+	for (idx_t col_idx = 0; col_idx < new_types.size(); col_idx++) {
+		if (old_types[col_idx].id() == LogicalTypeId::DATE && !StatsBoundsRequireOffset(new_types[col_idx])) {
+			// the text of a DATE reads as the same TIMESTAMP and takes less space
+			new_types[col_idx] = LogicalType::DATE;
 		}
 	}
-	return result;
+	CastInlinedData(context, inlined_data, new_types);
 }
 
 void LocalTableChanges::RecomputeOutdatedStats(ClientContext &context) {
@@ -409,7 +412,7 @@ void LocalTableChanges::RecomputeOutdatedStats(ClientContext &context) {
 			continue;
 		}
 		auto &table = *inlined_data->outdated_stats_table;
-		CastInlinedData(context, *inlined_data, GetCommitTypes(*inlined_data, table));
+		CastToTableTypes(context, *inlined_data, table);
 		DuckLakeInlineData::RecomputeColumnStats(table, *inlined_data);
 	}
 }
@@ -1668,7 +1671,13 @@ void DuckLakeTransaction::FlushChanges(ClientContext &context) {
 		throw InvalidInputException("Cannot %s branch \"%s\", a branch is %sd in a transaction of its own", verb,
 		                            replayed_branches[0].name, verb);
 	}
-	state->local_changes.RecomputeOutdatedStats(context);
+	try {
+		state->local_changes.RecomputeOutdatedStats(context);
+	} catch (...) {
+		// a failed commit never reaches the rollback, so the files of the transaction go here
+		CleanupFiles();
+		throw;
+	}
 	auto retry_config = DuckLakeRetryConfig::FromContext(context);
 	auto transaction_changes = GetTransactionChanges();
 	if (ducklake_catalog.OnBranch()) {

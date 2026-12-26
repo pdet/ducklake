@@ -71,9 +71,12 @@ SELECT count(*) FROM dl.t WHERE f = 0.1::FLOAT AND ts > TIMESTAMPTZ '2024-01-15 
 ----
 2
 
-# a text that is no JSON fails the commit, stored it would make the table unreadable
+# a value that the new type cannot hold fails the commit, stored it would make the table unreadable
 statement ok
 CREATE TABLE dl.j (v VARCHAR)
+
+statement ok
+CREATE TABLE dl.d (i INTEGER, d DATE)
 
 statement ok
 BEGIN
@@ -84,12 +87,34 @@ INSERT INTO dl.j VALUES ('{"a": 1')
 statement ok
 ALTER TABLE dl.j ALTER COLUMN v TYPE JSON
 
+# the file of these rows goes with the failed commit
+statement ok
+INSERT INTO dl.t SELECT i, 0, '2024-01-15 10:00:00', {'a': 1}, 0 FROM range(11) r(i)
+
 statement error
 COMMIT
 ----
 Malformed JSON
 
-query I
-SELECT count(*) FROM dl.j
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.d VALUES (1, DATE '5000000-01-01'), (2, DATE '2024-01-15')
+
+statement ok
+DELETE FROM dl.d WHERE i = 2
+
+statement ok
+ALTER TABLE dl.d ALTER COLUMN d TYPE TIMESTAMP
+
+statement error
+COMMIT
 ----
-0
+5000000-01-01
+
+query IIII
+SELECT (SELECT count(*) FROM dl.j), (SELECT count(*) FROM dl.d), (SELECT count(*) FROM dl.t),
+       (SELECT count(*) FROM glob('{DATA_PATH}/inlined_rows_before_type_change/**/*.parquet'))
+----
+0	0	2	0
