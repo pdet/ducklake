@@ -84,12 +84,12 @@ SELECT list(i ORDER BY i) FROM dev.t
 ----
 [1, 10]
 
-# the other DuckLake takes the name while requests run, a list of the branches takes more than a second here
+# the other DuckLake takes the name while requests run, a list of the branches takes some seconds here
 statement ok
 ALTER TABLE meta.ducklake_branch RENAME TO ducklake_branch_rows
 
 statement ok
-CREATE VIEW meta.ducklake_branch AS SELECT * FROM meta.ducklake_branch_rows WHERE (SELECT sleep_ms(1500)) IS NULL
+CREATE VIEW meta.ducklake_branch AS SELECT * FROM meta.ducklake_branch_rows WHERE (SELECT sleep_ms(2400)) IS NULL
 
 concurrentloop i 0 3
 
@@ -103,7 +103,7 @@ FROM ducklake_rest_request('{lake_uri}', 'GET', '/v1/{late_prefix}/metadata', ''
 
 onlyif i=1
 statement ok
-SELECT sleep_ms(400)
+SELECT sleep_ms(800)
 
 onlyif i=1
 query II
@@ -114,7 +114,7 @@ FROM ducklake_rest_request('{lake_uri}', 'GET', '/v1/{dev_prefix}/metadata', '')
 
 onlyif i=2
 statement ok
-SELECT sleep_ms(800)
+SELECT sleep_ms(1600)
 
 onlyif i=2
 statement ok
