@@ -213,7 +213,7 @@ void DuckLakeRESTRequest::VerifyCatalogToken(const string &catalog_token) {
 //===--------------------------------------------------------------------===//
 // Branches
 //===--------------------------------------------------------------------===//
-//! The number of branches of a DuckLake that stay attached between requests
+//! The number of branches that a prefix of main keeps attached between requests
 static constexpr idx_t MAX_ATTACHED_BRANCHES = 32;
 
 //! Removes the oldest entries until there is room for a new one

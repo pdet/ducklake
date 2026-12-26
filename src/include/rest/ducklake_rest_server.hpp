@@ -111,7 +111,7 @@ class DuckLakeRESTRequest : public DuckLakeRESTRequestContext {
 public:
 	DuckLakeRESTRequest(DatabaseInstance &db, DuckLakeRESTRequestContext request_context);
 
-	//! Throws if the catalog is a REST client at a branch or is attached at another branch than the one it is served at
+	//! Starts the transaction on the catalog or on the branch of its prefix, throws if the prefix does not serve it now
 	void Begin(const string &catalog_name);
 	DuckLakeMetadataManager &GetMetadataManager();
 	//! The snapshot of a request: the snapshot, the snapshot with the id, or the latest snapshot if both are absent
@@ -164,7 +164,7 @@ private:
 	map<string, shared_ptr<DuckLakeRESTPlan>> plans;
 };
 
-//! The branches of a served DuckLake that the server attaches for its clients, no list of the database has them
+//! The attaches that the server makes for the branches of a served DuckLake, they are in no list of databases
 class DuckLakeRESTBranches {
 public:
 	explicit DuckLakeRESTBranches(shared_ptr<DatabaseInstance> db);

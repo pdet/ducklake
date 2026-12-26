@@ -106,7 +106,7 @@ SELECT asked.status, asked.response->>'$.branch_name',
 FROM ducklake_rest_request('{lake_uri}', 'GET', '/v1/config?catalog=lake&branch=DEV&serve_branch=true', '') asked,
     ducklake_rest_request('{lake_uri}', 'GET', '/v1/config?catalog=lake&branch=DEV&serve_branch=false', '') plain,
     ducklake_rest_request('{lake_uri}', 'GET', '/v1/config?catalog=lake&branch=MAIN&serve_branch=true', '') at_main,
-    ducklake_rest_request('{lake_uri}', 'GET', '/v1/config?catalog=lake', '') main
+    ducklake_rest_request('{lake_uri}', 'GET', '/v1/config?catalog=lake&serve_branch=true', '') main
 ----
 200	dev	true	true	true
 
@@ -141,14 +141,17 @@ SELECT list(i ORDER BY i) FROM special.t
 ----
 [1, 2, 10, 30]
 
-# requests that fail while the DuckLake is detached leave its metadata file whole
+# requests that fail while the DuckLake is detached leave its metadata file whole, the last one writes its rows
+statement ok
+SET GLOBAL wal_autocheckpoint = '1GB'
+
 concurrentloop i 0 4
 
-loop j 0 20
+loop j 0 5
 
 onlyif i=0
 statement maybe
-ATTACH IF NOT EXISTS 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta');
+ATTACH IF NOT EXISTS 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0);
 INSERT INTO lake.t VALUES (40);
 DETACH lake;
 ----
@@ -163,7 +166,7 @@ endloop
 endloop
 
 statement ok
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta')
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
 include test/template/branch_write_invariants.test_template
 

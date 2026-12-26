@@ -38,7 +38,7 @@ SELECT listen_uri FROM ducklake_rest_serve('ducklake:metadata.ducklake', port :=
 | `page_size`      | The number of entries of a page of a list if the request has no `page_size` (default 1000). |
 | `defaults`       | A `MAP` of the properties that clients use unless they have a value of their own.        |
 | `overrides`      | A `MAP` of the properties that clients use instead of their own values.                  |
-| `branches`       | Whether clients attach at the branches of a DuckLake that is served at `main` (default `true`). |
+| `branches`       | Whether clients can attach at the branches of a DuckLake that is served at `main` (default `true`). |
 
 The function returns the `listen_uri` of the catalog: the address of the server and the prefix of the catalog
 (`http://localhost:8181/lake`). A server can serve several catalogs: serving a catalog on the port of a server of the same
@@ -116,7 +116,8 @@ The response for a branch has the name of the branch and a `catalog_token`, whic
 snapshot, scans, requests for changes and commits. A catalog at `main` that does not serve the branch returns neither
 and an older server the name alone, and a client that named a branch does not connect without both. So a client that
 names no branch connects to a catalog at `main` only. A client at `main` reads a branch by its name as long as its head
-is a snapshot of `main`.
+is a snapshot of `main`. The token of a branch needs the file system of the data path: while `disabled_filesystems`
+names it, no new client attaches at a branch by the address of `main`.
 
 A catalog at a branch differs from a catalog at `main` in this. It takes commits that add data files, add delete files
 or end data files, and a client at a branch is writable. A commit fails with a `400` unless it carries the
@@ -156,6 +157,8 @@ client at `main` sends no token: its reads are answered for the other catalog, a
 its file lists fail with a `400` if that is at a branch. A DuckLake keeps its token when it is attached again, served by
 another process or moved to another metadata database. A copy of it with a data path of its own has another token. A
 backup that is put back and a copy at the same data path have its token where a branch of the same name has the same id.
+When the metadata of an attached DuckLake is replaced in place by that of another DuckLake, clients can read and write
+the other one without an error, as a direct attach can.
 A rebase ends its branch as a reset does and the rebased branch is another branch: behind a rebase the head read, a scan
 and a commit under the prefix fail as behind a reset, with a `400` in place of an answer, and `snapshots/at` by the name
 of the branch fails with a `501` where no snapshot tag answers for the name.
@@ -177,8 +180,8 @@ branch by then, or with a `409` if the commit finds another one in a retry. A ba
 path has the same text and any copy that a commit finds in a retry are not told from the DuckLake: they take the commit
 if the branch has the same newest snapshot there. A DuckLake that is attached again with another spelling of its data
 path counts as another one. Behind the commit the prefix of the branch fails as described above. A client attaches again
-at `main` by the name of the rebased branch. A prefix that was served by hand is stopped, and a rebased branch is
-attached and served again.
+at the address of `main` with the name of the rebased branch. A prefix that was served by hand is stopped, and a rebased
+branch is attached and served again.
 
 ### Commit scheduling
 

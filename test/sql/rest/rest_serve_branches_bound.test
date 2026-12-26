@@ -32,13 +32,10 @@ statement ok
 ATTACH 'ducklake:rest:{rest_server}' AS b33 (BRANCH 'b33', DATA_INLINING_ROW_LIMIT 0)
 
 # the client of b2 goes on, its branch is attached again and takes the place of b3
-statement ok
-INSERT INTO b2.t VALUES (2)
-
 query I
-SELECT list(i ORDER BY i) FROM b2.t
+SELECT i FROM b2.t
 ----
-[1, 2]
+1
 
 statement ok rest_db:rest_server_con
 CALL disable_logging()

@@ -84,7 +84,7 @@ SELECT list(i ORDER BY i) FROM dev.t
 ----
 [1, 10]
 
-# the other DuckLake takes the name while requests run, a list of the branches takes some seconds here
+# the DuckLake is detached while requests run, a list of the branches takes some seconds here
 statement ok
 ALTER TABLE meta.ducklake_branch RENAME TO ducklake_branch_rows
 
@@ -118,8 +118,7 @@ SELECT sleep_ms(1600)
 
 onlyif i=2
 statement ok
-ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS lake (
-    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+DETACH lake
 
 endloop
 
