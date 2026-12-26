@@ -114,20 +114,24 @@ ALTER TABLE lake.t RENAME TO moved
 statement ok
 CREATE TABLE lake.t (i INTEGER, j INTEGER, k INTEGER NOT NULL)
 
-# each altered table has to stand as it stood ahead of the commit, also behind one that does
+# each of the two altered tables has to stand as it stood ahead of the commit
+foreach table,column moved,i s.u,a
+
 statement ok
 BEGIN
 
 statement ok
-ALTER TABLE lake.s.u ALTER a SET NOT NULL
+ALTER TABLE lake.{table} ALTER {column} SET NOT NULL
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 4)
 ----
-the columns, keys or comments of table "u" on the attached branch are not those it had before that snapshot
+on the attached branch are not those it had before that snapshot
 
 statement ok
 ROLLBACK
+
+endloop
 
 # a commit with rows runs its ALTERs in a statement of their own as well
 statement error
