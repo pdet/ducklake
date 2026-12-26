@@ -35,7 +35,7 @@ statement ok con1
 CALL ducklake_revert('lake', 2)
 
 statement ok con2
-INSERT INTO lake.t VALUES (1, 10)
+INSERT INTO lake.t VALUES (1, 10), (2, 20), (3, 30)
 
 statement error con1
 COMMIT
@@ -94,7 +94,7 @@ COMMENT ON TABLE lake.c IS 'later'
 statement ok con1
 COMMIT
 
-# the last write counts wherever its row is read, a data file is read ahead of the inlined rows
+# the last write counts wherever its row is read, data files come ahead of inlined rows and those by row id
 statement ok
 INSERT INTO lake.t SELECT i, i FROM range(20) r(i)
 
@@ -104,7 +104,7 @@ CALL ducklake_revert('lake', 2)
 holds a value in a row last written by snapshot 12
 
 statement ok
-INSERT INTO lake.t VALUES (2, 20)
+UPDATE lake.t SET w = 21 WHERE w = 20
 
 statement error
 CALL ducklake_revert('lake', 2)
