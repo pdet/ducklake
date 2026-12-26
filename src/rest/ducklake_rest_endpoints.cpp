@@ -647,6 +647,9 @@ static void ReadBesideFlushes(DuckLakeRESTRequest &request, DuckLakeTableEntry &
 	for (idx_t attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
 		try {
 			read();
+			if (!FindFlushedFile(metadata_manager, table_id, snapshot, next_file_id)) {
+				return;
+			}
 		} catch (std::exception &) {
 			if (attempt == MAX_ATTEMPTS) {
 				throw;
@@ -654,10 +657,6 @@ static void ReadBesideFlushes(DuckLakeRESTRequest &request, DuckLakeTableEntry &
 			// a flush can drop an inlined table that is still listed, a new transaction lists the tables again
 			transaction.ReleaseMetadataTransaction();
 			transaction.SetSnapshot(*metadata_manager.GetSnapshot());
-			continue;
-		}
-		if (!FindFlushedFile(metadata_manager, table_id, snapshot, next_file_id)) {
-			return;
 		}
 	}
 	throw TransactionException("Transaction conflict - the inlined data of table %s kept moving to files while "
@@ -797,10 +796,12 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 		result.inlined_data = ReadInlinedRows(
 		    request, table, snapshot,
 		    [&](const Identifier &inlined_table_name, const vector<string> &columns) {
-			    return deletions ? metadata_manager.ReadInlinedDataDeletions(start_snapshot, snapshot,
-			                                                                 inlined_table_name, columns)
-			                     : metadata_manager.ReadInlinedDataInsertions(start_snapshot, snapshot,
-			                                                                  inlined_table_name, columns);
+			    if (deletions) {
+				    return metadata_manager.ReadInlinedDataDeletions(start_snapshot, snapshot, inlined_table_name,
+				                                                     columns);
+			    }
+			    return metadata_manager.ReadInlinedDataInsertions(start_snapshot, snapshot, inlined_table_name,
+			                                                      columns);
 		    },
 		    parameters.columns, deletions || !request.catalog->OnBranch());
 	});
