@@ -37,7 +37,7 @@ statement ok
 COPY (SELECT unnest([1, 2]) AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet'
 
 # a table has 1 and 2 in an added file, whose mapping is read behind the list of the files, and inlines 3 and 4
-foreach tbl scanned inserted deleted altered branched shared
+foreach tbl scanned inserted deleted altered branched shared dropped
 
 statement ok
 CREATE TABLE dl.{tbl} (i INTEGER)
@@ -99,7 +99,7 @@ ATTACH 'ducklake:rest:' || getvariable('dev_uri') AS lake_dev (BRANCH 'dev')
 statement ok
 ATTACH 'ducklake:rest:' || getvariable('shared_uri') AS lake_shared
 
-foreach catalog,tbl lake,scanned lake,trimmed lake_dev,branched lake_shared,shared
+foreach catalog,tbl lake,scanned lake,trimmed lake_dev,branched lake_dev,dropped lake_shared,shared
 
 statement ok
 CREATE VIEW {tbl}_answer AS SELECT list(i ORDER BY i)::VARCHAR AS answer FROM {catalog}.{tbl}
@@ -219,6 +219,56 @@ statement ok
 CALL postgres_execute('pg', 'SELECT nextval(''{schema}.releases'')')
 
 endloop
+
+endloop
+
+# an attempt of dev fails without the inlined table, dev is dropped while the next one lists the files
+statement ok
+SET VARIABLE inlined_table = (SELECT table_name FROM dl_meta.{schema}.ducklake_inlined_data_tables WHERE table_id = 7)
+
+set variable inlined_table <variable:inlined_table>
+
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+FROM dropped_answer
+----
+was dropped
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE {schema}.{inlined_table} RENAME TO taken_away;
+SELECT setval(''{schema}.scans'', 1, false)', prepare=FALSE)
+
+onlyif threadid=1
+statement ok
+{release}
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $w$ BEGIN
+    FOR tick IN 1..1200 LOOP
+        EXIT WHEN (SELECT last_value >= 3 FROM {schema}.holds);
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+END $w$;
+ALTER TABLE {schema}.taken_away RENAME TO {inlined_table}', prepare=FALSE)
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'dev')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT nextval(''{schema}.releases'')')
 
 endloop
 

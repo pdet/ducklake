@@ -659,7 +659,10 @@ static void ReadBesideFlushes(DuckLakeRESTRequest &request, DuckLakeTableEntry &
 			}
 			// a flush can drop an inlined table that is still listed, a new transaction lists the tables again
 			transaction.ReleaseMetadataTransaction();
-			transaction.SetSnapshot(*metadata_manager.GetSnapshot());
+			if (transaction.HasLatestSnapshot()) {
+				// a request that read no head checks its branch at its end
+				transaction.SetSnapshot(*metadata_manager.GetSnapshot());
+			}
 		}
 	}
 	throw TransactionException("Transaction conflict - the inlined data of table %s kept moving to files while "
