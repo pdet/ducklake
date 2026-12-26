@@ -750,8 +750,8 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 	auto gained = to.GetNewFields(from);
 	if (!gained.empty()) {
 		return refuse("dropped " + field_text(*to.GetFieldId(*gained.begin())),
-		              StringUtil::Format(", ADD COLUMN and an UPDATE from the table AT (VERSION => %d) write it again",
-		                                 commit.snapshot.snapshot_id - 1));
+		              StringUtil::Format(", ADD COLUMN and an UPDATE from table %s AT (VERSION => %d) write it again",
+		                                 to.name, commit.snapshot.snapshot_id - 1));
 	}
 	auto lost = from.GetNewFields(to);
 	if (!lost.empty()) {

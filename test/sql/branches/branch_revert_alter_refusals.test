@@ -90,7 +90,7 @@ CALL ducklake_revert('lake', 4)
 statement error
 CALL ducklake_revert('lake', 5)
 ----
-<REGEX>:.*it dropped a field of column "s" of table "t".* AT \(VERSION => 4\) write it again.*
+<REGEX>:.*it dropped a field of column "s" of table "t", .* from table "t" AT \(VERSION => 4\) write it again\n.*
 
 foreach snapshot 6 10
 
@@ -255,6 +255,27 @@ statement error
 CALL ducklake_revert('lake', 28)
 ----
 <REGEX>:.*it gave another column the name of column "l" of table "t", .* beside a sort key yet, ALTER TABLE does\n.*
+
+# snapshot 29 hands the name of a table on to one that loses a column, the text names it as it was called before
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.c RENAME TO c_old
+
+statement ok
+ALTER TABLE lake.t RENAME TO c
+
+statement ok
+ALTER TABLE lake.c DROP COLUMN s
+
+statement ok
+COMMIT
+
+statement error
+CALL ducklake_revert('lake', 29)
+----
+<REGEX>:.*it dropped column "s" of table "c", .* from table "t" AT \(VERSION => 28\) write it again\n.*
 
 statement ok
 DETACH lake
