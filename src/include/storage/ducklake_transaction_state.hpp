@@ -227,7 +227,7 @@ struct DuckLakeCommitContext {
 	//! Fails where the metadata transaction of the attempt does not support the writes of a branch
 	std::function<void()> verify_branch_writes = []() {
 	};
-	//! Fails when the branch of the commit changed since it was attached
+	//! Fails when the branch of the attach changed since it was attached
 	std::function<void()> verify_commit_chain = []() {
 	};
 	//! Column names of the inlined data tables under this catalog version.

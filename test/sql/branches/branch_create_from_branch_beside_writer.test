@@ -72,4 +72,25 @@ FROM meta.ducklake_file_visibility v JOIN meta.ducklake_data_file f USING (data_
 ----
 1
 
+# a creation on the attach at dev that names dev continues from what its transaction reads, not from a later commit
+statement ok con_create
+BEGIN
+
+statement ok con_create
+FROM at_dev.t
+
+statement ok
+INSERT INTO at_dev.t VALUES (21)
+
+statement ok con_create
+CALL ducklake_create_branch('at_dev', 'i', from_branch => 'dev')
+
+statement ok con_create
+COMMIT
+
+query I
+SELECT parent_branch_snapshot - getvariable('head') FROM ducklake_branches('dl') WHERE branch_name = 'i'
+----
+2
+
 include test/template/branch_write_invariants.test_template

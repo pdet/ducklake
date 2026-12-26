@@ -451,15 +451,11 @@ ORDER BY branch_id, snapshot_id
 3	8	1	3	8
 3	9	1	3	10
 
-# on the attach at dev a creation is refused ahead of its argument, whatever it holds
-foreach value NULL '' 'nope'
-
+# on the attach at dev the source is looked up as on the attach at main
 statement error
-CALL ducklake_create_branch('at_dev', 'x', from_branch => {value})
+CALL ducklake_create_branch('at_dev', 'x', from_branch => 'nope')
 ----
-attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
-
-endloop
+A branch with the name "nope" does not exist
 
 include test/template/branch_write_invariants.test_template
 

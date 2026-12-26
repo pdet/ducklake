@@ -425,7 +425,7 @@ public:
 	void CreateBranch(const string &name, idx_t parent_branch_snapshot);
 	//! Creates a branch that continues from the snapshot an AT clause names in the chain of a branch, or from its head
 	void CreateBranch(const string &name, const string &from_branch, optional_ptr<const BoundAtClause> at_clause);
-	//! Drops the branch of the name unless it is main, a named branch continues from it or this transaction reset it
+	//! Drops a branch unless it is main or the attached one, a named one continues from it or this transaction reset it
 	void DropBranch(const string &name, optional_idx expected_branch_id = optional_idx());
 	//! Moves the name of a branch to a new branch at the snapshot of the AT clause in its lineage, at the expected head
 	void ResetBranch(const string &name, const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
@@ -583,7 +583,7 @@ private:
 	                                                unique_ptr<DuckLakeSnapshot> &head);
 	//! Loads the branches and returns the committed one of the name, fails for a name none has
 	const DuckLakeBranchInfo &LoadNamedBranch(const string &name, vector<DuckLakeBranchInfo> &branches);
-	//! Loads the branches and returns the committed one a drop or a reset names, fails for main, an unknown name or id
+	//! Loads the branches and returns the one to drop or reset, fails for main, the attached one, an unknown name or id
 	const DuckLakeBranchInfo &LoadCommittedBranch(const string &name, const char *change,
 	                                              vector<DuckLakeBranchInfo> &branches,
 	                                              optional_idx expected_branch_id = optional_idx());
@@ -617,6 +617,8 @@ private:
 	bool ChangesMadeBesidesExpiry() const;
 	//! Whether the commit holds a change besides the branches it merges or rebases and the snapshots it expires
 	bool CommitChangesMade() const;
+	//! Whether the commit holds a change besides those of branches and the snapshots it expires
+	bool ChangesMadeBesidesBranches() const;
 	//! Plans the replay a merge and a rebase share and lists the branch for the commit unless it is a dry run
 	vector<DuckLakeMergedSnapshot> ReplayBranch(const string &name, bool dry_run, bool changes_made, bool rebase);
 	//! Whether this transaction added a name map

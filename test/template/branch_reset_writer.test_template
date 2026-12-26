@@ -25,16 +25,11 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG '{writer_meta}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# a reset is called on an attach of main, the refusal answers ahead of the checks of the name and of the options
+# a branch is not reset through its own attach
 statement error
 CALL ducklake_reset_branch('dev', 'dev', version => 2)
 ----
-A DuckLake attached at a branch does not support resetting branches yet: reset a branch on an attach of main
-
-statement error
-CALL ducklake_reset_branch('dev', NULL)
-----
-A DuckLake attached at a branch does not support resetting branches yet: reset a branch on an attach of main
+The branch "dev" that DuckLake "dev" is attached at cannot be reset: call the function on an attach of another branch
 
 # dev commits its snapshots 5 and 6, a file of t and a delete file on the file of d
 statement ok

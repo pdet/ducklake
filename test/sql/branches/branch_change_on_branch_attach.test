@@ -1,0 +1,155 @@
+# name: test/sql/branches/branch_change_on_branch_attach.test
+# description: an attach of a branch creates branches and drops and resets other branches
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev continues from snapshot 2 of main and side from 3, each commits one row
+foreach name dev side
+
+statement ok
+CALL ducklake_create_branch('dl', '{name}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO {name}.t VALUES (10)
+
+endloop
+
+# a creation continues from the head of the attached branch, which records it beside main
+statement ok
+CALL ducklake_create_branch('dev', 'kid')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dev') WHERE branch_id > 2
+----
+3	kid	1	3
+
+query III
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE changes_made LIKE '%kid%'
+ORDER BY branch_id
+----
+0	5	created_branch:"kid"
+1	4	created_branch:"kid"
+
+# the calls belong to the transaction of the caller
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dev', 'side')
+
+statement ok
+CALL ducklake_create_branch('dev', 'gone')
+
+statement ok
+ROLLBACK
+
+query I
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dev')
+----
+[main, dev, side, kid]
+
+# a change of a table commits on dev and a change of branches on main, so one transaction does not hold both
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+CALL ducklake_create_branch('dev', 'gone')
+
+statement error
+COMMIT
+----
+attached at a branch does not support changing branches together with other changes of the same transaction yet
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 99
+
+statement ok
+CALL ducklake_create_branch('dev', 'gone')
+
+statement error
+COMMIT
+----
+attached at a branch does not support changing branches together with other changes of the same transaction yet
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [4])
+----
+4
+
+statement ok
+CALL ducklake_drop_branch('dev', 'side')
+
+statement error
+COMMIT
+----
+attached at a branch does not support changing branches together with other changes of the same transaction yet
+
+query IIII
+SELECT count(*), (SELECT count(*) FROM ducklake_branches('dev')),
+       (SELECT count(*) FROM ducklake_snapshots('dev') WHERE snapshot_id = 4),
+       (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)) FROM dev.t
+----
+3	4	1	0
+
+statement ok
+CALL ducklake_reset_branch('dev', 'side', version => 2)
+
+statement ok
+CALL ducklake_drop_branch('dev', 'kid')
+
+# a creation that names main continues from its head and leaves no record on dev
+statement ok
+CALL ducklake_create_branch('dev', 'of_main', from_branch => 'main')
+
+query III
+SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dev') WHERE branch_id > 0 ORDER BY ALL
+----
+dev	0	2
+of_main	0	7
+side	0	2
+
+query II
+SELECT count(*), (SELECT id FROM dev.last_committed_snapshot()) FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 1 AND changes_made LIKE '%of_main%'
+----
+0	5
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10, 12]
+
+include test/template/branch_write_invariants.test_template

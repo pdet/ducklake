@@ -1134,9 +1134,13 @@ bool DuckLakeTransaction::ChangesMadeBesidesExpiry() const {
 }
 
 bool DuckLakeTransaction::CommitChangesMade() const {
+	return ChangesMadeBesidesBranches() || !state->new_branches.empty() || !state->dropped_branches.empty();
+}
+
+bool DuckLakeTransaction::ChangesMadeBesidesBranches() const {
 	return state->SchemaChangesMade() || state->local_changes.HasChanges() || !state->dropped_files.empty() ||
 	       HasNewNameMaps() || !state->new_snapshot_tags.empty() || !state->dropped_snapshot_tags.empty() ||
-	       !state->new_branches.empty() || !state->dropped_branches.empty() || metadata_manager->HasPendingChanges();
+	       metadata_manager->HasPendingChanges();
 }
 
 bool DuckLakeTransaction::ChangesMadeBesidesMerges() const {
@@ -1656,6 +1660,14 @@ void DuckLakeTransaction::FlushChanges(ClientContext &context) {
 	auto retry_config = DuckLakeRetryConfig::FromContext(context);
 	auto transaction_changes = GetTransactionChanges();
 	if (ducklake_catalog.OnBranch()) {
+		if (!transaction_changes.ChangesNoBranch() && (ChangesMadeBesidesBranches() || ExpiresSnapshotsOnCommit() ||
+		                                               !transaction_changes.tables_delete_attempted.empty())) {
+			// a branch change commits on main, where the other changes of this attach do not belong
+			CleanupFiles();
+			ducklake_catalog.ThrowUnsupportedOnBranch(
+			    "changing branches together with other changes of the same transaction",
+			    "change branches in a transaction of their own");
+		}
 		// a commit on a branch writes files with their name maps, events and tags, compacts or expires, nothing else
 		bool writes_files_alone = transaction_changes.OnlyWritesFiles() && GetFlushedInlinedTables().empty() &&
 		                          GetFlushedInlinedFileDeletions().empty() && ConfigOptionLockSql().empty();
@@ -2125,6 +2137,14 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		committed_snapshot.schema_version = schema_version;
 	};
 	context.set_committed_snapshot_id = [&](idx_t snapshot_id, idx_t next_catalog_id, idx_t next_file_id) {
+		if (context.commit_chain.BranchId() != ducklake_catalog.AttachedBranchId()) {
+			// the commit is one of main, this attach takes the snapshot that it left on the attached branch
+			auto record = state->parent_records.find(ducklake_catalog.AttachedBranchId());
+			if (record == state->parent_records.end()) {
+				return;
+			}
+			snapshot_id = record->second.snapshot_id;
+		}
 		ducklake_catalog.SetCommittedSnapshotId(snapshot_id);
 		committed_snapshot.snapshot_id = snapshot_id;
 		committed_snapshot.next_catalog_id = next_catalog_id;
@@ -2149,7 +2169,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	// a catalog that commits each statement publishes the changes when it runs the batch
 	context.publishes_with_batch = metadata_manager->CommitsEachStatement();
 	context.catalog_version = ducklake_catalog.GetDuckLakeVersion();
-	context.commit_chain = ducklake_catalog.AttachedChain();
+	// a branch change commits on main from every attach
+	context.commit_chain =
+	    transaction_changes.ChangesNoBranch() ? ducklake_catalog.AttachedChain() : DuckLakeBranchChain::Main();
 	if (ducklake_catalog.OnBranch()) {
 		context.verify_branch_writes = [&]() {
 			VerifyBranchWrites(branch_check_failed);
@@ -2536,6 +2558,11 @@ const DuckLakeBranchInfo &DuckLakeTransaction::LoadCommittedBranch(const string 
 	if (committed->branch_id == 0) {
 		// the row of main under another name
 		throw InvalidInputException("The main branch cannot be %s", change);
+	}
+	if (committed->branch_id == ducklake_catalog.AttachedBranchId()) {
+		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at cannot be %s: call the "
+		                            "function on an attach of another branch",
+		                            committed->name, ducklake_catalog.GetName().GetIdentifierName(), change);
 	}
 	return *committed;
 }

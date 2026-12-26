@@ -13,7 +13,7 @@ struct DuckLakeBranchData : public TableFunctionData {
 	string name;
 	//! The snapshot the new branch of ducklake_create_branch continues from
 	idx_t parent_branch_snapshot = DConstants::INVALID_INDEX;
-	//! The branch whose chain holds the snapshot the new branch continues from, empty for main
+	//! The branch whose chain holds the snapshot the new branch continues from, empty for the attached one
 	string from_branch;
 	//! The version or the timestamp of that snapshot, or of the snapshot ducklake_reset_branch goes back to
 	unique_ptr<BoundAtClause> at_clause;
@@ -35,14 +35,6 @@ static DuckLakeCatalog &GetBranchChangeCatalog(ClientContext &context, TableFunc
 	return DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
 }
 
-//! Refuses a branch function on an attach of a branch, by default with the words of a creation and a drop
-static void RefuseBranchAttach(const DuckLakeCatalog &catalog, const string &action = "creating or dropping branches",
-                               const string &hint = "create and drop branches on an attach of main") {
-	if (catalog.OnBranch()) {
-		catalog.ThrowUnsupportedOnBranch(action, hint);
-	}
-}
-
 DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
                                                              DatabaseModificationType modification) {
 	auto &catalog = GetBranchCatalog(context, input);
@@ -55,7 +47,6 @@ static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFu
 	auto &catalog = GetBranchChangeCatalog(context, input);
 	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog,
 	                                                DatabaseModificationType::CREATE_CATALOG_ENTRY);
-	RefuseBranchAttach(catalog);
 	auto result =
 	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
 	DuckLakeTableFunctionUtil::RefuseSnapshotIdName(input.inputs[1], "branch");
@@ -67,7 +58,8 @@ static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFu
 			throw BinderException("The from_branch option cannot be empty");
 		}
 	}
-	if (StringUtil::CIEquals(result->from_branch, "main")) {
+	// naming the attached branch equals naming none, both continue from what the transaction reads
+	if (StringUtil::CIEquals(result->from_branch, catalog.OnBranch() ? catalog.AttachedBranchName() : "main")) {
 		result->from_branch.clear();
 	}
 	if (result->from_branch.empty()) {
@@ -95,7 +87,6 @@ static unique_ptr<FunctionData> DropBranchBind(ClientContext &context, TableFunc
 	auto &catalog = GetBranchChangeCatalog(context, input);
 	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog,
 	                                                DatabaseModificationType::DROP_CATALOG_ENTRY);
-	RefuseBranchAttach(catalog);
 	auto result =
 	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
 	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
@@ -114,7 +105,6 @@ static unique_ptr<FunctionData> ResetBranchBind(ClientContext &context, TableFun
                                                 vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(
 	    context, input, DatabaseModificationType::DROP_CATALOG_ENTRY | DatabaseModificationType::CREATE_CATALOG_ENTRY);
-	RefuseBranchAttach(catalog, "resetting branches", "reset a branch on an attach of main");
 	auto result =
 	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
 	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);

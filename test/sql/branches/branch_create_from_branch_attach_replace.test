@@ -225,21 +225,15 @@ SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('lake')
 ----
 [main, dev, kid, sib, gk]
 
-# at dev the alias is an attach at a branch, which refuses a creation from a branch
+# at dev the alias is an attach at a branch, late continues from its head
 statement ok
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
 
-statement error
-CALL ducklake_create_branch('lake', 'late', from_branch => 'dev')
-----
-attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+statement ok
+CALL ducklake_create_branch('lake', 'late')
 
-# back at main the call lands, late continues from the head of dev
 statement ok
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
-
-statement ok
-CALL ducklake_create_branch('lake', 'late', from_branch => 'dev')
 
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('lake') WHERE branch_id > 4
