@@ -1,0 +1,270 @@
+# What a merge with answers does at its commit when main changed schemas between its call and its commit
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the table takes the id 1, the schemas 2 and 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+foreach name used kept
+
+statement ok
+CREATE SCHEMA dl.{name}
+
+endloop
+
+foreach branch one two three four five six seven
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# four branches make a schema with a table in it, the ids 4 to 11
+foreach branch one two four seven
+
+statement ok
+CREATE SCHEMA {branch}.of_{branch}
+
+statement ok
+CREATE TABLE {branch}.of_{branch}.a AS SELECT '{branch}' AS side
+
+endloop
+
+# two change a table that main changes and make a schema, id 12, or drop one, the last drops one alone
+foreach branch three five
+
+statement ok
+COMMENT ON TABLE {branch}.t IS '{branch}'
+
+endloop
+
+statement ok
+CREATE SCHEMA three.of_three
+
+statement ok
+DROP SCHEMA five.used
+
+statement ok
+DROP SCHEMA six.kept
+
+foreach branch one two three four five six seven
+
+statement ok
+DETACH {branch}
+
+endloop
+
+statement ok
+COMMENT ON TABLE dl.t IS 'main'
+
+foreach branch one two four seven
+
+statement ok
+CREATE SCHEMA dl.of_{branch}
+
+endloop
+
+statement ok
+CREATE TABLE dl.kept.fresh (i INTEGER)
+
+# main drops its schema behind the call, that of the branch lands as the branch made it
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'one', resolve_tables => MAP {4: 'both'})
+----
+4	17	{}	NULL	{both=[4]}
+5	18	{tables_created=[of_one.a], tables_inserted_into=[5]}	NULL	{}
+
+statement ok con2
+DROP SCHEMA dl.of_one
+
+statement ok con1
+COMMIT
+
+query T
+SELECT side FROM dl.of_one.a
+----
+one
+
+query I
+SELECT schema_id FROM meta.ducklake_schema WHERE schema_name = 'of_one' ORDER BY ALL
+----
+4
+13
+
+# main makes it again, what the branch made lands in the new one
+statement ok con1
+BEGIN
+
+query IT con1
+SELECT source_snapshot, resolved FROM ducklake_merge_branch('dl', 'two', resolve_tables => MAP {6: 'both'})
+----
+4	{both=[6]}
+5	{}
+
+statement ok con2
+DROP SCHEMA dl.of_two
+
+statement ok con2
+CREATE SCHEMA dl.of_two
+
+statement ok con2
+CREATE TABLE dl.of_two.b AS SELECT 'main' AS side
+
+statement ok con1
+COMMIT
+
+query TT
+SELECT (SELECT side FROM dl.of_two.a), (SELECT side FROM dl.of_two.b)
+----
+two	main
+
+# a schema of main under a name that had no conflict at the call
+statement ok con1
+BEGIN
+
+query IT con1
+SELECT source_snapshot, resolved FROM ducklake_merge_branch('dl', 'three', resolve_tables => MAP {1: 'main'})
+----
+4	{main=[1]}
+5	{}
+
+statement ok con2
+CREATE SCHEMA dl.of_three
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "three" - but its snapshot 5 meets snapshot 27 of main - attempting to create schema with name "of_three" - but another transaction has created a schema with this name already. Schema 12 had no conflict at the call. Run the dry run again, in a new transaction
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'three', resolve_tables => MAP {1: 'main', 12: 'both'})
+
+# main makes a table in its schema under the name of the one of the branch
+statement ok con1
+BEGIN
+
+query IT con1
+SELECT source_snapshot, resolved FROM ducklake_merge_branch('dl', 'four', resolve_tables => MAP {8: 'both'})
+----
+4	{both=[8]}
+5	{}
+
+statement ok con2
+CREATE TABLE dl.of_four.a AS SELECT 'main' AS side
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "four" - but its snapshot 5 meets snapshot 31 of main - attempting to create table "a" in schema "of_four" - but this table has been created by another transaction already. Table 9 had no conflict at the call. Run the dry run again, in a new transaction
+
+# main makes its schema again under a name in capitals, which keeps its files under another path
+statement ok con1
+BEGIN
+
+query IT con1
+SELECT source_snapshot, resolved FROM ducklake_merge_branch('dl', 'four', resolve_tables => MAP {8: 'both', 9: 'main'})
+----
+4	{both=[8]}
+5	{main=[9]}
+
+statement ok con2
+DROP SCHEMA dl.of_four CASCADE
+
+statement ok con2
+CREATE SCHEMA dl.OF_FOUR
+
+statement error con1
+COMMIT
+----
+cannot take both any more: main keeps the files of schema
+
+# main makes a table in a schema that the branch dropped
+statement ok con1
+BEGIN
+
+query IT con1
+SELECT source_snapshot, resolved FROM ducklake_merge_branch('dl', 'five', resolve_tables => MAP {1: 'main'})
+----
+4	{main=[1]}
+5	{}
+
+statement ok con2
+CREATE TABLE dl.used.fresh (i INTEGER)
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "five" - but its snapshot 5 meets snapshot 34 of main - attempting to drop schema with name "used" - but another transaction has created an entry in this schema. Schema 2 had no conflict at the call. Run the dry run again, in a new transaction
+
+# main drops the schema that takes main, or makes more in it: what it did stands
+statement ok con1
+BEGIN
+
+query IT con1
+SELECT source_snapshot, resolved FROM ducklake_merge_branch('dl', 'six', resolve_tables => MAP {3: 'main'})
+----
+4	{main=[3]}
+
+statement ok con2
+DROP SCHEMA dl.kept CASCADE
+
+statement ok con1
+COMMIT
+
+statement ok con1
+BEGIN
+
+query IT con1
+SELECT source_snapshot, resolved
+FROM ducklake_merge_branch('dl', 'seven', resolve_tables => MAP {10: 'main', 11: 'main'})
+----
+4	{main=[10]}
+5	{main=[11]}
+
+statement ok con2
+CREATE TABLE dl.of_seven.b AS SELECT 'main' AS side
+
+statement ok con1
+COMMIT
+
+query TT
+SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY ALL
+----
+main	t
+of_one	a
+of_seven	b
+of_two	a
+of_two	b
+used	fresh
+
+query T
+SELECT schema_name FROM duckdb_schemas() WHERE database_name = 'dl' ORDER BY ALL
+----
+OF_FOUR
+main
+of_one
+of_seven
+of_three
+of_two
+used
+
+query TI
+SELECT branch_name, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+main	NULL
+four	3
+five	3
+
+statement ok
+DETACH dl

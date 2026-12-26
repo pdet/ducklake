@@ -1,0 +1,244 @@
+# name: test/sql/branches/branch_merge_resolve_schema_expiry.test
+# description: schemas whose rows an expiry took from the catalog of either side
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the schema takes the id 1
+statement ok
+CREATE SCHEMA dl.old_one
+
+# each of the two branches makes a schema and a table in one commit and drops the schema again, ids 2 to 5
+foreach branch dev beside
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA {branch}.of_{branch}
+
+statement ok
+CREATE TABLE {branch}.beside_{branch} (i INTEGER)
+
+statement ok
+COMMIT
+
+statement ok
+DROP SCHEMA {branch}.of_{branch}
+
+endloop
+
+# one of them makes another schema alone in its commit and drops it, id 6
+statement ok
+CREATE SCHEMA beside.alone
+
+statement ok
+DROP SCHEMA beside.alone
+
+# and two in one commit, of which it drops one
+statement ok
+BEGIN
+
+foreach name gone_one still_there
+
+statement ok
+CREATE SCHEMA beside.{name}
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+DROP SCHEMA beside.gone_one
+
+# the other branch makes one more, id 9, with the table 10, and drops the one of the fork
+statement ok
+CREATE SCHEMA dev.shared
+
+statement ok
+CREATE TABLE dev.shared.t AS SELECT 'dev' AS side
+
+statement ok
+DROP SCHEMA dev.old_one
+
+# no row tells the schemas any more that the branches made and dropped
+foreach branch dev beside
+
+statement ok
+CREATE TABLE {branch}.later_{branch} (i INTEGER)
+
+statement ok
+CALL ducklake_expire_snapshots('{branch}', versions => [2, 3, 4, 6])
+
+statement ok
+DETACH {branch}
+
+endloop
+
+# nor one that main made and dropped
+statement ok
+CREATE SCHEMA dl.shared
+
+statement ok
+DROP SCHEMA dl.shared
+
+statement ok
+DROP SCHEMA dl.old_one
+
+statement ok
+CREATE SCHEMA dl.of_beside
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [4, 5])
+
+query TI
+SELECT schema_name, schema_id FROM meta.ducklake_schema WHERE schema_name <> 'still_there' ORDER BY ALL
+----
+main	0
+of_beside	14
+old_one	1
+shared	9
+
+query TITTTT
+SELECT unit, table_id, schema_name, main_change, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+schema	9	shared	created_schema	[main, both]	[10]
+schema	1	NULL	dropped_schema	[main]	[]
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {9: 'both', 1: 'main'})
+----
+2	9	{schemas_created=[of_dev], tables_created=[main.beside_dev]}	NULL	{}
+3	10	{schemas_dropped=[2]}	NULL	{}
+4	11	{schemas_created=[shared]}	NULL	{both=[9]}
+5	12	{tables_created=[shared.t], tables_inserted_into=[10]}	NULL	{}
+6	13	{}	NULL	{main=[1]}
+7	14	{tables_created=[main.later_dev]}	NULL	{}
+8	15	{snapshots_expired=[2, 3, 4, 6]}	NULL	{}
+
+query T
+SELECT side FROM dl.shared.t
+----
+dev
+
+# the name that the change list of the branch still holds stands at the table of its commit, which can take main alone
+query TITTTTT
+SELECT unit, table_id, table_name, branch_change, main_change, answers, rule
+FROM ducklake_merge_conflicts('dl', 'beside')
+----
+table	5	beside_beside	created_schema	created_schema	[main]	attempting to create schema with name "of_beside" - but another transaction has created a schema with this name already
+
+statement error
+CALL ducklake_merge_branch('dl', 'beside', resolve_tables => MAP {5: 'both'})
+----
+Cannot merge branch "beside" yet, table 5 cannot take both: snapshot 7 of main created a schema with this name already
+
+query IITTT
+SELECT source_snapshot, snapshot, map_keys(changes), conflict, resolved
+FROM ducklake_merge_branch('dl', 'beside', resolve_tables => MAP {5: 'main'}, dry_run => true)
+----
+2	17	[]	NULL	{main=[5]}
+3	18	[schemas_dropped]	NULL	{}
+4	19	[schemas_created]	NULL	{}
+5	20	[schemas_dropped]	NULL	{}
+6	21	[schemas_created]	NULL	{}
+7	22	[schemas_dropped]	NULL	{}
+8	23	[tables_created]	NULL	{}
+9	24	[snapshots_expired]	NULL	{}
+
+# the other schema of a commit stands for one too, the name of a commit that has no entry any more has no answer
+foreach name alone gone_one
+
+statement ok
+CREATE SCHEMA dl.{name}
+
+endloop
+
+query TTTT
+SELECT unit, schema_name, answers, rule FROM ducklake_merge_conflicts('dl', 'beside')
+----
+table	main	[main]	attempting to create schema with name "of_beside" - but another transaction has created a schema with this name already
+other	NULL	[]	attempting to create schema with name "alone" - but another transaction has created a schema with this name already
+schema	still_there	[main]	attempting to create schema with name "gone_one" - but another transaction has created a schema with this name already
+
+# a reset to the fork is the way out
+statement ok
+CALL ducklake_reset_branch('dl', 'beside', version => 1)
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'beside')
+----
+0
+
+# the schema that a commit drops stands for a name too, a change list holds its id alone
+statement ok
+CREATE SCHEMA dl.old_two
+
+statement ok
+CALL ducklake_create_branch('dl', 'by_id')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS by_id (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'by_id', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA by_id.once_there
+
+statement ok
+DROP SCHEMA by_id.old_two
+
+statement ok
+COMMIT
+
+statement ok
+DROP SCHEMA by_id.once_there
+
+statement ok
+CALL ducklake_expire_snapshots('by_id', versions => [21])
+
+statement ok
+DETACH by_id
+
+statement ok
+CREATE SCHEMA dl.once_there
+
+query TITTT
+SELECT unit, table_id, schema_name, branch_change, answers FROM ducklake_merge_conflicts('dl', 'by_id')
+----
+schema	17	old_two	created_schema	[main]
+
+query TTT
+SELECT changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'by_id', resolve_tables => MAP {17: 'main'})
+----
+{}	NULL	{main=[17]}
+{schemas_dropped=[18]}	NULL	{}
+{snapshots_expired=[21]}	NULL	{}
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

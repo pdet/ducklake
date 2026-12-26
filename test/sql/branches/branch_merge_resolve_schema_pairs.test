@@ -1,0 +1,192 @@
+# name: test/sql/branches/branch_merge_resolve_schema_pairs.test
+# description: a schema that the branch dropped beside each thing main can have made in it takes main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the schemas take the ids 1 to 8, then 9 with 10 in it
+foreach name with_schema with_table with_view with_macro with_table_macro with_drop outer_one with_all
+
+statement ok
+CREATE SCHEMA dl.{name}
+
+endloop
+
+foreach name both_levels both_levels.inner_one
+
+statement ok
+CREATE SCHEMA dl.{name}
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name with_schema with_table with_view with_macro with_table_macro with_drop outer_one with_all
+
+statement ok
+DROP SCHEMA dev.{name}
+
+endloop
+
+# one commit drops two of them
+statement ok
+DROP SCHEMA dev.both_levels CASCADE
+
+statement ok
+DETACH dev
+
+statement ok
+CREATE SCHEMA dl.with_schema.inner_one
+
+statement ok
+CREATE TABLE dl.with_table.t (i INTEGER)
+
+statement ok
+CREATE VIEW dl.with_view.v AS SELECT 1 AS i
+
+statement ok
+CREATE MACRO dl.with_macro.m(x) AS x + 1
+
+statement ok
+CREATE MACRO dl.with_table_macro.m(x) AS TABLE SELECT x AS y
+
+statement ok
+DROP SCHEMA dl.with_drop
+
+# one thing in a schema in the schema
+statement ok
+CREATE SCHEMA dl.outer_one.inner_one
+
+statement ok
+CREATE TABLE dl.outer_one.inner_one.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.both_levels.inner_one.t (i INTEGER)
+
+# one thing of each kind in one commit
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA dl.with_all.inner_one
+
+statement ok
+CREATE TABLE dl.with_all.t (i INTEGER)
+
+statement ok
+CREATE VIEW dl.with_all.v AS SELECT 1 AS i
+
+statement ok
+CREATE MACRO dl.with_all.m(x) AS x + 1
+
+statement ok
+CREATE MACRO dl.with_all.m(x) AS TABLE SELECT x AS y
+
+statement ok
+COMMIT
+
+query TITTTTT
+SELECT unit, table_id, schema_name, branch_change, main_change, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+schema	1	with_schema	dropped_schema	created_schema	[main]	[]
+schema	2	with_table	dropped_schema	created_table	[main]	[]
+schema	3	with_view	dropped_schema	created_view	[main]	[]
+schema	4	with_macro	dropped_schema	created_scalar_macro	[main]	[]
+schema	5	with_table_macro	dropped_schema	created_table_macro	[main]	[]
+schema	6	with_drop	dropped_schema	dropped_schema	[main]	[]
+schema	7	outer_one	dropped_schema	created_schema	[main]	[]
+schema	7	outer_one	dropped_schema	created_table	[main]	[]
+schema	8	with_all	dropped_schema	created_schema	[main]	[]
+schema	8	with_all	dropped_schema	created_table	[main]	[]
+schema	8	with_all	dropped_schema	created_view	[main]	[]
+schema	8	with_all	dropped_schema	created_scalar_macro	[main]	[]
+schema	8	with_all	dropped_schema	created_table_macro	[main]	[]
+schema	9	both_levels	dropped_schema	created_table	[main]	[10]
+
+query T
+SELECT rule FROM ducklake_merge_conflicts('dl', 'dev')
+----
+attempting to drop schema with name "with_schema" - but another transaction has created a schema inside this schema
+attempting to drop schema with name "with_table" - but another transaction has created an entry in this schema
+attempting to drop schema with name "with_view" - but another transaction has created an entry in this schema
+attempting to drop schema with name "with_macro" - but another transaction has created an entry in this schema
+attempting to drop schema with name "with_table_macro" - but another transaction has created an entry in this schema
+attempting to drop schema with index "6" - but another transaction has dropped it already
+attempting to drop schema with name "outer_one" - but another transaction has created a schema inside this schema
+attempting to drop schema with name "outer_one" - but another transaction has created an entry in this schema
+attempting to drop schema with name "with_all" - but another transaction has created a schema inside this schema
+attempting to drop schema with name "with_all" - but another transaction has created an entry in this schema
+attempting to drop schema with name "with_all" - but another transaction has created an entry in this schema
+attempting to drop schema with name "with_all" - but another transaction has created an entry in this schema
+attempting to drop schema with name "with_all" - but another transaction has created an entry in this schema
+attempting to drop schema with name "both_levels" - but another transaction has created an entry in this schema
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'main', 2: 'main', 3: 'main', 4: 'main', 5: 'main', 6: 'main', 7: 'main', 8: 'main', 9: 'main', 10: 'main'})
+----
+11	22	{}	NULL	{main=[1]}
+12	23	{}	NULL	{main=[2]}
+13	24	{}	NULL	{main=[3]}
+14	25	{}	NULL	{main=[4]}
+15	26	{}	NULL	{main=[5]}
+16	27	{}	NULL	{main=[6]}
+17	28	{}	NULL	{main=[7]}
+18	29	{}	NULL	{main=[8]}
+19	30	{}	NULL	{main=[9, 10]}
+
+query T
+SELECT schema_name FROM duckdb_schemas() WHERE database_name = 'dl' ORDER BY ALL
+----
+both_levels
+inner_one
+inner_one
+inner_one
+inner_one
+main
+outer_one
+with_all
+with_macro
+with_schema
+with_table
+with_table_macro
+with_view
+
+query II
+SELECT dl.with_macro.m(1), (SELECT y FROM dl.with_table_macro.m(3))
+----
+2	3
+
+query TT
+SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY ALL
+----
+inner_one	t
+inner_one	t
+with_all	t
+with_table	t
+
+query T
+SELECT i FROM dl.with_view.v
+----
+1
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

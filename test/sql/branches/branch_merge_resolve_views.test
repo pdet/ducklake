@@ -1,0 +1,192 @@
+# name: test/sql/branches/branch_merge_resolve_views.test
+# description: a view that the branch and main both changed is left to main, what the branch wrote for it goes
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# the views take the ids 2 to 7
+foreach name replaced commented on_column renamed dropped untouched
+
+statement ok
+CREATE VIEW dl.{name} AS SELECT i FROM dl.t
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# each statement is a commit of its own, the new views of the branch take the ids 8 and 9
+statement ok
+CREATE OR REPLACE VIEW dev.replaced AS SELECT 'dev' AS side
+
+statement ok
+COMMENT ON VIEW dev.commented IS 'dev'
+
+statement ok
+COMMENT ON COLUMN dev.on_column.i IS 'dev'
+
+statement ok
+ALTER VIEW dev.renamed RENAME TO renamed_dev
+
+statement ok
+DROP VIEW dev.dropped
+
+statement ok
+CREATE VIEW dev.made AS SELECT 'dev' AS side
+
+statement ok
+COMMENT ON VIEW dev.made IS 'dev'
+
+statement ok
+COMMENT ON VIEW dev.untouched IS 'dev'
+
+statement ok
+DETACH dev
+
+statement ok
+CREATE OR REPLACE VIEW dl.replaced AS SELECT 'main' AS side
+
+statement ok
+COMMENT ON COLUMN dl.commented.i IS 'main'
+
+statement ok
+COMMENT ON VIEW dl.on_column IS 'main'
+
+statement ok
+ALTER VIEW dl.renamed RENAME TO renamed_main
+
+statement ok
+COMMENT ON VIEW dl.dropped IS 'main'
+
+statement ok
+CREATE VIEW dl.made AS SELECT 'main' AS side
+
+# a view has the name main gave it last, one that main dropped and one that only the branch holds too
+query TITTTTTTI
+SELECT unit, table_id, schema_name, table_name, branch_change, main_change, answers, tables_in_same_snapshots,
+    left_out_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+view	2	main	replaced	dropped_view	dropped_view	[main]	[8]	1
+view	8	main	replaced	created_view	created_view	[main]	[2]	1
+view	3	main	commented	altered_view	altered_view	[main]	[]	1
+view	4	main	on_column	altered_view	altered_view	[main]	[]	1
+view	5	main	renamed_main	created_view	created_view	[main]	[]	1
+view	6	main	dropped	dropped_view	altered_view	[main]	[]	1
+view	9	main	made	created_view	created_view	[main]	[]	2
+
+query IT
+SELECT first_source_snapshot, rule FROM ducklake_merge_conflicts('dl', 'dev')
+----
+8	attempting to drop view with index "2" - but another transaction has dropped it already
+8	attempting to create view "replaced" in schema "main" - but this view has been created by another transaction already
+9	attempting to alter view with index "3" - but another transaction has altered it
+10	attempting to alter view with index "4" - but another transaction has altered it
+11	attempting to rename view with index "5" - but another transaction has renamed it
+12	attempting to drop view with index "6" - but another transaction has altered it
+13	attempting to create view "made" in schema "main" - but this view has been created by another transaction already
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {2: 'main'})
+----
+Cannot merge branch "dev", view 2 cannot take main alone: snapshot 8 of the branch also changed view 8, which has no answer 'main'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {3: 'both'})
+----
+Cannot merge branch "dev", view 3 cannot take both: a view or a macro has no rows of both sides
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {7: 'main'})
+----
+Cannot merge branch "dev", resolve_tables names view 7, which has no conflict in this merge
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {2: 'main', 8: 'main', 3: 'main', 4: 'main', 5: 'main', 6: 'main', 9: 'main'})
+----
+8	15	{}	NULL	{main=[2, 8]}
+9	16	{}	NULL	{main=[3]}
+10	17	{}	NULL	{main=[4]}
+11	18	{}	NULL	{main=[5]}
+12	19	{}	NULL	{main=[6]}
+13	20	{}	NULL	{main=[9]}
+14	21	{}	NULL	{main=[9]}
+15	22	{views_altered=[7]}	NULL	{}
+
+# the views are those of main, the comment on the last one is the branch's
+query TTTT
+SELECT view_name, v.comment, column_name, c.comment
+FROM duckdb_views() v JOIN duckdb_columns() c ON v.database_name = c.database_name AND view_name = table_name
+WHERE v.database_name = 'dl' AND NOT v.internal ORDER BY view_name
+----
+commented	NULL	i	main
+dropped	main	i	NULL
+made	NULL	side	NULL
+on_column	main	i	NULL
+renamed_main	NULL	i	NULL
+replaced	NULL	side	NULL
+untouched	dev	i	NULL
+
+query TT
+SELECT (SELECT side FROM dl.replaced), (SELECT side FROM dl.made)
+----
+main	main
+
+# main writes on, a view that kept its rows takes a comment, a new name and a drop
+statement ok
+COMMENT ON COLUMN dl.on_column.i IS 'later'
+
+statement ok
+ALTER VIEW dl.commented RENAME TO again
+
+statement ok
+DROP VIEW dl.made
+
+query TTT
+SELECT view_name, v.comment, c.comment
+FROM duckdb_views() v JOIN duckdb_columns() c ON v.database_name = c.database_name AND view_name = table_name
+WHERE v.database_name = 'dl' AND NOT v.internal ORDER BY view_name
+----
+again	NULL	main
+dropped	main	NULL
+on_column	main	later
+renamed_main	NULL	NULL
+replaced	NULL	NULL
+untouched	dev	NULL
+
+# no row of the branch is left, and no row or end that names one
+include test/template/branch_catalog_row_ends.test_template
+
+query III
+SELECT count(*), count(ended_by), count(*) FILTER (WHERE branch_id <> 0 OR ended_by <> 0) FROM catalog_row_ends
+----
+17	5	0
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_view_visibility), (SELECT count(*) FROM meta.ducklake_tag_visibility),
+    (SELECT count(*) FROM meta.ducklake_view_column_tag_visibility)
+----
+4	0	1
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

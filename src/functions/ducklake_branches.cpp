@@ -2,6 +2,7 @@
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
+#include "common/ducklake_util.hpp"
 
 namespace duckdb {
 
@@ -141,7 +142,7 @@ struct DuckLakeMergeBranchData : public TableFunctionData {
 	DuckLakeCatalog &catalog;
 	string name;
 	bool dry_run = false;
-	//! The answers of the resolve_tables option by table
+	//! The answers of the resolve_tables option by id
 	map<TableIndex, DuckLakeMergeAnswer> answers;
 	//! Whether the transaction held another change when the statement was bound
 	bool changes_made = false;
@@ -149,7 +150,7 @@ struct DuckLakeMergeBranchData : public TableFunctionData {
 	bool rebase = false;
 };
 
-//! The answers a call gives by table id, each table once
+//! The answers a call gives by id, each id once
 static map<TableIndex, DuckLakeMergeAnswer> BindMergeAnswers(const TableFunctionBindInput &input) {
 	map<TableIndex, DuckLakeMergeAnswer> answers;
 	Value option;
@@ -302,27 +303,27 @@ static unique_ptr<FunctionData> MergeConflictsBind(ClientContext &context, Table
 	return std::move(result);
 }
 
-static const char *MergeConflictUnitName(DuckLakeMergeConflictUnit unit) {
-	switch (unit) {
-	case DuckLakeMergeConflictUnit::TABLE:
-		return "table";
-	case DuckLakeMergeConflictUnit::DATA_FILE:
-		return "data file";
-	default:
-		return "other";
-	}
-}
-
-//! The table as main names it at the snapshot of the transaction, or named it last before the commit that dropped it
-static optional_ptr<CatalogEntry> FindConflictTable(DuckLakeTransaction &transaction, const DuckLakeBranchMerge &merge,
-                                                    TableIndex table_id) {
-	if (!table_id.IsValid()) {
+//! The entry of a conflict as main names it at the snapshot of the transaction, or named it last before its drop
+static optional_ptr<CatalogEntry> FindConflictEntry(DuckLakeTransaction &transaction, const DuckLakeBranchMerge &merge,
+                                                    const DuckLakeMergeConflict &conflict) {
+	auto entry_id = conflict.table_id;
+	if (!entry_id.IsValid()) {
 		return nullptr;
 	}
 	auto &catalog = transaction.GetCatalog();
-	auto entry = catalog.GetEntryById(transaction, transaction.GetSnapshot(), table_id);
-	auto dropped = merge.dropped_tables.find(table_id);
-	if (entry || dropped == merge.dropped_tables.end()) {
+	auto find_entry = [&](const DuckLakeSnapshot &snapshot) {
+		switch (conflict.unit) {
+		case DuckLakeMergeConflictUnit::MACRO:
+			return catalog.GetEntryById(transaction, snapshot, MacroIndex(entry_id.index));
+		case DuckLakeMergeConflictUnit::SCHEMA:
+			return catalog.GetEntryById(transaction, snapshot, SchemaIndex(entry_id.index));
+		default:
+			return catalog.GetEntryById(transaction, snapshot, entry_id);
+		}
+	};
+	auto entry = find_entry(transaction.GetSnapshot());
+	auto dropped = merge.dropped_entries.find(entry_id);
+	if (entry || dropped == merge.dropped_entries.end()) {
 		return entry;
 	}
 	BoundAtClause before_drop("version", Value::BIGINT(NumericCast<int64_t>(dropped->second - 1)));
@@ -333,7 +334,7 @@ static optional_ptr<CatalogEntry> FindConflictTable(DuckLakeTransaction &transac
 		// main expired the snapshot before the drop
 		return nullptr;
 	}
-	return catalog.GetEntryById(transaction, named_last, table_id);
+	return find_entry(named_last);
 }
 
 template <class T>
@@ -352,20 +353,39 @@ static void MergeConflictsExecute(ClientContext &context, TableFunctionInput &da
 		state.executed = true;
 		auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
 		auto merge = transaction.MergeConflicts(context, data.name);
-		// the rows of a table share one lookup of its names
-		map<TableIndex, optional_ptr<CatalogEntry>> tables;
+		// the rows of an entry share one lookup of its names
+		map<TableIndex, optional_ptr<CatalogEntry>> entries;
 		for (auto &conflict : merge.conflicts) {
-			auto named = tables.find(conflict.table_id);
-			if (named == tables.end()) {
-				auto found = FindConflictTable(transaction, merge, conflict.table_id);
-				named = tables.emplace(conflict.table_id, found).first;
+			auto named = entries.find(conflict.table_id);
+			if (named == entries.end()) {
+				auto found = FindConflictEntry(transaction, merge, conflict);
+				named = entries.emplace(conflict.table_id, found).first;
 			}
-			auto table = named->second;
+			auto entry = named->second;
+			Value schema_name(LogicalType::VARCHAR);
+			Value table_name(LogicalType::VARCHAR);
+			auto branch_name = merge.branch_names.find(conflict.table_id);
+			// a schema is named by its path alone
+			bool schema = conflict.unit == DuckLakeMergeConflictUnit::SCHEMA;
+			if (entry) {
+				auto &named_schema = schema ? entry->Cast<SchemaCatalogEntry>() : entry->ParentSchema();
+				schema_name = Value(named_schema.GetSchemaName());
+				if (!schema) {
+					table_name = Value(entry->name);
+				}
+			} else if (branch_name != merge.branch_names.end()) {
+				auto &named_by_branch = branch_name->second;
+				auto schema_path = StringsToIdentifiers(DuckLakeUtil::ParseQuotedList(named_by_branch.schema_key, '.'));
+				schema_name = Value(QualifiedName::FromPath(std::move(schema_path)).ToString());
+				if (!schema) {
+					table_name = Value(named_by_branch.name);
+				}
+			}
 			vector<Value> row;
-			row.emplace_back(MergeConflictUnitName(conflict.unit));
+			row.emplace_back(DuckLakeMergeConflict::UnitName(conflict.unit));
 			row.push_back(BigintOrNull(conflict.table_id));
-			row.push_back(table ? Value(table->ParentSchema().GetSchemaName()) : Value(LogicalType::VARCHAR));
-			row.push_back(table ? Value(table->name) : Value(LogicalType::VARCHAR));
+			row.push_back(std::move(schema_name));
+			row.push_back(std::move(table_name));
 			row.push_back(BigintOrNull(conflict.data_file_id));
 			row.emplace_back(conflict.rule);
 			row.push_back(VarcharOrNull(conflict.branch_change));
@@ -380,7 +400,7 @@ static void MergeConflictsExecute(ClientContext &context, TableFunctionInput &da
 			}
 			row.push_back(Value::LIST(LogicalType::VARCHAR, std::move(answers)));
 			if (conflict.unit == DuckLakeMergeConflictUnit::OTHER) {
-				// no table is left out by a conflict without one
+				// nothing is left out by a conflict without an entry
 				row.emplace_back(LogicalType::LIST(LogicalType::BIGINT));
 				row.insert(row.end(), 3, Value(LogicalType::BIGINT));
 			} else {

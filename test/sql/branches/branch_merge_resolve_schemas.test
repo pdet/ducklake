@@ -1,0 +1,217 @@
+# name: test/sql/branches/branch_merge_resolve_schemas.test
+# description: a schema that both sides created or dropped has a row and answers of its own in the conflicts of a merge
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the schemas take the ids 1 to 4, the tables 5 and 6
+foreach name used gone parent quiet
+
+statement ok
+CREATE SCHEMA dl.{name}
+
+endloop
+
+foreach name used.old main.t
+
+statement ok
+CREATE TABLE dl.{name} AS SELECT 'fork' AS side
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch makes the schema 7 with the table 8, then 9 with the table 10 and the schema 11, which holds the table 12
+statement ok
+CREATE SCHEMA dev.shared
+
+statement ok
+CREATE TABLE dev.shared.of_branch AS SELECT 'dev' AS side
+
+statement ok
+CREATE SCHEMA dev.apart
+
+statement ok
+CREATE TABLE dev.apart.t AS SELECT 'dev' AS side
+
+statement ok
+CREATE SCHEMA dev.apart.inner_one
+
+statement ok
+CREATE TABLE dev.apart.inner_one.t AS SELECT 'dev' AS side
+
+statement ok
+DROP SCHEMA dev.used CASCADE
+
+statement ok
+DROP SCHEMA dev.gone
+
+statement ok
+CREATE SCHEMA dev.parent.child
+
+# no commit of main meets these two
+statement ok
+DROP SCHEMA dev.quiet
+
+statement ok
+INSERT INTO dev.t VALUES ('dev')
+
+statement ok
+DETACH dev
+
+foreach name shared apart
+
+statement ok
+CREATE SCHEMA dl.{name}
+
+endloop
+
+foreach name shared.of_main used.fresh
+
+statement ok
+CREATE TABLE dl.{name} AS SELECT 'main' AS side
+
+endloop
+
+foreach name gone parent
+
+statement ok
+DROP SCHEMA dl.{name}
+
+endloop
+
+query TITTTTTTI
+SELECT unit, table_id, schema_name, table_name, branch_change, main_change, answers, tables_in_same_snapshots,
+    left_out_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+schema	7	shared	NULL	created_schema	created_schema	[main, both]	[8]	2
+schema	9	apart	NULL	created_schema	created_schema	[main, both]	[10, 11, 12]	4
+schema	1	used	NULL	dropped_schema	created_table	[main]	[5]	1
+schema	2	gone	NULL	dropped_schema	dropped_schema	[main]	[]	1
+schema	13	parent.child	NULL	created_schema	dropped_schema	[main]	[]	1
+
+query T
+SELECT rule FROM ducklake_merge_conflicts('dl', 'dev')
+----
+attempting to create schema with name "shared" - but another transaction has created a schema with this name already
+attempting to create schema with name "apart" - but another transaction has created a schema with this name already
+attempting to drop schema with name "used" - but another transaction has created an entry in this schema
+attempting to drop schema with index "2" - but another transaction has dropped it already
+attempting to create schema with name "parent"."child" - but another transaction has dropped one of its parent schemas "parent"
+
+# without an answer the merge names the first of them
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Transaction conflict - attempting to merge branch "dev" - but its snapshot 7 meets snapshot 8 of main - attempting to create schema with name "shared" - but another transaction has created a schema with this name already
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {9: 'main', 10: 'main'})
+----
+Cannot merge branch "dev", schema 9 cannot take main alone: on the branch it holds schema 11, which has no answer 'main'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+Cannot merge branch "dev", schema 1 cannot take both: snapshot 13 of the branch dropped it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {13: 'both'})
+----
+Cannot merge branch "dev", schema 13 cannot take both: snapshot 13 of main dropped one of its parent schemas
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {4: 'main'})
+----
+Cannot merge branch "dev", resolve_tables names schema 4, which has no conflict in this merge
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {7: 'both', 9: 'main', 10: 'main', 11: 'main', 12: 'main', 1: 'main', 5: 'main', 2: 'main', 13: 'main'})
+----
+7	14	{}	NULL	{both=[7]}
+8	15	{tables_created=[shared.of_branch], tables_inserted_into=[8]}	NULL	{}
+9	16	{}	NULL	{main=[9]}
+10	17	{}	NULL	{main=[10]}
+11	18	{}	NULL	{main=[11]}
+12	19	{}	NULL	{main=[12]}
+13	20	{}	NULL	{main=[1, 5]}
+14	21	{}	NULL	{main=[2]}
+15	22	{}	NULL	{main=[13]}
+16	23	{schemas_dropped=[4]}	NULL	{}
+17	24	{tables_inserted_into=[6]}	NULL	{}
+
+# main has one schema of the name, with the tables of both sides
+query TT
+SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY ALL
+----
+main	t
+shared	of_branch
+shared	of_main
+used	fresh
+used	old
+
+query TTTTT
+SELECT (SELECT side FROM dl.shared.of_branch), (SELECT side FROM dl.shared.of_main), (SELECT side FROM dl.used.old),
+    (SELECT side FROM dl.used.fresh), (SELECT list(side ORDER BY side) FROM dl.t)
+----
+dev	main	fork	main	[dev, fork]
+
+query T
+SELECT schema_name FROM duckdb_schemas() WHERE database_name = 'dl' ORDER BY ALL
+----
+apart
+main
+shared
+used
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 13 ORDER BY snapshot_id
+----
+13	{schemas_dropped=[3]}
+14	{}
+15	{tables_created=[shared.of_branch], tables_inserted_into=[8]}
+16	{}
+17	{}
+18	{}
+19	{}
+20	{}
+21	{}
+22	{}
+23	{schemas_dropped=[4]}
+24	{tables_inserted_into=[6]}
+25	{branches_merged=[dev], tables_resolved_main=[1, 2, 5, 9, 10, 11, 12, 13], tables_resolved_both=[7]}
+
+include test/template/branch_catalog_row_ends.test_template
+
+query TITIITI
+FROM catalog_row_ends WHERE kind = 'schema' ORDER BY ALL
+----
+schema	0	main	0	0	NULL	NULL
+schema	1	used	0	1	NULL	NULL
+schema	2	gone	0	2	0	12
+schema	3	parent	0	3	0	13
+schema	4	quiet	0	4	0	23
+schema	14	shared	0	8	NULL	NULL
+schema	15	apart	0	9	NULL	NULL
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

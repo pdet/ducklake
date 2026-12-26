@@ -360,38 +360,31 @@ GROUP BY ALL
 
 endloop
 
-# main is no answer for a table the branch did more to than change rows, in each of its rows: lists written by hand
+# main leaves out what the branch did to a table itself with its rows: lists written by hand
 foreach change altered_table dropped_table
 
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:2,{change}:2'
 WHERE branch_id = 1 AND snapshot_id = 21
 
-query IT
-SELECT count(*), list_contains(answers, 'main') FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 2
-GROUP BY ALL
-----
-5	false
-
 query TI
 SELECT answers, count(*) FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 2 GROUP BY answers
 ----
-[]	5
+[main]	7
 
 endloop
 
-# nor for a table in the same snapshots as such a table: stock, which goes with lines through orders; both leaves
-# nothing out and stays an answer
+# a table in the same snapshots as such a table takes main with it: stock, which goes with lines through orders
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',altered_table:8'
+UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',inlined_insert:8'
 WHERE branch_id = 1 AND snapshot_id = 27
 
 query ITT
 SELECT table_id, answers, tables_in_same_snapshots FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 7
 ----
-7	[both]	[6, 8]
+7	[main, both]	[6, 8]
 
-# nor for a table that a snapshot names by a file alone: its list, written by hand, names o
+# main is no answer for a table that a snapshot names by a file alone: its list, written by hand, names o
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:10'
 WHERE branch_id = 1 AND snapshot_id = 24
@@ -403,16 +396,17 @@ FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 5
 ----
 5	4	[both]	[10]	3	1	1
 
-# nor for a table the branch wrote a table row for, as a create and a rename do
+# it stays an answer for a table the branch wrote a table row for, as a create and a rename do
 statement ok
-INSERT INTO meta.ducklake_table (table_id, begin_snapshot, branch_id) VALUES (4, 23, 1)
+INSERT INTO meta.ducklake_table SELECT * REPLACE (1 AS branch_id, 23 AS begin_snapshot) FROM meta.ducklake_table
+WHERE table_id = 4
 
 query IIT
 SELECT table_id, data_file_id, answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 4
 ----
-4	3	[both]
+4	3	[main, both]
 
-# nor for the tables of a snapshot that changed a view, a schema or a macro: lists written by hand
+# a view, a macro or a schema that the same snapshot changed takes main with the table: lists written by hand
 query IT
 SELECT count(*), list_contains(answers, 'main') FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 1
 GROUP BY ALL
@@ -427,27 +421,30 @@ deleted_from_table	[main, both]
 dropped_table	[main]
 inlined_delete	[main, both]
 
-foreach change created_schema:"s" dropped_schema:77 created_view:"main"."v" altered_view:77 dropped_view:77 created_scalar_macro:"main"."m" created_table_macro:"main"."m" dropped_scalar_macro:77 dropped_table_macro:77
+foreach change altered_view:77 dropped_view:77 dropped_scalar_macro:77 dropped_table_macro:77 dropped_schema:77
 
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1,{change}'
 WHERE branch_id = 1 AND snapshot_id = 20
 
-query IT
-SELECT count(*), list_contains(answers, 'main') FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 1
-GROUP BY ALL
+query ITT
+SELECT count(*), list_contains(answers, 'main'), tables_in_same_snapshots FROM ducklake_merge_conflicts('dl', 'dev')
+WHERE table_id = 1 GROUP BY ALL
 ----
-4	false
-
-query TT
-SELECT main_change, answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 1 ORDER BY main_change
-----
-altered_table	[both]
-deleted_from_table	[both]
-dropped_table	[]
-inlined_delete	[both]
+4	true	[77]
 
 endloop
+
+# the created schema has no row that gives its id
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1,created_schema:"s"'
+WHERE branch_id = 1 AND snapshot_id = 20
+
+query ITT
+SELECT count(*), list_contains(answers, 'main'), tables_in_same_snapshots FROM ducklake_merge_conflicts('dl', 'dev')
+WHERE table_id = 1 GROUP BY ALL
+----
+4	true	[]
 
 statement ok
 DETACH dl

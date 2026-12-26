@@ -1,0 +1,219 @@
+# name: test/sql/branches/branch_merge_resolve_schema_both.test
+# description: a schema that takes both is one for the two sides, each entry in it keeps its rows and its own conflict
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the schema of the branch takes the id 1, its macros 2 and 3, its table 4, its view 5, its own schema 6 with a table 7
+statement ok
+CREATE SCHEMA dev.n
+
+statement ok
+CREATE MACRO dev.n.twice(x) AS x * 2
+
+statement ok
+CREATE MACRO dev.n.twice(x) AS TABLE SELECT x * 2 AS y
+
+statement ok
+CREATE TABLE dev.n.first_name (i INTEGER, j INTEGER DEFAULT n.twice(4))
+
+statement ok
+ALTER TABLE dev.n.first_name RENAME TO rows_of_branch
+
+statement ok
+CREATE VIEW dev.n.total AS SELECT sum(i) AS i FROM n.rows_of_branch
+
+statement ok
+CREATE SCHEMA dev.n.inner_one
+
+statement ok
+CREATE TABLE dev.n.inner_one.t AS SELECT 7 AS i
+
+statement ok
+INSERT INTO dev.n.rows_of_branch (i) SELECT range FROM range(10)
+
+statement ok
+DELETE FROM dev.n.rows_of_branch WHERE i % 2 = 0
+
+# a table and a view with names that main gives too, 8 and 9
+statement ok
+CREATE TABLE dev.n.of_both AS SELECT 'dev' AS side
+
+statement ok
+CREATE VIEW dev.n.mixed AS SELECT 'dev' AS side
+
+statement ok
+DETACH dev
+
+# another branch has a schema of the name too, 10, which no answer means
+statement ok
+CALL ducklake_create_branch('dl', 'beside', version => 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS beside (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'beside', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE SCHEMA beside.n
+
+statement ok
+DETACH beside
+
+statement ok
+CREATE SCHEMA dl.n
+
+statement ok
+CREATE TABLE dl.n.rows_of_main AS SELECT 'main' AS side
+
+statement ok
+CREATE TABLE dl.n.of_both AS SELECT 'main' AS side
+
+statement ok
+CREATE TABLE dl.n.mixed AS SELECT 'main' AS side
+
+query TITTTTT
+SELECT unit, table_id, schema_name, table_name, main_change, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+schema	1	n	NULL	created_schema	[main, both]	[2, 3, 4, 5, 6, 7, 8, 9]
+table	8	n	of_both	created_table	[main]	[]
+view	9	n	mixed	created_table	[main]	[]
+
+# the names in it want an answer of their own
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+Transaction conflict - attempting to merge branch "dev" - but its snapshot 11 meets snapshot 5 of main - attempting to create table "of_both" in schema "n" - but this table has been created by another transaction already
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 8: 'main', 9: 'main'})
+----
+1	7	{}	NULL	{both=[1]}
+2	8	{scalar_macros_created=[n.twice]}	NULL	{}
+3	9	{table_macros_created=[n.twice]}	NULL	{}
+4	10	{tables_created=[n.first_name]}	NULL	{}
+5	11	{tables_created=[n.rows_of_branch]}	NULL	{}
+6	12	{views_created=[n.total]}	NULL	{}
+7	13	{schemas_created=[n.inner_one]}	NULL	{}
+8	14	{tables_created=[n.inner_one.t], tables_inserted_into=[7]}	NULL	{}
+9	15	{tables_inserted_into=[4]}	NULL	{}
+10	16	{tables_deleted_from=[4]}	NULL	{}
+11	17	{}	NULL	{main=[8]}
+12	18	{}	NULL	{main=[9]}
+
+query TT
+SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY ALL
+----
+inner_one	t
+n	mixed
+n	of_both
+n	rows_of_branch
+n	rows_of_main
+
+query TT
+SELECT schema_name, view_name FROM duckdb_views() WHERE database_name = 'dl' AND NOT internal
+----
+n	total
+
+query TTTTT
+SELECT (SELECT list({'i': i, 'j': j} ORDER BY i) FROM dl.n.rows_of_branch), (SELECT i FROM dl.n.total),
+    (SELECT i FROM dl.n.inner_one.t), dl.n.twice(3), (SELECT y FROM dl.n.twice(4))
+----
+[{'i': 1, 'j': 8}, {'i': 3, 'j': 8}, {'i': 5, 'j': 8}, {'i': 7, 'j': 8}, {'i': 9, 'j': 8}]	25	7	6	8
+
+query TTT
+SELECT (SELECT side FROM dl.n.rows_of_main), (SELECT side FROM dl.n.of_both), (SELECT side FROM dl.n.mixed)
+----
+main	main	main
+
+# a replayed snapshot shows the table with the name and the rows it had there
+query III
+SELECT (SELECT count(*) FROM dl.n.first_name AT (VERSION => 10)),
+    (SELECT count(*) FROM dl.n.rows_of_branch AT (VERSION => 14)),
+    (SELECT count(*) FROM dl.n.rows_of_branch AT (VERSION => 15))
+----
+0	0	10
+
+query ITI
+SELECT snapshot_id, change_type, count(*) FROM ducklake_table_changes('dl', 'n', 'rows_of_branch', 6, 18)
+GROUP BY ALL ORDER BY ALL
+----
+15	insert	10
+16	delete	5
+
+# all of it hangs on the one schema that main has
+query TI
+SELECT schema_name, schema_id FROM meta.ducklake_schema ORDER BY ALL
+----
+inner_one	6
+main	0
+n	10
+n	11
+
+query III
+SELECT count(*) FILTER (WHERE schema_id = 11), count(*) FILTER (WHERE schema_id = 6), count(*) FROM meta.ducklake_table
+----
+5	1	6
+
+query II
+SELECT (SELECT schema_id FROM meta.ducklake_view), (SELECT DISTINCT schema_id FROM meta.ducklake_macro)
+----
+11	11
+
+include test/template/branch_write_invariants.test_template
+
+# tables made and written afterwards share it as well, and its end ends all of them
+statement ok
+INSERT INTO dl.n.rows_of_branch (i) VALUES (100)
+
+statement ok
+CREATE TABLE dl.n.inner_one.later AS SELECT 1 AS i
+
+statement ok
+DROP SCHEMA dl.n CASCADE
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'dl'
+----
+0
+
+statement ok
+CALL ducklake_drop_branch('dl', 'beside')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_schema), (SELECT count(*) FROM meta.ducklake_table),
+    (SELECT count(*) FROM meta.ducklake_macro)
+----
+1	0	0
+
+statement ok
+DETACH dl

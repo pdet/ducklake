@@ -119,15 +119,20 @@ CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
 ----
 attempting to rebase branch "dev" - but its snapshot 12 meets snapshot 13 of main - attempting to delete from table with index "3" - but another transaction has inserted into it
 
-# a table the branch did more to than change rows takes no main, its change list is written by hand
+# a table the branch altered beside its deletes takes main, its change list is written by hand
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:3,altered_table:3'
 WHERE branch_id = 1 AND snapshot_id = 12
 
-statement error
-CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 3: 'main'})
+query IITTIT
+SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'both', 3: 'main', 5: 'main'})
 ----
-Cannot rebase branch "dev" yet, table 3 cannot take main: snapshot 12 of the branch altered it
+11	15	{tables_inserted_into=[1, 2]}	NULL	0	{both=[1]}
+12	16	{}	NULL	0	{main=[3]}
+13	17	{tables_inserted_into=[4]}	NULL	0	{}
+14	18	{}	NULL	0	{main=[5]}
+
 
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:3'

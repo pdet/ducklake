@@ -1,0 +1,218 @@
+# name: test/sql/branches/branch_merge_resolve_table_schema.test
+# description: a table that takes main takes along its schema if the branch dropped it, and a macro it calls on main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the schemas take the ids 1 to 5, the last one within up
+foreach name apart whole lost up up.down
+
+statement ok
+CREATE SCHEMA dl.{name}
+
+endloop
+
+# the macros take the ids 6 to 8
+foreach name once twice thrice
+
+statement ok
+CREATE MACRO dl.{name}(x) AS x
+
+endloop
+
+# the tables take the ids 9 to 15
+foreach name apart.t whole.t up.down.t
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+statement ok
+CREATE TABLE dl.altered (i INTEGER, j INTEGER DEFAULT dl.once(1))
+
+statement ok
+CREATE TABLE dl.dropped (i INTEGER, j INTEGER DEFAULT dl.twice(1))
+
+statement ok
+CREATE TABLE dl.given (i INTEGER, j INTEGER)
+
+statement ok
+CREATE TABLE dl.kept (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# a schema dropped behind its table, one with it, and one above it
+statement ok
+DROP TABLE dev.apart.t
+
+statement ok
+DROP SCHEMA dev.apart
+
+statement ok
+DROP SCHEMA dev.whole CASCADE
+
+statement ok
+DROP TABLE dev.up.down.t
+
+statement ok
+DROP SCHEMA dev.up CASCADE
+
+# the calls of two macros go with a default and with a table, then the macros, one replaced before with the id 16
+statement ok
+ALTER TABLE dev.altered ALTER COLUMN j SET DEFAULT 5
+
+statement ok
+CREATE OR REPLACE MACRO dev.once(x) AS x + 1
+
+statement ok
+DROP MACRO dev.once
+
+statement ok
+DROP TABLE dev.dropped
+
+statement ok
+DROP MACRO dev.twice
+
+# a call of the third macro in a table of main and in a new one with the id 17, and a table of a schema main drops
+statement ok
+ALTER TABLE dev.given ALTER COLUMN j SET DEFAULT dev.thrice(9)
+
+statement ok
+CREATE TABLE dev.calls (i INTEGER, j INTEGER DEFAULT dev.thrice(9))
+
+statement ok
+CREATE TABLE dev.lost.t AS SELECT 1 AS i
+
+statement ok
+INSERT INTO dev.kept VALUES (1)
+
+statement ok
+DETACH dev
+
+foreach name apart.t whole.t up.down.t altered dropped
+
+statement ok
+COMMENT ON TABLE dl.{name} IS 'main'
+
+endloop
+
+statement ok
+DROP MACRO dl.thrice
+
+statement ok
+DROP SCHEMA dl.lost
+
+query IITTTTT
+SELECT first_source_snapshot, table_id, schema_name, table_name, rule, main_change, answers
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+16	9	apart	t	attempting to drop table with index "9" - but another transaction has altered it	altered_table	[main]
+18	10	whole	t	attempting to drop table with index "10" - but another transaction has altered it	altered_table	[main]
+19	11	up.down	t	attempting to drop table with index "11" - but another transaction has altered it	altered_table	[main]
+21	12	main	altered	attempting to alter table with index "12" - but another transaction has altered it	altered_table	[main]
+24	13	main	dropped	attempting to drop table with index "13" - but another transaction has altered it	altered_table	[main]
+25	7	main	twice	Cannot drop macro "twice" because the default of column "j" of table "dropped" calls it	altered_table	[main]
+26	14	main	given	Cannot drop macro "thrice" because the default of column "j" of table "given" calls it	dropped_scalar_macro	[main]
+27	17	main	calls	Cannot drop macro "thrice" because the default of column "j" of table "calls" calls it	dropped_scalar_macro	[main]
+28	18	lost	t	attempting to create table "t" in schema "lost" with index "3" - but another transaction has dropped this schema	dropped_schema	[main]
+
+# the three tables in schemas the branch dropped take main only together with these schemas
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {9: 'main'})
+----
+Cannot merge branch "dev", table 9 cannot take main alone: snapshot 17 of the branch dropped the schema that holds it, schema 1, which has no answer 'main'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {10: 'main'})
+----
+Cannot merge branch "dev", table 10 cannot take main alone: snapshot 18 of the branch dropped the schema that holds it, schema 2, which has no answer 'main'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {11: 'main'})
+----
+Cannot merge branch "dev", table 11 cannot take main alone: snapshot 20 of the branch dropped the schema that holds it, schema 4, which has no answer 'main'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {12: 'main'})
+----
+Cannot merge branch "dev", table 12 cannot take main alone: snapshot 22 of the branch dropped a macro it calls on main, macro 6, which has no answer 'main'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {13: 'main'})
+----
+Cannot merge branch "dev", table 13 cannot take main alone: snapshot 25 of the branch dropped a macro it calls on main, macro 7, which has no answer 'main'
+
+query IT
+SELECT source_snapshot, resolved FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables =>
+    MAP {12: 'main', 6: 'main', 16: 'main', 13: 'main', 7: 'main', 14: 'main', 17: 'main', 18: 'main'})
+WHERE cardinality(resolved) > 0
+----
+21	{main=[12]}
+22	{main=[6, 16]}
+23	{main=[16]}
+24	{main=[13]}
+25	{main=[7]}
+26	{main=[14]}
+27	{main=[17]}
+28	{main=[18]}
+
+# a reset to the fork undoes all of it, what the branch does behind it to two others takes main
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 15)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE dev.given ALTER COLUMN j SET DEFAULT dev.thrice(9)
+
+statement ok
+CREATE TABLE dev.lost.t AS SELECT 1 AS i
+
+statement ok
+INSERT INTO dev.kept VALUES (1)
+
+statement ok
+DETACH dev
+
+query ITT
+SELECT table_id, table_name, answers FROM ducklake_merge_conflicts('dl', 'dev')
+----
+14	given	[main]
+19	t	[main]
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {14: 'main', 19: 'main'})
+----
+16	25	{}	NULL	{main=[14]}
+17	26	{}	NULL	{main=[19]}
+18	27	{tables_inserted_into=[15]}	NULL	{}
+
+query II
+SELECT (SELECT count(*) FROM dl.kept), (SELECT column_default FROM duckdb_columns()
+    WHERE database_name = 'dl' AND table_name = 'given' AND column_name = 'j')
+----
+1	NULL
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

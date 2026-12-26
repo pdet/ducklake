@@ -78,11 +78,9 @@ struct TransactionChangeInformation {
 		return ChangesNoCatalogEntry() && !HasRefChanges();
 	}
 
-	//! Whether the commit only writes data or snapshot tags, compacts or expires, or flushes where admitted
-	bool OnlyWritesData(bool admits_flush = false) const {
-		return ChangesNoCatalogEntry() && created_branches.empty() && dropped_branches.empty() &&
-		       merged_branches.empty() && tables_set_not_null.empty() &&
-		       (admits_flush || tables_flushed_inlined.empty());
+	//! Whether the commit creates, drops and merges no branch
+	bool ChangesNoBranch() const {
+		return created_branches.empty() && dropped_branches.empty() && merged_branches.empty();
 	}
 
 	//! The tables whose data or schema the transaction changes
@@ -132,14 +130,18 @@ struct SnapshotChangeInformation {
 	set<TableIndex> tables_resolved_prefer_main;
 	set<TableIndex> tables_resolved_prefer_branch;
 	set<idx_t> expired_snapshots;
+	//! The tables and views that got a new name, a change list holds the name but not the id: read by a merge
+	set<TableIndex> renamed_tables;
+	set<TableIndex> renamed_views;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
 	//! Whether a change list holds an entry that a cherry pick does not take, the first such entry is returned
 	static bool FindChangeNotPicked(const string &changes_made, string &entry);
 	//! The change list without created branches, every expired snapshot above the given one moved
 	static string MoveExpiredSnapshots(const string &changes_made, idx_t after_snapshot, idx_t offset);
-	//! The change list without what it names for the rows of the given tables, in files and inlined, and without
-	//! their flushes, rewrites and merges of files
-	static string WithoutRowChanges(const string &changes_made, const set<TableIndex> &tables);
+	//! The change list without the changes to the given entries, a flag leaves out the created ones, listed by name,
+	//! and without the creations of the given schemas, by their paths
+	static string WithoutEntries(const string &changes_made, const set<TableIndex> &entries, bool names_left_out,
+	                             const case_insensitive_set_t &created_schemas);
 };
 
 } // namespace duckdb

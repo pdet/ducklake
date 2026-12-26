@@ -1,0 +1,101 @@
+# name: test/sql/branches/branch_merge_resolve_view_pairs.test
+# description: each change of a view on a branch beside each change of main is a conflict that takes main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+# the name of a view tells the change of the branch, then that of main, each has a comment at the fork
+foreach branch comment rename drop
+
+foreach main comment rename drop
+
+statement ok
+CREATE VIEW dl.{branch}_{main} AS SELECT 'fork' AS side
+
+statement ok
+COMMENT ON VIEW dl.{branch}_{main} IS 'fork'
+
+endloop
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+foreach main comment rename drop
+
+statement ok
+COMMENT ON VIEW dev.comment_{main} IS 'dev'
+
+statement ok
+ALTER VIEW dev.rename_{main} RENAME TO rename_{main}_dev
+
+statement ok
+DROP VIEW dev.drop_{main}
+
+endloop
+
+statement ok
+DETACH dev
+
+foreach branch comment rename drop
+
+statement ok
+COMMENT ON VIEW dl.{branch}_comment IS 'main'
+
+statement ok
+ALTER VIEW dl.{branch}_rename RENAME TO {branch}_rename_main
+
+statement ok
+DROP VIEW dl.{branch}_drop
+
+endloop
+
+query TITTTTT
+SELECT unit, table_id, table_name, branch_change, main_change, rule, answers
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
+----
+view	1	comment_comment	altered_view	altered_view	attempting to alter view with index "1" - but another transaction has altered it	[main]
+view	2	comment_rename_main	altered_view	created_view	attempting to alter view with index "2" - but another transaction has renamed it	[main]
+view	3	comment_drop	altered_view	dropped_view	attempting to alter view with index "3" - but another transaction has dropped it	[main]
+view	4	rename_comment	created_view	altered_view	attempting to rename view with index "4" - but another transaction has altered it	[main]
+view	5	rename_rename_main	created_view	created_view	attempting to rename view with index "5" - but another transaction has renamed it	[main]
+view	6	rename_drop	created_view	dropped_view	attempting to rename view with index "6" - but another transaction has dropped it	[main]
+view	7	drop_comment	dropped_view	altered_view	attempting to drop view with index "7" - but another transaction has altered it	[main]
+view	8	drop_rename_main	dropped_view	created_view	attempting to drop view with index "8" - but another transaction has renamed it	[main]
+view	9	drop_drop	dropped_view	dropped_view	attempting to drop view with index "9" - but another transaction has dropped it already	[main]
+
+query IT
+SELECT count(conflict), list(resolved['main'] ORDER BY source_snapshot) FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'main', 5: 'main', 6: 'main', 7: 'main', 8: 'main',
+    9: 'main'})
+----
+0	[[1], [4], [7], [2], [5], [8], [3], [6], [9]]
+
+query TT
+SELECT view_name, comment FROM duckdb_views() WHERE database_name = 'dl' AND NOT internal ORDER BY view_name
+----
+comment_comment	main
+comment_rename_main	fork
+drop_comment	main
+drop_rename_main	fork
+rename_comment	main
+rename_rename_main	fork
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

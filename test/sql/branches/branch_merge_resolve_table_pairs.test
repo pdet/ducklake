@@ -1,0 +1,267 @@
+# name: test/sql/branches/branch_merge_resolve_table_pairs.test
+# description: the answer main for changes that meet one change of main alone, by a name, a schema or an inlined row
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE SCHEMA dl.up
+
+statement ok
+CREATE SCHEMA dl.up.up
+
+statement ok
+CREATE SCHEMA dl.up.gone
+
+foreach name dropped filled counted twice first second
+
+statement ok
+CREATE TABLE dl.{name}(i INTEGER)
+
+endloop
+
+statement ok
+INSERT INTO dl.counted VALUES (1), (2)
+
+foreach branch dev expired
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+statement ok
+DROP TABLE dev.dropped
+
+statement ok
+ALTER TABLE dev.filled ALTER COLUMN i SET NOT NULL
+
+statement ok
+ALTER TABLE dev.counted ALTER COLUMN i SET NOT NULL
+
+statement ok
+DELETE FROM dev.counted WHERE i = 1
+
+# the name middle stands in the list of the commit, no snapshot shows it
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.twice RENAME TO middle
+
+statement ok
+ALTER TABLE dev.middle RENAME TO last_name
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dev.second RENAME TO of_branch
+
+# two of three new tables of a commit meet tables of main
+statement ok
+BEGIN
+
+foreach name up.up.beside up.same up.up.same
+
+statement ok
+CREATE TABLE dev.{name}(i INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+foreach name up.gone.inside "Cased" shown
+
+statement ok
+CREATE TABLE dev.{name}(i INTEGER)
+
+endloop
+
+statement ok
+ALTER TABLE dev.shown RENAME TO shown_last
+
+statement ok
+CREATE TABLE dev.lands AS SELECT 7 AS i
+
+# no snapshot shows middle and cased any more, the lists of their commits still name them
+statement ok
+BEGIN
+
+foreach name middle beside
+
+statement ok
+CREATE TABLE expired.{name}(i INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+DROP TABLE expired.middle
+
+statement ok
+CREATE TABLE expired.cased(i INTEGER)
+
+statement ok
+DROP TABLE expired.cased
+
+statement ok
+ALTER TABLE expired.first RENAME TO of_expired
+
+statement ok
+CALL ducklake_expire_snapshots('expired', versions => [12, 13, 14])
+
+foreach branch dev expired
+
+statement ok
+DETACH {branch}
+
+endloop
+
+statement ok
+ALTER TABLE dl.dropped RENAME TO of_main
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'filled')
+
+statement ok
+INSERT INTO dl.filled VALUES (NULL)
+
+statement ok
+INSERT INTO dl.counted VALUES (NULL)
+
+# two commits of main give one name to two tables
+statement ok
+ALTER TABLE dl.first RENAME TO given
+
+statement ok
+DROP TABLE dl.given
+
+statement ok
+ALTER TABLE dl.second RENAME TO given
+
+foreach name middle up.up.beside up.up.same cased shown
+
+statement ok
+CREATE TABLE dl.{name}(k VARCHAR)
+
+endloop
+
+statement ok
+DROP SCHEMA dl.up.gone
+
+statement ok
+DROP TABLE dl.shown
+
+statement ok
+CREATE VIEW dl.shown AS SELECT 'main' AS k
+
+# each row is a rule for one table, a table takes the answers that all its rows name
+query ITTTTTT
+SELECT len(tables_in_same_snapshots), schema_name, table_name, rule, branch_change, main_change, answers
+FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY first_source_snapshot, rule
+----
+0	main	of_main	attempting to drop table with index "4" - but another transaction has renamed it	dropped_table	created_table	[main]
+0	main	filled	attempting to set not null on table with index "5" - but another transaction has inserted into it	altered_table	inlined_insert	[main]
+0	main	counted	attempting to set not null on table with index "6" - but another transaction has inserted into it	altered_table	inserted_into_table	[main]
+0	main	counted	attempting to delete from table with index "6" - but another transaction has inserted into it	deleted_from_table	inserted_into_table	[main, both]
+0	main	twice	attempting to create table "middle" in schema "main" - but this table has been created by another transaction already	created_table	created_table	[main]
+0	main	given	attempting to rename table with index "9" - but another transaction has renamed it	created_table	created_table	[main]
+2	up.up	beside	attempting to create table "beside" in schema "up"."up" - but this table has been created by another transaction already	created_table	created_table	[main]
+2	up.up	same	attempting to create table "same" in schema "up"."up" - but this table has been created by another transaction already	created_table	created_table	[main]
+0	up.gone	inside	attempting to create table "inside" in schema "up"."gone" with index "3" - but another transaction has dropped this schema	created_table	dropped_schema	[main]
+0	main	Cased	attempting to create table "Cased" in schema "main" - but this table has been created by another transaction already	created_table	created_table	[main]
+0	main	shown_last	attempting to create table "shown" in schema "main" - but this table has been created by another transaction already	created_table	created_table	[main]
+0	main	shown_last	attempting to create table "shown" in schema "main" - but this view has been created by another transaction already	created_table	created_view	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {5: 'both'})
+----
+Cannot merge branch "dev" yet, table 5 cannot take both: snapshot 14 of main inserted into it, and the branch set NOT NULL on a column of it
+
+# a dropped schema is final as a dropped table is
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {13: 'both'})
+----
+Cannot merge branch "dev", table 13 cannot take both: snapshot 24 of main dropped its schema
+
+query ITTT
+SELECT snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {4: 'main',
+    5: 'main', 6: 'main', 7: 'main', 9: 'main', 10: 'main', 11: 'main', 12: 'main', 13: 'main', 14: 'main', 15: 'main'})
+----
+27	{}	NULL	{main=[4]}
+28	{}	NULL	{main=[5]}
+29	{}	NULL	{main=[6]}
+30	{}	NULL	{main=[6]}
+31	{}	NULL	{main=[7]}
+32	{}	NULL	{main=[9]}
+33	{}	NULL	{main=[10, 11, 12]}
+34	{}	NULL	{main=[13]}
+35	{}	NULL	{main=[14]}
+36	{}	NULL	{main=[15]}
+37	{}	NULL	{main=[15]}
+38	{tables_created=[main.lands], tables_inserted_into=[16]}	NULL	{}
+
+# no list of main names a table that did not land
+query I
+SELECT changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0 AND snapshot_id > 26 AND changes_made IS NOT NULL ORDER BY snapshot_id
+----
+created_table:"main"."lands",inserted_into_table:16
+merged_branch:"dev",resolved_main:4,resolved_main:5,resolved_main:6,resolved_main:7,resolved_main:9,resolved_main:10,resolved_main:11,resolved_main:12,resolved_main:13,resolved_main:14,resolved_main:15
+
+query TTI
+SELECT schema_name, table_name, count(*) FILTER (NOT is_nullable)
+FROM duckdb_columns() WHERE database_name = 'dl' GROUP BY ALL ORDER BY ALL
+----
+main	cased	0
+main	counted	0
+main	filled	0
+main	given	0
+main	lands	0
+main	middle	0
+main	of_main	0
+main	shown	0
+main	twice	0
+up	beside	0
+up	same	0
+
+query II
+SELECT (SELECT list(i ORDER BY i NULLS LAST) FROM dl.counted), (SELECT i FROM dl.lands)
+----
+[1, 2, NULL]	7
+
+# main expires the only snapshot that had the table first as given
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [16])
+
+# a name without a row belongs to the tables of its commit, a commit without any keeps a conflict without a table,
+# and a table that main has no name for any more is named as the branch named it
+query TTTT
+SELECT unit, table_name, rule, answers FROM ducklake_merge_conflicts('dl', 'expired') ORDER BY table_name, rule
+----
+table	beside	attempting to create table "middle" in schema "main" - but this table has been created by another transaction already	[main]
+table	of_expired	attempting to rename table with index "8" - but another transaction has dropped it	[main]
+table	of_expired	attempting to rename table with index "8" - but another transaction has renamed it	[main]
+other	NULL	attempting to create table "cased" in schema "main" - but this table has been created by another transaction already	[]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

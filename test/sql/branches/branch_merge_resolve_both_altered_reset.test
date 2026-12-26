@@ -1,0 +1,102 @@
+# name: test/sql/branches/branch_merge_resolve_both_altered_reset.test
+# description: what a reset of the branch undid does not stand against the answer both, what it kept does
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+# the tables take the ids 1 to 3
+foreach name kept named undone
+
+statement ok
+CREATE TABLE dl.{name} (a INTEGER, b INTEGER)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# the branch commits its snapshots 4 to 7
+statement ok
+ALTER TABLE dev.kept DROP COLUMN a
+
+foreach name named undone
+
+statement ok
+ALTER TABLE dev.{name} ADD COLUMN n INTEGER
+
+endloop
+
+statement ok
+ALTER TABLE dev.undone RENAME COLUMN a TO c
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+COMMENT ON COLUMN dev.undone.n IS 'of dev'
+
+statement ok
+DETACH dev
+
+foreach name kept undone
+
+statement ok
+ALTER TABLE dl.{name} ALTER COLUMN a SET DEFAULT 1
+
+endloop
+
+statement ok
+ALTER TABLE dl.named ADD COLUMN N INTEGER
+
+query ITT
+SELECT table_id, table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
+----
+1	kept	[main]
+2	named	[main]
+3	undone	[main, both]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main', 3: 'both'})
+----
+Cannot merge branch "dev", table 1 cannot take both: main and the branch both changed column "a"
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both', 3: 'both'})
+----
+Cannot merge branch "dev", table 2 cannot take both: main and the branch both gave a column the name "N"
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both'})
+
+query TTTT
+SELECT table_name, column_name, column_default, comment FROM duckdb_columns() WHERE database_name = 'dl'
+ORDER BY table_name, column_index
+----
+kept	a	1	NULL
+kept	b	NULL	NULL
+named	a	NULL	NULL
+named	b	NULL	NULL
+named	N	NULL	NULL
+undone	a	1	NULL
+undone	b	NULL	NULL
+undone	n	NULL	of dev

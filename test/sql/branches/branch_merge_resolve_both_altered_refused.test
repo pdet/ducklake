@@ -1,0 +1,305 @@
+# name: test/sql/branches/branch_merge_resolve_both_altered_refused.test
+# description: the answer both is refused where the changes of main and of the branch to one table contradict each other
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+# the tables take the ids 1 to 19
+foreach name same gone named field over below noted lost twice parts sorts keyed hash deep high none empty gap calls
+
+statement ok
+CREATE TABLE dl.{name} (a INTEGER, b INTEGER, s STRUCT(x INTEGER, y STRUCT(v INTEGER)))
+
+endloop
+
+statement ok
+COMMENT ON COLUMN dl.lost.b IS 'fork'
+
+statement ok
+ALTER TABLE dl.sorts SET SORTED BY (b)
+
+statement ok
+CREATE MACRO dl.double(x) AS x * 2
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+ALTER TABLE dl.same ALTER COLUMN b SET DEFAULT 1
+
+statement ok
+ALTER TABLE dev.same ALTER COLUMN b SET DATA TYPE BIGINT
+
+foreach side dl dev
+
+statement ok
+ALTER TABLE {side}.gone DROP COLUMN b
+
+statement ok
+COMMENT ON COLUMN {side}.twice.s IS 'of {side}'
+
+statement ok
+ALTER TABLE {side}.parts SET PARTITIONED BY (a)
+
+endloop
+
+statement ok
+COMMENT ON COLUMN dl.twice.a IS 'of main'
+
+statement ok
+COMMENT ON COLUMN dev.twice.b IS 'of dev'
+
+statement ok
+ALTER TABLE dl.sorts RESET SORTED BY
+
+statement ok
+ALTER TABLE dev.sorts SET PARTITIONED BY (a)
+
+statement ok
+ALTER TABLE dev.sorts SET SORTED BY (a)
+
+statement ok
+ALTER TABLE dl.named ADD COLUMN n INTEGER
+
+statement ok
+ALTER TABLE dev.named ADD COLUMN m INTEGER
+
+statement ok
+ALTER TABLE dev.named RENAME COLUMN b TO N
+
+statement ok
+ALTER TABLE dl.field ADD COLUMN s.z INTEGER
+
+statement ok
+ALTER TABLE dev.field RENAME COLUMN s.y TO z
+
+statement ok
+ALTER TABLE dl.over DROP COLUMN s.y
+
+statement ok
+ALTER TABLE dev.over ADD COLUMN s.y.z INTEGER
+
+statement ok
+ALTER TABLE dl.below ADD COLUMN s.z INTEGER
+
+statement ok
+ALTER TABLE dev.below DROP COLUMN s
+
+statement ok
+COMMENT ON COLUMN dl.noted.b IS 'of main'
+
+statement ok
+ALTER TABLE dev.noted RENAME COLUMN b TO c
+
+statement ok
+ALTER TABLE dev.noted DROP COLUMN c
+
+# the comment of the fork leaves with the column
+statement ok
+ALTER TABLE dl.lost DROP COLUMN b
+
+statement ok
+COMMENT ON COLUMN dev.lost.b IS 'of dev'
+
+statement ok
+ALTER TABLE dl.keyed RENAME COLUMN b TO c
+
+statement ok
+ALTER TABLE dev.keyed SET SORTED BY (a, a + B)
+
+# of two columns in the key the refusal names the first one by name
+statement ok
+ALTER TABLE dl.hash SET PARTITIONED BY (bucket(4, b), a)
+
+statement ok
+ALTER TABLE dev.hash DROP COLUMN b
+
+statement ok
+ALTER TABLE dev.hash DROP COLUMN a
+
+# a function in a sort key can name a field, here by a name the column had on the branch between two others
+statement ok
+ALTER TABLE dl.deep RENAME COLUMN s.y.v TO z
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.deep RENAME COLUMN s TO r
+
+statement ok
+ALTER TABLE dev.deep SET SORTED BY (struct_extract(struct_extract(r, 'y'), 'v'))
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dev.deep RESET SORTED BY
+
+statement ok
+ALTER TABLE dev.deep RENAME COLUMN r TO q
+
+statement ok
+ALTER TABLE dl.high RENAME COLUMN s TO r
+
+statement ok
+ALTER TABLE dl.high SET SORTED BY (struct_extract(r, 'x'))
+
+statement ok
+ALTER TABLE dl.high ALTER COLUMN r SET NOT NULL
+
+statement ok
+ALTER TABLE dev.high ALTER COLUMN s SET DATA TYPE STRUCT(x BIGINT, y STRUCT(v INTEGER))
+
+statement ok
+ALTER TABLE dl.none DROP COLUMN a
+
+statement ok
+ALTER TABLE dl.none DROP COLUMN b
+
+statement ok
+ALTER TABLE dev.none DROP COLUMN s
+
+# the snapshot in front of this one would have no column
+statement ok
+ALTER TABLE dev.none ADD COLUMN n INTEGER
+
+statement ok
+ALTER TABLE dl.empty DROP COLUMN s.x
+
+statement ok
+ALTER TABLE dev.empty DROP COLUMN s.y
+
+# the branch takes its column away again, a reader of the snapshot between the two sees it
+statement ok
+ALTER TABLE dl.gap ADD COLUMN n INTEGER
+
+statement ok
+ALTER TABLE dev.gap ADD COLUMN n INTEGER
+
+statement ok
+ALTER TABLE dev.gap DROP COLUMN n
+
+statement ok
+ALTER TABLE dl.calls ALTER COLUMN b SET DEFAULT dl.double(3)
+
+statement ok
+DROP MACRO dev.double
+
+statement ok
+ALTER TABLE dev.calls ADD COLUMN n INTEGER
+
+# each of them is listed, none offers both
+query II
+SELECT count(DISTINCT table_id), count(*) FILTER (list_contains(answers, 'both'))
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+19	0
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+Cannot merge branch "dev", table 1 cannot take both: main and the branch both changed column "b"
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {2: 'both'})
+----
+Cannot merge branch "dev", table 2 cannot take both: main and the branch both changed column "b"
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {3: 'both'})
+----
+Cannot merge branch "dev", table 3 cannot take both: main and the branch both gave a column the name "n"
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {4: 'both'})
+----
+Cannot merge branch "dev", table 4 cannot take both: main and the branch both gave a field of column "s" the name "z"
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {5: 'both'})
+----
+Cannot merge branch "dev", table 5 cannot take both: main dropped column "s.y", to which the branch added a field
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {6: 'both'})
+----
+Cannot merge branch "dev", table 6 cannot take both: the branch dropped column "s", to which main added a field
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {7: 'both'})
+----
+Cannot merge branch "dev", table 7 cannot take both: the branch dropped column "b", which main commented on
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {8: 'both'})
+----
+Cannot merge branch "dev", table 8 cannot take both: main dropped column "b", which the branch commented on
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {9: 'both'})
+----
+Cannot merge branch "dev", table 9 cannot take both: main and the branch both changed the comment of column "s"
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {10: 'both'})
+----
+Cannot merge branch "dev", table 10 cannot take both: main and the branch both changed the partition key
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {11: 'both'})
+----
+Cannot merge branch "dev", table 11 cannot take both: main and the branch both changed the sort key
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {12: 'both'})
+----
+table 12 cannot take both: main changed column "b", which the new sort key of the branch names
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {13: 'both'})
+----
+table 13 cannot take both: the branch dropped column "a", which the new partition key of main names
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {14: 'both'})
+----
+table 14 cannot take both: main changed column "s", which the new sort key of the branch names
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {15: 'both'})
+----
+table 15 cannot take both: the branch changed column "s", which the new sort key of main names
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {16: 'both'})
+----
+Cannot merge branch "dev", table 16 cannot take both: main and the branch together dropped every column the table had
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {17: 'both'})
+----
+Cannot merge branch "dev", table 17 cannot take both: main and the branch together dropped every field that column "s" had
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {18: 'both'})
+----
+Cannot merge branch "dev", table 18 cannot take both: main and the branch both gave a column the name "n"
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {19: 'both'})
+----
+table 19 cannot take both: snapshot 50 of the branch dropped a macro that the table of main calls

@@ -177,6 +177,12 @@ vector<ParsedChange> ParseChangesList(const string &changes_made) {
 	return result;
 }
 
+//! The path of a created schema, which a change list spells as its name
+string CreatedSchemaKey(const ParsedChange &change) {
+	auto schema_path = StringsToIdentifiers(DuckLakeUtil::ParseQuotedList(change.change_value, '.'));
+	return DuckLakeUtil::ToQuotedList(schema_path, '.');
+}
+
 } // namespace
 
 bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, string &entry) {
@@ -213,11 +219,9 @@ SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const stri
 		case ChangeType::CREATED_VIEW:
 			AddCreatedEntry(result.created_tables, entry.change_value, "view");
 			break;
-		case ChangeType::CREATED_SCHEMA: {
-			auto schema_path = StringsToIdentifiers(DuckLakeUtil::ParseQuotedList(entry.change_value, '.'));
-			result.created_schemas.insert(DuckLakeUtil::ToQuotedList(schema_path, '.'));
+		case ChangeType::CREATED_SCHEMA:
+			result.created_schemas.insert(CreatedSchemaKey(entry));
 			break;
-		}
 		case ChangeType::DROPPED_SCHEMA:
 			result.dropped_schemas.insert(SchemaIndex(StringUtil::ToUnsigned(entry.change_value)));
 			break;
@@ -289,24 +293,36 @@ string SnapshotChangeInformation::MoveExpiredSnapshots(const string &changes_mad
 	return result;
 }
 
-string SnapshotChangeInformation::WithoutRowChanges(const string &changes_made, const set<TableIndex> &tables) {
+//! Whether a change is left out with the given entries or as the creation of one of the given schemas
+static bool IsLeftOut(const ParsedChange &change, const set<TableIndex> &entries, bool names_left_out,
+                      const case_insensitive_set_t &created_schemas) {
+	bool names_id = change.change_type == ChangeType::DROPPED_SCALAR_MACRO ||
+	                change.change_type == ChangeType::DROPPED_TABLE_MACRO ||
+	                change.change_type == ChangeType::DROPPED_SCHEMA;
+	switch (change.change_type) {
+	case ChangeType::CREATED_SCHEMA:
+		return names_left_out || created_schemas.find(CreatedSchemaKey(change)) != created_schemas.end();
+	case ChangeType::CREATED_TABLE:
+	case ChangeType::CREATED_VIEW:
+	case ChangeType::CREATED_SCALAR_MACRO:
+	case ChangeType::CREATED_TABLE_MACRO:
+		return names_left_out;
+	default:
+		for (auto &table_change : TABLE_CHANGES) {
+			names_id = names_id || table_change.type == change.change_type;
+		}
+		return names_id && entries.find(TableIndex(StringUtil::ToUnsigned(change.change_value))) != entries.end();
+	}
+}
+
+string SnapshotChangeInformation::WithoutEntries(const string &changes_made, const set<TableIndex> &entries,
+                                                 bool names_left_out, const case_insensitive_set_t &created_schemas) {
 	string result;
 	idx_t pos = 0;
 	while (pos < changes_made.size()) {
 		auto start = pos;
-		auto entry = ParseChangeEntry(changes_made, pos);
-		bool row_change = entry.change_type == ChangeType::INSERTED_INTO_TABLE ||
-		                  entry.change_type == ChangeType::INSERTED_INTO_TABLE_INLINED ||
-		                  entry.change_type == ChangeType::DELETED_FROM_TABLE ||
-		                  entry.change_type == ChangeType::DELETE_ATTEMPTED_ON_TABLE ||
-		                  entry.change_type == ChangeType::DELETED_FROM_TABLE_INLINED;
-		// a flush, a rewrite and a merge of files change no row, what they wrote goes with the rows
-		bool maintenance = entry.change_type == ChangeType::FLUSHED_INLINE_DATA_FOR_TABLE ||
-		                   entry.change_type == ChangeType::MERGE_ADJACENT ||
-		                   entry.change_type == ChangeType::REWRITE_DELETE;
-		// so does what an earlier rebase noted of them
-		bool of_rows = row_change || maintenance || entry.change_type == ChangeType::RESOLVED_PREFER_BRANCH;
-		if (!of_rows || tables.find(TableIndex(StringUtil::ToUnsigned(entry.change_value))) == tables.end()) {
+		auto change = ParseChangeEntry(changes_made, pos);
+		if (!IsLeftOut(change, entries, names_left_out, created_schemas)) {
 			if (!result.empty()) {
 				result += ",";
 			}

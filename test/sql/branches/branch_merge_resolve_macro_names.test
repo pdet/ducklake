@@ -1,0 +1,161 @@
+# name: test/sql/branches/branch_merge_resolve_macro_names.test
+# description: a merge tells macros of one name apart by their kind and by their schema when one of them takes main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+# the schema takes the id 1, the macros 2 to 7 and the table 8
+statement ok
+CREATE SCHEMA dl.s
+
+foreach schema main s
+
+statement ok
+CREATE MACRO dl.{schema}.of_schemas(x) AS x + 1
+
+endloop
+
+# a table macro and a scalar macro share a name, one is older than the other
+statement ok
+CREATE MACRO dl.table_first(x) AS TABLE SELECT x + 1 AS y
+
+statement ok
+CREATE MACRO dl.table_first(x) AS x + 1
+
+statement ok
+CREATE MACRO dl.scalar_first(x) AS x + 1
+
+statement ok
+CREATE MACRO dl.scalar_first(x) AS TABLE SELECT x + 1 AS y
+
+statement ok
+CREATE TABLE dl.beside (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# both scalar macros go beside a change of the table
+statement ok
+BEGIN
+
+statement ok
+COMMENT ON TABLE dev.beside IS 'dev'
+
+statement ok
+DROP MACRO dev.table_first
+
+statement ok
+DROP MACRO dev.scalar_first
+
+statement ok
+COMMIT
+
+# a new table macro with the id 9 beside the scalar one of main, and a new scalar one with the id 10 in place of main's
+statement ok
+CREATE OR REPLACE MACRO dev.table_first(x) AS TABLE SELECT x + 100 AS y
+
+statement ok
+CREATE MACRO dev.scalar_first(x) AS x + 100
+
+statement ok
+BEGIN
+
+foreach schema main s
+
+statement ok
+DROP MACRO dev.{schema}.of_schemas
+
+endloop
+
+statement ok
+COMMIT
+
+# the new macros take the ids 11 and 12, the table calls that of the schema s
+foreach schema main s
+
+statement ok
+CREATE MACRO dev.{schema}.fresh(x) AS x + 100
+
+endloop
+
+statement ok
+CREATE TABLE dev.calls (i INTEGER DEFAULT s.fresh(1))
+
+statement ok
+DETACH dev
+
+statement ok
+COMMENT ON TABLE dl.beside IS 'main'
+
+statement ok
+CREATE OR REPLACE MACRO dl.table_first(x) AS TABLE SELECT x + 200 AS y
+
+statement ok
+CREATE TABLE dl.of_main (i INTEGER DEFAULT s.of_schemas(1))
+
+statement ok
+CREATE MACRO dl.fresh(x) AS x + 200
+
+query TITTTTT
+SELECT unit, table_id, table_name, branch_change, main_change, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
+----
+macro	2	of_schemas	dropped_scalar_macro	created_table	[main]	[3]
+macro	3	of_schemas	dropped_scalar_macro	created_table	[main]	[2]
+macro	4	table_first	dropped_table_macro	dropped_table_macro	[main]	[9]
+table	8	beside	altered_table	altered_table	[main]	[5, 6, 10]
+macro	9	table_first	created_table_macro	created_table_macro	[main]	[4]
+macro	11	fresh	created_scalar_macro	created_scalar_macro	[main]	[]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {8: 'main', 5: 'main', 6: 'main'})
+----
+Cannot merge branch "dev", macro 6 cannot take main alone: snapshot 11 of the branch gave its name to macro 10, which has no answer 'main'
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {8: 'main', 5: 'main', 6: 'main', 10: 'main', 4: 'main', 9: 'main', 2: 'main', 3: 'main', 11: 'main'})
+----
+9	14	{}	NULL	{main=[5, 6, 8]}
+10	15	{}	NULL	{main=[4, 9]}
+11	16	{}	NULL	{main=[10]}
+12	17	{}	NULL	{main=[2, 3]}
+13	18	{}	NULL	{main=[11]}
+14	19	{scalar_macros_created=[s.fresh]}	NULL	{}
+15	20	{tables_created=[main.calls]}	NULL	{}
+
+query IIIIIII
+SELECT dl.table_first(1), (SELECT y FROM dl.table_first(1)), dl.scalar_first(1), (SELECT y FROM dl.scalar_first(1)),
+    dl.main.fresh(1), dl.s.fresh(1), dl.s.of_schemas(1)
+----
+2	201	2	2	201	101	2
+
+foreach name calls of_main
+
+statement ok
+INSERT INTO dl.{name} DEFAULT VALUES
+
+endloop
+
+query II
+SELECT (SELECT i FROM dl.calls), (SELECT i FROM dl.of_main)
+----
+101	2
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

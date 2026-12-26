@@ -511,7 +511,7 @@ public:
 	string DeleteFiles(TableIndex table_id, const DuckLakeBranchChain &chain) const;
 	//! The chain a read names, the attached chain when it names none
 	const DuckLakeBranchChain &ReadChain(optional_ptr<const DuckLakeBranchChain> chain) const;
-	//! Adds the delete events the selected files lack in the view of the chain, on the branch of the commit
+	//! Adds the delete events the selected files lack in the view of the chain, on the attached branch of the chain
 	static string FileEndEvents(const DuckLakeBranchChain &chain, const string &visibility_table,
 	                            const string &file_id_column, const string &filter_column, const string &id_list,
 	                            const string &snapshot);
@@ -576,8 +576,9 @@ public:
 	//! Whether the result contains a column with the given name
 	static bool ResultHasColumn(QueryResult &result, const string &name);
 
-	//! Get the catalog information for a specific snapshot
-	virtual DuckLakeCatalogInfo GetCatalogForSnapshot(DuckLakeSnapshot snapshot);
+	//! Get the catalog information for a specific snapshot of the given chain, of the attached chain without one
+	virtual DuckLakeCatalogInfo GetCatalogForSnapshot(DuckLakeSnapshot snapshot,
+	                                                  optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
 	//! Transaction-free build of the catalog snapshot. Caller supplies a snapshot-aware query
 	//! executor (responsible for `{METADATA_CATALOG}` / `{SNAPSHOT_ID}` substitution) plus the
 	//! data path and separator used for resolving stored relative paths, the rows are those of the chain
@@ -633,7 +634,7 @@ public:
 	//! was asked for if the snapshot was expired
 	DuckLakeSnapshot GetTableCreationSnapshot(TableIndex table_id, idx_t schema_version);
 	//! The snapshot that loads a table at a schema version, on a branch its own, that of the fork or of a version row
-	DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version, idx_t registrar = 0);
+	DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version, idx_t registrar);
 	//! The statement that finds it for a branch, the given snapshot stands before the fork and the version rows
 	static string VersionSnapshotSql(const DuckLakeBranchChain &chain, TableIndex table_id, idx_t schema_version,
 	                                 idx_t registrar, optional_ptr<const DuckLakeSnapshot> snapshot);
@@ -666,11 +667,10 @@ public:
 	static string InsertValuesSql(const string &table_name, const vector<string> &values);
 	//! The inserts of the given rows into the given table, in batches
 	static string InsertValuesIntoSql(const string &qualified_table_name, const vector<string> &values);
-	virtual identifier_set_t GetInlinedTableNames(TableIndex table_id);
-	//! The registered inlined data tables of a table in the chain of an attached branch
-	vector<DuckLakeInlinedTableInfo> GetRegisteredInlinedTables(TableIndex table_id);
-	//! The inlined data tables of a table at a snapshot: the tables that the catalog entry of the table holds, without
-	//! the tables that another attach dropped
+	//! The registered inlined data tables of a table at a snapshot that this transaction sees, the oldest first
+	vector<DuckLakeInlinedTableInfo> GetRegisteredInlinedTables(TableIndex table_id, DuckLakeSnapshot snapshot);
+	//! The inlined data tables of a table at a snapshot: the tables that the catalog entry of the table holds, or the
+	//! registered ones where another attach can have dropped some of them
 	virtual vector<DuckLakeInlinedTableInfo> GetInlinedDataTables(const DuckLakeTableEntry &table,
 	                                                              DuckLakeSnapshot snapshot);
 	//! The files scheduled before an ISO 8601 timestamp (all of them if it is empty) that nothing else refers to
@@ -822,6 +822,8 @@ public:
 	//! The data files and delete files with an event of one of the branches and no event of another branch
 	//! An event of a branch up to its kept snapshot counts as one of another branch
 	DuckLakeBranchFiles ListBranchFiles(const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept);
+	//! Deletes the child rows, options and name maps under ids that only the branches name, kept as in ListBranchFiles
+	string DropBranchChildRows(const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept);
 	//! The listing of the inlined deletion tables the transaction's snapshot shares
 	shared_ptr<const unordered_set<string>> InlinedDeletionTables();
 	//! Also drops the empty inlined data tables of the replaced tables
@@ -1236,8 +1238,15 @@ public:
 	                                        const vector<DuckLakePath> &scheduled_paths,
 	                                        const vector<idx_t> &scheduled_ids, idx_t fork, idx_t offset);
 	//! The statement that reads the version rows of tables or views a branch wrote, on the target above the fork
-	static string MergedVersionRowsQuery(const string &table, const string &id_column, const DuckLakeBranchChain &rows,
-	                                     idx_t target, idx_t fork);
+	static string MergedVersionRowsQuery(const string &kind, const DuckLakeBranchChain &rows, idx_t target, idx_t fork);
+	//! The statements that read the macros a branch made and those a snapshot of the chain shows
+	static string MergedMacrosQuery(const DuckLakeBranchChain &rows);
+	static string MacrosQuery(const DuckLakeBranchChain &chain, idx_t snapshot_id);
+	//! The statement that reads the schemas a branch made, and those the target made above the fork, with their paths
+	static string MergedSchemasQuery(const DuckLakeBranchChain &rows, idx_t target, idx_t fork);
+	//! The statement that reads the names and schemas the given tables or views have at a snapshot of the chain
+	static string EntryNamesQuery(const string &kind, const set<TableIndex> &entries, const DuckLakeBranchChain &chain,
+	                              idx_t snapshot_id);
 	//! The statement that reads the tables in which the branch set a column that allowed NULL to NOT NULL
 	static string MergedNotNullColumnsQuery(const DuckLakeBranchChain &rows);
 	//! The top level columns of a table the target set NOT NULL since the fork, as a query
@@ -1249,6 +1258,9 @@ public:
 	//! The names of the columns of a table the target set NOT NULL since the fork, now and at the fork
 	static string TargetNotNullNamesQuery(TableIndex table_id, const DuckLakeBranchChain &target, idx_t fork,
 	                                      idx_t head);
+	//! The version rows of the columns, comments and keys of tables, with what the source and the target did to each
+	static string BothAlteredRowsQuery(const set<TableIndex> &tables, const DuckLakeBranchChain &source,
+	                                   const DuckLakeBranchChain &target, idx_t fork, idx_t head);
 	//! The columns of a table the target gave another type since the fork, each with its older and its newer type
 	static string TargetRetypedColumnsQuery(TableIndex table_id, const DuckLakeBranchChain &target, idx_t fork,
 	                                        idx_t head);
@@ -1262,6 +1274,9 @@ public:
 	static string DeleteSharedInlinedRowEndsSql(const DuckLakeBranchMerge &merge);
 	//! The statement that reads every schema with its name and the schema it lies in
 	static string SchemaPathsQuery();
+	//! The statement that reads the scalar macros a branch made above a snapshot and the given ones, newest first
+	static string MergedScalarMacrosQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot,
+	                                      const set<MacroIndex> &dropped_macros);
 	//! The data files a branch deleted from or ended, with table, dates, delete file and its newest deletion
 	static string MergedFileChangesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot, idx_t next_file_id);
 	//! The statement that reads the data files a branch ended above a snapshot, each with its table and no delete file
@@ -1321,6 +1336,8 @@ public:
 	static string MoveDeleteFileEndSql(idx_t branch_id, DataFileIndex predecessor, DataFileIndex successor);
 	//! The statement that reads the data file events of a branch
 	static string MergedDataFilesQuery(const DuckLakeBranchChain &rows);
+	//! The statement that reads the options of the tables a branch created, the target holds no version of them
+	static string MergedTableOptionsQuery(const DuckLakeBranchChain &rows, idx_t target);
 	//! The statement that reads the column stats of the given data files in the columns of the stats of a table
 	static string FileColumnStatsQuery(const set<DataFileIndex> &file_ids, bool include_exactness);
 	//! The statement that records the snapshots of a merged branch with the ids they had and the ids they get
@@ -1329,9 +1346,13 @@ public:
 	static string MoveBranchSnapshotsSql(const DuckLakeBranchMerge &merge);
 	//! The statements that give it the other rows of the merged branch, the changes rows as copies
 	static string MoveBranchRowsSql(const DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables);
-	//! The statements that delete what a branch wrote beside its files for the tables a merge leaves out
-	static string LeaveOutBranchTablesSql(idx_t branch_id, const set<TableIndex> &tables,
+	//! The statements that delete what a branch wrote for the tables a merge leaves out besides their files
+	static string LeaveOutBranchTablesSql(const DuckLakeBranchMerge &merge, const set<TableIndex> &tables,
 	                                      const DuckLakeInlinedTables &inlined_tables);
+	//! The statements that delete what a branch wrote for the views, macros and schemas a merge leaves out
+	static string LeaveOutBranchEntriesSql(const DuckLakeBranchMerge &merge);
+	//! The statements that put what a branch made in its own schemas into those of the target
+	static string MergeBranchSchemasSql(const DuckLakeBranchMerge &merge);
 	//! The statements that give the inlined data tables of a rebased branch to the branch that takes its rows
 	string MoveInlinedTablesSql(const DuckLakeBranchMerge &merge,
 	                            const std::function<string(const string &)> &bounded_lock_wait_sql);

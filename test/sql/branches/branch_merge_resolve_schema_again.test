@@ -1,0 +1,250 @@
+# name: test/sql/branches/branch_merge_resolve_schema_again.test
+# description: a schema that the branch dropped and made again takes its answers, and so do two schemas of one commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the schema takes the id 1, its table 2
+statement ok
+CREATE SCHEMA dl.of_fork
+
+statement ok
+CREATE TABLE dl.of_fork.t AS SELECT 'fork' AS side
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# one commit drops the schema and makes it again, 3 with the table 4
+statement ok
+BEGIN
+
+statement ok
+DROP SCHEMA dev.of_fork CASCADE
+
+statement ok
+CREATE SCHEMA dev.of_fork
+
+statement ok
+CREATE TABLE dev.of_fork.t AS SELECT 'dev' AS side
+
+statement ok
+COMMIT
+
+# a schema of the branch that comes again, 5 and then 6 with the table 7
+statement ok
+CREATE SCHEMA dev.twice
+
+statement ok
+DROP SCHEMA dev.twice
+
+statement ok
+CREATE SCHEMA dev.twice
+
+statement ok
+CREATE TABLE dev.twice.t AS SELECT 'dev' AS side
+
+statement ok
+DETACH dev
+
+statement ok
+BEGIN
+
+statement ok
+DROP SCHEMA dl.of_fork CASCADE
+
+statement ok
+CREATE SCHEMA dl.twice
+
+statement ok
+COMMIT
+
+query TITTTTTT
+SELECT unit, table_id, schema_name, table_name, branch_change, main_change, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+table	2	of_fork	t	dropped_table	dropped_table	[main]	[1, 3, 4]
+schema	1	of_fork	NULL	dropped_schema	dropped_schema	[main]	[2, 3, 4]
+schema	5	twice	NULL	created_schema	created_schema	[main]	[]
+schema	5	twice	NULL	dropped_schema	created_schema	[main]	[]
+schema	6	twice	NULL	created_schema	created_schema	[main, both]	[7]
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {2: 'main', 1: 'main', 3: 'main', 4: 'main', 5: 'main', 6: 'both'})
+----
+3	5	{}	NULL	{main=[1, 2, 3, 4]}
+4	6	{}	NULL	{main=[5]}
+5	7	{}	NULL	{main=[5]}
+6	8	{}	NULL	{both=[6]}
+7	9	{tables_created=[twice.t], tables_inserted_into=[7]}	NULL	{}
+
+query TTT
+SELECT schema_name, table_name, (SELECT side FROM dl.twice.t) FROM duckdb_tables() WHERE database_name = 'dl'
+----
+twice	t	dev
+
+# a branch whose one commit makes two schemas and nothing else, main makes both in one commit too
+statement ok
+CALL ducklake_create_branch('dl', 'pair')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pair (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'pair', DATA_INLINING_ROW_LIMIT 0)
+
+foreach catalog pair dl
+
+statement ok
+BEGIN
+
+foreach name left_one right_one
+
+statement ok
+CREATE SCHEMA {catalog}.{name}
+
+endloop
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+DETACH pair
+
+# a later branch drops the schemas of main
+statement ok
+CALL ducklake_create_branch('dl', 'later')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS later (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'later', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name left_one right_one
+
+statement ok
+DROP SCHEMA later.{name}
+
+endloop
+
+statement ok
+DETACH later
+
+query TTTI
+SELECT unit, schema_name, answers, len(tables_in_same_snapshots) FROM ducklake_merge_conflicts('dl', 'pair')
+ORDER BY ALL ASC
+----
+schema	left_one	[main, both]	1
+schema	right_one	[main, both]	1
+
+statement error
+CALL ducklake_merge_branch('dl', 'pair')
+----
+another transaction has created a schema with this name already
+
+# the commit stays whole
+statement error
+CALL ducklake_merge_branch('dl', 'pair', resolve_tables => MAP {9: 'main', 10: 'both'})
+----
+Cannot merge branch "pair", schema 9 cannot take main alone: snapshot 11 of the branch also changed schema 10, which has no answer 'main'
+
+statement ok
+SET VARIABLE answers = (SELECT map_from_entries(list((table_id, 'both'))) FROM ducklake_merge_conflicts('dl', 'pair'))
+
+query IITTI
+SELECT source_snapshot, snapshot, changes, conflict, len(resolved['both'])
+FROM ducklake_merge_branch('dl', 'pair', resolve_tables => getvariable('answers'))
+----
+11	14	{}	NULL	2
+
+query TI
+SELECT schema_name, count(*) FROM meta.ducklake_schema GROUP BY ALL ORDER BY ALL ASC
+----
+left_one	1
+main	1
+of_fork	1
+right_one	1
+twice	1
+
+# the merged commit made no schema on main, so the drops of the later branch meet nothing
+query IITT
+SELECT source_snapshot, snapshot, map_keys(changes), conflict FROM ducklake_merge_branch('dl', 'later')
+----
+13	16	[schemas_dropped]	NULL
+14	17	[schemas_dropped]	NULL
+
+query T
+SELECT schema_name FROM duckdb_schemas() WHERE database_name = 'dl' ORDER BY ALL
+----
+main
+twice
+
+# a commit that drops one schema and makes one inside another, main drops these two in one commit
+statement ok
+CREATE SCHEMA dl.second_one
+
+statement ok
+CALL ducklake_create_branch('dl', 'mixed')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS mixed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'mixed', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+DROP SCHEMA mixed.second_one
+
+statement ok
+CREATE SCHEMA mixed.twice.inner_one
+
+statement ok
+COMMIT
+
+statement ok
+DETACH mixed
+
+statement ok
+BEGIN
+
+foreach name second_one twice
+
+statement ok
+DROP SCHEMA dl.{name} CASCADE
+
+endloop
+
+statement ok
+COMMIT
+
+query TITTTT
+SELECT unit, table_id, schema_name, branch_change, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', 'mixed')
+----
+schema	13	second_one	dropped_schema	[main]	[14]
+schema	14	twice.inner_one	created_schema	[main]	[13]
+
+query TTT
+SELECT changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'mixed', resolve_tables => MAP {13: 'main', 14: 'main'})
+----
+{}	NULL	{main=[13, 14]}
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

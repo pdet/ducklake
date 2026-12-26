@@ -1,0 +1,130 @@
+# name: test/sql/branches/branch_merge_resolve_schema_reset.test
+# description: a schema of the commits that a reset kept takes its answer, one of the undone commits needs none
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the schemas take the ids 1 and 2
+foreach name kept undone
+
+statement ok
+CREATE SCHEMA dl.{name}
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the kept commits make the schema 3 with the table 4, drop one and make 5, the undone ones make 6 with the table 7
+statement ok
+CREATE SCHEMA dev.shared
+
+statement ok
+CREATE TABLE dev.shared.early AS SELECT 'dev' AS side
+
+statement ok
+DROP SCHEMA dev.kept
+
+statement ok
+CREATE SCHEMA dev.apart
+
+statement ok
+CREATE SCHEMA dev.gone
+
+statement ok
+CREATE TABLE dev.gone.t AS SELECT 'dev' AS side
+
+statement ok
+DROP SCHEMA dev.undone
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# behind the reset a table in the kept schema, id 8
+statement ok
+CREATE TABLE dev.shared.late AS SELECT 'dev' AS side
+
+statement ok
+DETACH dev
+
+foreach name shared apart gone
+
+statement ok
+CREATE SCHEMA dl.{name}
+
+endloop
+
+foreach name kept undone
+
+statement ok
+CREATE TABLE dl.{name}.fresh AS SELECT 'main' AS side
+
+endloop
+
+query TITTT
+SELECT unit, table_id, schema_name, answers, tables_in_same_snapshots FROM ducklake_merge_conflicts('dl', 'dev')
+----
+schema	3	shared	[main, both]	[4, 8]
+schema	1	kept	[main]	[]
+schema	5	apart	[main, both]	[]
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {3: 'both', 5: 'main', 1: 'main'})
+----
+3	10	{}	NULL	{both=[3]}
+4	11	{tables_created=[shared.early], tables_inserted_into=[4]}	NULL	{}
+5	12	{}	NULL	{main=[1]}
+6	13	{}	NULL	{main=[5]}
+7	14	{tables_created=[shared.late], tables_inserted_into=[8]}	NULL	{}
+
+query TT
+SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY ALL
+----
+kept	fresh
+shared	early
+shared	late
+undone	fresh
+
+query TT
+SELECT (SELECT side FROM dl.shared.early), (SELECT side FROM dl.shared.late)
+----
+dev	dev
+
+include test/template/branch_catalog_row_ends.test_template
+
+query TITIITI
+FROM catalog_row_ends WHERE kind = 'schema' ORDER BY ALL
+----
+schema	0	main	0	0	NULL	NULL
+schema	1	kept	0	1	NULL	NULL
+schema	2	undone	0	2	NULL	NULL
+schema	9	shared	0	5	NULL	NULL
+schema	10	apart	0	6	NULL	NULL
+schema	11	gone	0	7	NULL	NULL
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

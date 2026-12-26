@@ -23,6 +23,7 @@
 #include "common/ducklake_snapshot.hpp"
 #include "storage/ducklake_inlined_data.hpp"
 #include "duckdb/parser/parsed_expression.hpp"
+#include "duckdb/common/enums/catalog_type.hpp"
 #include "duckdb/common/enums/order_type.hpp"
 
 namespace duckdb {
@@ -445,13 +446,13 @@ struct DuckLakeMergedSnapshot {
 	string changes_made;
 	//! The first commit of the target since the fork that the snapshot cannot follow, empty without one
 	string conflict;
-	//! The table that conflict stands on without an answer, unset for a rule that no answer of a call reaches
-	TableIndex conflict_table;
+	//! The entry that conflict stands on without an answer, empty for a rule that no answer reaches
+	string conflict_entry;
 	//! The files the snapshot added that the merge writes again: those that hold snapshot ids, those that name one
 	//! and the delete files that give up rows or take in the rows of a delete file of the target. A file counts as well
 	//! where an answer leaves out every row of it, which the plan does not read
 	idx_t rewritten_files = 0;
-	//! The tables the snapshot changed that have an answer of the call, by answer
+	//! The tables, views, macros and schemas the snapshot changed that have an answer of the call, by answer
 	map<DuckLakeMergeAnswer, set<TableIndex>> resolved;
 	//! Whether changes_made is not the list of the snapshot any more, an answer took changes out of it or added some
 	bool changes_answered = false;
@@ -684,19 +685,36 @@ struct DuckLakeMergedInlinedTable {
 
 //! What a merge or a rebase with answers keeps from its call for the attempts of its commit
 struct DuckLakeMergeCall {
-	//! The answers the call applied, by table
+	//! The answers the call applied, by id
 	map<TableIndex, DuckLakeMergeAnswer> answers;
 	//! The newest snapshot of the branch the plan of the call read
 	idx_t head = 0;
 };
 
-//! What a conflict of a merge is about: a table, a data file, or neither of them
-enum class DuckLakeMergeConflictUnit : uint8_t { TABLE, DATA_FILE, OTHER };
+//! What a conflict of a merge is about
+enum class DuckLakeMergeConflictUnit : uint8_t { TABLE, DATA_FILE, VIEW, MACRO, SCHEMA, OTHER };
 
 //! A rule that sets snapshots of a merged branch against commits of the target, one per unit and rule
 struct DuckLakeMergeConflict {
+	static const char *UnitName(DuckLakeMergeConflictUnit unit) {
+		switch (unit) {
+		case DuckLakeMergeConflictUnit::TABLE:
+			return "table";
+		case DuckLakeMergeConflictUnit::DATA_FILE:
+			return "data file";
+		case DuckLakeMergeConflictUnit::VIEW:
+			return "view";
+		case DuckLakeMergeConflictUnit::MACRO:
+			return "macro";
+		case DuckLakeMergeConflictUnit::SCHEMA:
+			return "schema";
+		default:
+			return "other";
+		}
+	}
+
 	DuckLakeMergeConflictUnit unit = DuckLakeMergeConflictUnit::OTHER;
-	//! The table of the rule or of the data file, and the data file
+	//! The table, view, macro or schema of the rule or the table of the data file, and the data file
 	TableIndex table_id;
 	DataFileIndex data_file_id;
 	//! The text of the rule as the conflict of a snapshot names it
@@ -714,14 +732,24 @@ struct DuckLakeMergeConflict {
 	//! The snapshots of the branch that show it, oldest first, and how many they are
 	vector<idx_t> source_snapshots;
 	idx_t snapshots = 0;
-	//! The answers the table can take by this conflict
+	//! The answers its table, view, macro or schema can take by this conflict
 	vector<string> answers;
-	//! The other tables in the same snapshots of the branch, directly or through other tables
+	//! The others that take main with it, for snapshots of the branch they share, a name, a call or their schema
 	vector<TableIndex> tables_in_same_snapshots;
-	//! What main leaves out for all these tables: the snapshots that changed them and the files the branch added
+	//! What main leaves out for all of these: the snapshots that changed them and the files the branch added
 	idx_t left_out_snapshots = 0;
 	idx_t left_out_data_files = 0;
 	idx_t left_out_delete_files = 0;
+};
+
+//! The name a merged branch gave to an entry, with the path of its schema
+struct DuckLakeMergedEntryName {
+	CatalogType type = CatalogType::INVALID;
+	//! The schema that holds it, unset for a schema at the top
+	SchemaIndex schema_id;
+	//! For a schema its own path, which has no other name
+	string schema_key;
+	Identifier name;
 };
 
 //! A branch that a commit merges into the branch it continues from, or rebases onto the head of that branch
@@ -730,6 +758,8 @@ struct DuckLakeBranchMerge {
 	DuckLakeBranchInfo branch;
 	//! The rows the merge replays, those of the branch and the commits a reset kept on a row without a name
 	DuckLakeBranchChain source = DuckLakeBranchChain::Main();
+	//! What the branch reads, these rows and those of the target up to the fork
+	DuckLakeBranchChain chain = DuckLakeBranchChain::Main();
 	//! Whether the commit rebases the branch
 	bool rebase = false;
 	//! The branch that takes the rows of the branch
@@ -753,7 +783,7 @@ struct DuckLakeBranchMerge {
 	vector<DuckLakeMergedInlinedTable> inlined_tables;
 	//! The rewrites of the target that ended a data file the branch deleted from or ended
 	vector<DuckLakeMergedRewrite> rewrites;
-	//! The answers of the call by table: the plan leaves out the tables that take main and matches the conflicts
+	//! The answers of the call by id: the plan leaves out what takes main and matches the conflicts
 	map<TableIndex, DuckLakeMergeAnswer> answers;
 	//! Whether a commit attempt plans the merge with the answers its call applied
 	bool commit_attempt = false;
@@ -764,9 +794,21 @@ struct DuckLakeBranchMerge {
 	//! The tables with the answer both that the target altered since the fork, each with the columns whose bounds in
 	//! the files of the branch do not hold at their new type
 	map<TableIndex, set<FieldIndex>> target_altered_tables;
-	//! The tables the target dropped since the fork, each with the commit that dropped it, kept for the list and
-	//! for a merge with answers
-	map<TableIndex, idx_t> dropped_tables;
+	//! The tables both sides altered since the fork, of a merge with answers those with an answer for both sides
+	set<TableIndex> both_altered_tables;
+	//! The entries the target dropped since the fork, each with its commit, kept for the list and for the answers
+	map<TableIndex, idx_t> dropped_entries;
+	//! The newest names of the tables, views, macros and schemas the branch created or renamed, kept for the list
+	map<TableIndex, DuckLakeMergedEntryName> branch_names;
+	//! The tables, the views, the macros and the schemas that take main, set by the plan
+	set<TableIndex> left_out_tables;
+	set<TableIndex> left_out_views;
+	set<TableIndex> left_out_macros;
+	set<TableIndex> left_out_schemas;
+	//! The schemas the branch made that become one with a schema of the target, set by the plan
+	map<TableIndex, TableIndex> merged_schemas;
+	//! The tables that take main that the branch created, altered, renamed or dropped
+	set<TableIndex> left_out_catalog_tables;
 	//! The tables that take both in which both sides deleted one row of a data file inlined, the target keeps its date
 	set<TableIndex> shared_deletion_tables;
 	//! The tables that take both in which both sides deleted one inlined row, the target keeps its date as well
@@ -776,23 +818,18 @@ struct DuckLakeBranchMerge {
 	//! The data files the target ended since the fork that the branch ended as well, the end of the target stands
 	set<DataFileIndex> left_out_ends;
 
-	//! The tables the call gives one answer
-	set<TableIndex> TablesWithAnswer(DuckLakeMergeAnswer given) const {
-		set<TableIndex> tables;
+	//! The tables, views, macros and schemas the call gives one answer
+	set<TableIndex> EntriesWithAnswer(DuckLakeMergeAnswer given) const {
+		set<TableIndex> entries;
 		for (const auto &answer : answers) {
 			if (answer.second == given) {
-				tables.insert(answer.first);
+				entries.insert(answer.first);
 			}
 		}
-		return tables;
+		return entries;
 	}
 
-	//! The tables the answers of the call leave out of the merge, those that take main
-	set<TableIndex> LeftOutTables() const {
-		return TablesWithAnswer(DuckLakeMergeAnswer::MAIN);
-	}
-
-	//! The tables whose answer keeps the changes of both sides
+	//! The tables and schemas whose answer keeps the changes of both sides
 	set<TableIndex> PassedTables() const {
 		set<TableIndex> tables;
 		for (const auto &answer : answers) {
@@ -843,6 +880,17 @@ struct DuckLakeBranchMerge {
 	//! Whether the target altered a table since the fork that keeps the rows of both sides
 	bool TargetAltered(TableIndex table_id) const {
 		return target_altered_tables.find(table_id) != target_altered_tables.end();
+	}
+
+	//! Whether both sides altered a table since the fork that can keep the rows of both
+	bool BothAltered(TableIndex table_id) const {
+		return both_altered_tables.find(table_id) != both_altered_tables.end();
+	}
+
+	//! Whether a rebase moves an inlined data table: not of a table that takes main, and not an empty one of a table
+	//! both sides altered, whose columns can be those of no snapshot any more
+	bool MovesInlinedTable(const DuckLakeMergedInlinedTable &table) const {
+		return !LeavesOut(table.table_id) && (table.holds_rows || !BothAltered(table.table_id));
 	}
 
 	//! Whether the target altered the table since the branch wrote its inlined rows, also before an earlier rebase
