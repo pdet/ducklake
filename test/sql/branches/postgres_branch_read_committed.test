@@ -597,5 +597,7 @@ SELECT (SELECT COUNT(*) FROM dl.t AT (VERSION => 'reread')), (SELECT COUNT(*) FR
 statement ok con1
 ROLLBACK
 
+include test/template/branch_name_replaced.test_template
+
 statement ok
 DETACH dl

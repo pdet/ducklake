@@ -222,3 +222,38 @@ SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'reread')),
 
 statement ok con1
 ROLLBACK
+
+include test/template/branch_name_replaced.test_template
+
+# a dry run finds the branch as a listing does, a later listing does not change that, a cherry pick is refused as well
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true)
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'dev', version => 3)
+
+statement ok con2
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok con2
+INSERT INTO at_dev.t VALUES (4)
+
+query I con1
+SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name = 'dev'
+----
+1
+
+statement error con1
+CALL ducklake_cherry_pick('dl', 'dev', 4)
+----
+attempting to use branch with name dev - but another transaction has dropped, merged, rebased or reset it already
+
+statement ok con1
+ROLLBACK

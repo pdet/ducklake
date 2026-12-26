@@ -344,6 +344,26 @@ SELECT parent_branch_snapshot FROM ducklake_branches('rest_lake') WHERE branch_n
 ----
 1
 
+# a reset between the listing of the client and its drop, which is refused at the call
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_branches('lake') WHERE branch_name = 'beside'
+----
+1
+
+statement ok rest_db:rest_server_con
+CALL ducklake_reset_branch('rest_lake', 'beside', version => 0)
+
+statement error con1
+CALL ducklake_drop_branch('lake', 'beside')
+----
+Transaction conflict - attempting to use branch with name beside - but another transaction has dropped, merged, rebased or reset it already
+
+statement ok con1
+ROLLBACK
+
 statement ok
 DETACH lake
 

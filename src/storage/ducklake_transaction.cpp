@@ -2485,6 +2485,7 @@ void DuckLakeTransaction::CreateBranch(const string &name, const string &from_br
 	if (!named) {
 		throw InvalidInputException("A branch with the name \"%s\" does not exist", from_branch);
 	}
+	CheckNamedBranch(branches, *named);
 	auto chain = DuckLakeBranchChain::Resolve(branches, named->branch_id);
 	// refuses a source whose row is gone or holds another name
 	auto check_source_row = [&](const vector<DuckLakeBranchInfo> &rows) {
@@ -2516,7 +2517,19 @@ const DuckLakeBranchInfo &DuckLakeTransaction::LoadNamedBranch(const string &nam
 	if (!committed) {
 		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
 	}
+	CheckNamedBranch(branches, *committed);
 	return *committed;
+}
+
+void DuckLakeTransaction::CheckNamedBranch(const vector<DuckLakeBranchInfo> &branches,
+                                           const DuckLakeBranchInfo &branch) {
+	auto first_id = named_branches.emplace(branch.name, branch.branch_id).first->second;
+	auto first = DuckLakeBranchChain::FindBranch(branches, first_id);
+	// two rows written by hand can share a name
+	if (first_id != branch.branch_id && (!first || !StringUtil::CIEquals(first->name, branch.name))) {
+		DuckLakeTransactionState::ThrowNameConflict(branch.name, "use branch",
+		                                            "dropped, merged, rebased or reset it already");
+	}
 }
 
 const DuckLakeBranchInfo &DuckLakeTransaction::LoadCommittedBranch(const string &name, const char *change,
@@ -2537,6 +2550,7 @@ const DuckLakeBranchInfo &DuckLakeTransaction::LoadCommittedBranch(const string 
 		// the row of main under another name
 		throw InvalidInputException("The main branch cannot be %s", change);
 	}
+	CheckNamedBranch(branches, *committed);
 	return *committed;
 }
 
@@ -2968,6 +2982,7 @@ vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
 	}
 	for (auto &branch : GetMetadataManager().LoadBranches()) {
 		if (!DuckLakeBranchChain::FindBranch(state->dropped_branches, branch.branch_id)) {
+			named_branches.emplace(branch.name, branch.branch_id);
 			result.push_back(std::move(branch));
 		}
 	}

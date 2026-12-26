@@ -581,6 +581,8 @@ private:
 	unique_ptr<DuckLakeSnapshot> FindBranchSnapshot(const DuckLakeBranchChain &chain, const string &branch_name,
 	                                                optional_ptr<const BoundAtClause> at_clause, const char *action,
 	                                                unique_ptr<DuckLakeSnapshot> &head);
+	//! Notes the branch that the transaction first found under a name, fails for another one that took the name since
+	void CheckNamedBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
 	//! Loads the branches and returns the committed one of the name, fails for a name none has
 	const DuckLakeBranchInfo &LoadNamedBranch(const string &name, vector<DuckLakeBranchInfo> &branches);
 	//! Loads the branches and returns the committed one a drop or a reset names, fails for main, an unknown name or id
@@ -697,6 +699,8 @@ private:
 	//! What the committed tags and the committed branches answered for the names this transaction changed
 	case_insensitive_map_t<optional_idx> committed_tag_names;
 	case_insensitive_map_t<optional_idx> committed_branch_names;
+	//! The id of the branch that a listing or a call first found under each name
+	case_insensitive_map_t<idx_t> named_branches;
 	//! The snapshots the transaction expired, which its commit records in the snapshot changes
 	set<idx_t> expired_snapshot_ids;
 	//! The ducklake_add_data_files calls of one statement add their name maps in parallel while scans look them up
