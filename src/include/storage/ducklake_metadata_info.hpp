@@ -592,6 +592,8 @@ struct DuckLakeMergedInlinedTable {
 	optional_idx after;
 	//! Whether the table holds a row the merge reads, a table without one goes with the branch
 	bool holds_rows = false;
+	//! The top level columns of the table, read by the check of its columns
+	vector<Identifier> columns;
 };
 
 //! How a call of a merge answers the conflicts of a table: main leaves out what the branch did to it, both keeps it
