@@ -1,0 +1,418 @@
+# name: test/sql/transaction/transaction_conflicts_flushed_deletions.test
+# description: a flush of inlined deletions conflicts with a change of the same data file and with no insert or alter
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET immediate_transaction_mode=true
+
+# two data files of 100 rows, each scene deletes one more row of the first and flushes this deletion
+statement ok
+CREATE TABLE dl.t AS SELECT i AS id, i AS v FROM range(100) r(i)
+
+statement ok
+INSERT INTO dl.t SELECT i, i FROM range(100, 200) r(i)
+
+statement ok
+DELETE FROM dl.t WHERE id = 0
+
+# an insert is open while another connection flushes
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t SELECT i, i FROM range(200, 250) r(i)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok con1
+COMMIT
+
+query III
+SELECT count(*), min(id), max(id) FROM dl.t
+----
+249	1	249
+
+# and a flush is open while another connection inserts
+statement ok
+DELETE FROM dl.t WHERE id = 1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+INSERT INTO dl.t SELECT i, i FROM range(250, 300) r(i)
+
+statement ok con1
+COMMIT
+
+query III
+SELECT count(*), min(id), max(id) FROM dl.t
+----
+298	2	299
+
+# the lists of these snapshots name a flush and no delete
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 2 ORDER BY snapshot_id
+----
+3	{inlined_delete=[1]}
+4	{flushed_inlined=[1]}
+5	{tables_inserted_into=[1]}
+6	{inlined_delete=[1]}
+7	{tables_inserted_into=[1]}
+8	{flushed_inlined=[1]}
+
+# a flush lands beside a new column, whose default the rows of the file with the deletion show
+statement ok
+DELETE FROM dl.t WHERE id = 2
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN w INTEGER DEFAULT 7
+
+statement ok con1
+COMMIT
+
+query IIII
+SELECT count(*), min(id), max(id), sum(w) FROM dl.t
+----
+297	3	299	2079
+
+# a delete in the second data file lands beside a flush of the first, in both orders
+statement ok
+DELETE FROM dl.t WHERE id = 3
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dl.t WHERE id BETWEEN 100 AND 119
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok con1
+COMMIT
+
+statement ok
+DELETE FROM dl.t WHERE id = 4
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+DELETE FROM dl.t WHERE id BETWEEN 120 AND 139
+
+statement ok con1
+COMMIT
+
+query III
+SELECT count(*), min(id), count(*) FILTER (WHERE id BETWEEN 100 AND 199) FROM dl.t
+----
+255	5	60
+
+# a delete of other rows of the first data file does not, it would write its delete file without the flushed row
+statement ok
+DELETE FROM dl.t WHERE id = 5
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dl.t WHERE id BETWEEN 40 AND 59
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "\d+" - but another transaction has deleted from it.*
+
+statement ok
+DELETE FROM dl.t WHERE id = 6
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+DELETE FROM dl.t WHERE id BETWEEN 40 AND 59
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "\d+" - but another transaction has deleted from it.*
+
+query III
+SELECT count(*), min(id), count(*) FILTER (WHERE id BETWEEN 40 AND 59) FROM dl.t
+----
+233	7	0
+
+# a deletion made and flushed behind the begin of a delete or a merge of files is found in its delete file
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dl.t WHERE id BETWEEN 60 AND 79
+
+statement ok
+DELETE FROM dl.t WHERE id = 7
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "\d+" - but another transaction has deleted from it.*
+
+query III
+SELECT count(*), min(id), count(*) FILTER (WHERE id BETWEEN 60 AND 79) FROM dl.t
+----
+232	8	20
+
+statement ok
+CREATE TABLE dl.m AS SELECT i AS id FROM range(20) r(i)
+
+statement ok
+INSERT INTO dl.m SELECT i FROM range(20, 40) r(i)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_adjacent_files('dl', 'm')
+
+statement ok
+DELETE FROM dl.m WHERE id = 5
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'm')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to compact file with index "\d+" - but another transaction has deleted from it.*
+
+query II
+SELECT count(*), count(*) FILTER (WHERE id = 5) FROM dl.m
+----
+39	0
+
+# two flushes of one deletion write a delete file each for its data file, the second one is refused
+statement ok
+DELETE FROM dl.m WHERE id = 6
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_flush_inlined_data('dl', table_name => 'm')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'm')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "\d+" - but another transaction has deleted from it.*
+
+# nor does a flush of inlined rows and a deletion land beside a delete in the data file of the deletion
+statement ok
+INSERT INTO dl.m VALUES (40)
+
+statement ok
+DELETE FROM dl.m WHERE id = 7
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_flush_inlined_data('dl', table_name => 'm')
+
+statement ok
+DELETE FROM dl.m WHERE id BETWEEN 8 AND 19
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "\d+" - but another transaction has deleted from it.*
+
+query III
+SELECT count(*), count(*) FILTER (WHERE id < 20), max(id) FROM dl.m
+----
+26	5	40
+
+# a flush of a table that is dropped beside it
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'm')
+
+statement ok
+DELETE FROM dl.m WHERE id = 4
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_flush_inlined_data('dl', table_name => 'm')
+
+statement ok
+DROP TABLE dl.m
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to flush inline data with index "\d+" - but another transaction has dropped it.*
+
+# a delete of an inlined row does not land beside a flush that moves the row to a data file
+statement ok
+CREATE TABLE dl.r AS SELECT i AS id FROM range(3) r(i)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dl.r WHERE id = 0
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'r')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from table with index "\d+" - but another transaction has flushed the inlined data.*
+
+query II
+SELECT count(*), min(id) FROM dl.r
+----
+3	0
+
+# a transaction that inserts, deletes and flushes earlier deletions lists each
+statement ok
+DELETE FROM dl.t WHERE id = 8
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t SELECT i, i, i FROM range(300, 320) r(i)
+
+statement ok
+DELETE FROM dl.t WHERE id BETWEEN 150 AND 169
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+COMMIT
+
+query T
+SELECT changes FROM ducklake_snapshots('dl') ORDER BY snapshot_id DESC LIMIT 1
+----
+{tables_inserted_into=[1], tables_deleted_from=[1], flushed_inlined=[1]}
+
+query III
+SELECT count(*), min(id), count(*) FILTER (WHERE id BETWEEN 150 AND 169) FROM dl.t
+----
+231	9	0
+
+# where both are in one data file the flush writes one delete file, which counts as the delete
+statement ok
+DELETE FROM dl.t WHERE id = 9
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.t WHERE id BETWEEN 80 AND 99
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+COMMIT
+
+query T
+SELECT changes FROM ducklake_snapshots('dl') ORDER BY snapshot_id DESC LIMIT 1
+----
+{tables_deleted_from=[1]}
+
+query III
+SELECT count(*), min(id), count(*) FILTER (WHERE id BETWEEN 80 AND 99) FROM dl.t
+----
+210	10	0
+
+# a flush is listed beside inlined changes of its transaction, so a rewrite that is open beside it finds the deletion
+statement ok
+INSERT INTO dl.t VALUES (320, 320, 320)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+DELETE FROM dl.t WHERE id = 10
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.t WHERE id IN (200, 320)
+
+statement ok
+INSERT INTO dl.t VALUES (321, 321, 321)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+COMMIT
+
+query T
+SELECT changes FROM ducklake_snapshots('dl') ORDER BY snapshot_id DESC LIMIT 1
+----
+{inlined_insert=[1], inlined_delete=[1], flushed_inlined=[1]}
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to compact file with index "\d+" - but another transaction has deleted from it.*
+
+query IIII
+SELECT count(*), min(id), max(id), count(*) FILTER (WHERE id IN (10, 200, 320)) FROM dl.t
+----
+209	11	321	0
+
+statement ok
+DETACH dl

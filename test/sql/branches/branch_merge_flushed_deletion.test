@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_flushed_deletion.test
-# description: a branch insert meets a flush of main, whose snapshot records the deletion it wrote to a file as a delete
+# description: a branch lands beside a flush of main, which moves deletions from before the fork to a delete file
 # group: [branches]
 
 require ducklake
@@ -54,7 +54,7 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev
 6	7	NULL
 7	8	NULL
 
-# the flush writes the deletion of snapshot 5 to a delete file: no row changes, its snapshot records a delete
+# the flush writes the deletion of snapshot 5 to a delete file: no row changes, its snapshot records a flush
 statement ok
 CALL ducklake_flush_inlined_data('dl')
 
@@ -64,29 +64,210 @@ ORDER BY snapshot_id
 ----
 5	inlined_delete:1
 6	created_branch:"dev"
-7	deleted_from_table:1
+7	inline_flush:1
 
 query II
 SELECT (SELECT count(*) FROM dl.t AT (VERSION => 6)), (SELECT count(*) FROM dl.t)
 ----
 39	39
 
-# the insert into t meets the flush as an insert meets a delete, the insert into u does not
+# both inserts land beside it
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
 ----
-6	8	snapshot 7 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
+6	8	NULL
 7	9	NULL
 
-statement error
-CALL ducklake_merge_branch('dl', 'dev')
+query III
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.u), (SELECT count(*) FROM ducklake_branches('dl'))
 ----
-<REGEX>:.*attempting to merge branch "dev" - but its snapshot 6 meets snapshot 7 of main - attempting to insert into table with index "1" - but another transaction has deleted from it.*
+79	80	1
+
+# a table with two data files of 40 rows, the deletion of row 0 in the first is inlined at snapshot 14
+statement ok
+CREATE TABLE dl.w (i INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO dl.w SELECT i, 0 FROM range(40) r(i)
+
+statement ok
+INSERT INTO dl.w SELECT i, 0 FROM range(40, 80) r(i)
+
+statement ok
+DELETE FROM dl.w WHERE i = 0
+
+# the branch deletes, updates and inserts in a commit each, main moves its deletion to a delete file behind the fork
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.w WHERE i IN (1, 41)
+
+statement ok
+CHECKPOINT dl
+
+statement ok
+UPDATE dev.w SET v = 1 WHERE i = 2
+
+statement ok
+INSERT INTO dev.w VALUES (100, 2)
+
+query IIIII
+SELECT count(*), min(i), max(i), sum(v), count(*) FILTER (WHERE i IN (0, 1, 41)) FROM dev.w
+----
+78	2	100	3	0
+
+statement ok
+DETACH dev
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 13
+ORDER BY snapshot_id
+----
+14	inlined_delete:3
+15	created_branch:"dev"
+16	inline_flush:3
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+15	17	NULL
+16	18	NULL
+17	19	NULL
+
+query IIIII
+SELECT count(*), min(i), max(i), sum(v), count(*) FILTER (WHERE i IN (0, 1, 41)) FROM dl.w
+----
+78	2	100	3	0
+
+# each deletion shows from its own snapshot on
+query IIIII
+SELECT (SELECT count(*) FROM dl.w AT (VERSION => 13)), (SELECT count(*) FROM dl.w AT (VERSION => 14)),
+    (SELECT count(*) FROM dl.w AT (VERSION => 16)), (SELECT count(*) FROM dl.w AT (VERSION => 17)),
+    (SELECT count(*) FROM dl.w AT (VERSION => 18))
+----
+80	79	79	77	77
 
 query II
-SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+SELECT snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 'w', 14, 19) ORDER BY ALL
 ----
-39	1
+14	0
+17	1
+17	41
+18	2
+
+# main deletes a row of each data file, forks two branches, deletes row 4 behind the forks and flushes all three
+statement ok
+DELETE FROM dl.w WHERE i IN (3, 43)
+
+statement ok
+CALL ducklake_create_branch('dl', 'other')
+
+statement ok
+CALL ducklake_create_branch('dl', 'same')
+
+statement ok
+DELETE FROM dl.w WHERE i = 4
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS same (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'same', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM same.w WHERE i = 5
+
+query I
+SELECT count(*) FROM same.w WHERE i BETWEEN 3 AND 5
+----
+1
+
+statement ok
+DETACH same
+
+# the second branch deletes from the second data file, in which main deleted nothing behind the fork
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'other', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM other.w WHERE i = 45
+
+statement ok
+DETACH other
+
+query IIT
+SELECT source_snapshot, snapshot, regexp_replace(conflict, 'index "\d+"', 'index "N"')
+FROM ducklake_merge_branch('dl', 'same', dry_run => true)
+----
+23	26	snapshot 24 of main - attempting to delete from file with index "N" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_merge_branch('dl', 'same')
+----
+<REGEX>:.*attempting to merge branch "same" - but its snapshot 23 meets snapshot 24 of main - attempting to delete from file with index "\d+" - but another transaction has deleted from it.*
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'other')
+----
+22	26	NULL
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i IN (3, 4, 5, 43, 45)) FROM dl.w
+----
+74	1
+
+# a rebase moves the writes of a branch behind such a flush, its delete file takes the deletion of main over
+statement ok
+DELETE FROM dl.w WHERE i = 46
+
+statement ok
+CALL ducklake_create_branch('dl', 'moved')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS moved (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'moved', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM moved.w WHERE i = 47
+
+statement ok
+INSERT INTO moved.w VALUES (101, 3)
+
+statement ok
+DETACH moved
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'moved')
+----
+29	31	NULL
+30	32	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS moved (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'moved', DATA_INLINING_ROW_LIMIT 0)
+
+query III
+SELECT count(*), max(i), count(*) FILTER (WHERE i IN (46, 47)) FROM moved.w
+----
+73	101	0
+
+statement ok
+DETACH moved
+
+query III
+SELECT count(*), max(i), count(*) FILTER (WHERE i IN (46, 47)) FROM dl.w
+----
+73	100	1
 
 statement ok
 DETACH dl

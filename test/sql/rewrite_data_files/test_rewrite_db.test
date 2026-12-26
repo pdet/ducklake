@@ -134,7 +134,7 @@ SET VARIABLE t0_del2 = (SELECT min(snapshot_id) FROM ducklake_snapshots('ducklak
 
 # test_0 last delete snapshot (last delete-related snapshot for table 1)
 statement ok
-SET VARIABLE t0_del3 = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake') WHERE changes::VARCHAR LIKE '%delete%=[1]%' OR changes::VARCHAR LIKE '%inlined_delete=[1]%')
+SET VARIABLE t0_del3 = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake') WHERE changes::VARCHAR LIKE '%delete%=[1]%' OR changes::VARCHAR LIKE '%flushed_inlined=[1]%')
 
 # After first insert: 100 rows
 query I
@@ -187,7 +187,7 @@ SET VARIABLE t1_del2 = (SELECT min(snapshot_id) FROM ducklake_snapshots('ducklak
 
 # test_1 last delete snapshot
 statement ok
-SET VARIABLE t1_del3 = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake') WHERE changes::VARCHAR LIKE '%delete%=[2]%' OR changes::VARCHAR LIKE '%inlined_delete=[2]%')
+SET VARIABLE t1_del3 = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake') WHERE changes::VARCHAR LIKE '%delete%=[2]%' OR changes::VARCHAR LIKE '%flushed_inlined=[2]%')
 
 # After first insert: 100 rows
 query I

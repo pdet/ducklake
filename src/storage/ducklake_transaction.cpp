@@ -1316,7 +1316,16 @@ void DuckLakeTransaction::AddTableChanges(TableIndex table_id, const LocalTableD
                                           TransactionChangeInformation &changes) {
 	bool inserted_data = false;
 	bool flushed_inline_data = false;
-	bool deleted_data = !table_changes.new_delete_files.empty();
+	bool flushed_deletions = false;
+	bool deleted_data = false;
+	for (auto &entry : table_changes.new_delete_files) {
+		for (auto &delete_file : entry.second) {
+			// a flush moves deletions that are committed
+			bool flushed = delete_file.source == DeleteFileSource::FLUSH;
+			flushed_deletions |= flushed;
+			deleted_data |= !flushed;
+		}
+	}
 	for (auto &file : table_changes.new_data_files) {
 		if (!file.begin_snapshot.IsValid()) {
 			inserted_data = true;
@@ -1334,6 +1343,9 @@ void DuckLakeTransaction::AddTableChanges(TableIndex table_id, const LocalTableD
 	}
 	if (flushed_inline_data) {
 		changes.tables_flushed_inlined.insert(table_id);
+	}
+	if (flushed_deletions) {
+		changes.tables_flushed_deletions.insert(table_id);
 	}
 	if (table_changes.new_inlined_data) {
 		changes.tables_inserted_inlined.insert(table_id);

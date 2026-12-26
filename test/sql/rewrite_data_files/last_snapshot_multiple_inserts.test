@@ -92,7 +92,7 @@ select count(*) from test;
 170
 
 # Test previous snapshots are all-right
-# In inline mode, DELETE of 1 row creates an inlined_delete + flushed tables_deleted_from (11 snapshots)
+# In inline mode, DELETE of 1 row creates an inlined_delete + the snapshot of its flush (11 snapshots)
 # In no-inline mode, it goes directly to tables_deleted_from (10 snapshots)
 
 # Verify key snapshot type counts (same in both inline and no-inline mode)
@@ -107,7 +107,7 @@ SELECT count(*) FROM snapshots() WHERE changes::VARCHAR LIKE '%rewrite_delete%=[
 1
 
 # Compute dynamic snapshot IDs for versions that differ between inline/no-inline mode
-# In inline mode: DELETE of 1 row creates inlined_delete + flushed tables_deleted_from (extra snapshot)
+# In inline mode: DELETE of 1 row creates inlined_delete + the snapshot of its flush (extra snapshot)
 # In no-inline mode: DELETE of 1 row goes directly to tables_deleted_from (no extra snapshot)
 
 # s_del3 = 3rd non-rewrite delete (DELETE WHERE key = 120)

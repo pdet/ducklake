@@ -2158,13 +2158,13 @@ map<SchemaIndex, string> DuckLakeMetadataManager::LoadSchemaKeys() {
 string DuckLakeMetadataManager::MergedFileChangesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot,
                                                        idx_t next_file_id) {
 	auto events = ChainConjunct(rows, "event", "snapshot_id");
-	// a delete file that replaced an older one keeps the add event of the first and names its newest deletion
+	// a delete file names its newest deletion, one without that name counts when it was written behind the snapshot
 	return StringUtil::Format(R"(
 SELECT file.data_file_id, event.snapshot_id
 FROM {METADATA_CATALOG}.ducklake_delete_file_visibility event
 JOIN {METADATA_CATALOG}.ducklake_delete_file file ON file.delete_file_id = event.delete_file_id
 WHERE %s AND event.is_delete = FALSE
-  AND (event.snapshot_id > %llu OR file.delete_file_id >= %llu OR COALESCE(file.partial_max, 0) > %llu)
+  AND (event.snapshot_id > %llu OR (file.partial_max IS NULL AND file.delete_file_id >= %llu))
 UNION ALL
 SELECT file.data_file_id, file.partial_max
 FROM {METADATA_CATALOG}.ducklake_delete_file_visibility event
@@ -2175,7 +2175,7 @@ UNION ALL
 SELECT data_file_id, snapshot_id
 FROM {METADATA_CATALOG}.ducklake_file_visibility
 WHERE %s AND is_delete = TRUE AND snapshot_id > %llu;)",
-	                          events, after_snapshot, next_file_id, after_snapshot, events, after_snapshot,
+	                          events, after_snapshot, next_file_id, events, after_snapshot,
 	                          ChainConjunct(rows, "", "snapshot_id"), after_snapshot);
 }
 

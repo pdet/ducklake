@@ -406,8 +406,9 @@ void DuckLakeTransactionState::CheckChangeConflicts(const TransactionChangeInfor
 		ConflictCheck(table_id, other_changes.altered_tables, "delete from table", "altered it");
 		if (checks.tables_deleted_inlined_rows.find(table_id) != checks.tables_deleted_inlined_rows.end()) {
 			ConflictCheck(table_id, other_changes.tables_deleted_inlined, "delete from table", "deleted from it");
+			ConflictCheck(table_id, other_changes.tables_flushed_inlined, "delete from table",
+			              "flushed the inlined data");
 		}
-		ConflictCheck(table_id, other_changes.tables_flushed_inlined, "delete from table", "flushed the inlined data");
 		ConflictCheck(table_id, other_changes.inserted_tables, "delete from table", "inserted into it");
 		ConflictCheck(table_id, other_changes.tables_inserted_inlined, "delete from table", "inserted into it");
 	}
@@ -415,6 +416,9 @@ void DuckLakeTransactionState::CheckChangeConflicts(const TransactionChangeInfor
 	              {{other_changes.dropped_tables, "dropped it"},
 	               {other_changes.tables_deleted_inlined, "deleted from it"},
 	               {other_changes.tables_flushed_inlined, "flushed it"}});
+	// flushed deletions of data file rows conflict per file in CheckFileConflicts
+	ConflictCheck(changes.tables_flushed_deletions, "flush inline data",
+	              {{other_changes.dropped_tables, "dropped it"}});
 	for (auto &table_id : changes.tables_merge_adjacent) {
 		ConflictCheck(table_id, other_changes.dropped_tables, "compact table", "dropped it");
 		if (checks.branches_read_merged_files && !other_changes.created_branches.empty()) {
@@ -1388,11 +1392,12 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 
 } // namespace
 
-//! Whether other transactions deleted from or compacted one of the tables
+//! Whether other transactions wrote delete files for or compacted one of the tables
 static void GetOtherFileChanges(const set<TableIndex> &tables, const SnapshotChangeInformation &other_changes,
                                 bool &deleted, bool &compacted) {
 	for (auto &table_id : tables) {
-		deleted |= other_changes.tables_deleted_from.find(table_id) != other_changes.tables_deleted_from.end();
+		deleted |= other_changes.tables_deleted_from.find(table_id) != other_changes.tables_deleted_from.end() ||
+		           other_changes.tables_flushed_inlined.find(table_id) != other_changes.tables_flushed_inlined.end();
 		compacted |= other_changes.tables_merge_adjacent.find(table_id) != other_changes.tables_merge_adjacent.end() ||
 		             other_changes.tables_rewrite_delete.find(table_id) != other_changes.tables_rewrite_delete.end();
 	}
@@ -1631,6 +1636,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	}
 	for (auto &snapshot : others) {
 		auto &changes = snapshot.changes;
+		// a flush stays out, the commits ahead of it list the deletions it moves
 		all_others.tables_deleted_from.insert(changes.tables_deleted_from.begin(), changes.tables_deleted_from.end());
 		all_others.tables_deleted_inlined.insert(changes.tables_deleted_inlined.begin(),
 		                                         changes.tables_deleted_inlined.end());
@@ -2039,8 +2045,13 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 	for (auto &entry : changes.dropped_table_macros) {
 		changes_made.push_back("dropped_table_macro:" + to_string(entry.index));
 	}
+	auto deleted_from = changes.tables_deleted_from;
+	auto flushed_inlined = changes.tables_flushed_inlined;
+	// a client of a catalog before 2.0 looks for the delete files of a commit only where its list names a delete
+	auto &flushed_deletions = context.SupportsBranching() ? flushed_inlined : deleted_from;
+	flushed_deletions.insert(changes.tables_flushed_deletions.begin(), changes.tables_flushed_deletions.end());
 	AddChangeInfo(commit_state, changes_made, changes.tables_inserted_into, "inserted_into_table");
-	AddChangeInfo(commit_state, changes_made, changes.tables_deleted_from, "deleted_from_table");
+	AddChangeInfo(commit_state, changes_made, deleted_from, "deleted_from_table");
 	if (context.commit_chain.OnBranch()) {
 		// a merge and a rebase check the deletes a branch tried against the inserts of the branch it continues from
 		set<TableIndex> delete_attempted;
@@ -2055,7 +2066,7 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 	AddChangeInfo(commit_state, changes_made, changes.altered_views, "altered_view");
 	AddChangeInfo(commit_state, changes_made, changes.tables_inserted_inlined, "inlined_insert");
 	AddChangeInfo(commit_state, changes_made, changes.tables_deleted_inlined, "inlined_delete");
-	AddChangeInfo(commit_state, changes_made, changes.tables_flushed_inlined, "inline_flush");
+	AddChangeInfo(commit_state, changes_made, flushed_inlined, "inline_flush");
 	bool has_compaction = !changes.tables_merge_adjacent.empty() || !changes.tables_rewrite_delete.empty();
 	if (has_compaction && !changes_made.empty()) {
 		throw InvalidInputException("Transactions can either make changes OR perform compaction - not both");
@@ -4832,6 +4843,7 @@ void DuckLakeTransactionState::CheckFileConflicts(const TransactionChangeInforma
 	if (!deleted_from_files.empty()) {
 		deleted_tables.insert(changes.tables_deleted_from.begin(), changes.tables_deleted_from.end());
 		deleted_tables.insert(changes.tables_deleted_inlined.begin(), changes.tables_deleted_inlined.end());
+		deleted_tables.insert(changes.tables_flushed_deletions.begin(), changes.tables_flushed_deletions.end());
 	}
 	set<TableIndex> compacted_tables;
 	if (!compacted_files.empty()) {

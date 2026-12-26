@@ -402,6 +402,8 @@
         "test/sql/branches/branch_merge_reset_concurrent_commit.test",
         "test/sql/branches/branch_merge_reset_concurrent_attempts.test",
         "test/sql/branches/branch_merge_reset_concurrent_side.test",
+        "test/sql/transaction/transaction_conflicts_flushed_deletions.test",
+        "test/sql/transaction/transaction_conflicts_flushed_deletions_v1.test",
         "test/sql/branches/branch_merge_reset_concurrent_branch.test",
         "test/sql/branches/branch_merge_reset_concurrent_drop.test",
         "test/sql/branches/branch_snapshot_tags_conflict.test",
