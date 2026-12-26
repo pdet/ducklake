@@ -1583,7 +1583,8 @@
         "test/sql/branches/branch_merge_reset_version_texts.test",
         "test/sql/rest/rest_branch_merge_files.test",
         "test/sql/rest/rest_serve_branches.test",
-        "test/sql/rest/rest_serve_branches_ended.test"
+        "test/sql/rest/rest_serve_branches_ended.test",
+        "test/sql/rest/rest_serve_branches_served_again.test"
       ]
     }
   ]

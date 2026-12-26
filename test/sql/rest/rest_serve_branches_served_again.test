@@ -1,0 +1,245 @@
+# name: test/sql/rest/rest_serve_branches_served_again.test
+# description: The name and the prefix of a DuckLake stand for another one, or for none, under a client of its branch
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+# two DuckLakes have a branch dev of the same id, both use the metadata catalog meta when they are attached as lake
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_other_files',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name,row lake,1 other,700
+
+statement ok
+CREATE TABLE {name}.t AS SELECT {row} AS i
+
+statement ok
+CALL ducklake_create_branch('{name}', 'dev')
+
+endloop
+
+statement ok
+DETACH other
+
+statement ok
+SET VARIABLE lake_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+
+set variable lake_uri <variable:lake_uri>
+
+statement ok
+SET VARIABLE lake_port = regexp_extract('{lake_uri}', ':([0-9]+)/', 1)::UBIGINT
+
+statement ok
+SET VARIABLE dev_prefix = (SELECT response->>'$.overrides.prefix' FROM ducklake_rest_request('{lake_uri}', 'GET',
+    '/v1/config?catalog=lake&branch=dev&serve_branch=true', ''))
+
+statement ok
+ATTACH 'ducklake:rest:{lake_uri}' AS main_client (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:rest:{lake_uri}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+# a stop of the prefix of main ends those of its branches, which are no catalogs of the server themselves
+query I
+SELECT stopped FROM ducklake_rest_stop(replace('{lake_uri}', 'lake', getvariable('dev_prefix')))
+----
+false
+
+query I
+SELECT stopped FROM ducklake_rest_stop('{lake_uri}')
+----
+true
+
+statement error
+FROM dev.t
+----
+The server serves no catalog under the prefix "lake~1~
+
+# the DuckLake is served without its branches, and then with them again
+statement ok
+SELECT * FROM ducklake_rest_serve('lake', port := getvariable('lake_port'), branches := false)
+
+statement error
+FROM dev.t
+----
+The server serves no catalog under the prefix "lake~1~
+
+statement error
+ATTACH 'ducklake:rest:{lake_uri}' AS late (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+----
+The DuckLake REST server does not serve branch "dev" under "lake": a branch is served under a prefix of its own
+
+statement ok
+SELECT * FROM ducklake_rest_serve('lake', port := getvariable('lake_port'))
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10]
+
+# the DuckLake is detached ahead of a commit, and attached again
+statement ok client
+BEGIN
+
+statement ok client
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+DETACH lake
+
+statement error client
+COMMIT
+----
+Catalog "lake" does not exist!
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10]
+
+# the other DuckLake takes the name behind a DETACH, takes it by OR REPLACE, or is served under the prefix
+foreach other_by detach replace serve
+
+statement ok client
+BEGIN
+
+statement ok client
+INSERT INTO dev.t VALUES (20)
+
+onlyif other_by=detach
+statement ok
+DETACH lake
+
+skipif other_by=serve
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS lake (
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+onlyif other_by=serve
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other (DATA_INLINING_ROW_LIMIT 0)
+
+onlyif other_by=serve
+statement ok
+SELECT * FROM ducklake_rest_serve('other', prefix := 'lake', port := getvariable('lake_port'))
+
+# a request without the token of the branch
+query II
+SELECT status, regexp_replace(response->>'$.error.message', '[0-9a-f]{32}', 'N')
+FROM ducklake_rest_request('{lake_uri}', 'GET', '/v1/' || getvariable('dev_prefix') || '/metadata', '')
+----
+400	No branch of the DuckLake that is served under "lake" has the prefix "lake~1~N": detach the catalog and attach it again under "lake" with the name of the branch
+
+statement error client
+COMMIT
+----
+No branch of the DuckLake that is served under "lake" has the prefix "lake~1~
+
+statement error client
+FROM dev.t
+----
+No branch of the DuckLake that is served under "lake" has the prefix "lake~1~
+
+statement ok
+ATTACH OR REPLACE 'ducklake:rest:{lake_uri}' AS other_dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM other_dev.t
+----
+[700]
+
+skipif other_by=serve
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+onlyif other_by=serve
+statement ok
+SELECT * FROM ducklake_rest_serve('lake', port := getvariable('lake_port'))
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10]
+
+endloop
+
+# the name stands for an attach at a snapshot, then for one at the branch, and that one is served
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 1, DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+FROM dev.t
+----
+No branch of the DuckLake that is served under "lake" has the prefix "lake~1~
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name main_client dev
+
+statement error
+FROM {name}.t
+----
+DuckLake "lake" was attached again at another branch than the one it is served at: attach it as it was served, or serve the other branch under a prefix of its own
+
+endloop
+
+statement ok
+SELECT * FROM ducklake_rest_serve('lake', port := getvariable('lake_port'))
+
+statement error
+FROM dev.t
+----
+The server serves no catalog under the prefix "lake~1~
+
+# a server that has the DuckLake from another one serves no branch of it
+statement ok
+SELECT * FROM ducklake_rest_serve('main_client', prefix := 'lake_relay', port := getvariable('lake_port'))
+
+statement error
+ATTACH 'ducklake:rest:{lake_uri}_relay' AS late (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+----
+The DuckLake REST server has the DuckLake under "lake_relay" from another server: attach at branch "dev" on that server
+
+query II
+SELECT status, regexp_replace(response->>'$.error.message', '[0-9a-f]{32}', 'N')
+FROM ducklake_rest_request('{lake_uri}', 'GET', '/v1/lake_relay~1~d41d8cd98f00b204e9800998ecf8427e/metadata', '')
+----
+400	No branch of the DuckLake that is served under "lake_relay" has the prefix "lake_relay~1~N": detach the catalog and attach it again under "lake_relay" with the name of the branch
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_write_invariants.test_template
+
+foreach name main_client dev other_dev
+
+statement ok
+DETACH {name}
+
+endloop
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract('{lake_uri}', '^(.*://[^/]+)', 1))
