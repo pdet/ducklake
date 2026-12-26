@@ -323,21 +323,39 @@ SELECT rowid FROM ducklake_table_net_changes_since('dl', 'main', 'b', 'other')
 ----
 Cannot tell the net change of row id 0
 
+# so is a deletion of other values behind an insertion
 statement ok
-RESET default_collation
+CALL ducklake_create_branch('dl', 'lower')
 
-# two rows with one row id are deleted at once, their equal values do not make them one deletion
 statement ok
-INSERT INTO dl.b VALUES ('A')
+INSERT INTO dl.b VALUES ('a')
 
 statement ok
 UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE row_id_start = 6
 
 statement ok
+DELETE FROM dl.b WHERE v = 'A' COLLATE "binary"
+
+statement error
+SELECT rowid FROM ducklake_table_net_changes_since('dl', 'main', 'b', 'lower')
+----
+Cannot tell the net change of row id 0
+
+statement ok
+RESET default_collation
+
+# two rows with one row id are deleted at once, their equal values do not make them one deletion
+statement ok
+INSERT INTO dl.b VALUES ('a')
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE row_id_start = 7
+
+statement ok
 CALL ducklake_create_branch('dl', 'twice')
 
 statement ok
-DELETE FROM dl.b WHERE v = 'A'
+DELETE FROM dl.b WHERE v = 'a'
 
 statement error
 SELECT rowid FROM ducklake_table_net_changes_since('dl', 'main', 'b', 'twice')
