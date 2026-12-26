@@ -78,6 +78,11 @@ COMMENT ON VIEW lake.s.v IS NULL
 statement ok
 COMMENT ON COLUMN lake.s.v.i IS 'since'
 
+statement error
+CALL ducklake_revert('lake', 1)
+----
+it created view "v", a column of which was commented on
+
 statement ok
 COMMENT ON COLUMN lake.s.v.i IS NULL
 
