@@ -19,6 +19,7 @@
 #include "storage/ducklake_stats.hpp"
 #include "common/ducklake_data_file.hpp"
 #include "storage/ducklake_field_data.hpp"
+#include "storage/ducklake_inlined_data.hpp"
 #include "storage/ducklake_partition_data.hpp"
 #include "storage/ducklake_sort_data.hpp"
 
@@ -28,6 +29,7 @@ class DuckLakeSchemaEntry;
 class DuckLakeTableEntry;
 class DuckLakeFieldData;
 class DuckLakeInlineData;
+class DuckLakeDelete;
 struct DuckLakeCopyOptions;
 struct DuckLakeCopyInput;
 struct DuckLakeMergedDataFile;
@@ -42,6 +44,8 @@ public:
 
 	DuckLakeTableEntry &table;
 	vector<DuckLakeDataFile> written_files;
+	//! The inlined rows of an insert that a delete finishes
+	unique_ptr<DuckLakeInlinedData> inlined_data;
 	vector<string> empty_files;
 	idx_t total_insert_count;
 	identifier_set_t not_null_fields;
@@ -117,6 +121,8 @@ public:
 	string encryption_key;
 	//! Whether the rows to insert depend on the rows of the table, like the NOT MATCHED rows of a MERGE
 	bool reads_table = false;
+	//! The delete of the same statement that finishes this insert in a shared transaction
+	optional_ptr<DuckLakeDelete> delete_op;
 	//! Whether the sort keys depend on the session, like getvariable()
 	bool sort_requires_rebind = false;
 

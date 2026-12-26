@@ -113,7 +113,8 @@ unique_ptr<BaseStatistics> DuckLakeStatistics(ClientContext &context, const Func
 	}
 	auto &multi_file_data = bind_data->Cast<MultiFileBindData>();
 	auto &file_list = multi_file_data.file_list->Cast<DuckLakeMultiFileList>();
-	if (!file_list.CanUseGlobalStats()) {
+	// another connection of a shared transaction can add rows outside of the bounds until the scan starts
+	if (!file_list.CanUseGlobalStats() || context.transaction.IsInSharedTransaction()) {
 		return nullptr;
 	}
 	auto &table = file_list.GetTable();
@@ -208,7 +209,7 @@ vector<PartitionStatistics> DuckLakeGetPartitionStats(ClientContext &context, Ge
 	// If there are any transaction-local changes fall back to scanning
 	// Accounting for transaction local changes gets difficult, especially when entire
 	// files are dropped.
-	if (transaction->HasAnyLocalChanges(table_id)) {
+	if (transaction->HasAnyLocalChanges(table_id) || context.transaction.IsInSharedTransaction()) {
 		return result;
 	}
 
@@ -278,9 +279,11 @@ TableFunction DuckLakeFunctions::GetDuckLakeScanFunction(DatabaseInstance &insta
 	return function;
 }
 
-void DuckLakeFunctions::RestrictLateMaterialization(BaseTableFunction &function, DuckLakeTransaction &transaction) {
+void DuckLakeFunctions::RestrictLateMaterialization(ClientContext &context, BaseTableFunction &function,
+                                                    DuckLakeTransaction &transaction) {
 	// late materialization joins two listings of the table, a flush of main between them moves rows the branch reads
-	if (transaction.GetCatalog().OnBranch() && transaction.GetMetadataManager().CommitsEachStatement()) {
+	if ((transaction.GetCatalog().OnBranch() && transaction.GetMetadataManager().CommitsEachStatement()) ||
+	    context.transaction.IsInSharedTransaction()) {
 		function.late_materialization = false;
 	}
 }
@@ -370,7 +373,7 @@ unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, Bou
 	// Look up the DuckLake catalog and table
 	auto &catalog = Catalog::GetCatalog(context, catalog_name);
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
-	DuckLakeFunctions::RestrictLateMaterialization(function, transaction);
+	DuckLakeFunctions::RestrictLateMaterialization(context, function, transaction);
 
 	// a time travel scan finds its table at the serialized snapshot
 	unique_ptr<BoundAtClause> at_clause;

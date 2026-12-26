@@ -69,6 +69,13 @@ public:
 	LocalChange GetLocalChange() const {
 		return local_change;
 	}
+	//! How often the transaction had changed the layout of the rows of the table when it made this version
+	idx_t GetLayoutChanges() const {
+		return layout_changes;
+	}
+	void SetLayoutChanges(idx_t changes) {
+		layout_changes = changes;
+	}
 	//! Whether the transaction changed the type of a column of this table
 	bool ChangedColumnType();
 	//! Whether this transaction added the field with ADD COLUMN
@@ -270,6 +277,7 @@ private:
 	optional_idx next_column_id;
 	vector<DuckLakeInlinedTableInfo> inlined_data_tables;
 	LocalChange local_change;
+	idx_t layout_changes = 0;
 	unique_ptr<DuckLakePartition> partition_data;
 	bool starts_partition_spec = false;
 	unique_ptr<DuckLakeSort> sort_data;

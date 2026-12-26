@@ -344,7 +344,7 @@ TableFunction DuckLakeTableEntry::GetScanFunctionById(ClientContext &context, un
                                                       const EntryLookupInfo &lookup_info) {
 	auto function = DuckLakeFunctions::GetDuckLakeScanFunction(*context.db);
 	auto &transaction = DuckLakeTransaction::Get(context, ParentCatalog());
-	DuckLakeFunctions::RestrictLateMaterialization(function, transaction);
+	DuckLakeFunctions::RestrictLateMaterialization(context, function, transaction);
 	auto snapshot = transaction.GetSnapshot(lookup_info.GetAtClause(), SnapshotBound::TIME_TRAVEL, context);
 	auto function_info = DuckLakeFunctionInfo::Create(*this, transaction, snapshot);
 	function_info->include_local_changes = !lookup_info.GetAtClause();

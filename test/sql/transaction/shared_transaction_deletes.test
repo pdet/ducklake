@@ -1,0 +1,403 @@
+# name: test/sql/transaction/shared_transaction_deletes.test
+# description: Connections of one shared transaction delete and update different rows of one table at the same time
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+# the connections take turns, each one counts the steps up and waits until the other one reached the given step
+statement ok
+CREATE TEMP SEQUENCE steps
+
+statement ok
+CREATE TEMP MACRO turn(step) AS CASE WHEN nextval('steps') > 0 THEN list_reduce(range(3000), lambda a, b:
+    CASE WHEN currval('steps') >= step THEN 1 WHEN sleep_ms(10) IS NULL THEN 0 END) = 1 END
+
+# the rows are committed or stand in the shared transaction, with delete files or with deletion vectors
+foreach rows committed local
+
+foreach vectors false true
+
+statement ok
+CREATE OR REPLACE TEMP SEQUENCE steps
+
+statement ok
+CREATE TABLE lake.{rows}_{vectors} (i INTEGER, grp INTEGER)
+WITH (data_inlining_row_limit = 110, write_deletion_vectors = {vectors})
+
+onlyif rows=local
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.{rows}_{vectors} SELECT i, i % 5 FROM range(1000) t(i)
+
+# the first two statements of the connections leave no row of this file and none of the inlined rows
+statement ok
+INSERT INTO lake.{rows}_{vectors} SELECT i, i % 2 FROM range(1000, 1300) t(i)
+
+statement ok
+INSERT INTO lake.{rows}_{vectors} SELECT i, i % 2 FROM range(1300, 1400) t(i)
+
+statement ok
+DELETE FROM lake.{rows}_{vectors} WHERE grp = 4 OR i % 100 = 99
+
+onlyif rows=committed
+statement ok
+BEGIN
+
+statement ok
+SET VARIABLE txid = [share_transaction()]
+
+foreach txid <variable:txid>
+
+# the first connection holds each of its scans while a statement of the second one starts and ends
+concurrentloop threadid 0 2
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+onlyif threadid=0
+query I
+DELETE FROM lake.{rows}_{vectors} WHERE grp = 0 AND (i > 0 OR turn(3))
+----
+400
+
+onlyif threadid=0
+query I
+UPDATE lake.{rows}_{vectors} SET grp = 10
+WHERE i IN (SELECT i FROM lake.{rows}_{vectors} WHERE grp = 2 AND (i > 2 OR turn(5)))
+----
+200
+
+onlyif threadid=1
+statement ok
+SELECT turn(2)
+
+onlyif threadid=1
+query I
+DELETE FROM lake.{rows}_{vectors} WHERE grp = 1
+----
+396
+
+onlyif threadid=1
+statement ok
+SELECT turn(4)
+
+onlyif threadid=1
+query I
+MERGE INTO lake.{rows}_{vectors} t USING range(3, 1000, 5) s(i) ON t.i = s.i WHEN MATCHED THEN UPDATE SET grp = 11
+----
+200
+
+onlyif threadid=1
+statement ok
+SELECT nextval('steps')
+
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+query III
+SELECT grp, count(*), sum(i) FROM lake.{rows}_{vectors} GROUP BY grp ORDER BY grp
+----
+10	200	99900
+11	200	100100
+
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+# a statement reads its files to the end while another connection replaces their deletes and drops one of them
+statement ok
+SET threads = 1
+
+statement ok
+SET read_ahead_depth = 0
+
+statement ok
+CREATE OR REPLACE TEMP SEQUENCE steps
+
+statement ok
+CREATE TABLE lake.scanned (i INTEGER) WITH (data_inlining_row_limit = 0)
+
+statement ok
+CREATE TABLE lake.source AS SELECT unnest([0, 1000]) AS i
+
+statement ok
+BEGIN
+
+loop first 0 3
+
+statement ok
+INSERT INTO lake.scanned SELECT {first} * 100 + i FROM range(100) t(i)
+
+endloop
+
+statement ok
+DELETE FROM lake.scanned WHERE i % 10 = 9
+
+statement ok
+SET VARIABLE txid = [share_transaction()]
+
+foreach txid <variable:txid>
+
+concurrentloop threadid 0 2
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+onlyif threadid=0
+query I
+SELECT count(*) FROM lake.scanned WHERE i > 0 OR turn(3)
+----
+270
+
+# a MERGE that only inserts, both of its tables change before it reads the second one
+onlyif threadid=0
+query I
+MERGE INTO lake.scanned t USING (SELECT i FROM lake.source WHERE i > 0 OR turn(5)) s ON t.i = s.i
+WHEN NOT MATCHED THEN INSERT VALUES (s.i)
+----
+1
+
+onlyif threadid=1
+statement ok
+SELECT turn(2)
+
+onlyif threadid=1
+statement ok
+DELETE FROM lake.scanned WHERE i >= 150
+
+onlyif threadid=1
+statement ok
+SELECT turn(4)
+
+onlyif threadid=1
+statement ok
+DELETE FROM lake.scanned WHERE i = 1
+
+onlyif threadid=1
+statement ok
+INSERT INTO lake.source VALUES (2000)
+
+onlyif threadid=1
+statement ok
+SELECT nextval('steps')
+
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+statement ok
+COMMIT
+
+# a scan that starts behind a DROP COLUMN of another connection reads the rows that it was planned with
+statement ok
+CREATE OR REPLACE TEMP SEQUENCE steps
+
+statement ok
+CREATE TABLE lake.narrowed (i INTEGER, j INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.narrowed SELECT i, 10 * i FROM range(5) t(i)
+
+statement ok
+SET VARIABLE txid = [share_transaction()]
+
+foreach txid <variable:txid>
+
+concurrentloop threadid 0 2
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+onlyif threadid=0
+query II
+SELECT count(DISTINCT rowid), sum(j) FROM lake.narrowed WHERE i >= (SELECT min(i) FROM range(1) t(i) WHERE turn(3))
+----
+5	100
+
+onlyif threadid=1
+statement ok
+SELECT turn(2)
+
+onlyif threadid=1
+statement ok
+ALTER TABLE lake.narrowed DROP COLUMN j
+
+onlyif threadid=1
+statement ok
+SELECT nextval('steps')
+
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+statement ok
+COMMIT
+
+# a DELETE that is planned while another connection drops a column takes no row by the values of the next column
+statement ok
+CREATE TABLE lake.narrows (c0 INT, c1 INT, c2 INT, c3 INT, c4 INT, c5 INT, c6 INT, c7 INT, c8 INT, c9 INT, j INT, k INT)
+WITH (data_inlining_row_limit = 100000)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.narrows SELECT 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2 FROM range(100000)
+
+statement ok
+SET VARIABLE txid = [share_transaction()]
+
+foreach txid <variable:txid>
+
+concurrentloop threadid 0 3
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+statement ok
+SET current_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+loop n 0 10
+
+onlyif threadid=0
+statement ok
+ALTER TABLE lake.narrows DROP COLUMN c{n}
+
+loop repeat 0 5
+
+onlyif threadid>0
+statement maybe
+DELETE FROM lake.narrows WHERE j = 2
+----
+altered concurrently
+
+endloop
+
+endloop
+
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+query III
+SELECT count(*), sum(j), sum(k) FROM lake.narrows
+----
+100000	100000	200000
+
+statement ok
+ROLLBACK
+
+# a dropped data file can be added again, its rows are new ones for a DELETE that read it before, a rollback removes it
+statement ok
+CREATE TABLE lake.added (i INTEGER) WITH (data_inlining_row_limit = 0)
+
+foreach end ROLLBACK COMMIT
+
+statement ok
+CREATE OR REPLACE TEMP SEQUENCE steps
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.added FROM range(10)
+
+statement ok
+SET VARIABLE txid = [share_transaction()]
+
+foreach txid <variable:txid>
+
+concurrentloop threadid 0 2
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+onlyif threadid=0
+query I
+DELETE FROM lake.added WHERE i = 5 AND turn(3)
+----
+0
+
+onlyif threadid=1
+statement ok
+SELECT turn(2)
+
+onlyif threadid=1
+statement ok
+DELETE FROM lake.added
+
+onlyif threadid=1
+statement ok
+CALL ducklake_add_data_files('lake', 'added', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/added/*.parquet')
+
+onlyif threadid=1
+statement ok
+SELECT nextval('steps')
+
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+statement ok
+{end}
+
+endloop
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+foreach table committed_false committed_true local_false local_true
+
+query III
+SELECT grp, count(*), sum(i) FROM lake.{table} GROUP BY grp ORDER BY grp
+----
+10	200	99900
+11	200	100100
+
+endloop
+
+query II
+SELECT count(*), sum(i) FROM lake.scanned
+----
+135	10989
+
+query I
+SELECT count(*) FROM lake.added
+----
+10

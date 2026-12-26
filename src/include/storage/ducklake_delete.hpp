@@ -127,11 +127,33 @@ struct DuckLakeDeleteMap {
 		return entry->second;
 	}
 
+	//! Lists the files of all scans of the statement when the first one starts, called under the change lock
+	void ListScans(ClientContext &context);
+
+	//! Adds an insert of the statement, or its deletes when there is none, returns true once every part is there
+	bool AddFinishedPart(optional_ptr<DuckLakeInsertGlobalState> insert_state) {
+		lock_guard<mutex> guard(lock);
+		if (insert_state) {
+			finished_inserts.push_back(*insert_state);
+		} else {
+			finished_deletes = true;
+		}
+		return finished_deletes && finished_inserts.size() == insert_count;
+	}
+
 	//! The file lists of the scans, read again for a file that a concurrent flush or compaction added to a scan
 	vector<shared_ptr<MultiFileList>> file_lists;
+	//! The file lists of all scans of a statement in a shared transaction, which read the tables as of one moment
+	vector<shared_ptr<MultiFileList>> statement_lists;
+	//! The number of inserts that change the table in one step with the deletes of the statement
+	idx_t insert_count = 0;
+	vector<reference<DuckLakeInsertGlobalState>> finished_inserts;
 
 private:
 	mutex lock;
+	//! Whether the scans of the statement took their files, used under the change lock
+	bool listed_scans = false;
+	bool finished_deletes = false;
 	unordered_map<string, DuckLakeFileListExtendedEntry> file_map;
 	unordered_map<string, shared_ptr<DuckLakeDeleteData>> delete_data_map;
 	unordered_map<string, DuckLakeScannedDeletes> scanned_deletes_map;
@@ -153,6 +175,8 @@ public:
 	string encryption_key;
 	//! Whether or not we allow duplicate deletes
 	bool allow_duplicates;
+	//! Whether the delete is part of an update or a merge, which fails when another statement ended one of its rows
+	bool replaces_rows;
 
 public:
 	// // Source interface
@@ -167,6 +191,13 @@ public:
 	                                    DuckLakeTableEntry &table, PhysicalOperator &child_plan,
 	                                    vector<idx_t> row_id_indexes, string encryption_key,
 	                                    bool allow_duplicates = true);
+	//! Has the delete map list the files of all scans in the plan of a statement, also of those in its subqueries
+	static void AddStatementScans(const PhysicalOperator &plan, const Catalog &catalog,
+	                              const shared_ptr<DuckLakeDeleteMap> &delete_map);
+	//! Lets an insert of a shared transaction add its rows in one step with the deletes of the statement
+	void AddInsert(DuckLakeInsert &insert);
+	//! Takes a finished insert, or the finished deletes when there is none, the last part changes the transaction
+	void FinishPart(ClientContext &context, optional_ptr<DuckLakeInsertGlobalState> insert_state) const;
 
 public:
 	// Sink interface
@@ -189,8 +220,15 @@ public:
 	InsertionOrderPreservingMap<string> ParamsToString() const override;
 
 private:
+	//! Writes the deletes and adds them to the transaction, called under its change lock
+	void EndRows(ClientContext &context) const;
 	void FlushDelete(DuckLakeTransaction &transaction, ClientContext &context, DuckLakeDeleteGlobalState &global_state,
 	                 DeleteFileTasks &tasks, const string &filename, ColumnDataCollection &deleted_rows) const;
+	//! Reads the deletes that a data file has now, returns false when the transaction dropped the file
+	bool ReadCurrentDeletes(DuckLakeTransaction &transaction, ClientContext &context,
+	                        const DuckLakeFileListExtendedEntry &data_file_info, DuckLakeDeleteFilter &result) const;
+	//! Goes on behind rows that another connection deleted since the scan, fails where one of the two is an update
+	void CheckEndedRows(ClientContext &context, DuckLakeTransaction &transaction) const;
 	//! The scanned deletes are those of a branch, on main the entry of the data file names its delete file
 	void FlushDeleteWithSnapshots(DuckLakeTransaction &transaction, ClientContext &context,
 	                              DuckLakeDeleteGlobalState &global_state, DeleteFileTasks &tasks,

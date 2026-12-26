@@ -336,7 +336,8 @@ DuckLakeDelete::DuckLakeDelete(PhysicalPlan &physical_plan, DuckLakeTableEntry &
                                string encryption_key_p, bool allow_duplicates)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, {LogicalType::BIGINT}, 1), table(table),
       delete_map(std::move(delete_map_p)), row_id_indexes(std::move(row_id_indexes_p)),
-      encryption_key(std::move(encryption_key_p)), allow_duplicates(allow_duplicates) {
+      encryption_key(std::move(encryption_key_p)), allow_duplicates(allow_duplicates),
+      replaces_rows(!allow_duplicates) {
 	children.push_back(child);
 }
 
@@ -571,9 +572,51 @@ void DuckLakeDelete::FlushDeleteWithSnapshots(
 	global_state.written_files.emplace(filename, std::move(written_file));
 }
 
+bool DuckLakeDelete::ReadCurrentDeletes(DuckLakeTransaction &transaction, ClientContext &context,
+                                        const DuckLakeFileListExtendedEntry &data_file_info,
+                                        DuckLakeDeleteFilter &result) const {
+	auto table_id = table.GetTableId();
+	auto &filename = data_file_info.file.path;
+	DuckLakeFileData delete_file;
+	DuckLakeInlinedDataDeletes inlined_deletes;
+	if (data_file_info.file_id.IsValid()) {
+		if (transaction.FileIsDropped(data_file_info.file_id)) {
+			return false;
+		}
+		optional_idx begin_snapshot;
+		transaction.GetLocalDeleteForFile(table_id, filename, delete_file, begin_snapshot);
+		transaction.GetLocalInlinedFileDeletesForFile(table_id, data_file_info.file_id.index, inlined_deletes.rows);
+	} else {
+		DuckLakeDataFile local_file;
+		if (!transaction.GetTransactionLocalFile(table_id, filename, local_file) ||
+		    local_file.local_row_id_start != data_file_info.row_id_start.GetIndex()) {
+			// the file was dropped, also when it was added again with new rows
+			return false;
+		}
+		delete_file = DuckLakeMultiFileList::GetDeleteData(local_file);
+	}
+	if (!delete_file.path.empty()) {
+		// the next delete file of the data file takes over these deletes, which include those of the scan
+		result.Initialize(context, delete_file);
+		delete_map->ClearDeletes(filename);
+		delete_map->AddDeleteData(filename, make_shared_ptr<DuckLakeDeleteData>(*result.delete_data));
+	}
+	result.Initialize(inlined_deletes);
+	return true;
+}
+
+void DuckLakeDelete::CheckEndedRows(ClientContext &context, DuckLakeTransaction &transaction) const {
+	auto &statement = transaction.GetRunningStatement(context);
+	auto table_id = table.GetTableId();
+	if (replaces_rows || !statement.changed_tables.count(table_id) || statement.replaced_tables.count(table_id)) {
+		DuckLakeTransaction::ThrowModifiedConcurrently();
+	}
+}
+
 void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext &context,
                                  DuckLakeDeleteGlobalState &global_state, DeleteFileTasks &tasks,
                                  const string &filename, ColumnDataCollection &deleted_rows) const {
+	bool is_shared = transaction.WasShared();
 	// find the matching data file for the deletion
 	auto data_file_info = delete_map->GetExtendedFileInfo(filename);
 
@@ -597,27 +640,59 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 			}
 		}
 		throw_on_duplicates(sorted_deletes.size());
-		global_state.total_deleted_count += sorted_deletes.size();
+		auto row_count = sorted_deletes.size();
+		idx_t deleted_count = 0;
 		if (data_file_info.data_type == DuckLakeDataType::TRANSACTION_LOCAL_INLINED_DATA) {
 			// deletes from transaction-local inlined data are directly deleted from the inlined data
-			transaction.DeleteFromLocalInlinedData(context, table, std::move(sorted_deletes));
+			if (!is_shared || transaction.HasTransactionInlinedData(table.GetTableId())) {
+				deleted_count = transaction.DeleteFromLocalInlinedData(context, table, std::move(sorted_deletes));
+			}
 		} else {
+			Identifier inlined_table_name(data_file_info.file.path);
+			if (transaction.TablesReadByFlush().count(inlined_table_name)) {
+				// the rows move to a data file
+				DuckLakeTransaction::ThrowModifiedConcurrently();
+			}
 			// deletes from inlined data are not written to a file but pushed directly into the metadata manager
-			transaction.AddNewInlinedDeletes(table.GetTableId(), Identifier(data_file_info.file.path),
-			                                 std::move(sorted_deletes));
+			deleted_count =
+			    transaction.AddNewInlinedDeletes(table.GetTableId(), inlined_table_name, std::move(sorted_deletes));
 		}
+		if (is_shared && deleted_count != row_count) {
+			CheckEndedRows(context, transaction);
+			row_count = deleted_count;
+		}
+		global_state.total_deleted_count += row_count;
 		return;
 	}
+
+	DuckLakeDeleteFilter current_deletes;
+	if (is_shared && !ReadCurrentDeletes(transaction, context, data_file_info, current_deletes)) {
+		// no row of the file is left
+		CheckEndedRows(context, transaction);
+		return;
+	}
+	auto &ended_rows = current_deletes.delete_data->deleted_rows;
+	bool found_ended_rows = false;
 
 	// sort and duplicate eliminate the deletes
 	DuckLakeDeletedRows new_deletes(context, data_file_info.row_count, deleted_rows.Count());
 	for (auto &chunk : deleted_rows.Chunks()) {
 		auto row_data = FlatVector::GetData<uint64_t>(chunk.data[0]);
 		for (idx_t r = 0; r < chunk.size(); r++) {
+			if (std::binary_search(ended_rows.begin(), ended_rows.end(), row_data[r])) {
+				found_ended_rows = true;
+				continue;
+			}
 			new_deletes.Add(row_data[r]);
 		}
 	}
 	new_deletes.Finalize();
+	if (found_ended_rows) {
+		CheckEndedRows(context, transaction);
+		if (new_deletes.Count() == 0) {
+			return;
+		}
+	}
 	throw_on_duplicates(new_deletes.Count());
 	global_state.total_deleted_count += new_deletes.Count();
 	DuckLakeDeleteFile delete_file;
@@ -690,11 +765,43 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 
 SinkFinalizeType DuckLakeDelete::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
                                           OperatorSinkFinalizeInput &input) const {
-	auto &global_state = input.global_state.Cast<DuckLakeDeleteGlobalState>();
+	FinishPart(context, nullptr);
+	return SinkFinalizeType::READY;
+}
+
+void DuckLakeDelete::AddInsert(DuckLakeInsert &insert) {
+	insert.delete_op = *this;
+	delete_map->insert_count++;
+}
+
+void DuckLakeDelete::FinishPart(ClientContext &context, optional_ptr<DuckLakeInsertGlobalState> insert_state) const {
+	auto &transaction = DuckLakeTransaction::Get(context, table.catalog);
+	if (insert_state) {
+		// another part of the statement can still fail
+		transaction.RetainFiles(insert_state->written_files);
+	}
+	if (!delete_map->AddFinishedPart(insert_state)) {
+		return;
+	}
+	bool has_replaced_rows = replaces_rows && !sink_state->Cast<DuckLakeDeleteGlobalState>().deleted_rows.empty();
+	auto change_guard = transaction.LockChanges(context, table.GetTableId(), has_replaced_rows);
+	for (auto &entry : delete_map->finished_inserts) {
+		auto &insert = entry.get();
+		transaction.AppendFiles(table.GetTableId(), std::move(insert.written_files));
+		if (insert.inlined_data) {
+			transaction.AppendInlinedData(context, table.GetTableId(), std::move(insert.inlined_data));
+		}
+	}
+	transaction.VerifyReads(context);
+	EndRows(context);
+}
+
+void DuckLakeDelete::EndRows(ClientContext &context) const {
+	auto &global_state = sink_state->Cast<DuckLakeDeleteGlobalState>();
 	auto &transaction = DuckLakeTransaction::Get(context, table.catalog);
 	transaction.MarkDeleteAttempted(table.GetTableId());
 	if (global_state.deleted_rows.empty()) {
-		return SinkFinalizeType::READY;
+		return;
 	}
 
 	// write out the delete rows
@@ -721,7 +828,6 @@ SinkFinalizeType DuckLakeDelete::Finalize(Pipeline &pipeline, Event &event, Clie
 		}
 	}
 	transaction.AddDeletes(context, table.GetTableId(), std::move(delete_files));
-	return SinkFinalizeType::READY;
 }
 
 //===--------------------------------------------------------------------===//
@@ -772,6 +878,26 @@ DuckLakeFileListExtendedEntry DuckLakeDeleteMap::GetExtendedFileInfo(const strin
 	return delete_entry->second;
 }
 
+void DuckLakeDeleteMap::ListScans(ClientContext &context) {
+	if (listed_scans) {
+		// another scan of the statement started before
+		return;
+	}
+	listed_scans = true;
+	for (auto &file_list : statement_lists) {
+		auto &scan_list = file_list->Cast<DuckLakeMultiFileList>();
+		scan_list.ReloadLocalChanges(context);
+		scan_list.GetFiles();
+	}
+	// the plan listed the files to delete from earlier
+	file_map.clear();
+	for (auto &file_list : file_lists) {
+		for (auto &file_entry : file_list->Cast<DuckLakeMultiFileList>().GetFilesExtended()) {
+			AddExtendedFileInfo(std::move(file_entry));
+		}
+	}
+}
+
 //! Whether the scan reads the current rows of the table, a MERGE can also read its source or an older version
 static bool ScansCurrentRows(PhysicalTableScan &scan, DuckLakeTableEntry &table) {
 	if (scan.function.GetName() != "ducklake_scan") {
@@ -813,6 +939,24 @@ static void FindDeleteSources(PhysicalOperator &plan, DuckLakeTableEntry &table,
 	}
 }
 
+void DuckLakeDelete::AddStatementScans(const PhysicalOperator &plan, const Catalog &catalog,
+                                       const shared_ptr<DuckLakeDeleteMap> &delete_map) {
+	if (plan.type == PhysicalOperatorType::TABLE_SCAN) {
+		auto &scan = plan.Cast<PhysicalTableScan>();
+		if (scan.function.GetName() != "ducklake_scan" ||
+		    &scan.function.function_info->Cast<DuckLakeFunctionInfo>().table.ParentCatalog() != &catalog) {
+			return;
+		}
+		auto &bind_data = scan.bind_data->Cast<MultiFileBindData>();
+		bind_data.multi_file_reader->Cast<DuckLakeMultiFileReader>().statement_map = delete_map;
+		delete_map->statement_lists.push_back(bind_data.file_list);
+		return;
+	}
+	for (auto &child : plan.GetChildren()) {
+		AddStatementScans(child.get(), catalog, delete_map);
+	}
+}
+
 PhysicalOperator &DuckLakeDelete::PlanDelete(ClientContext &context, PhysicalPlanGenerator &planner,
                                              DuckLakeTableEntry &table, PhysicalOperator &child_plan,
                                              vector<idx_t> row_id_indexes, string encryption_key,
@@ -830,6 +974,9 @@ PhysicalOperator &DuckLakeDelete::PlanDelete(ClientContext &context, PhysicalPla
 		}
 		delete_map->file_lists.push_back(bind_data.file_list);
 		reader.delete_map = delete_map;
+	}
+	if (context.transaction.IsInSharedTransaction()) {
+		AddStatementScans(child_plan, table.ParentCatalog(), delete_map);
 	}
 	return planner.Make<DuckLakeDelete>(table, child_plan, std::move(delete_map), std::move(row_id_indexes),
 	                                    std::move(encryption_key), allow_duplicates);

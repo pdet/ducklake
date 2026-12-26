@@ -636,6 +636,8 @@ struct DuckLakeFileListEntry {
 	DataFileIndex delete_file_id;
 	optional_idx delete_file_begin_snapshot;
 	idx_t delete_file_branch_id = 0;
+	//! Whether the transaction wrote the delete file
+	bool has_local_delete = false;
 	MappingIndex mapping_id;
 	DuckLakeDataType data_type = DuckLakeDataType::DATA_FILE;
 	//! The partitioning the file was written with and the values of its partition keys, only set by
@@ -646,6 +648,8 @@ struct DuckLakeFileListEntry {
 	DataFileIndex file_id;
 	//! Inlined file deletions (row positions that have been deleted and stored in the metadata database)
 	set<idx_t> inlined_file_deletions;
+	//! The row ids of an inlined table that a shared transaction had deleted when the scan started
+	vector<idx_t> deleted_row_ids;
 	//! The snapshots of the inlined file deletions that other branches of the chain wrote, by row position
 	unordered_map<idx_t, idx_t> inherited_inlined_deletions;
 	//! Column min/max values for runtime filter pushdown

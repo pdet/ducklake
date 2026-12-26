@@ -192,6 +192,7 @@ SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, C
 	}
 
 	bool wrote_files = !global_state.written_files.empty();
+	auto change_guard = transaction.LockChanges(context);
 	transaction.AppendFiles(global_state.table.GetTableId(), std::move(global_state.written_files));
 	transaction.MarkInlinedDataForDeletion(inlined_table, snapshot.snapshot_id, wrote_files, std::move(rehomed_ends));
 	return SinkFinalizeType::READY;
@@ -436,6 +437,8 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
                                       DuckLakeTransaction &transaction,
                                       const vector<reference<DuckLakeTableEntry>> &tables) {
 	auto snapshot = transaction.GetSnapshot();
+	// a delete of another connection either is in the delete files or takes them over
+	auto change_guard = transaction.LockChanges(context);
 	// the tasks refer to the deletions of their table, which are read when the files of the table are next
 	vector<unique_ptr<TableDeleteInfo>> table_deletes;
 

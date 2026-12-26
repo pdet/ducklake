@@ -11,6 +11,7 @@
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_field_data.hpp"
 #include "storage/ducklake_insert.hpp"
+#include "storage/ducklake_delete.hpp"
 #include "duckdb/main/query_result.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_transaction.hpp"
@@ -330,7 +331,15 @@ SinkFinalizeType DuckLakeInsert::Finalize(Pipeline &pipeline, Event &event, Clie
 		global_state.total_insert_count += data_file.row_count;
 	}
 	auto &transaction = DuckLakeTransaction::Get(context, global_state.table.catalog);
-	transaction.AppendFiles(global_state.table.GetTableId(), std::move(global_state.written_files));
+	if (delete_op) {
+		delete_op->FinishPart(context, global_state);
+	} else {
+		auto change_guard = transaction.LockChanges(context, global_state.table.GetTableId());
+		transaction.AppendFiles(global_state.table.GetTableId(), std::move(global_state.written_files));
+		if (reads_table) {
+			transaction.VerifyReads(context);
+		}
+	}
 	if (reads_table) {
 		// a concurrent insert could have produced rows that would have changed what we inserted
 		transaction.MarkDeleteAttempted(global_state.table.GetTableId());

@@ -25,6 +25,7 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 	auto &transaction = DuckLakeTransaction::Get(context, bind_data.catalog);
 	auto &table = bind_data.table;
 	auto table_id = table.GetTableId();
+	auto change_guard = transaction.LockChanges(context, table_id);
 
 	// the committed files are listed as ducklake_list_files does, the transaction-local files are kept separately
 	vector<DuckLakeFileListExtendedEntry> committed_files;

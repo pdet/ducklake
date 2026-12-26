@@ -6919,11 +6919,11 @@ string DuckLakeMetadataManager::InlinedFlushSource(const Identifier &inlined_tab
 	}
 	string filter;
 	auto local_deletes = transaction.GetInlinedDeletes(table.GetTableId(), inlined_table_name);
-	if (local_deletes && !local_deletes->rows.empty()) {
+	if (!local_deletes.empty()) {
 		// rows deleted by this transaction are not flushed, passing the ids as one string keeps planning cheap
 		filter = StringUtil::Format(" WHERE NOT (%s IN (SELECT CAST(unnest(string_split(ids, ',')) AS BIGINT) FROM "
 		                            "(SELECT %s AS ids)) AND (%s IS NULL OR %s > {SNAPSHOT_ID}))",
-		                            col_names.row_id, SQLString(GenerateIDList(local_deletes->rows, ",")),
+		                            col_names.row_id, SQLString(GenerateIDList(local_deletes, ",")),
 		                            col_names.end_snapshot, col_names.end_snapshot);
 	}
 	auto source = InlinedRowSource(inlined_table_name);

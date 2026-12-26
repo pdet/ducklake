@@ -1,0 +1,208 @@
+# name: test/sql/transaction/shared_transaction_same_row.test
+# description: Connections of one shared transaction delete and update the same row at the same time
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v INTEGER)
+
+# two data files and ten inlined rows
+statement ok
+INSERT INTO lake.t SELECT i, 0 FROM range(20) t(i)
+
+statement ok
+INSERT INTO lake.t SELECT i, 0 FROM range(20, 40) t(i)
+
+statement ok
+INSERT INTO lake.t SELECT i, 0 FROM range(40, 50) t(i)
+
+# the connections take turns, each one counts the steps up and waits until the other one reached the given step
+statement ok
+CREATE TEMP SEQUENCE steps
+
+statement ok
+CREATE TEMP MACRO turn(step) AS CASE WHEN nextval('steps') > 0 THEN list_reduce(range(3000), lambda a, b:
+    CASE WHEN currval('steps') >= step THEN 1 WHEN sleep_ms(10) IS NULL THEN 0 END) = 1 END
+
+# each scene is a statement that holds its scan while another connection starts and ends one
+foreach scene deletes data_file inlined_deletion inlined_rows local_file local_rows cte flush
+
+statement ok
+CREATE OR REPLACE TEMP SEQUENCE steps
+
+statement ok
+BEGIN
+
+# a data file and ten inlined rows of the transaction
+statement ok
+INSERT INTO lake.t SELECT i, 0 FROM range(50, 70) t(i)
+
+statement ok
+INSERT INTO lake.t SELECT i, 0 FROM range(70, 80) t(i)
+
+statement ok
+SET VARIABLE txid = [share_transaction()]
+
+foreach txid <variable:txid>
+
+concurrentloop threadid 0 2
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+onlyif threadid=1
+statement ok
+SELECT turn(2)
+
+# a DELETE goes on behind a DELETE and counts the rows that it ended itself
+onlyif scene=deletes&&threadid=0
+query I
+DELETE FROM lake.t WHERE i % 10 > 4 AND (i > 5 OR turn(3))
+----
+8
+
+# it leaves no row of a data file, and in another one none that the first DELETE reads
+onlyif scene=deletes&&threadid=1
+query I
+DELETE FROM lake.t WHERE i % 10 > 6 OR i IN (25, 26, 35, 36) OR i BETWEEN 50 AND 69
+----
+42
+
+# an UPDATE of a row in a data file that is dropped
+onlyif scene=data_file&&threadid=0
+statement error
+UPDATE lake.t SET v = 1 WHERE i = 5 AND turn(3)
+----
+The table was modified concurrently by a connection sharing the transaction
+
+onlyif scene=data_file&&threadid=1
+statement ok
+DELETE FROM lake.t WHERE i < 20
+
+# a MERGE that deletes a row with an inlined deletion and inserts another row
+onlyif scene=inlined_deletion&&threadid=0
+statement error
+MERGE INTO lake.t USING (VALUES (25), (80)) s(i) ON t.i = s.i
+WHEN MATCHED AND turn(3) THEN DELETE WHEN NOT MATCHED THEN INSERT VALUES (s.i, 0)
+----
+The table was modified concurrently by a connection sharing the transaction
+
+onlyif scene=inlined_deletion&&threadid=1
+statement ok
+DELETE FROM lake.t WHERE i = 25
+
+# a DELETE of a row that such a MERGE deletes
+onlyif scene=inlined_rows&&threadid=0
+statement error
+DELETE FROM lake.t WHERE i = 45 AND turn(3)
+----
+The table was modified concurrently by a connection sharing the transaction
+
+onlyif scene=inlined_rows&&threadid=1
+statement ok
+MERGE INTO lake.t USING (VALUES (45), (80)) s(i) ON t.i = s.i
+WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT VALUES (s.i, 0)
+
+# a DELETE of a row that is updated
+onlyif scene=local_file&&threadid=0
+statement error
+DELETE FROM lake.t WHERE i = 55 AND turn(3)
+----
+The table was modified concurrently by a connection sharing the transaction
+
+onlyif scene=local_file&&threadid=1
+statement ok
+MERGE INTO lake.t USING (SELECT 55 AS i) s ON t.i = s.i WHEN MATCHED THEN UPDATE SET v = 2
+
+# an UPDATE whose subquery reads the table before the row is updated
+onlyif scene=local_rows&&threadid=0
+statement error
+UPDATE lake.t SET v = (SELECT max(v) + 1 FROM lake.t WHERE i <> 75 OR turn(3)) WHERE i = 75
+----
+The table was modified concurrently by a connection sharing the transaction
+
+onlyif scene=local_rows&&threadid=1
+statement ok
+UPDATE lake.t SET v = 2 WHERE i = 75
+
+# an UPDATE behind a materialized CTE that reads the table before the row is updated
+onlyif scene=cte&&threadid=0
+statement error
+WITH s AS MATERIALIZED (SELECT i, v FROM lake.t WHERE i <> 15 OR turn(3))
+UPDATE lake.t SET v = s.v + 1 FROM s WHERE t.i = s.i AND s.i = 15
+----
+The table was modified concurrently by a connection sharing the transaction
+
+onlyif scene=cte&&threadid=1
+statement ok
+UPDATE lake.t SET v = 2 WHERE i = 15
+
+# a DELETE of a row that is flushed
+onlyif scene=flush&&threadid=0
+statement error
+DELETE FROM lake.t WHERE i = 45 AND turn(3)
+----
+The table was modified concurrently by a connection sharing the transaction
+
+onlyif scene=flush&&threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 't')
+
+onlyif threadid=1
+statement ok
+SELECT nextval('steps')
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+endloop
+
+endloop
+
+statement ok
+ROLLBACK
+
+# a refused statement leaves none of its files
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**/*.parquet')
+WHERE parse_filename(file) NOT IN (SELECT parse_filename(data_file) FROM ducklake_list_files('lake', 't'))
+----
+0
+
+endloop
+
+# two flushes of the same rows
+statement ok
+BEGIN
+
+statement ok
+SELECT share_transaction()
+
+statement error
+FROM ducklake_flush_inlined_data('lake', table_name => 't') a, ducklake_flush_inlined_data('lake', table_name => 't') b
+----
+The table was modified concurrently by a connection sharing the transaction
+
+statement ok
+ROLLBACK
+
+query III
+SELECT count(*), sum(i), sum(v) FROM lake.t
+----
+50	1225	0

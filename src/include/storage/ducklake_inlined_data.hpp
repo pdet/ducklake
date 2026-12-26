@@ -22,6 +22,8 @@ struct DuckLakeInlinedData {
 	map<FieldIndex, DuckLakeColumnStats> column_stats;
 	//! The row id of each row that a transaction adds, an updated row of the table keeps its own
 	vector<int64_t> row_ids;
+	//! The file row number of each row that a transaction adds, in a shared transaction it stays when rows are deleted
+	vector<idx_t> row_numbers;
 	//! Set when rows were deleted, the table to recompute column_stats with before the commit
 	optional_ptr<DuckLakeTableEntry> outdated_stats_table;
 

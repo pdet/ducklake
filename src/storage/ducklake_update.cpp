@@ -256,7 +256,9 @@ PhysicalOperator &DuckLakeCatalog::PlanUpdate(ClientContext &context, PhysicalPl
 	auto &verified_plan = DuckLakeVerifyNotNull::Plan(planner, table, update_op);
 
 	auto &transaction = DuckLakeTransaction::Get(context, *this);
-	if (!transaction.HasTransactionLocalInserts(table.GetTableId())) {
+	// another connection of a shared transaction can insert rows until the update reads the table
+	bool is_shared = context.transaction.IsInSharedTransaction();
+	if (!is_shared && !transaction.HasTransactionLocalInserts(table.GetTableId())) {
 		return PlanUpdateInsert(context, planner, table, verified_plan, copy_input);
 	}
 	// rows inserted in this transaction get their row ids at commit, so their new versions are written without them
@@ -285,6 +287,11 @@ PhysicalOperator &DuckLakeCatalog::PlanUpdate(ClientContext &context, PhysicalPl
 	auto &matched_actions = actions[MergeActionCondition::WHEN_MATCHED];
 	matched_actions.push_back(std::move(local_rows));
 	matched_actions.push_back(std::move(committed_rows));
+	if (is_shared) {
+		for (auto &action : matched_actions) {
+			update_op.delete_op.Cast<DuckLakeDelete>().AddInsert(action->op->Cast<DuckLakeInsert>());
+		}
+	}
 	auto &split = planner.Make<PhysicalMergeInto>(op.types, verified_plan, std::move(actions), row_id_index,
 	                                              optional_idx(), true, false);
 	if (!IsMergeActionInput(child_plan)) {

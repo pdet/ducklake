@@ -213,7 +213,6 @@ DuckLakeMultiFileReader::~DuckLakeMultiFileReader() {
 
 unique_ptr<MultiFileReader> DuckLakeMultiFileReader::Copy() const {
 	auto result = make_uniq<DuckLakeMultiFileReader>(read_info);
-	result->transaction_local_data = transaction_local_data;
 	return std::move(result);
 }
 
@@ -230,10 +229,16 @@ unique_ptr<MultiFileReader> DuckLakeMultiFileReader::CreateInstance(const BoundT
 shared_ptr<MultiFileList> DuckLakeMultiFileReader::CreateFileList(ClientContext &context, const vector<string> &paths,
                                                                   const FileGlobInput &options) {
 	vector<DuckLakeDataFile> transaction_local_files;
+	shared_ptr<DuckLakeInlinedData> transaction_local_data;
 	if (read_info.include_local_changes) {
 		auto &transaction = DuckLakeTransaction::Get(context, read_info.table.ParentCatalog());
 		transaction_local_files = transaction.GetTransactionLocalFiles(read_info.table_id);
 		transaction_local_data = transaction.GetTransactionLocalInlinedData(context, read_info.table_id);
+		if (context.transaction.IsInSharedTransaction() &&
+		    transaction.GetLayoutChanges(read_info.table_id) != read_info.table.GetLayoutChanges()) {
+			// another connection altered the table since it was looked up, the rows can have its columns
+			throw BinderException("The table was altered concurrently by a connection sharing the transaction");
+		}
 	}
 	auto result =
 	    make_shared_ptr<DuckLakeMultiFileList>(read_info, std::move(transaction_local_files), transaction_local_data);
@@ -314,10 +319,22 @@ DuckLakeMultiFileReader::InitializeGlobalState(ClientContext &context, const Mul
                                                const MultiFileReaderBindData &bind_data, const MultiFileList &file_list,
                                                const vector<MultiFileColumnDefinition> &global_columns,
                                                const vector<ColumnIndex> &global_column_ids) {
+	auto &ducklake_list = file_list.Cast<DuckLakeMultiFileList>();
+	auto transaction = read_info.GetTransaction();
+	unique_lock<mutex> change_guard;
+	if (context.transaction.IsInSharedTransaction()) {
+		// a statement of another connection ends rows and adds their new versions in one step
+		change_guard = transaction->LockChanges(context);
+		if (statement_map) {
+			statement_map->ListScans(context);
+		} else {
+			ducklake_list.ReloadLocalChanges(context);
+		}
+	}
 	// Materialize the file list here, while we are still single-threaded. It is otherwise first touched from
 	// the scan tasks, where every worker piles into DuckLakeMultiFileList::GetFiles() and blocks on its lock
 	// while one of them runs the metadata query - which costs far more in scheduler churn than the scan itself.
-	file_list.Cast<DuckLakeMultiFileList>().SetScanColumns(global_columns, global_column_ids);
+	ducklake_list.SetScanColumns(global_columns, global_column_ids);
 	// The columns that the scan reads come along, so that the metadata manager can leave out the others.
 	vector<DuckLakeProjectedColumn> projection;
 	for (auto &column_id : global_column_ids) {
@@ -330,8 +347,18 @@ DuckLakeMultiFileReader::InitializeGlobalState(ClientContext &context, const Mul
 			projection.push_back(std::move(projected));
 		}
 	}
-	file_list.Cast<DuckLakeMultiFileList>().SetProjection(std::move(projection));
-	auto &files = file_list.Cast<DuckLakeMultiFileList>().GetFiles();
+	ducklake_list.SetProjection(std::move(projection));
+	auto &files = ducklake_list.GetFiles();
+	if (change_guard.owns_lock()) {
+		if (read_info.scan_type == DuckLakeScanType::SCAN_FOR_FLUSH) {
+			for (auto &file : files) {
+				if (!transaction->TablesReadByFlush().insert(Identifier(file.file.path)).second) {
+					DuckLakeTransaction::ThrowModifiedConcurrently();
+				}
+			}
+		}
+		change_guard.unlock();
+	}
 	// The name maps of the files too: the open tasks run on the async pool, which the metadata query of a remote
 	// catalog needs for its block reads, so a lookup that misses the cache in an open task holds up the pool it waits
 	// for once the files outnumber its threads.
@@ -342,7 +369,6 @@ DuckLakeMultiFileReader::InitializeGlobalState(ClientContext &context, const Mul
 		}
 	}
 	if (!mapping_ids.empty()) {
-		auto transaction = read_info.GetTransaction();
 		for (auto mapping_id : mapping_ids) {
 			transaction->GetMappingById(MappingIndex(mapping_id));
 		}
@@ -350,7 +376,7 @@ DuckLakeMultiFileReader::InitializeGlobalState(ClientContext &context, const Mul
 
 	optional_idx deletion_scan_snapshot_col;
 	optional_idx deletion_scan_file_row_number_col;
-	if (file_list.Cast<DuckLakeMultiFileList>().IsDeleteScan()) {
+	if (ducklake_list.IsDeleteScan()) {
 		for (idx_t out_idx = 0; out_idx < global_column_ids.size(); out_idx++) {
 			if (global_column_ids[out_idx].GetPrimaryIndex() == COLUMN_IDENTIFIER_SNAPSHOT_ID) {
 				deletion_scan_snapshot_col = out_idx;
@@ -385,15 +411,15 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 	if (!file_list.IsDeleteScan()) {
 		// regular scan - read the deletes from the delete file (if any) and apply the max row count
 		if (file_entry.data_type != DuckLakeDataType::DATA_FILE) {
-			auto transaction = read_info.GetTransaction();
-			auto inlined_deletes =
-			    read_info.include_local_changes
-			        ? transaction->GetInlinedDeletes(read_info.table.GetTableId(), Identifier(file_entry.file.path))
-			        : nullptr;
-			// the flush source query already excludes these rows
-			if (inlined_deletes && read_info.scan_type != DuckLakeScanType::SCAN_FOR_FLUSH) {
+			// the source query of a flush excludes the rows itself
+			auto deleted_row_ids = file_entry.deleted_row_ids;
+			if (read_info.include_local_changes && !file_list.KeepsFiles()) {
+				deleted_row_ids =
+				    read_info.GetTransaction()->GetInlinedDeletes(read_info.table_id, Identifier(file_entry.file.path));
+			}
+			if (!deleted_row_ids.empty()) {
 				auto delete_filter = make_uniq<DuckLakeDeleteFilter>();
-				delete_filter->Initialize(*inlined_deletes);
+				delete_filter->delete_data->deleted_rows = std::move(deleted_row_ids);
 				reader.deletion_filter = std::move(delete_filter);
 			}
 		} else if (!file_entry.delete_file.path.empty() || !file_entry.inlined_file_deletions.empty()) {
@@ -401,9 +427,7 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 			if (!file_entry.delete_file.path.empty()) {
 				delete_filter->Initialize(context, file_entry.delete_file);
 			}
-			auto txn = read_info.GetTransaction();
-			bool has_local_delete = read_info.include_local_changes && txn &&
-			                        txn->HasLocalDeleteForFile(read_info.table_id, reader.GetFileName());
+			bool has_local_delete = file_entry.has_local_delete;
 			shared_ptr<DuckLakeDeleteData> delete_data_copy;
 			if (delete_map && !file_entry.delete_file.path.empty()) {
 				delete_data_copy = make_shared_ptr<DuckLakeDeleteData>(*delete_filter->delete_data);
@@ -413,7 +437,7 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 					delete_data_copy->TrimToSnapshot(copy_bound.GetIndex());
 				}
 			}
-			if (delete_map && txn->GetCatalog().OnBranch()) {
+			if (delete_map && read_info.GetTransaction()->GetCatalog().OnBranch()) {
 				// a delete of a branch takes all it reads about the deletes of the file from one scan
 				DuckLakeScannedDeletes scanned_deletes;
 				scanned_deletes.inherited_inlined_deletions = file_entry.inherited_inlined_deletions;
@@ -551,7 +575,9 @@ bool DuckLakeMultiFileReader::GetInlinedTableColumns(DuckLakeFunctionInfo &read_
 	return true;
 }
 
-shared_ptr<BaseFileReader> DuckLakeMultiFileReader::TryCreateInlinedDataReader(const OpenFileInfo &file) {
+shared_ptr<BaseFileReader>
+DuckLakeMultiFileReader::TryCreateInlinedDataReader(const OpenFileInfo &file,
+                                                    const shared_ptr<DuckLakeInlinedData> &local_data) {
 	if (!file.extended_info || !file.extended_info->options.count("inlined_data")) {
 		return nullptr;
 	}
@@ -559,13 +585,13 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::TryCreateInlinedDataReader(c
 	string inlined_table_name;
 	if (!file.extended_info->TryGetOption("table_name", inlined_table_name)) {
 		// scanning transaction local inlined data
-		if (!transaction_local_data) {
+		if (!local_data) {
 			throw InternalException("No transaction local data");
 		}
 		auto columns = DuckLakeMultiFileReader::ColumnsFromFieldData(read_info.table.GetFieldData(), true);
-		// expose the row ids as a row id column, so file row numbers stay positions
+		// expose the row ids as a row id column beside the file row numbers
 		columns.push_back(*row_id_column);
-		return make_shared_ptr<DuckLakeInlinedDataReader>(read_info, file, transaction_local_data, std::move(columns));
+		return make_shared_ptr<DuckLakeInlinedDataReader>(read_info, file, local_data, std::move(columns));
 	}
 	idx_t schema_version;
 	optional_idx table_schema_version;
@@ -587,7 +613,8 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::CreateReader(ClientContext &
                                                                  GlobalTableFunctionState &gstate,
                                                                  const OpenFileInfo &file, idx_t file_idx,
                                                                  const MultiFileBindData &bind_data) {
-	auto reader = TryCreateInlinedDataReader(file);
+	auto &file_list = bind_data.file_list->Cast<DuckLakeMultiFileList>();
+	auto reader = TryCreateInlinedDataReader(file, file_list.GetTransactionLocalData());
 	if (reader) {
 		return reader;
 	}
@@ -599,7 +626,7 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::CreateReader(ClientContext &
                                                                  BaseFileReaderOptions &options,
                                                                  const MultiFileOptions &file_options,
                                                                  MultiFileReaderInterface &interface) {
-	auto reader = TryCreateInlinedDataReader(file);
+	auto reader = TryCreateInlinedDataReader(file, nullptr);
 	if (reader) {
 		return reader;
 	}

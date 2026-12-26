@@ -43,6 +43,14 @@ public:
 	unique_ptr<MultiFileList> Copy() const override;
 	vector<DuckLakeFileListExtendedEntry> GetFilesExtended() const;
 	const vector<DuckLakeFileListEntry> &GetFiles() const;
+	//! Takes the files and the inlined rows of the transaction again when a scan starts for the first time
+	void ReloadLocalChanges(ClientContext &context) const;
+	bool KeepsFiles() const {
+		return keeps_files;
+	}
+	const shared_ptr<DuckLakeInlinedData> &GetTransactionLocalData() const {
+		return transaction_local_data;
+	}
 	//! Sets the columns that the scan reads (field ids of top-level columns), before the file list is read: metadata
 	//! managers that return the inlined rows with the file list only have to return these columns
 	void SetProjection(vector<DuckLakeProjectedColumn> columns) const;
@@ -126,10 +134,12 @@ private:
 	//! The set of files to read
 	mutable vector<DuckLakeFileListEntry> files;
 	mutable bool read_file_list;
+	//! Whether a scan that starts leaves the list as it is, set for given files and by the first start of a scan
+	mutable bool keeps_files = false;
 	//! The set of transaction-local files
-	vector<DuckLakeDataFile> transaction_local_files;
+	mutable vector<DuckLakeDataFile> transaction_local_files;
 	//! Inlined transaction-local data
-	shared_ptr<DuckLakeInlinedData> transaction_local_data;
+	mutable shared_ptr<DuckLakeInlinedData> transaction_local_data;
 	//! Inlined data tables
 	mutable vector<DuckLakeInlinedTableInfo> inlined_data_tables;
 	//! The field ids a scan reads, set before its file list is read, with the snapshot id column under its own id

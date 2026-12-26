@@ -44,6 +44,8 @@ public:
 
 	DuckLakeFunctionInfo &read_info;
 	shared_ptr<DuckLakeDeleteMap> delete_map;
+	//! The delete map that lists the files of this scan with those of the other scans of its statement
+	shared_ptr<DuckLakeDeleteMap> statement_map;
 
 public:
 	static unique_ptr<MultiFileReader> CreateInstance(const BoundTableFunction &table_function);
@@ -110,7 +112,8 @@ public:
 	                                   vector<MultiFileColumnDefinition> &columns);
 
 private:
-	shared_ptr<BaseFileReader> TryCreateInlinedDataReader(const OpenFileInfo &file);
+	shared_ptr<BaseFileReader> TryCreateInlinedDataReader(const OpenFileInfo &file,
+	                                                      const shared_ptr<DuckLakeInlinedData> &local_data);
 	//! Gather per-row snapshot_id values using the file positions of the scanned rows
 	void GatherDeletionScanSnapshots(BaseFileReader &reader, const Vector &file_row_numbers, Vector &snapshot_vector,
 	                                 idx_t count) const;
@@ -118,8 +121,6 @@ private:
 private:
 	unique_ptr<MultiFileColumnDefinition> row_id_column;
 	unique_ptr<MultiFileColumnDefinition> snapshot_id_column;
-	//! Inlined transaction-local data
-	shared_ptr<DuckLakeInlinedData> transaction_local_data;
 };
 
 } // namespace duckdb

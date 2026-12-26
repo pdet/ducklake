@@ -35,7 +35,7 @@ DuckLakeMultiFileList::DuckLakeMultiFileList(DuckLakeFunctionInfo &read_info,
 
 DuckLakeMultiFileList::DuckLakeMultiFileList(DuckLakeFunctionInfo &read_info,
                                              vector<DuckLakeFileListEntry> files_to_scan)
-    : read_info(read_info), files(std::move(files_to_scan)), read_file_list(true) {
+    : read_info(read_info), files(std::move(files_to_scan)), read_file_list(true), keeps_files(true) {
 }
 
 static DuckLakeFileListEntry InlinedDataEntry(const DuckLakeInlinedTableInfo &inlined_table) {
@@ -48,7 +48,7 @@ static DuckLakeFileListEntry InlinedDataEntry(const DuckLakeInlinedTableInfo &in
 
 DuckLakeMultiFileList::DuckLakeMultiFileList(DuckLakeFunctionInfo &read_info,
                                              const DuckLakeInlinedTableInfo &inlined_table)
-    : read_info(read_info), read_file_list(true) {
+    : read_info(read_info), read_file_list(true), keeps_files(true) {
 	files.push_back(InlinedDataEntry(inlined_table));
 	inlined_data_tables.push_back(inlined_table);
 }
@@ -199,7 +199,8 @@ DuckLakeMultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &dynam
 	auto &context = dynamic_pushdown_info.context;
 	auto &filters = dynamic_pushdown_info.filters;
 
-	if (!SupportsFilterPushdown() || !filters.HasFilters()) {
+	// the scans of a shared transaction list their files under its change lock
+	if (context.transaction.IsInSharedTransaction() || !SupportsFilterPushdown() || !filters.HasFilters()) {
 		return nullptr;
 	}
 
@@ -548,6 +549,7 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::Copy() const {
 	result->has_projection = has_projection;
 	result->projection = projection;
 	result->read_file_list = read_file_list;
+	result->keeps_files = keeps_files;
 	result->delete_scans = delete_scans;
 	result->inlined_data_tables = inlined_data_tables;
 	return std::move(result);
@@ -584,10 +586,11 @@ DuckLakeFileData DuckLakeMultiFileList::GetDeleteData(const DuckLakeDeleteFile &
 	return result;
 }
 
-static void SetDeleteBeginSnapshot(DuckLakeFileListEntry &entry, optional_idx begin_snapshot) {
+static void SetLocalDelete(DuckLakeFileListEntry &entry, optional_idx begin_snapshot) {
+	entry.has_local_delete = true;
 }
 
-static void SetDeleteBeginSnapshot(DuckLakeFileListExtendedEntry &entry, optional_idx begin_snapshot) {
+static void SetLocalDelete(DuckLakeFileListExtendedEntry &entry, optional_idx begin_snapshot) {
 	entry.delete_file_begin_snapshot = begin_snapshot;
 }
 
@@ -604,7 +607,7 @@ static void ApplyLocalFileChanges(DuckLakeTransaction &transaction, TableIndex t
 			optional_idx begin_snapshot;
 			if (transaction.GetLocalDeleteForFile(table_id, file_entry.file.path, file_entry.delete_file,
 			                                      begin_snapshot)) {
-				SetDeleteBeginSnapshot(file_entry, begin_snapshot);
+				SetLocalDelete(file_entry, begin_snapshot);
 			}
 		}
 	}
@@ -637,6 +640,7 @@ vector<DuckLakeFileListExtendedEntry> DuckLakeMultiFileList::GetFilesExtended() 
 	for (auto &file : transaction_local_files) {
 		DuckLakeFileListExtendedEntry file_entry;
 		file_entry.row_count = file.row_count;
+		file_entry.row_id_start = file.local_row_id_start;
 		file_entry.file = GetFileData(file);
 		file_entry.delete_file = GetDeleteData(file);
 		if (!file.delete_files.empty()) {
@@ -773,6 +777,7 @@ void DuckLakeMultiFileList::GetFilesForTable() const {
 		file_entry.file = GetFileData(file);
 		file_entry.row_id_start = file.local_row_id_start;
 		file_entry.delete_file = GetDeleteData(file);
+		file_entry.has_local_delete = !file.delete_files.empty();
 		file_entry.mapping_id = file.mapping_id;
 		files.emplace_back(std::move(file_entry));
 	}
@@ -781,6 +786,9 @@ void DuckLakeMultiFileList::GetFilesForTable() const {
 		auto rows = inlined_rows.find(table.table_name);
 		if (rows != inlined_rows.end()) {
 			file_entry.inlined_rows = rows->second;
+		}
+		if (keeps_files) {
+			file_entry.deleted_row_ids = transaction.GetInlinedDeletes(read_info.table_id, table.table_name);
 		}
 		files.push_back(std::move(file_entry));
 	}
@@ -846,6 +854,30 @@ void DuckLakeMultiFileList::SetProjection(vector<DuckLakeProjectedColumn> column
 	}
 	has_projection = true;
 	projection = std::move(columns);
+}
+
+void DuckLakeMultiFileList::ReloadLocalChanges(ClientContext &context) const {
+	if (keeps_files || !read_info.include_local_changes || read_info.scan_type != DuckLakeScanType::SCAN_TABLE) {
+		return;
+	}
+	auto transaction = read_info.GetTransaction();
+	auto &statement = transaction->GetRunningStatement(context);
+	if (statement.has_outdated_reads && statement.changed_tables.count(read_info.table_id)) {
+		statement.reads_two_states = true;
+	}
+	statement.read_tables.insert(read_info.table_id);
+	lock_guard<mutex> l(file_lock);
+	auto current_files = transaction->GetTransactionLocalFiles(read_info.table_id);
+	auto current_data = transaction->GetTransactionLocalInlinedData(context, read_info.table_id);
+	// rows of another layout do not fit the plan, which keeps the ones it was made with then
+	if (transaction->GetLayoutChanges(read_info.table_id) == read_info.table.GetLayoutChanges()) {
+		transaction_local_files = std::move(current_files);
+		transaction_local_data = std::move(current_data);
+	}
+	files.clear();
+	read_file_list = false;
+	// a recursive CTE starts a scan again while readers of the last round can still use the files
+	keeps_files = true;
 }
 
 const vector<DuckLakeFileListEntry> &DuckLakeMultiFileList::GetFiles() const {
