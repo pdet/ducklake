@@ -178,10 +178,10 @@ endloop
 # every read of the files shows another file at the snapshot of the first one
 statement ok
 FROM on_server('BEGIN;
-    INSERT INTO main.ducklake_data_file_rows SELECT * REPLACE (data_file_id + 1000 * range AS data_file_id)
-        FROM main.ducklake_data_file_rows, range(1, 100) WHERE table_id = 1;
-    INSERT INTO main.ducklake_file_visibility SELECT * REPLACE (data_file_id + 1000 * range AS data_file_id)
-        FROM main.ducklake_file_visibility, range(1, 100) WHERE table_id = 1;
+    INSERT INTO main.ducklake_data_file_rows SELECT f.* REPLACE (data_file_id + 1000 * range AS data_file_id)
+        FROM main.ducklake_data_file_rows f, range(1, 100) WHERE table_id = 1;
+    INSERT INTO main.ducklake_file_visibility SELECT v.* REPLACE (data_file_id + 1000 * range AS data_file_id)
+        FROM main.ducklake_file_visibility v, range(1, 100) WHERE table_id = 1;
     CREATE OR REPLACE VIEW main.ducklake_data_file AS SELECT * FROM main.ducklake_data_file_rows
         WHERE data_file_id < 1000 * (SELECT nextval(''main.read_began'')); COMMIT')
 
