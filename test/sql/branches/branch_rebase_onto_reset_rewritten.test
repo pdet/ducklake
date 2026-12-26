@@ -1,0 +1,77 @@
+# name: test/sql/branches/branch_rebase_onto_reset_rewritten.test
+# description: a branch with an undone rewrite does not go on from a branch that was reset
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t SELECT range FROM range(10, 15)
+
+statement ok
+SET VARIABLE kept = (SELECT id FROM at_dev.current_snapshot())
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 10
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('at_dev', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => getvariable('kept'))
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.u VALUES (30)
+
+# a rebase gives a rewrite no other snapshot
+statement error
+CALL ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
+----
+Cannot rebase branch "kid" yet, the snapshots above 4 are others on branch "dev", and snapshot 6 of the branch rewrote data files
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t),
+    (SELECT list(i ORDER BY i) FROM at_dev.u)
+----
+[1, 2, 3, 10, 11, 12, 13, 14]	[30]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

@@ -1,0 +1,97 @@
+# name: test/sql/branches/branch_merge_into_reset_rewritten_answers.test
+# description: a target that deleted from the file an undone rewrite ended
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# the target deleted from the file that the undone rewrite ended
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_two.t SELECT range FROM range(40, 45)
+
+statement ok
+SET VARIABLE kept = (SELECT id FROM at_two.current_snapshot())
+
+statement ok
+DELETE FROM at_two.t WHERE i = 40
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('at_two', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+INSERT INTO at_two.u VALUES (50)
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'two')
+
+statement ok
+DETACH at_two
+
+statement ok
+CALL ducklake_reset_branch('dl', 'two', version => getvariable('kept'))
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_two.t WHERE i = 41
+
+query TTT
+SELECT branch_name, table_name, answers
+FROM ducklake_merge_conflicts('dl', 'low', into_branch => 'two') ORDER BY ALL
+----
+low	t	[]
+
+query T
+SELECT rule FROM ducklake_merge_conflicts('dl', 'low', into_branch => 'two') ORDER BY ALL
+----
+attempting to delete from file with index "1" - but another transaction has deleted from it
+
+# a rewrite is left out by no answer
+statement error
+CALL ducklake_merge_branch('dl', 'low', into_branch => 'two', resolve_tables => MAP {1: 'main'})
+----
+Cannot merge branch "low" yet, table 1 cannot take main: snapshot 6 of the branch changed more than the rows of it
+
+statement error
+CALL ducklake_merge_branch('dl', 'low', into_branch => 'two')
+----
+attempting to merge branch "low" - but its snapshot 5 meets snapshot 5 of branch "two" - attempting to delete from file with index "1" - but another transaction has deleted from it
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_two.t),
+    (SELECT list(i ORDER BY i) FROM at_two.u)
+----
+[1, 2, 3, 40, 42, 43, 44]	NULL
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

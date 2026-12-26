@@ -81,12 +81,6 @@ SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.t
 ----
 [1, 2, 3, 11, 12, 13, 14]	[0, 1, 2, 4, 5, 6, 7]
 
-# a rebase gives a rewrite no other snapshot
-statement error
-CALL ducklake_rebase_branch('dl', 'kid', onto_branch => 'dev')
-----
-Cannot rebase branch "kid" yet, the snapshots above 5 are others on branch "dev", and snapshot 6 of the branch rewrote data files
-
 query IITTTT
 SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
 FROM ducklake_merge_branch('dl', 'kid', dry_run => true, into_branch => 'dev')
@@ -172,82 +166,6 @@ SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
 include test/template/branch_write_invariants.test_template
 
 include test/template/branch_stored_files.test_template
-
-# the target deleted from the file that the undone rewrite ended
-statement ok
-CALL ducklake_create_branch('dl', 'two')
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
-
-statement ok
-INSERT INTO at_two.t SELECT range FROM range(40, 45)
-
-statement ok
-SET VARIABLE kept = (SELECT id FROM at_two.current_snapshot())
-
-statement ok
-DELETE FROM at_two.t WHERE i = 40
-
-query II
-SELECT files_processed, files_created FROM ducklake_rewrite_data_files('at_two', 't', delete_threshold => 0)
-----
-1	1
-
-statement ok
-INSERT INTO at_two.u VALUES (50)
-
-statement ok
-CALL ducklake_create_branch('dl', 'low', from_branch => 'two')
-
-statement ok
-DETACH at_two
-
-statement ok
-CALL ducklake_reset_branch('dl', 'two', version => getvariable('kept'))
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
-
-statement ok
-DELETE FROM at_two.t WHERE i = 41
-
-query TTT
-SELECT branch_name, table_name, answers
-FROM ducklake_merge_conflicts('dl', 'low', into_branch => 'two') ORDER BY ALL
-----
-low	t	[]
-
-query T
-SELECT rule FROM ducklake_merge_conflicts('dl', 'low', into_branch => 'two') ORDER BY ALL
-----
-attempting to delete from file with index "12" - but another transaction has deleted from it
-
-# a rewrite is left out by no answer
-statement error
-CALL ducklake_merge_branch('dl', 'low', into_branch => 'two', resolve_tables => MAP {1: 'main'})
-----
-Cannot merge branch "low" yet, table 1 cannot take main: snapshot 19 of the branch changed more than the rows of it
-
-statement error
-CALL ducklake_merge_branch('dl', 'low', into_branch => 'two')
-----
-attempting to merge branch "low" - but its snapshot 18 meets snapshot 18 of branch "two" - attempting to delete from file with index "12" - but another transaction has deleted from it
-
-query TT
-SELECT (SELECT list(i ORDER BY i) FROM at_two.t),
-    (SELECT list(i ORDER BY i) FROM at_two.u)
-----
-[1, 2, 3, 12, 13, 14, 15, 20, 40, 42, 43, 44]	[30]
-
-include test/template/branch_write_invariants.test_template
-
-include test/template/branch_stored_files.test_template
-
-statement ok
-DETACH at_two
 
 # a merge of files that reaches over the reset
 statement ok

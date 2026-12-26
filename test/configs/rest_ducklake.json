@@ -1998,6 +1998,8 @@
         "test/sql/branches/branch_merge_into_reset_records.test",
         "test/sql/branches/branch_merge_into_reset_retried.test",
         "test/sql/branches/branch_merge_into_reset_rewritten.test",
+        "test/sql/branches/branch_merge_into_reset_rewritten_answers.test",
+        "test/sql/branches/branch_rebase_onto_reset_rewritten.test",
         "test/sql/branches/branch_merge_into_reset_tags.test",
         "test/sql/branches/branch_merge_into_reset_twice.test",
         "test/sql/branches/branch_rebase_onto_reset.test",
