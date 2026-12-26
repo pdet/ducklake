@@ -1635,6 +1635,7 @@
         "test/sql/branches/branch_rebase_resolve_children_rewritten.test",
         "test/sql/branches/branch_rebase_nested_resolve_children.test",
         "test/sql/branches/branch_rebase_resolve_children.test",
+        "test/sql/branches/branch_rebase_resolve_children_unread_rows.test",
         "test/sql/branches/branch_rebase_resolve_children_altered.test",
         "test/sql/branches/branch_rebase_resolve_children_both.test",
         "test/sql/branches/branch_rebase_resolve_children_conflict.test",
