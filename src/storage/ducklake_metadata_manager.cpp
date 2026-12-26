@@ -2581,8 +2581,11 @@ string DuckLakeMetadataManager::V2_0RowCompanionsSql(const V2_0RowCompanions &ro
 		auto table = RowTableName(kind.kind);
 		auto pending = PendingRowVisibilityTableName(kind.kind);
 		query += BranchColumnSql(table, "branch_id", row.has_branch_column);
-		if (row.has_companion && !row.has_pending) {
-			// the final companion stands, the kind lacked its birth branch alone
+		if (row.has_companion) {
+			// the final companion stands, a pending one beside it is the empty leftover of a late client
+			if (row.has_pending) {
+				query += StringUtil::Format("DROP TABLE {METADATA_CATALOG}.%s;\n", pending);
+			}
 			continue;
 		}
 		// the companion fills under its pending name, the rename into place proves the kind complete

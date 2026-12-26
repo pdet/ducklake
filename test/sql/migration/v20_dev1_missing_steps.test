@@ -855,6 +855,10 @@ DELETE FROM meta.ducklake_view WHERE view_name = 'v'
 statement ok
 DROP TABLE meta.ducklake_view_visibility
 
+# a client that was late in its migration left an empty pending companion beside the final one, the step drops it
+statement ok
+CREATE TABLE meta.ducklake_schema_visibility_pending AS FROM meta.ducklake_schema_visibility LIMIT 0
+
 statement ok
 DETACH dl
 
@@ -872,6 +876,16 @@ query I
 SELECT COUNT(*) FROM meta.ducklake_view_visibility
 ----
 0
+
+query II
+SELECT row_snapshot, end_snapshot FROM meta.ducklake_schema_visibility
+----
+13	14
+
+statement error
+SELECT * FROM meta.ducklake_schema_visibility_pending
+----
+does not exist
 
 # snapshots 15 and 16 create and drop a view, which ends in the new companion
 statement ok
