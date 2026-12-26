@@ -198,64 +198,64 @@ SELECT id, count(*) FROM (SELECT id FROM lake.t UNION ALL SELECT id FROM lake.u)
 40	1
 41	1
 
-# up is branch 5 and continues from snapshot 1 of main, kid and sib are made from its snapshot 2
+# up is branch 5 and continues from snapshot 17 of main, kid and sib are made from its snapshot 18
 statement ok
-CALL ducklake_create_branch('lake', 'up', version => 1)
+CALL ducklake_create_branch('lake', 'up')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS up (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG '{branch_meta}', BRANCH 'up', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
-INSERT INTO up.t VALUES (40, 40)
+INSERT INTO up.t VALUES (60, 60)
 
 foreach name kid sib
 
 statement ok
-CALL ducklake_create_branch('lake', '{name}', from_branch => 'up', version => 2)
+CALL ducklake_create_branch('lake', '{name}', from_branch => 'up', version => 18)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG '{branch_meta}', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
-INSERT INTO {name}.t VALUES (50, 50)
+INSERT INTO {name}.t VALUES (61, 61)
 
 endloop
 
-# 3 of kid lands on up as its 5
+# 19 of kid lands on up as its 21
 query II
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('lake', 'kid', into_branch => 'up')
 ----
-3	5
+19	21
 
-# sib picks 5 of up behind the call of its merge into up, whose commit ends
+# sib picks 21 of up behind the call of its merge into up, whose commit ends
 statement ok con1
 BEGIN
 
 query IIT con1
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('{other}', 'sib', into_branch => 'up')
 ----
-3	6	NULL
+19	22	NULL
 
 statement ok
-CALL ducklake_cherry_pick('sib', 'up', 5)
+CALL ducklake_cherry_pick('sib', 'up', 21)
 
 statement error con1
 COMMIT
 ----
-<REGEX>:.*attempting to merge branch "sib" - but its snapshot 4 meets snapshot 5 of branch "up" - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked\n
+<REGEX>:.*attempting to merge branch "sib" - but its snapshot 20 meets snapshot 21 of branch "up" - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked\n
 
 statement ok
 CALL ducklake_drop_branch('lake', 'sib')
 
-# low picks 5 of up too, the merge of up then gives it to main as its 26
+# low picks 21 of up too, the merge of up then gives it to main as its 26
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG '{branch_meta}', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
-CALL ducklake_cherry_pick('low', 'up', 5)
+CALL ducklake_cherry_pick('low', 'up', 21)
 
 statement ok
 CALL ducklake_merge_branch('lake', 'up')
