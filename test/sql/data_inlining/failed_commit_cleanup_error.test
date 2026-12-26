@@ -1,0 +1,36 @@
+# name: test/sql/data_inlining/failed_commit_cleanup_error.test
+# description: a commit that cannot cast its inlined rows reports that error, also when it cannot remove its files
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake::memory:' AS dl (DATA_PATH '{TEST_DIR}/failed_commit_cleanup_error', DATA_INLINING_ROW_LIMIT 1)
+
+statement ok
+CREATE TABLE dl.t (d DATE)
+
+statement ok
+CREATE TABLE dl.f (i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (DATE '5000000-01-01')
+
+statement ok
+ALTER TABLE dl.t ALTER COLUMN d TYPE TIMESTAMP
+
+statement ok
+INSERT INTO dl.f VALUES (1), (2)
+
+statement ok
+SET disabled_filesystems = 'LocalFileSystem'
+
+statement error
+COMMIT
+----
+5000000-01-01
