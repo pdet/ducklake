@@ -1124,6 +1124,13 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 
 namespace {
 
+//! A path both sides of a merge added to a table, with the snapshot in which the other side added it
+struct PathAddedTwice {
+	string path;
+	TableIndex table_id;
+	idx_t other_snapshot;
+};
+
 //! What a snapshot of one side of a merge changed
 struct MergeSideSnapshot {
 	idx_t snapshot_id = 0;
@@ -1141,6 +1148,7 @@ struct MergeSideSnapshot {
 	//! Whether the other side deleted from or compacted a table this snapshot deleted from
 	bool deleted_by_others = false;
 	bool compacted_by_others = false;
+	vector<PathAddedTwice> paths_added_twice;
 };
 
 //! The snapshot of a side that a row with the given snapshot counts for, the list is ordered by id
@@ -1645,6 +1653,14 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	for (auto &row : *own_file_rows) {
 		side_snapshot(source.BranchId(), row.GetValue<idx_t>(1)).files.insert(DataFileIndex(row.GetValue<idx_t>(0)));
 	}
+	auto paths_added_twice =
+	    read(DuckLakeMetadataManager::MergedPathsAddedTwiceQuery(source, target_rows, fork, fork_next_file_id),
+	         "the data files both branches added");
+	for (auto &row : *paths_added_twice) {
+		auto table_id = TableIndex(row.GetValue<idx_t>(1));
+		side_snapshot(source.BranchId(), row.GetValue<idx_t>(2))
+		    .paths_added_twice.push_back({row.GetValue<string>(0), table_id, row.GetValue<idx_t>(3)});
+	}
 	map<idx_t, idx_t> other_files;
 	auto other_file_rows = read(DuckLakeMetadataManager::MergedFileChangesQuery(target_rows, fork, fork_next_file_id),
 	                            "the data files main deleted from");
@@ -1786,6 +1802,16 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			conflict = StringUtil::Format("snapshot %d of main - attempting to delete from file with index \"%d\" - "
 			                              "but another transaction has %s",
 			                              other_snapshot, file.index, conflict_action);
+		}
+		for (auto &file : snapshot.paths_added_twice) {
+			auto other_snapshot = file.other_snapshot > fork ? file.other_snapshot : target_head.snapshot_id;
+			if (other_snapshot >= conflict_snapshot) {
+				continue;
+			}
+			conflict_snapshot = other_snapshot;
+			conflict = StringUtil::Format("snapshot %d of main - attempting to add data file \"%s\" to table with "
+			                              "index \"%d\" - but another transaction has added it already",
+			                              other_snapshot, file.path, file.table_id.index);
 		}
 		conflicts = conflicts || !conflict.empty();
 	}

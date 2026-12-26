@@ -2179,6 +2179,23 @@ WHERE %s AND is_delete = TRUE AND snapshot_id > %llu;)",
 	                          ChainConjunct(rows, "", "snapshot_id"), after_snapshot);
 }
 
+string DuckLakeMetadataManager::MergedPathsAddedTwiceQuery(const DuckLakeBranchChain &rows,
+                                                           const DuckLakeBranchChain &target_rows, idx_t after_snapshot,
+                                                           idx_t next_file_id) {
+	// a file of a flush or a compaction can begin below the fork, its id tells that the target added it since
+	return StringUtil::Format(R"(
+SELECT file.path, file.table_id, event.snapshot_id, other.begin_snapshot
+FROM {METADATA_CATALOG}.ducklake_file_visibility event
+JOIN {METADATA_CATALOG}.ducklake_data_file file ON file.data_file_id = event.data_file_id
+JOIN %s other ON other.table_id = file.table_id AND other.path = file.path
+    AND other.path_is_relative = file.path_is_relative
+WHERE %s AND event.is_delete = FALSE AND other.end_snapshot IS NULL
+  AND (other.begin_snapshot > %llu OR other.data_file_id >= %llu)
+ORDER BY file.data_file_id;)",
+	                          DataFileSource(true, target_rows, "{METADATA_CATALOG}"),
+	                          ChainConjunct(rows, "event", "snapshot_id"), after_snapshot, next_file_id);
+}
+
 string DuckLakeMetadataManager::MergedInlinedFileChangesQuery(const Identifier &deletion_table,
                                                               const DuckLakeBranchChain &rows, idx_t after_snapshot) {
 	return StringUtil::Format("SELECT DISTINCT file_id, begin_snapshot FROM {METADATA_CATALOG}.%s WHERE %s AND "

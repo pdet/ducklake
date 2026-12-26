@@ -1,0 +1,101 @@
+# name: test/sql/branches/branch_merge_added_path.test
+# description: a merge and a rebase meet a conflict where a branch and main added one path to one table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+foreach name older newer
+
+statement ok
+COPY (SELECT 30 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_{name}.parquet'
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+# main adds a file that the branch wrote
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+SET VARIABLE written = (SELECT data_file FROM ducklake_list_files('dev', 't'))
+
+# the branch adds a file of a flush, which begins below the fork like its rows
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+SET VARIABLE flushed = (SELECT data_file FROM ducklake_list_files('dl', 't'))
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', getvariable('flushed'), ignore_extra_columns => true)
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', getvariable('written'))
+
+# main adds two files in two commits that the branch adds in one
+foreach name older newer
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}_{name}.parquet')
+
+endloop
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', ['{DATA_PATH}/{BASE_TEST_NAME}_newer.parquet',
+    '{DATA_PATH}/{BASE_TEST_NAME}_older.parquet'])
+
+# another table can hold the path
+statement ok
+CALL ducklake_add_data_files('dev', 'u', '{DATA_PATH}/{BASE_TEST_NAME}_older.parquet')
+
+statement ok
+DETACH dev
+
+query IT
+SELECT source_snapshot,
+    regexp_replace(regexp_replace(conflict, '"[^"]*_older', '"older'), 'ducklake-[0-9a-f-]+', 'uuid')
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+4	snapshot 6 of main - attempting to add data file "uuid.parquet" to table with index "1" - but another transaction has added it already
+5	snapshot 8 of main - attempting to add data file "uuid.parquet" to table with index "1" - but another transaction has added it already
+6	snapshot 7 of main - attempting to add data file "older.parquet" to table with index "1" - but another transaction has added it already
+7	NULL
+
+foreach verb merge rebase
+
+statement error
+CALL ducklake_{verb}_branch('dl', 'dev')
+----
+to table with index "1" - but another transaction has added it already
+
+endloop
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 20, 30, 30]

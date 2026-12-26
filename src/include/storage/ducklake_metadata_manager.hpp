@@ -1172,6 +1172,9 @@ public:
 	static string SchemaPathsQuery();
 	//! The statement that reads the data files a branch deleted from or ended, each with the snapshots that date it
 	static string MergedFileChangesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot, idx_t next_file_id);
+	//! The statement that reads the paths both sides of a merge added to one table since the fork, with their snapshots
+	static string MergedPathsAddedTwiceQuery(const DuckLakeBranchChain &rows, const DuckLakeBranchChain &target_rows,
+	                                         idx_t after_snapshot, idx_t next_file_id);
 	//! The statement that reads the data files with inlined deletions of a branch above a snapshot, newest first
 	static string MergedInlinedFileChangesQuery(const Identifier &deletion_table, const DuckLakeBranchChain &rows,
 	                                            idx_t after_snapshot);
