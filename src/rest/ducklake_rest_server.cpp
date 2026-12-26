@@ -4,7 +4,6 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/crypto/md5.hpp"
 #include "duckdb/common/exception.hpp"
-#include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database.hpp"
@@ -240,14 +239,9 @@ string DuckLakeRESTBranches::PrefixSuffix(idx_t branch_id, const string &catalog
 }
 
 idx_t DuckLakeRESTBranches::ParsePrefix(const string &prefix, string &suffix) {
-	auto parts = StringUtil::Split(prefix, '~');
 	idx_t branch_id;
-	if (parts.size() < 3 || !duckdb_re2::RE2::FullMatch(parts.back(), "[0-9a-f]{32}") ||
-	    !TryCast::Operation<string_t, idx_t>(string_t(parts[parts.size() - 2]), branch_id)) {
-		return 0;
-	}
-	suffix = "~" + parts[parts.size() - 2] + "~" + parts.back();
-	return branch_id;
+	bool matches = duckdb_re2::RE2::PartialMatch(prefix, "(~([1-9][0-9]*)~[0-9a-f]{32})$", &suffix, &branch_id);
+	return matches ? branch_id : 0;
 }
 
 //! Attaches a branch of the DuckLake outside of the list of databases, nullptr if the suffix is not the one it has
