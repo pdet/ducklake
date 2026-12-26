@@ -224,6 +224,15 @@ SELECT list(call_read(query) ORDER BY timestamp) FROM duckdb_logs_parsed('DuckLa
 ----
 [head of main, commit, snapshot rows 0]
 
+# with a list set by hand to a created table the call asks for the snapshot before it
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'created_table:"main"."t"' WHERE snapshot_id = 0
+
+statement error
+CALL ducklake_revert('lake', 0)
+----
+Type INT64 with value -1 can't be cast because the value is out of range for the destination type UINT64
+
 # a list of a newer build is refused by the kind this build does not know, the list is set by hand and set back
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1,replayed_from:"b",deleted_from_table:1'

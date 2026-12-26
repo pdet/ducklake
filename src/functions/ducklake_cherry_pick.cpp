@@ -825,7 +825,7 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTransaction &transaction,
                                                       const DuckLakePickedCommit &commit) {
 	auto &catalog = transaction.GetCatalog();
-	BoundAtClause previous("version", Value::BIGINT(NumericCast<int64_t>(commit.snapshot.snapshot_id - 1)));
+	BoundAtClause previous("version", Value::BIGINT(NumericCast<int64_t>(commit.snapshot.snapshot_id) - 1));
 	auto &previous_tables = catalog.GetSchemaForSnapshot(transaction, transaction.GetSnapshot(&previous));
 	string refusal;
 	// an ALTER of any table that has no inverse is told ahead of what later commits did
