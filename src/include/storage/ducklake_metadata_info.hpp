@@ -866,7 +866,7 @@ struct DuckLakePickedCommit {
 	optional_idx previous_branch_id;
 	//! Whether the call found the snapshot rows of the commit and of the snapshot before it
 	bool snapshots_found = false;
-	//! Whether the call runs an ALTER or a DROP TABLE, which changes no row
+	//! Whether the call runs an ALTER or a DROP TABLE
 	bool runs_alters = false;
 	//! The change list, author, message and extra info of the commit
 	string changes_made;
