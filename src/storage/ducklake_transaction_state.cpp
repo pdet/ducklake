@@ -3120,16 +3120,17 @@ void DuckLakeTransactionState::AnswerMergeConflicts(vector<DuckLakeBranchMerge> 
 			while (!pending.empty()) {
 				auto table = std::move(pending.back());
 				pending.pop_back();
-				if (!tables.insert(table).second) {
+				if (tables.find(table) != tables.end()) {
 					continue;
 				}
 				auto &branch = changes[table.first];
-				rows_only = rows_only && branch.other_changes.find(table.second) == branch.other_changes.end();
 				for (auto &table_id : TablesInSameSnapshots(table.second, branch)) {
-					pending.emplace_back(table.first, table_id);
+					auto same = make_pair(table.first, table_id);
+					rows_only = rows_only && branch.other_changes.find(table_id) == branch.other_changes.end();
+					auto &below = changed_below[same];
+					pending.insert(pending.end(), below.begin(), below.end());
+					tables.insert(std::move(same));
 				}
-				auto &below = changed_below[table];
-				pending.insert(pending.end(), below.begin(), below.end());
 			}
 			auto &branch = changes[reader];
 			set<idx_t> snapshots;
