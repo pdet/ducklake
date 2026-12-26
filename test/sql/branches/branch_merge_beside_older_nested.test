@@ -1,0 +1,173 @@
+# name: test/sql/branches/branch_merge_beside_older_nested.test
+# description: a branch of a branch lands on one that was created from it earlier, or on one above that
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'one', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_one.t VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'one')
+
+statement ok
+DETACH at_one
+
+statement ok
+CALL ducklake_create_branch('dl', 'two', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'three', from_branch => 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (4)
+
+statement ok
+CALL ducklake_create_branch('dl', 'late', from_branch => 'dev')
+
+statement ok
+DETACH at_dev
+
+foreach branch,first,second two,20,21 three,30,31 late,40,41
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one_of_them (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_one_of_them.t VALUES ({first})
+
+statement ok
+INSERT INTO at_one_of_them.t VALUES ({second})
+
+statement ok
+DETACH at_one_of_them
+
+endloop
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	one	1	3
+3	low	2	4
+4	two	1	4
+5	three	1	5
+6	late	1	7
+
+# low reads dev as far as one does and holds no commit
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'two', into_branch => 'low')
+ORDER BY branch_name, source_snapshot
+----
+5	5	two	{tables_inserted_into=[1]}	{}	NULL
+6	6	two	{tables_inserted_into=[1]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'three', onto_branch => 'one')
+ORDER BY branch_name, source_snapshot
+----
+6	6	three	{tables_inserted_into=[1]}	{}	NULL
+7	7	three	{tables_inserted_into=[1]}	{}	NULL
+
+# the row of dev is the last one that both read, and one stands on it
+statement error
+CALL ducklake_merge_branch('dl', 'late', into_branch => 'low')
+----
+Cannot merge branch "late" into "low", it continues from snapshot 7 of "dev", which "low" reads up to snapshot 3: rebase "one" onto "dev" first
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'one', onto_branch => 'dev')
+ORDER BY branch_name, source_snapshot
+----
+5	10	low	{tables_inserted_into=[1]}	{}	NULL
+6	11	low	{tables_inserted_into=[1]}	{}	NULL
+4	9	one	{tables_inserted_into=[1]}	{}	NULL
+5	10	one	{branches_created=[low]}	{}	NULL
+6	11	one	{branches_created=[three]}	{}	NULL
+6	11	three	{tables_inserted_into=[1]}	{}	NULL
+7	12	three	{tables_inserted_into=[1]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'late', into_branch => 'low')
+ORDER BY branch_name, source_snapshot
+----
+8	12	late	{tables_inserted_into=[1]}	{}	NULL
+9	13	late	{tables_inserted_into=[1]}	{}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+8	one	1	8
+9	low	8	9
+10	three	8	10
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_three (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'three', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_low.t
+----
+[1, 2, 3, 4, 10, 20, 21, 40, 41]	[0, 1, 2, 4, 3, 5, 6, 9, 10]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_three.t
+----
+[1, 2, 3, 4, 10, 30, 31]	[0, 1, 2, 4, 3, 7, 8]
+
+statement ok
+DETACH at_low
+
+statement ok
+DETACH at_three
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

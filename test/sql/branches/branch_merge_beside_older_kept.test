@@ -1,0 +1,180 @@
+# name: test/sql/branches/branch_merge_beside_older_kept.test
+# description: branches that continue from commits a reset kept land on earlier ones where only records lie between
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'one', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'other', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'two', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'three', from_branch => 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (4)
+
+statement ok
+CALL ducklake_create_branch('dl', 'late', from_branch => 'dev')
+
+statement ok
+DETACH at_dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_two.t VALUES (20)
+
+statement ok
+DETACH at_two
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_three (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'three', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_three.t VALUES (30)
+
+statement ok
+DELETE FROM at_three.t WHERE i = 1
+
+statement ok
+DETACH at_three
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_late.t VALUES (40)
+
+statement ok
+DETACH at_late
+
+# dev goes back to its first commit, the others keep what they read
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	one	1	3
+3	other	1	4
+4	two	1	5
+5	three	1	6
+6	late	1	8
+7	dev	1	3
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'two', into_branch => 'one')
+ORDER BY branch_name, source_snapshot
+----
+6	4	two	{tables_inserted_into=[1]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'three', onto_branch => 'dev')
+ORDER BY branch_name, source_snapshot
+----
+7	4	three	{tables_inserted_into=[1]}	{}	NULL
+8	5	three	{tables_deleted_from=[1]}	{}	NULL
+
+# late reads a commit that wrote a row
+statement error
+CALL ducklake_merge_branch('dl', 'late', into_branch => 'one')
+----
+Cannot merge branch "late" into "one" yet, it continues from snapshot 8 of the commits a reset kept, which "one" reads up to snapshot 3
+
+statement error
+CALL ducklake_rebase_branch('dl', 'late', onto_branch => 'dev')
+----
+Cannot rebase branch "late" onto "dev" yet, it continues from snapshot 8 of the commits a reset kept, which "dev" reads up to snapshot 3
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	one	1	3
+3	other	1	4
+6	late	1	8
+7	dev	1	3
+8	three	1	3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_three (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'three', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_one.t
+----
+[1, 2, 3, 20]	[0, 1, 2, 4]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_three.t
+----
+[2, 3, 30]	[1, 2, 5]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_late.t
+----
+[1, 2, 3, 4, 40]	[0, 1, 2, 3, 6]
+
+statement ok
+DETACH at_one
+
+statement ok
+DETACH at_three
+
+statement ok
+DETACH at_late
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

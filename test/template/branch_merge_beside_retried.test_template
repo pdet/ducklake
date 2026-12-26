@@ -549,7 +549,7 @@ CALL ducklake_expire_snapshots('dl', older_than => now())
 statement ok con_call
 COMMIT
 
-# by hand the target reads less of main than the branch does, the commit lands there or nowhere
+# by hand the target reads less of main than the branch does, and main changed tables in between
 
 statement ok con_call
 BEGIN
@@ -569,7 +569,7 @@ INSERT INTO dl.u VALUES (33)
 statement error con_call
 COMMIT
 ----
-attempting to merge branch with name one33 - but another transaction has dropped, merged, rebased or reset the branch it lands on
+Cannot merge branch "one33" into "two33", it continues from snapshot 103 of "main", which "two33" reads up to snapshot 1: rebase "two33" onto "main" first
 
 statement ok
 UPDATE {branch_catalog}.ducklake_branch SET parent_branch_snapshot = getvariable('fork') WHERE branch_name = 'two33'
@@ -592,7 +592,7 @@ INSERT INTO dl.u VALUES (34)
 statement error con_call
 COMMIT
 ----
-attempting to rebase branch with name one34 - but another transaction has dropped, merged, rebased or reset the branch it lands on
+Cannot rebase branch "one34" onto "two34", it continues from snapshot 104 of "main", which "two34" reads up to snapshot 1: rebase "two34" onto "main" first
 
 statement ok
 UPDATE {branch_catalog}.ducklake_branch SET parent_branch_snapshot = getvariable('fork') WHERE branch_name = 'two34'

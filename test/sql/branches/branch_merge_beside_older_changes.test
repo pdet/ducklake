@@ -1,0 +1,342 @@
+# name: test/sql/branches/branch_merge_beside_older_changes.test
+# description: a branch does not land on an earlier one where main changed something between the two
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+CREATE TABLE dl.w (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'v')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one_insert')
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_insert')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one_delete')
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_delete')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one_rewrite')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_rewrite')
+
+statement ok
+INSERT INTO dl.t VALUES (5)
+
+statement ok
+INSERT INTO dl.t VALUES (6)
+
+statement ok
+SET VARIABLE ahead = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+# main merges no files that a branch reads, so the branch starts from a snapshot ahead of the merge
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 't')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one_files', version => getvariable('ahead'))
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_files')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one_inlined_insert')
+
+statement ok
+INSERT INTO dl.v VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_inlined_insert')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one_inlined_delete')
+
+statement ok
+DELETE FROM dl.v WHERE i = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_inlined_delete')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one_flush')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'v')
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_flush')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one_alter')
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_alter')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one_schema')
+
+statement ok
+CREATE SCHEMA dl.s
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_schema')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one_table')
+
+statement ok
+CREATE TABLE dl.s.x (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_table')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one_view')
+
+statement ok
+CREATE VIEW dl.s.y AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_view')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one_view_alter')
+
+statement ok
+COMMENT ON VIEW dl.s.y IS 'a view'
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_view_alter')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one_macro')
+
+statement ok
+CREATE MACRO dl.s.m() AS 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_macro')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one_table_macro')
+
+statement ok
+CREATE MACRO dl.s.tm() AS TABLE SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_table_macro')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one_macro_drop')
+
+statement ok
+DROP MACRO dl.s.m
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_macro_drop')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one_table_macro_drop')
+
+statement ok
+DROP MACRO TABLE dl.s.tm
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_table_macro_drop')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one_view_drop')
+
+statement ok
+DROP VIEW dl.s.y
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_view_drop')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one_table_drop')
+
+statement ok
+DROP TABLE dl.s.x
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_table_drop')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one_schema_drop')
+
+statement ok
+DROP SCHEMA dl.s
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_schema_drop')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one_tag')
+
+statement ok
+CALL ducklake_create_tag('dl', 'here', version => 1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_tag')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one_tag_moved')
+
+statement ok
+CALL ducklake_replace_tag('dl', 'here', version => 2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_tag_moved')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one_tag_dated')
+
+statement ok
+CALL ducklake_set_tag_expiry('dl', 'here', TIMESTAMPTZ '2100-01-01 00:00:00+00')
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_tag_dated')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one_tag_drop')
+
+statement ok
+CALL ducklake_drop_tag('dl', 'here')
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_tag_drop')
+
+# main did one thing of each kind
+query T
+SELECT regexp_replace(changes_made, '[:].*', '') FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0 AND snapshot_id > 4 AND changes_made NOT LIKE 'created_branch:%' ORDER BY snapshot_id
+----
+inserted_into_table
+deleted_from_table
+rewrite_delete
+inserted_into_table
+inserted_into_table
+merge_adjacent
+inlined_insert
+inlined_delete
+inline_flush
+altered_table
+created_schema
+created_table
+created_view
+altered_view
+created_scalar_macro
+created_table_macro
+dropped_scalar_macro
+dropped_table_macro
+dropped_view
+dropped_table
+dropped_schema
+created_tag
+created_tag
+created_tag
+dropped_tag
+
+statement error
+CALL ducklake_merge_branch('dl', 'two_insert', into_branch => 'one_insert')
+----
+Cannot merge branch "two_insert" into "one_insert", it continues from snapshot 6 of "main", which "one_insert" reads up to snapshot 4: rebase "one_insert" onto "main" first
+
+statement error
+CALL ducklake_merge_branch('dl', 'two_insert', into_branch => 'one_insert', dry_run => true)
+----
+Cannot merge branch "two_insert" into "one_insert", it continues from snapshot 6 of "main", which "one_insert" reads up to snapshot 4: rebase "one_insert" onto "main" first
+
+statement error
+CALL ducklake_rebase_branch('dl', 'two_insert', onto_branch => 'one_insert')
+----
+Cannot rebase branch "two_insert" onto "one_insert", it continues from snapshot 6 of "main", which "one_insert" reads up to snapshot 4: rebase "one_insert" onto "main" first
+
+statement error
+FROM ducklake_merge_conflicts('dl', 'two_insert', into_branch => 'one_insert')
+----
+Cannot merge branch "two_insert" into "one_insert", it continues from snapshot 6 of "main", which "one_insert" reads up to snapshot 4: rebase "one_insert" onto "main" first
+
+foreach kind insert delete rewrite files inlined_insert inlined_delete flush alter schema table view view_alter macro table_macro macro_drop table_macro_drop view_drop table_drop schema_drop tag tag_moved tag_dated tag_drop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two_{kind}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_two.w VALUES (10)
+
+statement ok
+DETACH at_two
+
+statement error
+CALL ducklake_merge_branch('dl', 'two_{kind}', into_branch => 'one_{kind}')
+----
+<REGEX>:.*Cannot merge branch .two_\w+. into .one_\w+., it continues from snapshot \d+ of .main., which .one_\w+. reads up to snapshot \d+: rebase .one_\w+. onto .main. first.*
+
+# the way that the refusal names
+statement ok
+CALL ducklake_rebase_branch('dl', 'one_{kind}')
+
+query II
+SELECT count(*), count(conflict) FROM ducklake_merge_branch('dl', 'two_{kind}', into_branch => 'one_{kind}')
+----
+1	0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one_{kind}', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT list(i) FROM at_one.w
+----
+[10]
+
+statement ok
+DETACH at_one
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

@@ -51,9 +51,10 @@ struct DuckLakeCommitContext {
 	//! Whether expiring snapshots is the only change of the transaction
 	bool only_expires_snapshots = false;
 	//! Writes a delete file of a merged or rebased branch again with its snapshots above the fork moved by the offset
-	std::function<DuckLakeDeleteFile(const DuckLakeMergedDeleteFile &, idx_t, idx_t)> rewrite_merged_delete_file;
+	std::function<DuckLakeDeleteFile(const DuckLakeMergedDeleteFile &, idx_t, int64_t)> rewrite_merged_delete_file;
 	//! Writes the deletions of a merged branch for the files a rewrite of main wrote for their data files
-	std::function<void(DuckLakeMergedRewrite &, const vector<DuckLakeMergedDeleteFile> &, idx_t, idx_t)> follow_rewrite;
+	std::function<void(DuckLakeMergedRewrite &, const vector<DuckLakeMergedDeleteFile> &, idx_t, int64_t)>
+	    follow_rewrite;
 	//! The oldest deletion a delete file of main holds above a snapshot, read from the file through the executor
 	std::function<optional_idx(const std::function<unique_ptr<QueryResult>(string)> &, idx_t, idx_t)>
 	    first_deletion_after;
@@ -61,7 +62,7 @@ struct DuckLakeCommitContext {
 	std::function<set<idx_t>(const std::function<unique_ptr<QueryResult>(string)> &, idx_t, DataFileIndex)>
 	    deleted_positions;
 	//! Writes a data file of a merged or rebased branch again with its row snapshots above the fork moved by the offset
-	std::function<DuckLakeDataFile(const DuckLakeMergedDataFile &, idx_t, idx_t)> rewrite_merged_data_file;
+	std::function<DuckLakeDataFile(const DuckLakeMergedDataFile &, idx_t, int64_t)> rewrite_merged_data_file;
 	//! Rewrites the delete files whose new deletes are not dated to the commit snapshot.
 	std::function<void(idx_t)> set_delete_commit_snapshot = [](idx_t) {
 	};
@@ -420,6 +421,9 @@ public:
 	                               const vector<DuckLakeMergedSnapshot> &snapshots);
 	//! Fails for a branch whose parent this transaction resets or drops, no branch with a name is under it then
 	void CheckMergeTarget(const DuckLakeBranchMerge &merge) const;
+	//! Fails where a snapshot that the branch reads and its target does not did more than record a branch or an expiry
+	static void CheckUnreadRecords(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchMerge &merge,
+	                               const std::function<unique_ptr<QueryResult>(string)> &executor);
 	//! The head of a target without a snapshot of its own, none for a target above the branch
 	static unique_ptr<DuckLakeSnapshot> InheritedHead(const vector<DuckLakeBranchInfo> &branches,
 	                                                  const DuckLakeBranchInfo &branch, idx_t target_id,

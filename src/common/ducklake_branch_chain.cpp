@@ -85,12 +85,6 @@ static bool CanLandBeside(const vector<DuckLakeBranchInfo> &branches, const Duck
 	if (shared == 0 || shared == rows.Segments().size()) {
 		return false;
 	}
-	// the target reads the last row they share at least as far as the branch does
-	auto fork = rows.SegmentCap(shared - 1).GetIndex();
-	auto target_cap = target_rows.SegmentCap(shared - 1);
-	if (target_cap.IsValid() && target_cap.GetIndex() < fork) {
-		return false;
-	}
 	// a branch with a name on the way would lose the commits below it to the target
 	auto landing_rows = rows.Beyond(target_rows);
 	for (auto &landing : landing_rows.Segments()) {

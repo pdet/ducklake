@@ -477,7 +477,8 @@
         "test/sql/branches/branch_merge_resolve_reset_concurrent.test",
         "test/sql/branches/branch_merge_resolve_below_retried.test",
         "test/sql/branches/branch_merge_past_parent_retried.test",
-        "test/sql/branches/branch_merge_beside_retried.test"
+        "test/sql/branches/branch_merge_beside_retried.test",
+        "test/sql/branches/branch_merge_beside_older_retried.test"
       ]
     }
   ]

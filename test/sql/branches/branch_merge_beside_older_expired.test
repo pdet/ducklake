@@ -1,0 +1,164 @@
+# name: test/sql/branches/branch_merge_beside_older_expired.test
+# description: what a snapshot between two branches did still counts where it expired
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'low')
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'other')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'other')
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+CALL ducklake_create_branch('dl', 'three')
+
+foreach branch two three
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one_of_them (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_one_of_them.t VALUES (20)
+
+statement ok
+DETACH at_one_of_them
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_two.t VALUES (21)
+
+# the first commit of two
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_two', versions => [8])
+----
+8
+
+statement ok
+DETACH at_two
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	low	0	2
+3	one	0	5
+4	two	0	7
+5	three	0	8
+
+# the records of low and one and the insert between them, the snapshots that a branch continues from stay
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [3, 4, 5, 6, 7]) ORDER BY ALL
+----
+3
+4
+6
+
+# the list of what they did outlives them
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0 AND snapshot_id > 2 AND snapshot_id < 9 ORDER BY snapshot_id
+----
+3	created_branch:"low"
+4	inserted_into_table:1
+5	created_branch:"other"
+6	created_branch:"one"
+7	dropped_branch:"other"
+8	created_branch:"two"
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'two', into_branch => 'one')
+ORDER BY branch_name, source_snapshot
+----
+8	6	two	{tables_inserted_into=[1]}	{}	NULL
+9	7	two	{tables_inserted_into=[1]}	{}	NULL
+10	8	two	{snapshots_expired=[8]}	{}	NULL
+
+# two expired its first commit, no list on one names it by the number it had
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 3 AND changes_made LIKE 'expired_snapshot:8%'
+----
+0
+
+# snapshot 4 wrote a row that low does not read
+statement error
+CALL ducklake_merge_branch('dl', 'three', into_branch => 'low')
+----
+Cannot merge branch "three" into "low", it continues from snapshot 8 of "main", which "low" reads up to snapshot 2: rebase "low" onto "main" first
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'low')
+ORDER BY branch_name, source_snapshot
+----
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'three', into_branch => 'low')
+ORDER BY branch_name, source_snapshot
+----
+9	12	three	{tables_inserted_into=[1]}	{}	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_one.t
+----
+[1, 2, 3, 20, 21]	[0, 1, 2, 3, 5]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_low.t
+----
+[1, 2, 3, 20]	[0, 1, 2, 4]
+
+statement ok
+DETACH at_one
+
+statement ok
+DETACH at_low
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

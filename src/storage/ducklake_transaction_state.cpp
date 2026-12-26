@@ -1038,6 +1038,7 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(
 		bool rebase = &replayed.get() == &rebased_branches;
 		for (auto &branch : replayed.get()) {
 			auto moved = ListMovedRows(branches, branch, rebase);
+			CheckUnreadRecords(branches, moved[0], context.conflict_query_executor);
 			for (auto &call : merge_calls) {
 				// the answers of a branch hold for the row and the snapshots the call read
 				CheckMergedBranchRow(branches, call.second.branch, true, false);
@@ -1326,9 +1327,9 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 	auto fork = merge.branch.parent_branch_snapshot.GetIndex();
 	auto target = merge.branch.parent_id.GetIndex();
 	// a merge above commits of the target read the files with its plan, their successors are written by now
-	auto files = merge.snapshot_offset > 0 ? merge.delete_files
-	                                       : ReadMergedDeleteFiles(merge, context.inlined_file_deletion_table_exists,
-	                                                               context.conflict_query_executor);
+	auto files = merge.LandsOnFork() ? ReadMergedDeleteFiles(merge, context.inlined_file_deletion_table_exists,
+	                                                         context.conflict_query_executor)
+	                                 : merge.delete_files;
 	// the path of a delete file is stored against its table, a scheduled deletion against the data path
 	set<TableIndex> tables;
 	for (const auto &file : files) {
@@ -2112,7 +2113,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		result->ThrowIfError(StringUtil::Format("Failed to read %s for a merge from DuckLake: ", content));
 		return result;
 	};
-	merge.snapshot_offset = target_head.snapshot_id - fork;
+	merge.snapshot_offset =
+	    NumericCast<int64_t>(target_head.snapshot_id) - NumericCast<int64_t>(fork + merge.unread_records);
 	merge.schema_version_offset = 0;
 	auto own_rows = read(DuckLakeMetadataManager::BranchChangesQuery(source, source_fork, merge.head),
 	                     "the snapshot changes of the branch");
@@ -2201,10 +2203,15 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	bool answered = !merge.answers.empty() || !merge.further_answers.empty();
 	bool collect = merge.collect_conflicts || answered;
 	const auto &called = merges.empty() ? merge : merges[0];
-	if (merge.snapshot_offset == 0) {
+	if (merge.LandsOnFork()) {
 		return;
 	}
 	auto refusal = [&](const string &reader) {
+		if (merge.unread_records > 0) {
+			// a snapshot above the shared one is not the same on the target, also where that has not committed
+			return StringUtil::Format("Cannot %s branch \"%s\" yet, the snapshots above %d are others on %s, and ",
+			                          merge.Verb(), reader, fork, merge.Target());
+		}
 		auto &above = merge.passed_branch.empty() ? merge.moved_with : merge.passed_branch;
 		auto forked = above.empty() || above == reader ? string("the branch") : "branch \"" + above + "\"";
 		return StringUtil::Format("Cannot %s branch \"%s\" yet, %s has committed since snapshot %d, which %s "
@@ -2221,7 +2228,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		fork_found = true;
 	}
 	if (!fork_found) {
-		ThrowForkGone(fork, name);
+		ThrowForkGone(fork, merge.unread_records > 0 ? merge.target_name : name);
 	}
 	vector<MergeSideSnapshot> own;
 	for (auto &snapshot : merge.snapshots) {
@@ -2949,7 +2956,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			obstacle = "flushed inlined data";
 		} else if (!changes.tables_compacted.empty()) {
 			obstacle = "lists a compaction of an older version";
-		} else if (merge.rebase && !changes.tables_rewrite_delete.empty()) {
+		} else if (merge.rebase && merge.snapshot_offset != 0 && !changes.tables_rewrite_delete.empty()) {
 			// a rebase moves no file of a rewrite yet
 			obstacle = "rewrote data files";
 		}
@@ -3306,6 +3313,47 @@ DuckLakeTransactionState::InheritedHead(const vector<DuckLakeBranchInfo> &branch
 		ThrowForkGone(target.parent_branch_snapshot.GetIndex(), target.name);
 	}
 	return head;
+}
+
+void DuckLakeTransactionState::CheckUnreadRecords(const vector<DuckLakeBranchInfo> &branches,
+                                                  const DuckLakeBranchMerge &merge,
+                                                  const std::function<unique_ptr<QueryResult>(string)> &executor) {
+	if (merge.unread_records == 0) {
+		return;
+	}
+	auto cap = merge.branch.parent_branch_snapshot.GetIndex();
+	auto changes = executor(DuckLakeMetadataManager::BranchChangesQuery(
+	    DuckLakeBranchChain::OfBranch(merge.fork_branch), cap, merge.source_fork));
+	changes->ThrowIfError("Failed to read the snapshot changes between two branches from DuckLake: ");
+	idx_t records = 0;
+	for (auto &snapshot : DuckLakeMetadataManager::ReadMergedSnapshots(*changes, 0)) {
+		if (SnapshotChangeInformation::HoldsRecordsAlone(snapshot.changes_made)) {
+			records++;
+		}
+	}
+	if (records == merge.unread_records) {
+		return;
+	}
+	auto call = StringUtil::Format("%s branch \"%s\" %s \"%s\"", merge.Verb(), merge.branch.name,
+	                               merge.rebase ? "onto" : "into", merge.target_name);
+	auto &row = *DuckLakeBranchChain::FindBranch(branches, merge.fork_branch);
+	if (row.branch_id != 0 && row.name.empty()) {
+		throw NotImplementedException("Cannot %s yet, it continues from snapshot %d of the commits a reset kept, which "
+		                              "\"%s\" reads up to snapshot %d",
+		                              call, merge.source_fork, merge.target_name, cap);
+	}
+	// the first branch with a name behind the shared row is the one to rebase
+	auto target_rows = merge.target_rows.From(cap + 1);
+	string behind;
+	for (auto &rows : target_rows.Segments()) {
+		if (behind.empty()) {
+			behind = DuckLakeBranchChain::FindBranch(branches, rows.branch_id)->name;
+		}
+	}
+	auto holder = row.branch_id == 0 ? "main" : row.name;
+	throw InvalidInputException("Cannot %s, it continues from snapshot %d of \"%s\", which \"%s\" reads up to snapshot "
+	                            "%d: rebase \"%s\" onto \"%s\" first",
+	                            call, merge.source_fork, holder, merge.target_name, cap, behind, holder);
 }
 
 void DuckLakeTransactionState::ReadInheritedHeads(const DuckLakeCommitContext &context,

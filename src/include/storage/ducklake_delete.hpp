@@ -65,11 +65,11 @@ struct DuckLakeDeleteFileWriter {
 	                              DuckLakeDeleteFile &delete_file, idx_t commit_snapshot);
 	//! Write a committed delete file again with its snapshots above the fork moved
 	static DuckLakeDeleteFile MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
-	                                        const DuckLakeMergedDeleteFile &delete_file, idx_t fork, idx_t offset,
+	                                        const DuckLakeMergedDeleteFile &delete_file, idx_t fork, int64_t offset,
 	                                        const std::function<void(const string &)> &on_create);
 	//! Write the deletions of a merged branch for the files a rewrite of the target wrote for their data files
 	static void FollowRewrite(ClientContext &context, DuckLakeTransaction &transaction, DuckLakeMergedRewrite &rewrite,
-	                          const vector<DuckLakeMergedDeleteFile> &delete_files, idx_t fork, idx_t offset,
+	                          const vector<DuckLakeMergedDeleteFile> &delete_files, idx_t fork, int64_t offset,
 	                          const std::function<void(const string &)> &on_create);
 	//! The oldest deletion a committed delete file holds above a snapshot, none for a file without one
 	static optional_idx FirstSnapshotAfter(ClientContext &context, const DuckLakeMergedDeleteFile &delete_file,

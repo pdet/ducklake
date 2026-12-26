@@ -1,0 +1,300 @@
+# name: test/sql/branches/branch_merge_beside_older_down.test
+# description: a branch lands on an older one without a commit, its snapshots get lower ids
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# two and mid were created behind one, so two begins two snapshots later
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+CALL ducklake_create_branch('dl', 'mid')
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+# a data file with rows of two snapshots and a delete file with deletions of two
+statement ok
+INSERT INTO at_two.t VALUES (20)
+
+statement ok
+INSERT INTO at_two.t VALUES (21)
+
+statement ok
+CALL ducklake_merge_adjacent_files('at_two', 't')
+
+statement ok
+DELETE FROM at_two.t WHERE i = 1
+
+statement ok
+DELETE FROM at_two.t WHERE i = 2
+
+statement ok
+CALL ducklake_create_tag('at_two', 'both_gone')
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 3
+
+statement ok
+INSERT INTO at_kid.t VALUES (30)
+
+statement ok
+INSERT INTO at_two.u VALUES (22)
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	one	0	3
+2	mid	0	4
+3	two	0	5
+4	kid	3	11
+
+query II
+SELECT data_file_id, partial_max FROM meta.ducklake_data_file WHERE partial_max IS NOT NULL ORDER BY ALL
+----
+3	7
+
+query II
+SELECT data_file_id, partial_max FROM meta.ducklake_delete_file WHERE partial_max IS NOT NULL ORDER BY ALL
+----
+0	10
+0	12
+
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('at_two') ORDER BY ALL
+----
+both_gone	10	11
+
+query TTTTT
+SELECT (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 8)),
+    (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 9)),
+    (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 10))
+----
+[1, 2, 3, 4, 20]	[1, 2, 3, 4, 20, 21]	[1, 2, 3, 4, 20, 21]	[2, 3, 4, 20, 21]	[3, 4, 20, 21]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('at_two', 'main', 't', 6, 13) ORDER BY ALL
+----
+6	4	insert	20
+7	5	insert	21
+9	0	delete	1
+10	1	delete	2
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('at_kid', 'main', 't', 12, 13) ORDER BY ALL
+----
+12	2	delete	3
+13	6	insert	30
+
+statement ok
+DETACH at_two
+
+statement ok
+DETACH at_kid
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'two', dry_run => true, into_branch => 'one')
+ORDER BY branch_name, source_snapshot
+----
+12	10	kid	{tables_deleted_from=[1]}	{}	NULL
+13	11	kid	{tables_inserted_into=[1]}	{}	NULL
+6	4	two	{tables_inserted_into=[1]}	{}	NULL
+7	5	two	{tables_inserted_into=[1]}	{}	NULL
+8	6	two	{merge_adjacent=[1]}	{}	NULL
+9	7	two	{tables_deleted_from=[1]}	{}	NULL
+10	8	two	{tables_deleted_from=[1]}	{}	NULL
+11	9	two	{tags_created=[both_gone]}	{}	NULL
+12	10	two	{branches_created=[kid]}	{}	NULL
+13	11	two	{tables_inserted_into=[2]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'two', into_branch => 'one')
+ORDER BY branch_name, source_snapshot
+----
+12	10	kid	{tables_deleted_from=[1]}	{}	NULL
+13	11	kid	{tables_inserted_into=[1]}	{}	NULL
+6	4	two	{tables_inserted_into=[1]}	{}	NULL
+7	5	two	{tables_inserted_into=[1]}	{}	NULL
+8	6	two	{merge_adjacent=[1]}	{}	NULL
+9	7	two	{tables_deleted_from=[1]}	{}	NULL
+10	8	two	{tables_deleted_from=[1]}	{}	NULL
+11	9	two	{tags_created=[both_gone]}	{}	NULL
+12	10	two	{branches_created=[kid]}	{}	NULL
+13	11	two	{tables_inserted_into=[2]}	{}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	one	0	3
+2	mid	0	4
+5	kid	1	9
+
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap ORDER BY ALL
+----
+1	8	3	6	4
+1	8	3	7	5
+1	8	3	8	6
+1	8	3	9	7
+1	8	3	10	8
+1	8	3	11	9
+1	8	3	12	10
+1	8	3	13	11
+5	8	4	12	10
+5	8	4	13	11
+
+# every date moved with its snapshot
+query II
+SELECT data_file_id, partial_max FROM meta.ducklake_data_file WHERE partial_max IS NOT NULL ORDER BY ALL
+----
+3	5
+
+query II
+SELECT data_file_id, partial_max FROM meta.ducklake_delete_file WHERE partial_max IS NOT NULL ORDER BY ALL
+----
+0	8
+0	10
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('at_one') ORDER BY ALL
+----
+both_gone	8	9
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_one.t
+----
+[3, 4, 20, 21]	[2, 3, 4, 5]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_one.u
+----
+[22]	[0]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid.t
+----
+[4, 20, 21, 30]	[3, 4, 5, 6]
+
+query TTTTT
+SELECT (SELECT list(i ORDER BY i) FROM at_one.t AT (VERSION => 4)),
+    (SELECT list(i ORDER BY i) FROM at_one.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM at_one.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM at_one.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FROM at_one.t AT (VERSION => 8))
+----
+[1, 2, 3, 4, 20]	[1, 2, 3, 4, 20, 21]	[1, 2, 3, 4, 20, 21]	[2, 3, 4, 20, 21]	[3, 4, 20, 21]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('at_one', 'main', 't', 4, 11) ORDER BY ALL
+----
+4	4	insert	20
+5	5	insert	21
+7	0	delete	1
+8	1	delete	2
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('at_kid', 'main', 't', 10, 11) ORDER BY ALL
+----
+10	2	delete	3
+11	6	insert	30
+
+query II
+SELECT count(*), min(i) FROM at_one.t AT (VERSION => 'both_gone')
+----
+4	3
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH at_one
+
+statement ok
+DETACH at_kid
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'one')
+ORDER BY branch_name, source_snapshot
+----
+10	13	kid	{tables_deleted_from=[1]}	{}	NULL
+11	14	kid	{tables_inserted_into=[1]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'one')
+ORDER BY branch_name, source_snapshot
+----
+4	10	one	{tables_inserted_into=[1]}	{}	NULL
+5	11	one	{tables_inserted_into=[1]}	{}	NULL
+6	12	one	{merge_adjacent=[1]}	{}	NULL
+7	13	one	{tables_deleted_from=[1]}	{}	NULL
+8	14	one	{tables_deleted_from=[1]}	{}	NULL
+9	15	one	{tags_created=[both_gone]}	{}	NULL
+10	16	one	{}	{}	NULL
+11	17	one	{tables_inserted_into=[2]}	{}	NULL
+12	18	one	{branches_created=[kid]}	{}	NULL
+13	19	one	{tables_deleted_from=[1]}	{}	NULL
+14	20	one	{tables_inserted_into=[1]}	{}	NULL
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[4, 20, 21, 30]	[3, 4, 5, 6]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.u
+----
+[22]	[0]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

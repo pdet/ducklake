@@ -1153,7 +1153,7 @@ public:
 	//! The statement that reads the changes rows of a branch above a snapshot and up to its head, oldest first
 	static string BranchChangesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot, idx_t head);
 	//! The snapshots in the rows of BranchChangesQuery, each with the snapshot it becomes when it moves by the offset
-	static vector<DuckLakeMergedSnapshot> ReadMergedSnapshots(QueryResult &result, idx_t offset);
+	static vector<DuckLakeMergedSnapshot> ReadMergedSnapshots(QueryResult &result, int64_t offset);
 	//! The statement that reads the schema version and the next file id a snapshot recorded
 	static string SnapshotRecordQuery(idx_t branch_id, idx_t snapshot_id);
 	//! The statement that reads the next file id of each snapshot of a branch above a snapshot, oldest first
@@ -1169,7 +1169,7 @@ public:
 	static string ReplaceMergedDataFilesSql(const vector<DuckLakeMergedDataFile> &files,
 	                                        const vector<DuckLakePath> &written_paths,
 	                                        const vector<DuckLakePath> &scheduled_paths,
-	                                        const vector<idx_t> &scheduled_ids, idx_t fork, idx_t offset);
+	                                        const vector<idx_t> &scheduled_ids, idx_t fork, int64_t offset);
 	//! The statement that reads the version rows of tables or views a branch wrote, on the target above the fork
 	static string MergedVersionRowsQuery(const string &table, const string &id_column, const DuckLakeBranchChain &rows,
 	                                     const DuckLakeBranchChain &target_rows, idx_t fork);
@@ -1184,7 +1184,7 @@ public:
 	//! The statement that reads the data files a branch ended above a snapshot, each with its table and no delete file
 	static string EndedDataFilesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot);
 	//! The statements that take the ends a branch wrote on rewritten data files and end the written files instead
-	static string MoveFileEndsSql(const DuckLakeMergedRewrite &rewrite, idx_t branch_id, idx_t offset);
+	static string MoveFileEndsSql(const DuckLakeMergedRewrite &rewrite, idx_t branch_id, int64_t offset);
 	//! The statement that reads the data files of a table that a snapshot of a branch ended or added
 	static string SnapshotDataFilesQuery(idx_t branch_id, TableIndex table_id, idx_t snapshot_id);
 	//! The data files a rewrite ended, and the files it wrote that store the row ids of their rows

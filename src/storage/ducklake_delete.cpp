@@ -303,7 +303,7 @@ void DuckLakeDeleteFileWriter::ReadDeletedPositions(ClientContext &context, cons
 
 DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
                                                            const DuckLakeMergedDeleteFile &delete_file, idx_t fork,
-                                                           idx_t offset,
+                                                           int64_t offset,
                                                            const std::function<void(const string &)> &on_create) {
 	auto deletes =
 	    DuckLakeDeleteFilter::ScanDeleteFile(context, MergedFileData(delete_file), optional_idx(), optional_idx());
@@ -381,7 +381,7 @@ static void ReadInheritedDeletions(ClientContext &context, const DuckLakeInherit
 void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTransaction &transaction,
                                              DuckLakeMergedRewrite &rewrite,
                                              const vector<DuckLakeMergedDeleteFile> &delete_files, idx_t fork,
-                                             idx_t offset, const std::function<void(const string &)> &on_create) {
+                                             int64_t offset, const std::function<void(const string &)> &on_create) {
 	// the snapshot on the target of each deletion of the branch, by the row id of the deleted row
 	unordered_map<idx_t, idx_t> deleted_rows;
 	// the same by data file and position, as the delete files of the branch hold them

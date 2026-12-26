@@ -222,11 +222,11 @@ FROM ducklake_merge_branch('dl', 'kid', into_branch => 'two')
 ORDER BY branch_name, source_snapshot
 ----
 
-# three was created behind two, so two goes there
-statement error
-CALL ducklake_rebase_branch('dl', 'three', onto_branch => 'two')
+# three was created right behind two, so each of them goes onto the other
+query I
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'three', onto_branch => 'two', dry_run => true)
 ----
-Cannot rebase branch "three" onto "two", it continues from snapshot 7 of "main", which "two" reads up to snapshot 6: rebase "two" onto "main" first
+0
 
 query IITTTT
 SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict

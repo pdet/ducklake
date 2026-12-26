@@ -1776,6 +1776,12 @@ DuckLakeBranchMerge DuckLakeMetadataManager::NewBranchMerge(const vector<DuckLak
 	merge.branch.parent_branch_snapshot = oldest.parent_branch_snapshot;
 	merge.fork_branch = oldest.parent_id.GetIndex();
 	merge.source_fork = oldest.parent_branch_snapshot.GetIndex();
+	auto target_cap = merge.target_rows.SegmentCap(chain.SharedRows(merge.target_rows) - 1);
+	if (target_cap.IsValid() && target_cap.GetIndex() < merge.source_fork) {
+		// a target that was created earlier reads the row up to its own fork
+		merge.branch.parent_branch_snapshot = target_cap;
+		merge.unread_records = merge.source_fork - target_cap.GetIndex();
+	}
 	merge.moved_to = target->branch_id;
 	return merge;
 }
@@ -1997,12 +2003,12 @@ string DuckLakeMetadataManager::BranchChangesQuery(const DuckLakeBranchChain &ro
 	                          ChainConjunct(rows, "", "snapshot_id"), after_snapshot, head);
 }
 
-vector<DuckLakeMergedSnapshot> DuckLakeMetadataManager::ReadMergedSnapshots(QueryResult &result, idx_t offset) {
+vector<DuckLakeMergedSnapshot> DuckLakeMetadataManager::ReadMergedSnapshots(QueryResult &result, int64_t offset) {
 	vector<DuckLakeMergedSnapshot> snapshots;
 	for (auto &row : result) {
 		DuckLakeMergedSnapshot snapshot;
 		snapshot.source_snapshot = row.GetValue<idx_t>(0);
-		// a snapshot lands as far above its id as the target has moved since the fork
+		// a snapshot lands as far from its id as the head of the target lies from the snapshot the branch began behind
 		snapshot.snapshot = snapshot.source_snapshot + offset;
 		if (!row.IsNull(1)) {
 			snapshot.changes_made = row.GetValue<string>(1);
@@ -2345,7 +2351,7 @@ WHERE %s AND is_delete = TRUE AND snapshot_id > %llu;)",
 	                          ChainConjunct(rows, "", "snapshot_id"), after_snapshot);
 }
 
-string DuckLakeMetadataManager::MoveFileEndsSql(const DuckLakeMergedRewrite &rewrite, idx_t branch_id, idx_t offset) {
+string DuckLakeMetadataManager::MoveFileEndsSql(const DuckLakeMergedRewrite &rewrite, idx_t branch_id, int64_t offset) {
 	string result;
 	for (auto &entry : rewrite.sources) {
 		if (!entry.second.end_snapshot.IsValid()) {
@@ -2439,23 +2445,23 @@ static string MovedSnapshotColumn(const string &column, const DuckLakeBranchMerg
 	if (merge.snapshot_offset == 0) {
 		return string();
 	}
-	return StringUtil::Format(", %s = CASE WHEN %s > %llu THEN %s + %llu ELSE %s END", column, column,
+	return StringUtil::Format(", %s = CASE WHEN %s > %llu THEN %s + %lld ELSE %s END", column, column,
 	                          merge.branch.parent_branch_snapshot.GetIndex(), column, merge.snapshot_offset, column);
 }
 
 string DuckLakeMetadataManager::RecordMergedSnapshotsSql(const DuckLakeBranchMerge &merge) {
 	return StringUtil::Format(
 	    "INSERT INTO {METADATA_CATALOG}.ducklake_snapshot_remap (branch_id, merge_snapshot_id, old_branch_id, "
-	    "old_snapshot_id, new_snapshot_id) SELECT %llu, {SNAPSHOT_ID}, branch_id, snapshot_id, snapshot_id + %llu FROM "
+	    "old_snapshot_id, new_snapshot_id) SELECT %llu, {SNAPSHOT_ID}, branch_id, snapshot_id, snapshot_id + %lld FROM "
 	    "{METADATA_CATALOG}.ducklake_snapshot WHERE %s;\n",
 	    merge.moved_to, merge.snapshot_offset, ChainConjunct(merge.source.OwnSegment(), "", "snapshot_id"));
 }
 
 string DuckLakeMetadataManager::MoveBranchSnapshotsSql(const DuckLakeBranchMerge &merge) {
 	string moved;
-	if (merge.snapshot_offset > 0) {
+	if (merge.snapshot_offset != 0 || merge.schema_version_offset > 0) {
 		// the snapshots land above what the target committed since the fork, in its schema versions
-		moved = StringUtil::Format(", snapshot_id = snapshot_id + %llu, schema_version = schema_version + %llu",
+		moved = StringUtil::Format(", snapshot_id = snapshot_id + %lld, schema_version = schema_version + %llu",
 		                           merge.snapshot_offset, merge.schema_version_offset);
 	}
 	// the snapshots stand where they land from the commit on, so they take the time and the next ids of the commit
@@ -2486,8 +2492,8 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 		if (table.table == "ducklake_snapshot_changes") {
 			// the changes rows stay with the branch as after a drop, the branch that takes the rows gets copies
 			string moved_snapshot = "snapshot_id";
-			if (merge.snapshot_offset > 0) {
-				moved_snapshot += StringUtil::Format(" + %llu", merge.snapshot_offset);
+			if (merge.snapshot_offset != 0) {
+				moved_snapshot += StringUtil::Format(" + %lld", merge.snapshot_offset);
 			}
 			result += StringUtil::Format(
 			    "INSERT INTO {METADATA_CATALOG}.ducklake_snapshot_changes (snapshot_id, changes_made, author, "
@@ -2509,7 +2515,7 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 			                             moved_version, ChainConjunct(source, "", snapshot_column, column));
 		}
 	}
-	if (merge.snapshot_offset == 0) {
+	if (merge.LandsOnFork()) {
 		return result;
 	}
 	for (auto &snapshot : merge.snapshots) {
@@ -9299,7 +9305,7 @@ string DuckLakeMetadataManager::ReplaceMergedDataFilesSql(const vector<DuckLakeM
                                                           const vector<DuckLakePath> &written_paths,
                                                           const vector<DuckLakePath> &scheduled_paths,
                                                           const vector<idx_t> &scheduled_ids, idx_t fork,
-                                                          idx_t offset) {
+                                                          int64_t offset) {
 	if (written_paths.size() != files.size() || scheduled_paths.size() != files.size() ||
 	    scheduled_ids.size() != files.size()) {
 		throw InternalException("ReplaceMergedDataFilesSql: resolved_paths size mismatch");
@@ -9342,7 +9348,7 @@ string DuckLakeMetadataManager::ReplaceMergedDataFilesSql(const vector<DuckLakeM
 		batch_query += StringUtil::Format(
 		    "UPDATE {METADATA_CATALOG}.ducklake_data_file SET path = %s, path_is_relative = %s, file_size_bytes = "
 		    "%llu, footer_size = %s, row_group_count = %s, partial_max = CASE WHEN partial_max > %llu THEN "
-		    "partial_max + %llu ELSE partial_max END WHERE data_file_id = %llu;\n",
+		    "partial_max + %lld ELSE partial_max END WHERE data_file_id = %llu;\n",
 		    SQLString(written_paths[i].path), DuckLakeUtil::BoolLiteral(written_paths[i].path_is_relative),
 		    written_file.file_size_bytes, footer_size, row_group_count, fork, offset, files[i].data_file_id.index);
 		// merging needs branches, so the catalog always records sizes here. The row now holds the new file's

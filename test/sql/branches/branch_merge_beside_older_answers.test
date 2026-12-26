@@ -1,0 +1,217 @@
+# name: test/sql/branches/branch_merge_beside_older_answers.test
+# description: a branch lands on an older one with answers for its own commits and those of a branch below
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# one deletes from both tables in one commit, so the commits that land keep their ids, low continues from two
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.u VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM at_one.t WHERE i = 1
+
+statement ok
+DELETE FROM at_one.u WHERE i = 1
+
+statement ok
+COMMIT
+
+statement ok
+DETACH at_one
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_two.t VALUES (20)
+
+statement ok
+INSERT INTO at_two.u VALUES (21)
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'two')
+
+statement ok
+DETACH at_two
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_low.t VALUES (30)
+
+statement ok
+INSERT INTO at_low.u VALUES (31)
+
+statement ok
+DETACH at_low
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	one	0	4
+2	two	0	5
+3	low	2	7
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'two', dry_run => true, into_branch => 'one')
+ORDER BY branch_name, source_snapshot
+----
+8	8	low	{tables_inserted_into=[1]}	{}	snapshot 5 of branch "one" - attempting to insert into table with index "1" - but another transaction has deleted from it
+9	9	low	{tables_inserted_into=[2]}	{}	snapshot 5 of branch "one" - attempting to insert into table with index "2" - but another transaction has deleted from it
+6	6	two	{tables_inserted_into=[1]}	{}	snapshot 5 of branch "one" - attempting to insert into table with index "1" - but another transaction has deleted from it
+7	7	two	{tables_inserted_into=[2]}	{}	snapshot 5 of branch "one" - attempting to insert into table with index "2" - but another transaction has deleted from it
+8	8	two	{branches_created=[low]}	{}	NULL
+
+query TTT
+SELECT branch_name, table_name, answers
+FROM ducklake_merge_conflicts('dl', 'two', into_branch => 'one') ORDER BY ALL
+----
+low	t	[main, both]
+low	u	[main, both]
+two	t	[main, both]
+two	u	[main, both]
+
+# main for t has to hold for low too, whose commit of the table stands on that of two
+statement error
+CALL ducklake_merge_branch('dl', 'two', into_branch => 'one', resolve_tables => MAP {1: 'main', 2: 'both'})
+----
+Cannot merge branch "two", table 1 cannot take main alone: snapshot 8 of branch "low", which moves with it, changed it too and has no answer 'main' in resolve_branches
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'two',
+    dry_run => true, into_branch => 'one',
+    resolve_tables => MAP {1: 'main', 2: 'both'},
+    resolve_branches => MAP {'low': MAP {1: 'main', 2: 'both'}})
+ORDER BY branch_name, source_snapshot
+----
+8	8	low	{}	{main=[1]}	NULL
+9	9	low	{tables_inserted_into=[2]}	{both=[2]}	NULL
+6	6	two	{}	{main=[1]}	NULL
+7	7	two	{tables_inserted_into=[2]}	{both=[2]}	NULL
+8	8	two	{branches_created=[low]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'two', into_branch => 'one',
+    resolve_tables => MAP {1: 'main', 2: 'both'},
+    resolve_branches => MAP {'low': MAP {1: 'main', 2: 'both'}})
+ORDER BY branch_name, source_snapshot
+----
+8	8	low	{}	{main=[1]}	NULL
+9	9	low	{tables_inserted_into=[2]}	{both=[2]}	NULL
+6	6	two	{}	{main=[1]}	NULL
+7	7	two	{tables_inserted_into=[2]}	{both=[2]}	NULL
+8	8	two	{branches_created=[low]}	{}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	one	0	4
+4	low	1	7
+
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap ORDER BY ALL
+----
+1	8	2	6	6
+1	8	2	7	7
+1	8	2	8	8
+4	8	3	8	8
+4	8	3	9	9
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_one.t),
+    (SELECT list(i ORDER BY i) FROM at_one.u)
+----
+[2, 3]	[2, 3, 21]
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM at_low.t),
+    (SELECT list(i ORDER BY i) FROM at_low.u)
+----
+[2, 3]	[2, 3, 21, 31]
+
+# the lists of the commits that landed name no table that took main
+query TIT
+SELECT b.branch_name, c.snapshot_id, c.changes_made
+FROM meta.ducklake_branch b JOIN meta.ducklake_snapshot_changes c ON c.branch_id = b.branch_id
+WHERE b.branch_id <> 0 ORDER BY ALL
+----
+low	8	NULL
+low	9	inserted_into_table:2
+one	5	deleted_from_table:1,deleted_from_table:2
+one	6	NULL
+one	7	inserted_into_table:2
+one	8	NULL
+one	9	created_branch:"low"
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('at_low', 'main', 't', 5, 9) ORDER BY ALL
+----
+5	0	delete	1
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('at_low', 'main', 'u', 5, 9) ORDER BY ALL
+----
+5	0	delete	1
+7	3	insert	21
+9	4	insert	31
+
+statement ok
+DETACH at_one
+
+statement ok
+DETACH at_low
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

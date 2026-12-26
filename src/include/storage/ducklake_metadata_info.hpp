@@ -620,14 +620,16 @@ struct DuckLakeMergedTableChanges {
 
 //! A branch that a commit merges into another branch, or rebases onto the head of that branch
 struct DuckLakeBranchMerge {
-	//! The branch, its parent fields name the target and the snapshot the source continues from
+	//! The branch, its parent fields name the target and the newest snapshot that the source and the target both read
 	DuckLakeBranchInfo branch;
 	//! The name of the target
 	string target_name;
 	//! The rows the target reads
 	DuckLakeBranchChain target_rows = DuckLakeBranchChain::Main();
-	//! The row that holds the snapshot the source continues from, that of the target or one it reads as well
+	//! The row that holds that snapshot, that of the target or one it reads as well
 	idx_t fork_branch = 0;
+	//! How many snapshots further the source reads that row, they record nothing but branches and expired snapshots
+	idx_t unread_records = 0;
 	//! The rows the merge replays, all that the branch reads and the target does not
 	DuckLakeBranchChain source = DuckLakeBranchChain::Main();
 	//! The name of the branch a merge passes, of several the one next to the target
@@ -651,12 +653,12 @@ struct DuckLakeBranchMerge {
 	idx_t head = 0;
 	//! The highest schema version the snapshots of the source recorded, zero when it holds none
 	idx_t schema_version = 0;
-	//! How far the target has moved since the fork, its snapshots and schema versions the branch lands above
-	idx_t snapshot_offset = 0;
+	//! How far the snapshots of the source move to land above those of the target, negative where they go down
+	int64_t snapshot_offset = 0;
 	idx_t schema_version_offset = 0;
 	//! The snapshots the merge replays, oldest first
 	vector<DuckLakeMergedSnapshot> snapshots;
-	//! The delete files of the branch, read where the snapshots of the branch move
+	//! The delete files of the branch, read unless it lands on its fork
 	vector<DuckLakeMergedDeleteFile> delete_files;
 	//! The data files of the branch that hold snapshot ids
 	vector<DuckLakeMergedDataFile> data_files;
@@ -709,6 +711,10 @@ struct DuckLakeBranchMerge {
 		const auto &branch_answers = AnswersOf(snapshot_id);
 		auto answer = branch_answers.find(table_id);
 		return answer != branch_answers.end() && answer->second == given;
+	}
+	//! Whether the target ends at the snapshot the source continues from, no commit meets another and no id moves
+	bool LandsOnFork() const {
+		return snapshot_offset == 0 && unread_records == 0;
 	}
 	//! Whether the rows land on the branch that commits, a merge and a rebase commit on main
 	bool LandsOnCommit() const {

@@ -1965,7 +1965,22 @@
         "test/sql/branches/branch_merge_beside_words.test",
         "test/sql/branches/branch_merge_beside_young.test",
         "test/sql/branches/branch_merge_resolve_unread_rows.test",
-        "test/sql/branches/branch_rebase_beside.test"
+        "test/sql/branches/branch_rebase_beside.test",
+        "test/sql/branches/branch_merge_beside_older.test",
+        "test/sql/branches/branch_merge_beside_older_changes.test",
+        "test/sql/branches/branch_merge_beside_older_down.test",
+        "test/sql/branches/branch_merge_beside_older_expired.test",
+        "test/sql/branches/branch_merge_beside_older_hand_rows.test",
+        "test/sql/branches/branch_merge_beside_older_kept.test",
+        "test/sql/branches/branch_merge_beside_older_nested.test",
+        "test/sql/branches/branch_merge_beside_older_records.test",
+        "test/sql/branches/branch_merge_beside_older_retried.test",
+        "test/sql/branches/branch_merge_beside_older_rewritten.test",
+        "test/sql/branches/branch_merge_beside_older_same_ids.test",
+        "test/sql/branches/branch_rebase_beside_older.test",
+        "test/sql/branches/branch_merge_beside_older_answers.test",
+        "test/sql/branches/branch_rebase_beside_older_answers.test",
+        "test/sql/branches/branch_rebase_beside_older_reset.test"
       ]
     }
   ]

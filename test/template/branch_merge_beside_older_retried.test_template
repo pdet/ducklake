@@ -1,0 +1,1406 @@
+# Merges into and rebases onto an older branch beside the called one while others commit, needs dl and {branch_catalog}
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_call
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+foreach scene 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39
+
+statement ok
+CREATE TABLE dl.t{scene} (i INTEGER)
+
+statement ok
+INSERT INTO dl.t{scene} VALUES (1), (2), (3)
+
+endloop
+
+# two is created right behind one, main records the creation of one in between
+foreach scene 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39
+
+statement ok
+CALL ducklake_create_branch('dl', 'one{scene}')
+
+statement ok
+CALL ducklake_create_branch('dl', 'two{scene}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one{scene} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'one{scene}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two{scene} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'two{scene}')
+
+statement ok
+INSERT INTO at_two{scene}.t{scene} VALUES (20)
+
+endloop
+
+foreach scene 21 22
+
+statement ok
+CALL ducklake_create_branch('dl', 'more{scene}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_more{scene} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'more{scene}')
+
+statement ok
+INSERT INTO at_more{scene}.t{scene} VALUES (30)
+
+statement ok
+DETACH at_more{scene}
+
+endloop
+
+foreach scene 5 6 7 8 10 12 19 20 24 25 28 31 38
+
+statement ok
+INSERT INTO at_one{scene}.t{scene} VALUES (10)
+
+endloop
+
+foreach scene 24
+
+statement ok
+INSERT INTO at_one{scene}.t{scene} VALUES (12)
+
+endloop
+
+# the older branch deletes from a table the other one inserted into
+foreach scene 32 33 34 35
+
+statement ok
+DELETE FROM at_one{scene}.t{scene} WHERE i = 1
+
+endloop
+
+query TI
+SELECT table_name, table_id FROM ducklake_table_info('dl') WHERE table_name IN ('u', 't1', 't39') ORDER BY ALL
+----
+t1	2
+t39	40
+u	1
+
+# where the older branch holds no commit, one of main is no matter and one of its own goes ahead of the landing
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'two1', into_branch => 'one1')
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+statement ok con_call
+COMMIT
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'two2', into_branch => 'one2')
+
+statement ok
+INSERT INTO at_one2.t2 VALUES (11)
+
+statement ok con_call
+COMMIT
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'two3', onto_branch => 'one3')
+
+statement ok
+INSERT INTO dl.u VALUES (3)
+
+statement ok con_call
+COMMIT
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'two4', onto_branch => 'one4')
+
+statement ok
+INSERT INTO at_one4.t4 VALUES (11)
+
+statement ok con_call
+COMMIT
+
+# it holds one commit, so that the ids stay, and takes another one
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'two5', into_branch => 'one5')
+
+statement ok
+DELETE FROM dl.t5 WHERE i = 1
+
+statement ok con_call
+COMMIT
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'two6', into_branch => 'one6')
+
+statement ok
+INSERT INTO at_one6.t6 VALUES (11)
+
+statement ok con_call
+COMMIT
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'two7', onto_branch => 'one7')
+
+statement ok
+DELETE FROM dl.t7 WHERE i = 1
+
+statement ok con_call
+COMMIT
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'two8', onto_branch => 'one8')
+
+statement ok
+INSERT INTO at_one8.t8 VALUES (11)
+
+statement ok con_call
+COMMIT
+
+# its first or its second commit meets the branch
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'two9', into_branch => 'one9')
+
+statement ok
+DELETE FROM at_one9.t9 WHERE i = 1
+
+statement error con_call
+COMMIT
+----
+of branch "one9" - attempting to insert into table with index "10" - but another transaction has deleted from it
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'two10', into_branch => 'one10')
+
+statement ok
+DELETE FROM at_one10.t10 WHERE i = 1
+
+statement error con_call
+COMMIT
+----
+of branch "one10" - attempting to insert into table with index "11" - but another transaction has deleted from it
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'two11', onto_branch => 'one11')
+
+statement ok
+DELETE FROM at_one11.t11 WHERE i = 1
+
+statement error con_call
+COMMIT
+----
+of branch "one11" - attempting to insert into table with index "12" - but another transaction has deleted from it
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'two12', onto_branch => 'one12')
+
+statement ok
+DELETE FROM at_one12.t12 WHERE i = 1
+
+statement error con_call
+COMMIT
+----
+of branch "one12" - attempting to insert into table with index "13" - but another transaction has deleted from it
+
+# a commit of the called branch lands too
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'two13', into_branch => 'one13')
+
+statement ok
+INSERT INTO at_two13.t13 VALUES (21)
+
+statement ok con_call
+COMMIT
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'two14', onto_branch => 'one14')
+
+statement ok
+INSERT INTO at_two14.t14 VALUES (21)
+
+statement ok con_call
+COMMIT
+
+# main names its newest snapshot, or removes those that no branch reads
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'two15', into_branch => 'one15')
+
+statement ok
+CALL ducklake_create_tag('dl', 'behind')
+
+statement ok con_call
+COMMIT
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'two16', onto_branch => 'one16')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok con_call
+COMMIT
+
+# a branch created from the called one behind the call moves with it
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'two17', into_branch => 'one17')
+
+statement ok
+CALL ducklake_create_branch('dl', 'late17', from_branch => 'two17')
+
+statement ok con_call
+COMMIT
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'two18', onto_branch => 'one18')
+
+statement ok
+CALL ducklake_create_branch('dl', 'late18', from_branch => 'two18')
+
+statement ok con_call
+COMMIT
+
+# a branch created from the older one leaves its record there, the landing goes behind it
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'two19', into_branch => 'one19')
+
+statement ok
+CALL ducklake_create_branch('dl', 'below19', from_branch => 'one19')
+
+statement ok con_call
+COMMIT
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'two20', onto_branch => 'one20')
+
+statement ok
+CALL ducklake_create_branch('dl', 'below20', from_branch => 'one20')
+
+statement ok con_call
+COMMIT
+
+# another branch lands on it first
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'two21', into_branch => 'one21')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'more21', into_branch => 'one21')
+
+statement ok con_call
+COMMIT
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'two22', onto_branch => 'one22')
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'more22', onto_branch => 'one22')
+
+statement ok con_call
+COMMIT
+
+# it is dropped, reset, merged or rebased
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'two23', into_branch => 'one23')
+
+statement ok
+DETACH at_one23
+
+statement ok
+CALL ducklake_drop_branch('dl', 'one23')
+
+statement error con_call
+COMMIT
+----
+attempting to merge branch with name two23 - but another transaction has dropped, merged, rebased or reset the branch it lands on
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'two24', onto_branch => 'one24')
+
+statement ok
+SET VARIABLE first = (SELECT parent_branch_snapshot + 1 FROM ducklake_branches('dl') WHERE branch_name = 'one24')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'one24', version => getvariable('first'))
+
+statement error con_call
+COMMIT
+----
+attempting to rebase branch with name two24 - but another transaction has dropped, merged, rebased or reset the branch it lands on
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'two25', into_branch => 'one25')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'one25')
+
+statement error con_call
+COMMIT
+----
+attempting to merge branch with name two25 - but another transaction has dropped, merged, rebased or reset the branch it lands on
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'two26', onto_branch => 'one26')
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'one26')
+
+statement error con_call
+COMMIT
+----
+attempting to rebase branch with name two26 - but another transaction has dropped, merged, rebased or reset the branch it lands on
+
+# the called branch is dropped or lands there by another connection
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'two27', into_branch => 'one27')
+
+statement ok
+DETACH at_two27
+
+statement ok
+CALL ducklake_drop_branch('dl', 'two27')
+
+statement error con_call
+COMMIT
+----
+attempting to merge branch with name two27 - but another transaction has dropped, merged, rebased or reset it already
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'two28', into_branch => 'one28')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'two28', into_branch => 'one28')
+
+statement error con_call
+COMMIT
+----
+attempting to merge branch with name two28 - but another transaction has dropped, merged, rebased or reset it already
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'two29', onto_branch => 'one29')
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'two29', onto_branch => 'one29')
+
+statement error con_call
+COMMIT
+----
+attempting to rebase branch with name two29 - but another transaction has dropped, merged, rebased or reset it already
+
+# a commit of the older branch that is open while the other one lands there goes behind it
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+INSERT INTO at_one30.t30 VALUES (11)
+
+statement ok
+CALL ducklake_merge_branch('dl', 'two30', into_branch => 'one30')
+
+statement ok con_call
+COMMIT
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+INSERT INTO at_one31.t31 VALUES (11)
+
+statement ok
+CALL ducklake_merge_branch('dl', 'two31', into_branch => 'one31')
+
+statement ok con_call
+COMMIT
+
+# answers hold where the ids stay and where they move by a commit to another table
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'two32', into_branch => 'one32', resolve_tables => MAP {33: 'main'})
+
+statement ok
+INSERT INTO dl.u VALUES (32)
+
+statement ok con_call
+COMMIT
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'two33', into_branch => 'one33', resolve_tables => MAP {34: 'both'})
+
+statement ok
+INSERT INTO at_one33.u VALUES (33)
+
+statement ok con_call
+COMMIT
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'two34', onto_branch => 'one34', resolve_tables => MAP {35: 'main'})
+
+statement ok
+INSERT INTO at_one34.u VALUES (34)
+
+statement ok con_call
+COMMIT
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'two35', onto_branch => 'one35', resolve_tables => MAP {36: 'both'})
+
+statement ok
+INSERT INTO dl.u VALUES (35)
+
+statement ok con_call
+COMMIT
+
+# by hand the snapshot in between lists an insert, a later attempt looks there as the call did
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'two36', into_branch => 'one36')
+
+statement ok
+UPDATE {branch_catalog}.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1'
+WHERE branch_id = 0 AND snapshot_id = 150
+
+statement ok
+INSERT INTO dl.u VALUES (36)
+
+statement error con_call
+COMMIT
+----
+Cannot merge branch "two36" into "one36", it continues from snapshot 150 of "main", which "one36" reads up to snapshot 149: rebase "one36" onto "main" first
+
+statement ok
+UPDATE {branch_catalog}.ducklake_snapshot_changes SET changes_made = 'created_branch:"one36"'
+WHERE branch_id = 0 AND snapshot_id = 150
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'two37', onto_branch => 'one37')
+
+statement ok
+UPDATE {branch_catalog}.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1'
+WHERE branch_id = 0 AND snapshot_id = 152
+
+statement ok
+INSERT INTO dl.u VALUES (37)
+
+statement error con_call
+COMMIT
+----
+Cannot rebase branch "two37" onto "one37", it continues from snapshot 152 of "main", which "one37" reads up to snapshot 151: rebase "one37" onto "main" first
+
+statement ok
+UPDATE {branch_catalog}.ducklake_snapshot_changes SET changes_made = 'created_branch:"one37"'
+WHERE branch_id = 0 AND snapshot_id = 152
+
+# by hand the snapshot that the older branch continues from is gone, what main recorded behind it stays
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'two38', into_branch => 'one38')
+
+statement ok
+UPDATE {branch_catalog}.ducklake_snapshot SET snapshot_id = -153 WHERE branch_id = 0 AND snapshot_id = 153
+
+statement ok
+INSERT INTO dl.u VALUES (38)
+
+statement error con_call
+COMMIT
+----
+Corrupt DuckLake - snapshot 153, which branch "one38" continues from, is gone
+
+statement ok
+UPDATE {branch_catalog}.ducklake_snapshot SET snapshot_id = 153 WHERE branch_id = 0 AND snapshot_id = -153
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_rebase_branch('dl', 'two39', onto_branch => 'one39')
+
+statement ok
+UPDATE {branch_catalog}.ducklake_snapshot SET snapshot_id = -155 WHERE branch_id = 0 AND snapshot_id = 155
+
+statement ok
+INSERT INTO dl.u VALUES (39)
+
+statement error con_call
+COMMIT
+----
+Corrupt DuckLake - snapshot 155, which branch "one39" continues from, is gone
+
+statement ok
+UPDATE {branch_catalog}.ducklake_snapshot SET snapshot_id = 155 WHERE branch_id = 0 AND snapshot_id = -155
+
+# low and top continue from commits that a reset of dev kept, by hand the one in between lists an insert
+statement ok
+CREATE TABLE dl.k (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.k VALUES (1)
+
+statement ok
+SET VARIABLE kept = (SELECT max(snapshot_id) FROM ducklake_snapshots('at_dev'))
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'top', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => getvariable('kept'))
+
+statement ok
+DETACH at_dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_top (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'top')
+
+statement ok
+INSERT INTO at_top.k VALUES (2)
+
+statement ok
+SET VARIABLE row_of_dev = (SELECT parent_id FROM ducklake_branches('dl') WHERE branch_name = 'top')
+
+statement ok con_call
+BEGIN
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'top', into_branch => 'low')
+
+statement ok
+UPDATE {branch_catalog}.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1'
+WHERE branch_id = getvariable('row_of_dev') AND snapshot_id = getvariable('kept') + 1
+
+statement ok
+INSERT INTO dl.u VALUES (0)
+
+statement error con_call
+COMMIT
+----
+Cannot merge branch "top" into "low" yet, it continues from snapshot 212 of the commits a reset kept, which "low" reads up to snapshot 211
+
+statement ok
+UPDATE {branch_catalog}.ducklake_snapshot_changes SET changes_made = 'created_branch:"low"'
+WHERE branch_id = getvariable('row_of_dev') AND snapshot_id = getvariable('kept') + 1
+
+statement ok con_call
+CALL ducklake_merge_branch('dl', 'top', into_branch => 'low')
+
+statement ok
+DETACH at_top
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'low')
+
+query T
+SELECT list(i ORDER BY i) FROM at_low.k
+----
+[1, 2]
+
+statement ok
+DETACH at_low
+
+foreach scene 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39
+
+statement ok
+DETACH at_one{scene}
+
+endloop
+
+foreach scene 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 28 29 30 31 32 33 34 35 36 37 38 39
+
+statement ok
+DETACH at_two{scene}
+
+endloop
+
+# what each branch that is left continues from
+query TT
+SELECT b.branch_name, nullif(p.branch_name, '')
+FROM ducklake_branches('dl') b JOIN ducklake_branches('dl') p ON p.branch_id = b.parent_id
+WHERE b.branch_name <> '' ORDER BY ALL
+----
+below19	one19
+below20	one20
+dev	NULL
+late17	one17
+late18	two18
+low	NULL
+more22	main
+one1	main
+one10	main
+one11	main
+one12	main
+one13	main
+one14	main
+one15	main
+one16	main
+one17	main
+one18	main
+one19	main
+one2	main
+one20	main
+one21	main
+one22	main
+one24	NULL
+one26	main
+one27	main
+one28	main
+one29	main
+one3	main
+one30	main
+one31	main
+one32	main
+one33	main
+one34	main
+one35	main
+one36	main
+one37	main
+one38	main
+one39	main
+one4	main
+one5	main
+one6	main
+one7	main
+one8	main
+one9	main
+two10	main
+two11	main
+two12	main
+two14	main
+two16	main
+two18	main
+two20	one20
+two22	main
+two23	main
+two24	main
+two25	main
+two26	main
+two29	main
+two3	main
+two34	one34
+two35	one35
+two36	main
+two37	main
+two38	main
+two39	main
+two4	one4
+two7	one7
+two8	one8
+two9	main
+
+# its own commits, each with its place behind the snapshot it continues from
+query TT
+SELECT b.branch_name, string_agg((c.snapshot_id - b.parent_branch_snapshot)::VARCHAR || ' ' || coalesce(c.changes_made, ''), ', '
+    ORDER BY c.snapshot_id)
+FROM {branch_catalog}.ducklake_branch b JOIN {branch_catalog}.ducklake_snapshot_changes c ON c.branch_id = b.branch_id
+WHERE b.branch_name <> '' AND b.parent_id IS NOT NULL GROUP BY ALL ORDER BY ALL
+----
+low	1 inserted_into_table:41
+more22	1 inserted_into_table:23
+one1	1 inserted_into_table:2
+one10	1 inserted_into_table:11, 2 deleted_from_table:11
+one11	1 deleted_from_table:12
+one12	1 inserted_into_table:13, 2 deleted_from_table:13
+one13	1 inserted_into_table:14, 2 inserted_into_table:14
+one15	1 inserted_into_table:16
+one17	1 inserted_into_table:18, 2 , 3 created_branch:"late17"
+one19	1 inserted_into_table:20, 2 created_branch:"below19", 3 inserted_into_table:20
+one2	1 inserted_into_table:3, 2 inserted_into_table:3
+one20	1 inserted_into_table:21, 2 created_branch:"below20", 3 created_branch:"two20"
+one21	1 inserted_into_table:22, 2 inserted_into_table:22
+one28	1 inserted_into_table:29, 2 inserted_into_table:29
+one30	1 inserted_into_table:31, 2 inserted_into_table:31
+one31	1 inserted_into_table:32, 2 inserted_into_table:32, 3 inserted_into_table:32
+one32	1 deleted_from_table:33, 2 
+one33	1 deleted_from_table:34, 2 inserted_into_table:1, 3 inserted_into_table:34
+one34	1 deleted_from_table:35, 2 inserted_into_table:1, 3 created_branch:"two34"
+one35	1 deleted_from_table:36, 2 created_branch:"two35"
+one38	1 inserted_into_table:39
+one4	1 inserted_into_table:5, 2 created_branch:"two4"
+one5	1 inserted_into_table:6, 2 inserted_into_table:6
+one6	1 inserted_into_table:7, 2 inserted_into_table:7, 3 inserted_into_table:7
+one7	1 inserted_into_table:8, 2 created_branch:"two7"
+one8	1 inserted_into_table:9, 2 inserted_into_table:9, 3 created_branch:"two8"
+one9	1 deleted_from_table:10
+two10	1 inserted_into_table:11
+two11	1 inserted_into_table:12
+two12	1 inserted_into_table:13
+two14	1 inserted_into_table:15, 2 inserted_into_table:15
+two16	1 inserted_into_table:17
+two18	1 inserted_into_table:19, 2 
+two20	1 inserted_into_table:21
+two22	1 inserted_into_table:23
+two23	1 inserted_into_table:24
+two24	1 inserted_into_table:25
+two25	1 inserted_into_table:26
+two26	1 inserted_into_table:27
+two29	1 inserted_into_table:30
+two3	1 inserted_into_table:4
+two34	1 
+two35	1 inserted_into_table:36
+two36	1 inserted_into_table:37
+two37	1 inserted_into_table:38
+two38	1 inserted_into_table:39
+two39	1 inserted_into_table:40
+two4	1 inserted_into_table:5
+two7	1 inserted_into_table:8
+two8	1 inserted_into_table:9
+two9	1 inserted_into_table:10
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'one1')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t1
+----
+[1, 2, 3, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'one2')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t2
+----
+[1, 2, 3, 11, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'two3')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t3
+----
+[1, 2, 3, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'two4')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t4
+----
+[1, 2, 3, 11, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'one5')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t5
+----
+[1, 2, 3, 10, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'one6')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t6
+----
+[1, 2, 3, 10, 11, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'two7')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t7
+----
+[1, 2, 3, 10, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'two8')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t8
+----
+[1, 2, 3, 10, 11, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'one9')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t9
+----
+[2, 3]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'one10')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t10
+----
+[2, 3, 10]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'two11')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t11
+----
+[1, 2, 3, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'two12')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t12
+----
+[1, 2, 3, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'one13')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t13
+----
+[1, 2, 3, 20, 21]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'two14')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t14
+----
+[1, 2, 3, 20, 21]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'one15')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t15
+----
+[1, 2, 3, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'two16')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t16
+----
+[1, 2, 3, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'one17')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t17
+----
+[1, 2, 3, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'two18')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t18
+----
+[1, 2, 3, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'one19')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t19
+----
+[1, 2, 3, 10, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'two20')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t20
+----
+[1, 2, 3, 10, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'one21')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t21
+----
+[1, 2, 3, 20, 30]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'two22')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t22
+----
+[1, 2, 3, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'two23')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t23
+----
+[1, 2, 3, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'two24')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t24
+----
+[1, 2, 3, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'two25')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t25
+----
+[1, 2, 3, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'two26')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t26
+----
+[1, 2, 3, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'one27')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t27
+----
+[1, 2, 3]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'one28')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t28
+----
+[1, 2, 3, 10, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'two29')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t29
+----
+[1, 2, 3, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'one30')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t30
+----
+[1, 2, 3, 11, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'one31')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t31
+----
+[1, 2, 3, 10, 11, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'one32')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t32
+----
+[2, 3]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'one33')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t33
+----
+[2, 3, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'two34')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t34
+----
+[2, 3]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'two35')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t35
+----
+[2, 3, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'two36')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t36
+----
+[1, 2, 3, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'two37')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t37
+----
+[1, 2, 3, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'two38')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t38
+----
+[1, 2, 3, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'two39')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t39
+----
+[1, 2, 3, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'late17')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t17
+----
+[1, 2, 3, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'late18')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t18
+----
+[1, 2, 3, 20]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'below19')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t19
+----
+[1, 2, 3, 10]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'below20')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t20
+----
+[1, 2, 3, 10]
+
+statement ok
+DETACH at_read
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_read (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'more22')
+
+query T
+SELECT list(i ORDER BY i) FROM at_read.t22
+----
+[1, 2, 3, 30]
+
+statement ok
+DETACH at_read

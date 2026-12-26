@@ -193,7 +193,7 @@ SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes 
 2	4	inserted_into_table:1
 3	5	inserted_into_table:1
 
-# the call plans kid into dev, by hand its row then names main and a creation moves main
+# the call plans kid into dev, by hand its row then names main, whose snapshot 3 lists an insert, and main moves on
 statement ok con1
 BEGIN
 
@@ -206,14 +206,21 @@ statement ok
 UPDATE meta.ducklake_branch SET parent_id = 0 WHERE branch_id = 2
 
 statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1' WHERE branch_id = 0 AND snapshot_id = 3
+
+statement ok
 CALL ducklake_create_branch('dl', 'other4')
 
-# the attempt that lists the row under main does not merge kid there, a call that names no branch does
+# the attempt that lists the row under main finds dev beside it, which does not read the insert
 statement error con1
 COMMIT
 ----
-attempting to merge branch with name kid - but another transaction has dropped, merged, rebased or reset the branch it lands on
+Cannot merge branch "kid" into "dev", it continues from snapshot 3 of "main", which "dev" reads up to snapshot 2: rebase "dev" onto "main" first
 
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'created_branch:"dev"' WHERE branch_id = 0 AND snapshot_id = 3
+
+# a call that names no branch merges kid into main
 statement ok
 CALL ducklake_merge_branch('dl', 'kid')
 

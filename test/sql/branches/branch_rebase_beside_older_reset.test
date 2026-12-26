@@ -1,0 +1,200 @@
+# name: test/sql/branches/branch_rebase_beside_older_reset.test
+# description: a branch whose undone commit another one reads further is rebased onto an older branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.own (i INTEGER)
+
+# one is created right ahead of two, kid reads the commit of two that the reset undoes
+foreach pair low level
+
+statement ok
+CREATE TABLE dl.t_{pair} (i INTEGER)
+
+statement ok
+INSERT INTO dl.t_{pair} VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'one_{pair}')
+
+statement ok
+CALL ducklake_create_branch('dl', 'two_{pair}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{pair} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two_{pair}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_{pair}.t_{pair} VALUES (20)
+
+statement ok
+SET VARIABLE kept = (SELECT max(snapshot_id) FROM ducklake_snapshots('at_{pair}'))
+
+statement ok
+DELETE FROM at_{pair}.t_{pair} WHERE i = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid_{pair}', from_branch => 'two_{pair}')
+
+statement ok
+DETACH at_{pair}
+
+statement ok
+CALL ducklake_reset_branch('dl', 'two_{pair}', version => getvariable('kept'))
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{pair} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two_{pair}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_{pair}.t_{pair} VALUES (21)
+
+statement ok
+DETACH at_{pair}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{pair} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid_{pair}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_{pair}.t_{pair} VALUES (30)
+
+statement ok
+DETACH at_{pair}
+
+endloop
+
+# one_low holds no commit and one_level holds one, as many as records lie between it and two_level
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one_level (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one_level', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_one_level.own VALUES (10)
+
+statement ok
+DETACH at_one_level
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	one_low	0	3
+2	NULL	0	4
+3	kid_low	2	6
+4	two_low	2	5
+5	one_level	0	9
+6	NULL	0	10
+7	kid_level	6	12
+8	two_level	6	11
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'two_low', onto_branch => 'one_low')
+ORDER BY branch_name, source_snapshot
+----
+6	5	kid_low	{tables_deleted_from=[2]}	{}	NULL
+7	6	kid_low	{tables_inserted_into=[2]}	{}	NULL
+5	4	two_low	{tables_inserted_into=[2]}	{}	NULL
+6	5	two_low	{tables_inserted_into=[2]}	{}	NULL
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'two_level', onto_branch => 'one_level')
+ORDER BY branch_name, source_snapshot
+----
+12	12	kid_level	{tables_deleted_from=[3]}	{}	NULL
+13	13	kid_level	{tables_inserted_into=[3]}	{}	NULL
+11	11	two_level	{tables_inserted_into=[3]}	{}	NULL
+12	12	two_level	{tables_inserted_into=[3]}	{}	NULL
+
+query ITII
+SELECT branch_id, nullif(branch_name, ''), parent_id, parent_branch_snapshot
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	one_low	0	3
+5	one_level	0	9
+9	NULL	0	3
+10	two_low	9	4
+11	kid_low	9	5
+12	NULL	5	10
+13	two_level	12	11
+14	kid_level	12	12
+
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap ORDER BY ALL
+----
+9	14	2	5	4
+9	14	2	6	5
+10	14	4	6	5
+11	14	3	7	6
+12	15	6	11	11
+12	15	6	12	12
+13	15	8	12	12
+14	15	7	13	13
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two_low', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid_low', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two_level (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two_level', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid_level (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid_level', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_two_low.t_low
+----
+[1, 2, 20, 21]	[0, 1, 2, 3]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid_low.t_low
+----
+[2, 20, 30]	[1, 2, 4]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_two_level.t_level
+----
+[1, 2, 20, 21]	[0, 1, 2, 3]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_kid_level.t_level
+----
+[2, 20, 30]	[1, 2, 4]
+
+statement ok
+DETACH at_two_low
+
+statement ok
+DETACH at_kid_low
+
+statement ok
+DETACH at_two_level
+
+statement ok
+DETACH at_kid_level
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

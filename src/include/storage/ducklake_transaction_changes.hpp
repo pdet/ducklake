@@ -132,9 +132,11 @@ struct SnapshotChangeInformation {
 	//! Whether a change list holds an entry that a cherry pick does not take, the first such entry is returned
 	static bool FindChangeNotPicked(const string &changes_made, string &entry);
 	//! The change list without created branches, every expired snapshot above the given one moved
-	static string MoveExpiredSnapshots(const string &changes_made, idx_t after_snapshot, idx_t offset);
+	static string MoveExpiredSnapshots(const string &changes_made, idx_t after_snapshot, int64_t offset);
 	//! The change list without the inserts, deletes and attempted deletes of rows of the given tables
 	static string WithoutRowChanges(const string &changes_made, const set<TableIndex> &tables);
+	//! Whether a change list records nothing but branches and expired snapshots
+	static bool HoldsRecordsAlone(const string &changes_made);
 };
 
 } // namespace duckdb

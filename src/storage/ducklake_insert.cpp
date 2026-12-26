@@ -654,7 +654,7 @@ static idx_t FindStatsField(const vector<string> &path, const vector<Identifier>
 }
 
 DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
-                                               const DuckLakeMergedDataFile &data_file, idx_t fork, idx_t offset,
+                                               const DuckLakeMergedDataFile &data_file, idx_t fork, int64_t offset,
                                                const std::function<void(const string &)> &on_create) {
 	DuckLakeFileData committed_file;
 	committed_file.path = data_file.path;
@@ -715,7 +715,6 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 	};
 
 	auto fork_snapshot = NumericCast<int64_t>(fork);
-	auto snapshot_offset = NumericCast<int64_t>(offset);
 	DataChunk chunk;
 	chunk.Initialize(context, types);
 	DataChunk written_chunk;
@@ -727,7 +726,7 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 		auto &validity = FlatVector::Validity(snapshot_vector);
 		for (idx_t row_idx = 0; row_idx < chunk.size(); row_idx++) {
 			if (validity.RowIsValid(row_idx) && snapshot_ids[row_idx] > fork_snapshot) {
-				snapshot_ids[row_idx] += snapshot_offset;
+				snapshot_ids[row_idx] += offset;
 			}
 		}
 		written_chunk.Reset();

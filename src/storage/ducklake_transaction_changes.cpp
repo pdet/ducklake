@@ -255,7 +255,8 @@ SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const stri
 	return result;
 }
 
-string SnapshotChangeInformation::MoveExpiredSnapshots(const string &changes_made, idx_t after_snapshot, idx_t offset) {
+string SnapshotChangeInformation::MoveExpiredSnapshots(const string &changes_made, idx_t after_snapshot,
+                                                       int64_t offset) {
 	string result;
 	idx_t pos = 0;
 	while (pos < changes_made.size()) {
@@ -280,6 +281,21 @@ string SnapshotChangeInformation::MoveExpiredSnapshots(const string &changes_mad
 		pos++;
 	}
 	return result;
+}
+
+bool SnapshotChangeInformation::HoldsRecordsAlone(const string &changes_made) {
+	// a tag is a change, the branches on either side of it do not read the same tags
+	static const unordered_set<string> RECORDS {"created_branch", "dropped_branch", "merged_branch",
+	                                            "resolved_main",  "resolved_both",  "expired_snapshot"};
+	idx_t pos = 0;
+	while (pos < changes_made.size()) {
+		auto entry = ParseChangeValue(changes_made, pos);
+		if (RECORDS.find(entry.substr(0, entry.find(':'))) == RECORDS.end()) {
+			return false;
+		}
+		pos++;
+	}
+	return true;
 }
 
 string SnapshotChangeInformation::WithoutRowChanges(const string &changes_made, const set<TableIndex> &tables) {

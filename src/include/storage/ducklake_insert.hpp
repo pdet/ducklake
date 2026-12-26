@@ -140,7 +140,7 @@ public:
 	static DuckLakeCopyOptions GetCopyOptions(ClientContext &context, DuckLakeCopyInput &copy_input);
 	//! Write a committed data file again with the snapshots of its rows above the fork moved
 	static DuckLakeDataFile MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
-	                                      const DuckLakeMergedDataFile &data_file, idx_t fork, idx_t offset,
+	                                      const DuckLakeMergedDataFile &data_file, idx_t fork, int64_t offset,
 	                                      const std::function<void(const string &)> &on_create);
 	//! Reads the row id a committed data file stores for each of its rows, called with the position and the row id
 	static void ScanStoredRowIds(ClientContext &context, const DuckLakeFileData &data_file,

@@ -1,0 +1,137 @@
+# name: test/sql/branches/branch_merge_beside_older_rewritten.test
+# description: a branch that rewrote a data file is rebased onto an earlier one where its snapshots keep their ids
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'low')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+CALL ducklake_create_branch('dl', 'three')
+
+foreach branch two three
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one_of_them (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_one_of_them.t VALUES (20), (21), (22)
+
+statement ok
+DELETE FROM at_one_of_them.t WHERE i = 20
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('at_one_of_them', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+DETACH at_one_of_them
+
+endloop
+
+# one holds no commit, so the snapshots would move down
+statement error
+CALL ducklake_rebase_branch('dl', 'two', onto_branch => 'one')
+----
+Cannot rebase branch "two" yet, the snapshots above 4 are others on branch "one", and snapshot 8 of the branch rewrote data files
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_one.u VALUES (10)
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'two', onto_branch => 'one')
+ORDER BY branch_name, source_snapshot
+----
+6	6	two	{tables_inserted_into=[1]}	{}	NULL
+7	7	two	{tables_deleted_from=[1]}	{}	NULL
+8	8	two	{rewrite_delete=[1]}	{}	NULL
+
+statement ok
+DETACH at_one
+
+# a merge moves them down
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'three', into_branch => 'low')
+ORDER BY branch_name, source_snapshot
+----
+7	4	three	{tables_inserted_into=[1]}	{}	NULL
+8	5	three	{tables_deleted_from=[1]}	{}	NULL
+9	6	three	{rewrite_delete=[1]}	{}	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_low.t
+----
+[1, 2, 21, 22]	[0, 1, 6, 7]
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM at_low.t AT (VERSION => 3)),
+    (SELECT list(i ORDER BY i) FROM at_low.t AT (VERSION => 4)),
+    (SELECT list(i ORDER BY i) FROM at_low.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM at_low.t AT (VERSION => 6))
+----
+[1, 2]	[1, 2, 20, 21, 22]	[1, 2, 21, 22]	[1, 2, 21, 22]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_two.t
+----
+[1, 2, 21, 22]	[0, 1, 3, 4]
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FROM at_two.t AT (VERSION => 8))
+----
+[1, 2]	[1, 2, 20, 21, 22]	[1, 2, 21, 22]	[1, 2, 21, 22]
+
+statement ok
+DETACH at_low
+
+statement ok
+DETACH at_two
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
