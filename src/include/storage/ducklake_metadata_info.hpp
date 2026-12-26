@@ -772,7 +772,7 @@ struct DuckLakeCompactionFileEntry {
 	bool has_inlined_deletions = false;
 	double delete_ratio = 0;
 
-	//! The number of rows that the live delete files of the file delete
+	//! The row counts of the live delete files, a row that two of them delete counts twice
 	idx_t LiveDeleteCount() const {
 		idx_t result = 0;
 		for (auto &delete_file : delete_files) {
@@ -781,6 +781,17 @@ struct DuckLakeCompactionFileEntry {
 			}
 		}
 		return result;
+	}
+
+	//! The row count minus the counts of the deletions, too low or negative where two deletions name one row
+	int64_t NetRowCount() const {
+		return static_cast<int64_t>(file.row_count) -
+		       static_cast<int64_t>(LiveDeleteCount() + inlined_file_deletions.size());
+	}
+
+	//! The least number of rows that the deletions leave
+	idx_t MinimumLiveRows() const {
+		return static_cast<idx_t>(MaxValue<int64_t>(NetRowCount(), 0));
 	}
 };
 
@@ -803,6 +814,8 @@ struct DuckLakeCompactedFileInfo {
 	TableIndex table_index;
 	optional_idx delete_file_start_snapshot;
 	optional_idx delete_file_end_snapshot;
+	//! The row count of the file minus the counts of its deletions
+	int64_t net_row_count = 0;
 };
 
 struct DuckLakeMergeAdjacentOptions {

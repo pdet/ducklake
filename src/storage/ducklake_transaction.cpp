@@ -2107,7 +2107,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		}
 		return names;
 	};
-	context.get_net_data_file_row_count = [&](TableIndex table_id) -> idx_t {
+	context.get_net_data_file_row_count = [&](TableIndex table_id) -> int64_t {
 		auto table = get_table_entry(table_id);
 		return table ? table->GetNetDataFileRowCount(*this) : 0;
 	};

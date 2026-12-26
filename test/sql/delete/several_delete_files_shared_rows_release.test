@@ -1,0 +1,112 @@
+# name: test/sql/delete/several_delete_files_shared_rows_release.test
+# description: Counts, bounds and inserted rows of an old lake whose visible delete files share rows
+# group: [delete]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.5.6: a transaction with a DELETE and ducklake_flush_inlined_data left the data file of each table
+# with two live delete files, those of most name more rows than the data file has, those of fresh begin with it
+unzip data/old_ducklake/shared_deletions.db.gz {TEST_DIR}/shared_deletions_rewritten.db
+
+unzip data/old_ducklake/shared_deletions.db.gz {TEST_DIR}/shared_deletions_checked.db
+
+foreach lake rewritten checked
+
+# the files of the fixture are read where they are, new files go to the test directory
+statement ok
+ATTACH '{TEST_DIR}/shared_deletions_{lake}.db' AS raw_{lake}
+
+foreach kind data delete
+
+statement ok
+UPDATE raw_{lake}.ducklake_{kind}_file AS file
+SET path = 'data/old_ducklake/shared_deletions/main/' || tbl.table_name || '/' || file.path, path_is_relative = false
+FROM raw_{lake}.ducklake_table AS tbl WHERE tbl.table_id = file.table_id
+
+endloop
+
+query III
+SELECT table_name, sum(delete_count), any_value(record_count) FROM raw_{lake}.ducklake_delete_file del
+JOIN raw_{lake}.ducklake_data_file USING (data_file_id) JOIN raw_{lake}.ducklake_table t ON t.table_id = del.table_id
+WHERE del.end_snapshot IS NULL GROUP BY ALL ORDER BY ALL
+----
+few	30	100
+fresh	65	100
+most	135	100
+
+statement ok
+DETACH raw_{lake}
+
+# the layout of the old release
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/shared_deletions_{lake}.db' AS old_{lake} (DATA_PATH '{TEST_DIR}/shared_deletions_{lake}/',
+    OVERRIDE_DATA_PATH TRUE, READ_ONLY)
+
+query III
+SELECT (SELECT count(*) FROM old_{lake}.few), (SELECT count(*) FROM old_{lake}.most),
+    (SELECT count(*) FROM old_{lake}.fresh)
+----
+75	25	55
+
+statement ok
+DETACH old_{lake}
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/shared_deletions_{lake}.db' AS {lake} (DATA_PATH '{TEST_DIR}/shared_deletions_{lake}/',
+    OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+query IIII
+SELECT table_name, count(*), min(id), max(id) FROM (
+    SELECT 'few' AS table_name, id FROM {lake}.few UNION ALL SELECT 'most', id FROM {lake}.most UNION ALL
+    SELECT 'fresh', id FROM {lake}.fresh
+) GROUP BY ALL ORDER BY ALL
+----
+few	75	5	99
+fresh	55	25	79
+most	25	75	99
+
+query III
+SELECT change_type, count(*), count(DISTINCT id) FROM {lake}.table_changes('fresh', 15, 15) GROUP BY ALL
+----
+insert	80	80
+
+endloop
+
+query III
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('rewritten', delete_threshold => 0)
+ORDER BY ALL
+----
+few	1	1
+fresh	1	1
+most	1	1
+
+statement ok
+CHECKPOINT checked
+
+foreach lake rewritten checked
+
+query III
+SELECT (SELECT count(*) FROM {lake}.few), (SELECT count(*) FROM {lake}.most), (SELECT count(*) FROM {lake}.fresh)
+----
+75	25	55
+
+# the statistics give the bounds
+query IIIIII
+SELECT * FROM (SELECT min(id), max(id) FROM {lake}.few), (SELECT min(id), max(id) FROM {lake}.most),
+    (SELECT min(id), max(id) FROM {lake}.fresh)
+----
+5	99	75	99	25	79
+
+query III
+SELECT change_type, count(*), count(DISTINCT id) FROM {lake}.table_changes('fresh', 15, 15) GROUP BY ALL
+----
+insert	80	80
+
+endloop
+
+query I
+SELECT count(*) FROM glob('data/old_ducklake/shared_deletions/main/*/*')
+----
+9

@@ -171,8 +171,8 @@ struct DuckLakeCommitContext {
 	std::function<vector<Identifier>(TableIndex)> get_inlined_table_names = [](TableIndex) {
 		return vector<Identifier> {};
 	};
-	//! Net (delete-adjusted) row count of a table's regular data files.
-	std::function<idx_t(TableIndex)> get_net_data_file_row_count = [](TableIndex) {
+	//! Net (delete-adjusted) row count of a table's regular data files, too low where two deletions name a row.
+	std::function<int64_t(TableIndex)> get_net_data_file_row_count = [](TableIndex) {
 		return 0;
 	};
 	//! Builds a DuckLakeStats map from a vector of per-snapshot global stats (retry path).
@@ -469,12 +469,12 @@ public:
 	                                      const CompactionInformation &rewrite_changes,
 	                                      const set<DataFileIndex> &removed_source_ids,
 	                                      const DuckLakeCommitContext &context, bool &deleted_rows_remain);
-	//! The recompute of RecomputeGlobalStatsAfterRewrite into `new_stats`, without writing it. `dropped_row_count`
-	//! live rows of files dropped by this commit are still part of the net row count of the table.
+	//! The recompute of RecomputeGlobalStatsAfterRewrite into `new_stats`, without writing it. The net row count of
+	//! the table still has `removed_row_count` rows of the files in `removed_source_ids`.
 	bool TryRecomputeGlobalStats(TableIndex table_id, DuckLakeSnapshot snapshot,
 	                             const CompactionInformation &rewrite_changes,
 	                             const set<DataFileIndex> &removed_source_ids, const DuckLakeCommitContext &context,
-	                             bool &deleted_rows_remain, idx_t dropped_row_count, DuckLakeTableStats &new_stats);
+	                             bool &deleted_rows_remain, int64_t removed_row_count, DuckLakeTableStats &new_stats);
 	//! After dropping whole data files, recompute the EXACT global stats of `table_id` from the files that remain
 	//! instead of discarding its column stats. Returns false, leaving the stats to the caller, when the remaining
 	//! files are not delete-free.

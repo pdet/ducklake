@@ -616,8 +616,8 @@ static void MergeDeleteFiles(vector<ENTRY> &entries) {
 	idx_t entry_count = 0;
 	for (idx_t entry_idx = 0; entry_idx < entries.size(); entry_idx++) {
 		auto &entry = entries[entry_idx];
-		// only a data file with a delete file can be listed more than once
-		if (!entry.delete_file.path.empty()) {
+		// only a data file with a delete file can be listed more than once, an older REST server gives no id
+		if (!entry.delete_file.path.empty() && entry.file_id.IsValid()) {
 			auto position = file_positions.emplace(entry.file_id.index, entry_count);
 			if (!position.second) {
 				MergeDeleteFile(entries[position.first->second], entry);
@@ -853,6 +853,7 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 	if (read_info.scan_type == DuckLakeScanType::SCAN_INSERTIONS) {
 		files = metadata_manager.GetTableInsertions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
 		                                            GetProjection(), read_info.chain.get());
+		MergeDeleteFiles(files);
 	} else {
 		delete_scans =
 		    metadata_manager.GetTableDeletions(read_info.table, *read_info.start_snapshot, read_info.snapshot,

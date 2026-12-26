@@ -150,9 +150,7 @@ SinkFinalizeType DuckLakeCompaction::Finalize(Pipeline &pipeline, Event &event, 
 	if (global_state.written_files.empty()) {
 		idx_t rows_to_write = 0;
 		for (auto &source : source_files) {
-			rows_to_write += source.file.row_count;
-			rows_to_write -= source.LiveDeleteCount();
-			rows_to_write -= source.inlined_file_deletions.size();
+			rows_to_write += source.MinimumLiveRows();
 		}
 		if (rows_to_write != 0) {
 			throw InternalException("DuckLakeCompaction - expected output files for %llu rows", rows_to_write);

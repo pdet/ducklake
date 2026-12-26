@@ -1,0 +1,58 @@
+# name: test/sql/rest/rest_several_delete_files_shared_rows.test
+# description: A REST client counts, lists and rewrites the rows of a data file whose visible delete files share rows
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+# the delete files of an insert and a delete in one transaction begin with their data files
+statement ok
+CREATE TABLE dl.t (id INTEGER, part INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (part)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t SELECT i, i // 100 FROM range(200) t(i)
+
+query I
+DELETE FROM dl.t WHERE id < 20 OR id BETWEEN 100 AND 109
+----
+30
+
+statement ok
+COMMIT
+
+# an older release could leave a data file with two live delete files that share rows
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_delete_file SET data_file_id = 0 WHERE data_file_id = 1
+
+query II
+SELECT (SELECT count(*) FROM dl.t), count(DISTINCT id) FROM dl.t
+----
+180	180
+
+query III
+SELECT change_type, count(*), count(DISTINCT id) FROM ducklake_table_changes('dl', 'main', 't', 3, 3) GROUP BY ALL
+----
+insert	180	180
+
+query III
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+t	1	1
+
+query II
+SELECT (SELECT count(*) FROM dl.t), count(DISTINCT id) FROM dl.t
+----
+180	180
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

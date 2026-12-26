@@ -1,0 +1,161 @@
+# name: test/sql/delete/several_delete_files_shared_rows.test
+# description: Counts, rewrites, bounds and the inserted rows of a data file whose visible delete files share rows
+# group: [delete]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/several_delete_files_shared_rows',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# an older release could leave a data file with two live delete files that share rows, here the delete file of the
+# second data file of each table becomes one of the first
+foreach tbl,x,y,first,second few,<20,<40,0,1 most,<150,<100,4,5 whole,<150,>=100,8,9
+
+statement ok
+CREATE TABLE lake.{tbl} (id INTEGER)
+
+statement ok
+INSERT INTO lake.{tbl} FROM range(200)
+
+statement ok
+INSERT INTO lake.{tbl} FROM range(1000, 1200)
+
+statement ok
+DELETE FROM lake.{tbl} WHERE id{x}
+
+statement ok
+DELETE FROM lake.{tbl} WHERE id >= 1000 AND id - 1000{y}
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_delete_file SET data_file_id = {first} WHERE data_file_id = {second}
+
+endloop
+
+query III
+SELECT (SELECT count(*) FROM lake.few), (SELECT count(*) FROM lake.most), (SELECT count(*) FROM lake.whole)
+----
+360	250	200
+
+# one of the two delete files is visible at this version
+query I
+SELECT count(*) FROM lake.few AT (VERSION => 4)
+----
+380
+
+# the second data file ends with its last row, the counts of the first one leave less than no row
+query I
+DELETE FROM lake.whole WHERE id >= 1000
+----
+200
+
+query I
+SELECT count(*) FROM lake.whole
+----
+0
+
+# a rewrite of another data file leaves the two delete files and the bounds with them
+statement ok
+INSERT INTO lake.few FROM range(2000, 2200)
+
+statement ok
+DELETE FROM lake.few WHERE id BETWEEN 2050 AND 2199
+
+query III
+SELECT table_name, files_processed, files_created
+FROM ducklake_rewrite_data_files('lake', 'few', delete_threshold => 0.5)
+----
+few	1	1
+
+query III
+SELECT (SELECT count(*) FROM lake.few), min(id), max(id) FROM lake.few
+----
+410	40	2049
+
+# a rewrite applies both delete files, the counts and the bounds are those of the rows that stay
+query I
+DELETE FROM lake.few WHERE id BETWEEN 1000 AND 1009
+----
+10
+
+query III
+SELECT table_name, files_processed, files_created
+FROM ducklake_rewrite_data_files('lake', delete_threshold => 0) ORDER BY ALL
+----
+few	2	1
+most	1	1
+whole	1	0
+
+query III
+SELECT (SELECT count(*) FROM lake.few), min(id), max(id) FROM lake.few
+----
+400	40	2049
+
+query III
+SELECT (SELECT count(*) FROM lake.most), min(id), max(id) FROM lake.most
+----
+250	150	1199
+
+query III
+SELECT (SELECT count(*) FROM lake.whole), min(id), max(id) FROM lake.whole
+----
+0	NULL	NULL
+
+# the delete files of an insert and a delete in one transaction begin with their data files
+statement ok
+CREATE TABLE lake.born (id INTEGER, part INTEGER)
+
+statement ok
+ALTER TABLE lake.born SET PARTITIONED BY (part)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.born SELECT i, i // 100 FROM range(200) t(i)
+
+query I
+DELETE FROM lake.born WHERE id < 20 OR id BETWEEN 100 AND 109
+----
+30
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_delete_file SET data_file_id = 18 WHERE data_file_id = 19
+
+query II
+SELECT (SELECT count(*) FROM lake.born), count(DISTINCT id) FROM lake.born
+----
+180	180
+
+query III
+SELECT change_type, count(*), count(DISTINCT id) FROM lake.table_changes('born', 24, 24) GROUP BY ALL
+----
+insert	180	180
+
+# the metadata gives the count of a table with one delete file per data file
+query I
+DELETE FROM lake.few WHERE id < 60 OR id >= 2040
+----
+30
+
+query I
+SELECT count(*) FROM lake.few
+----
+370
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'}
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM lake.few
+----
+analyzed_plan	<!REGEX>:.*TABLE_SCAN.*

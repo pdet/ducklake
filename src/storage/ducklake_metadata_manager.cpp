@@ -3674,15 +3674,18 @@ string DuckLakeMetadataManager::GetNetDataFileRowCountSql(TableIndex table_id, c
 	// Compute sum(record_count) - sum(delete_count) - inlined_deletions in a single query.
 	// Delete files are only counted if their corresponding data file is still visible.
 	// (When a data file's end_snapshot is set — e.g. TRUNCATE — associated deletes don't count.)
-	auto count_aggregate = [&](const string &count_column, const string &partial_max_column) {
+	auto count_aggregate = [&](const string &count_column, const string &partial_max_column,
+	                           const string &inexact_condition) {
 		auto count = StringUtil::Format("COALESCE(SUM(%s), 0)", count_column);
 		if (require_exact) {
 			// Partially visible files cannot supply an exact count for this snapshot.
-			return StringUtil::Format("CASE WHEN MAX(%s) > {SNAPSHOT_ID} THEN NULL ELSE %s END", partial_max_column,
-			                          count);
+			return StringUtil::Format("CASE WHEN MAX(%s) > {SNAPSHOT_ID}%s THEN NULL ELSE %s END", partial_max_column,
+			                          inexact_condition, count);
 		}
 		return count;
 	};
+	// several delete files of one data file, which an older release could leave, can name the same row
+	const string several_delete_files = " OR COUNT(*) > COUNT(DISTINCT del.data_file_id)";
 	string inlined_deletion_subquery = "0";
 	if (!inlined_deletion_table.empty()) {
 		inlined_deletion_subquery = StringUtil::Format(R"(
@@ -3711,21 +3714,21 @@ SELECT
               AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL))
   -
   %s)",
-	                                  count_aggregate("record_count", "partial_max"), data_files,
+	                                  count_aggregate("record_count", "partial_max", ""), data_files,
 	                                  exclude_new_files ? "\n              AND data_file_id < {NEXT_FILE_ID}" : "",
-	                                  count_aggregate("del.delete_count", "del.partial_max"), delete_files, data_files,
-	                                  inlined_deletion_subquery);
+	                                  count_aggregate("del.delete_count", "del.partial_max", several_delete_files),
+	                                  delete_files, data_files, inlined_deletion_subquery);
 	return StringUtil::Replace(query, "{TABLE_ID}", to_string(table_id.index));
 }
 
-idx_t DuckLakeMetadataManager::GetNetDataFileRowCount(TableIndex table_id, DuckLakeSnapshot snapshot) {
+int64_t DuckLakeMetadataManager::GetNetDataFileRowCount(TableIndex table_id, DuckLakeSnapshot snapshot) {
 	auto query =
 	    GetNetDataFileRowCountSql(table_id, GetInlinedDeletionTableName(table_id, snapshot),
 	                              WritesFileVisibilityEvents(), transaction.GetCatalog().AttachedChain(), false, true);
 	auto result = Query(snapshot, query);
 	result->ThrowIfError("Failed to get data file row count from DuckLake: ");
 	for (auto &row : *result) {
-		return row.GetValue<idx_t>(0);
+		return row.GetValue<int64_t>(0);
 	}
 	// LCOV_EXCL_START
 	return 0;
@@ -5788,7 +5791,7 @@ DuckLakeMetadataManager::GetTableInsertions(DuckLakeTableEntry &table, DuckLakeS
 	auto table_id = table.GetTableId();
 	auto &chain = ReadChain(read_chain);
 	bool on_branch = chain.OnBranch();
-	string select_list = GetDataFileSelectList("data") +
+	string select_list = "data.data_file_id, " + GetDataFileSelectList("data") +
 	                     ", data.row_id_start, data.begin_snapshot, data.partial_max, data.mapping_id, " +
 	                     GetDeleteFileSelectList("del");
 	if (on_branch) {
@@ -5830,6 +5833,7 @@ WHERE data.table_id=%d AND data.begin_snapshot <= {SNAPSHOT_ID} AND (
 	for (auto &row : *result) {
 		DuckLakeFileListEntry file_entry;
 		idx_t col_idx = 0;
+		file_entry.file_id = DataFileIndex(row.GetValue<idx_t>(col_idx++));
 		file_entry.file = ReadDataFile(table, row, col_idx, IsEncrypted());
 		file_entry.row_id_start = OptIdx(row, col_idx++);
 		auto begin_snapshot = row.GetValue<idx_t>(col_idx++);
@@ -6552,7 +6556,7 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 		vector<DuckLakeCompactionFileEntry> rewrite_candidates;
 		rewrite_candidates.reserve(files.size());
 		for (auto &file : files) {
-			auto total_delete_count = file.LiveDeleteCount() + file.inlined_file_deletions.size();
+			auto total_delete_count = file.file.row_count - file.MinimumLiveRows();
 			if (file.file.row_count > 0) {
 				file.delete_ratio = static_cast<double>(total_delete_count) / static_cast<double>(file.file.row_count);
 			}

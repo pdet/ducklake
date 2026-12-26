@@ -2588,13 +2588,12 @@ CompactionInformation DuckLakeTransactionState::GetCompactionChanges(DuckLakeCom
 
 			idx_t row_id_limit = 0;
 			for (auto &compacted_file : compaction.source_files) {
-				row_id_limit += compacted_file.file.row_count;
-				row_id_limit -= compacted_file.LiveDeleteCount();
-				row_id_limit -= compacted_file.inlined_file_deletions.size();
+				row_id_limit += compacted_file.MinimumLiveRows();
 				DuckLakeCompactedFileInfo file_info;
 				file_info.path = compacted_file.file.data.path;
 				file_info.source_id = compacted_file.file.id;
 				file_info.table_index = table_id;
+				file_info.net_row_count = compacted_file.NetRowCount();
 				file_info.rewrite_snapshot = commit_snapshot.snapshot_id;
 				if (has_new_files) {
 					file_info.new_id = DataFileIndex(first_new_id.GetIndex());
@@ -2836,7 +2835,7 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
                                                        const CompactionInformation &rewrite_changes,
                                                        const set<DataFileIndex> &removed_source_ids,
                                                        const DuckLakeCommitContext &context, bool &deleted_rows_remain,
-                                                       idx_t dropped_row_count, DuckLakeTableStats &new_stats) {
+                                                       int64_t removed_row_count, DuckLakeTableStats &new_stats) {
 	deleted_rows_remain = false;
 	if (!context.KeepsTableStats()) {
 		// a rewrite on a branch recomputes none
@@ -2870,7 +2869,7 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
 
 	new_stats = DuckLakeTableStats();
 	new_stats.next_row_id = current_stats->next_row_id; // monotonic - carried forward, never recomputed
-	idx_t parquet_gross_rows = 0;
+	int64_t kept_gross_rows = 0;
 
 	// 1. Merge the per-file stats of the post-rewrite parquet files = (pre-commit visible files - removed) + new files.
 	auto result = context.query_metadata_with_snapshot(
@@ -2891,7 +2890,7 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
 			file_count++;
 			new_stats.record_count += AsIdx(row, 1);
 			new_stats.table_size_bytes += AsIdx(row, 2);
-			parquet_gross_rows += AsIdx(row, 1);
+			kept_gross_rows += row.GetValue<int64_t>(1);
 		}
 		if (row.IsNull(3)) {
 			continue; // file without column stats
@@ -2912,7 +2911,6 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
 		}
 		new_stats.record_count += file.row_count;
 		new_stats.table_size_bytes += file.file_size_bytes;
-		parquet_gross_rows += file.row_count;
 		file_count++;
 		for (auto &col_entry : file.column_stats) {
 			files_with_stats[col_entry.first]++;
@@ -2921,10 +2919,10 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
 	}
 
 	// 2. Delete-free gate: the merged parquet stats are exact only if no deletions remain on the table's data files.
-	//    That holds iff the gross row count of the post-rewrite files equals the net (delete-adjusted) data-file count.
+	//    That holds iff the gross row count of the files that stay equals their net (delete-adjusted) count.
 	//    (Covers partial rewrites with delete_threshold > 0, leftover delete files, and inlined file deletions.)
-	//    The net count still includes the rows of the files dropped by this commit.
-	if (parquet_gross_rows + dropped_row_count != context.get_net_data_file_row_count(table_id)) {
+	//    The net count still includes the rows of the files removed by this commit.
+	if (kept_gross_rows + removed_row_count != context.get_net_data_file_row_count(table_id)) {
 		deleted_rows_remain = true;
 		return false;
 	}
@@ -2997,9 +2995,15 @@ static string RecomputedGlobalStatsSql(TableIndex table_id, DuckLakeTableStats s
 bool DuckLakeTransactionState::RecomputeGlobalStatsAfterRewrite(
     string &batch_query, TableIndex table_id, DuckLakeSnapshot snapshot, const CompactionInformation &rewrite_changes,
     const set<DataFileIndex> &removed_source_ids, const DuckLakeCommitContext &context, bool &deleted_rows_remain) {
+	int64_t removed_row_count = 0;
+	for (auto &compacted_file : rewrite_changes.compacted_files) {
+		if (compacted_file.table_index == table_id) {
+			removed_row_count += compacted_file.net_row_count;
+		}
+	}
 	DuckLakeTableStats new_stats;
 	if (!TryRecomputeGlobalStats(table_id, snapshot, rewrite_changes, removed_source_ids, context, deleted_rows_remain,
-	                             0, new_stats)) {
+	                             removed_row_count, new_stats)) {
 		return false;
 	}
 	batch_query += RecomputedGlobalStatsSql(table_id, std::move(new_stats), context);
