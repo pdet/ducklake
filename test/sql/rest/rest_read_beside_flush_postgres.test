@@ -82,27 +82,26 @@ ATTACH 'ducklake:rest:' || getvariable('dev_uri') AS lake_dev (BRANCH 'dev')
 foreach catalog,tbl lake,scanned lake,altered lake_dev,branched
 
 statement ok
-CREATE VIEW {tbl}_rows AS SELECT i FROM {catalog}.{tbl}
+CREATE VIEW {tbl}_answer AS SELECT list(i ORDER BY i)::VARCHAR AS answer FROM {catalog}.{tbl}
 
 endloop
 
 foreach feed,tbl insertions,inserted deletions,deleted
 
 statement ok
-CREATE VIEW {tbl}_rows AS SELECT i FROM ducklake_table_{feed}('lake', 'main', '{tbl}', 0, {head})
+CREATE VIEW {tbl}_answer AS SELECT list(i ORDER BY i)::VARCHAR AS answer
+FROM ducklake_table_{feed}('lake', 'main', '{tbl}', 0, {head})
 
 endloop
 
-query I
-SELECT list(i ORDER BY i) FROM scanned_rows
-----
-[1, 2, 3, 4]
+statement ok
+CREATE TABLE answers (request VARCHAR, answer VARCHAR)
 
 set variable gated ducklake_name_mapping
 
 include test/template/branch_read_gate.test_template
 
-# scans and change feeds beside a flush between the files and the inlined rows
+# another attach commits while the server is between the files and the inlined rows of a table
 foreach tbl scanned inserted deleted altered branched
 
 statement ok
@@ -111,10 +110,8 @@ statement ok
 concurrentloop threadid 0 2
 
 onlyif threadid=0
-query I
-SELECT list(i ORDER BY i) FROM {tbl}_rows
-----
-[1, 2, 3, 4]
+statement ok
+INSERT INTO answers SELECT '{tbl}', answer FROM {tbl}_answer
 
 onlyif threadid=1
 statement ok
@@ -137,6 +134,15 @@ statement ok
 endloop
 
 endloop
+
+query TT
+SELECT request, answer FROM answers ORDER BY request
+----
+altered	[1, 2, 3, 4]
+branched	[1, 2, 3, 4]
+deleted	[1, 2, 3, 4]
+inserted	[1, 2, 3, 4]
+scanned	[1, 2, 3, 4]
 
 foreach catalog lake lake_dev
 
