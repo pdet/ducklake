@@ -65,6 +65,60 @@ SELECT (SELECT list(i ORDER BY i) FROM dev.t),
 ----
 [1]	0	0
 
+# so does one that attaches at the branch by the address of main
+statement ok
+SET VARIABLE port = regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT
+
+statement ok
+SET VARIABLE main_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake', port := getvariable('port')))
+
+set variable main_server <variable:main_listen_uri>
+
+statement ok
+ATTACH OR REPLACE 'ducklake:rest:{main_server}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+INSERT INTO dev.t VALUES (2)
+----
+Cannot write to "rest_lake@dev", which is attached in read-only mode
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.t),
+    (SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
+    (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+----
+[1]	0	0
+
+# at the default level the commit lands, here with a metadata catalog whose type is an option of its attach
+statement ok
+ATTACH 'ducklake:' || replace('{DUCKLAKE_CONNECTION}', 'postgres:', '') AS typed_lake (
+    METADATA_CATALOG 'typed_meta', META_TYPE 'postgres', DATA_INLINING_ROW_LIMIT 10)
+
+# the text of an inlined row is stored as bytes in Postgres
+statement ok
+CREATE TABLE typed_lake.v (s VARCHAR)
+
+statement ok
+INSERT INTO typed_lake.v VALUES ('ä')
+
+statement ok
+CALL ducklake_create_branch('typed_lake', 'typed')
+
+statement ok
+SELECT * FROM ducklake_rest_serve('typed_lake', port := getvariable('port'))
+
+statement ok
+ATTACH OR REPLACE replace('ducklake:rest:{main_server}', '/rest_lake', '/typed_lake') AS dev (
+    BRANCH 'typed', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.v VALUES ('ö')
+
+query I
+SELECT list(s ORDER BY s) FROM dev.v
+----
+[ä, ö]
+
 statement ok
 DETACH dev
 
