@@ -15,10 +15,10 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TE
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
-CREATE TABLE lake.t (a INTEGER, b INTEGER)
+CREATE TABLE lake.w (k INTEGER)
 
 statement ok
-CREATE TABLE lake.w (k INTEGER)
+CREATE TABLE lake.t (a INTEGER, b INTEGER)
 
 statement ok
 CREATE TABLE lake.u (i INTEGER)
@@ -54,6 +54,10 @@ COMMENT ON TABLE dev.u IS 'by dev'
 
 statement ok
 ALTER TABLE dev.u ALTER i SET DEFAULT 8
+
+# a kind that is not taken is told first, also behind a table that main altered
+statement ok
+COMMENT ON TABLE lake.w IS 'by main'
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 4)
@@ -117,6 +121,21 @@ statement ok
 ROLLBACK
 
 endloop
+
+# the ALTER of a table that main dropped is refused, it is not left out
+statement ok
+BEGIN
+
+statement ok
+DROP TABLE lake.u
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+Cannot cherry pick snapshot 5 of branch "dev": table 3 does not exist on the attached branch
+
+statement ok
+ROLLBACK
 
 # beside another operator the ALTERs would run in no order with it
 statement error
