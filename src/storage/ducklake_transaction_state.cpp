@@ -1804,14 +1804,13 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			                              other_snapshot, file.index, conflict_action);
 		}
 		for (auto &file : snapshot.paths_added_twice) {
-			auto other_snapshot = file.other_snapshot > fork ? file.other_snapshot : target_head.snapshot_id;
-			if (other_snapshot >= conflict_snapshot) {
+			if (file.other_snapshot >= conflict_snapshot) {
 				continue;
 			}
-			conflict_snapshot = other_snapshot;
+			conflict_snapshot = file.other_snapshot;
 			conflict = StringUtil::Format("snapshot %d of main - attempting to add data file \"%s\" to table with "
 			                              "index \"%d\" - but another transaction has added it already",
-			                              other_snapshot, file.path, file.table_id.index);
+			                              file.other_snapshot, file.path, file.table_id.index);
 		}
 		conflicts = conflicts || !conflict.empty();
 	}

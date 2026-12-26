@@ -66,8 +66,8 @@ CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}_{name}.par
 endloop
 
 statement ok
-CALL ducklake_add_data_files('dev', 't', ['{DATA_PATH}/{BASE_TEST_NAME}_newer.parquet',
-    '{DATA_PATH}/{BASE_TEST_NAME}_older.parquet'])
+CALL ducklake_add_data_files('dev', 't', ['{DATA_PATH}/{BASE_TEST_NAME}_older.parquet',
+    '{DATA_PATH}/{BASE_TEST_NAME}_newer.parquet'])
 
 # another table can hold the path
 statement ok
@@ -82,7 +82,7 @@ SELECT source_snapshot,
 FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
 4	snapshot 6 of main - attempting to add data file "uuid.parquet" to table with index "1" - but another transaction has added it already
-5	snapshot 8 of main - attempting to add data file "uuid.parquet" to table with index "1" - but another transaction has added it already
+5	snapshot 5 of main - attempting to add data file "uuid.parquet" to table with index "1" - but another transaction has added it already
 6	snapshot 7 of main - attempting to add data file "older.parquet" to table with index "1" - but another transaction has added it already
 7	NULL
 
