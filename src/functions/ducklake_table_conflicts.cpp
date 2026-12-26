@@ -43,9 +43,10 @@ static string ChangedRowsQuery(ClientContext &context, DuckLakeTransaction &tran
 	                       SQLString(table.schema.GetSchemaName()), SQLString(table.name.GetIdentifierName()),
 	                       SQLString(base_branch), StringUtil::Join(columns, ", "));
 	auto row_ends = DuckLakeTableInsertionsFunction::RowEndsQuery("{" + StringUtil::Join(fields, ", ") + "}", call);
+	// any_value takes a nested value through a sort key, which has no negative zero
 	return StringUtil::Format(R"(
-SELECT rowid AS row_id, any_value(image) FILTER (change_type = 'delete') AS first_image,
-       any_value(image) FILTER (change_type = 'insert') AS last_image
+SELECT rowid AS row_id, list_extract(list(image) FILTER (change_type = 'delete'), 1) AS first_image,
+       list_extract(list(image) FILTER (change_type = 'insert'), 1) AS last_image
 FROM (%s)
 GROUP BY rowid)",
 	                          row_ends);

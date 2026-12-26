@@ -195,10 +195,11 @@ FROM ducklake_table_conflicts('dev', 'main', 'prices', 'main') WHERE rowid = 0
 
 # values are told apart by their types and without the collation of the session, a nested column is one value
 statement ok
-CREATE TABLE dl.words (id INTEGER, word VARCHAR, list VARCHAR[], kind VARIANT, pair STRUCT(a INTEGER, b INTEGER))
+CREATE TABLE dl.words (id INTEGER, word VARCHAR, list VARCHAR[], kind VARIANT, pair STRUCT(a INTEGER, b INTEGER),
+    zero DOUBLE)
 
 statement ok
-INSERT INTO dl.words VALUES (1, 'a', ['a'], 0, {'a': 0, 'b': 0}), (2, 'a', ['a'], 0, {'a': 0, 'b': 0})
+INSERT INTO dl.words SELECT i, 'a', ['a'], 0, {'a': 0, 'b': 0}, '-0.0' FROM range(1, 3) r(i)
 
 statement ok
 CALL ducklake_create_branch('dl', 'words')
@@ -219,19 +220,22 @@ UPDATE words.words SET word = NULL, list = ['b'], kind = '1', pair = {'a': 0, 'b
 statement ok
 SET default_collation = 'NOCASE'
 
-# nor do another order or a macro with the name of a built-in function change the list
+# nor do another order or macros with the names of built-in functions change the list
 statement ok
 SET default_order = 'DESC'
 
 statement ok
 CREATE TEMP MACRO list_unique(l) AS 1
 
-query III
-SELECT rowid, joined_row, conflicting_columns
+statement ok
+CREATE TEMP MACRO array_extract(l, i) AS 1
+
+query IIII
+SELECT rowid, shared_row.zero, joined_row, conflicting_columns
 FROM ducklake_table_conflicts('words', 'main', 'words', 'main') ORDER BY rowid ASC
 ----
-0	{'id': 11, 'word': A, 'list': [A], 'kind': 1, 'pair': {'a': 1, 'b': 0}}	[]
-1	{'id': 12, 'word': NULL, 'list': [b], 'kind': 1, 'pair': {'a': 0, 'b': 1}}	[word, list, kind, pair]
+0	-0.0	{'id': 11, 'word': A, 'list': [A], 'kind': 1, 'pair': {'a': 1, 'b': 0}, 'zero': -0.0}	[]
+1	-0.0	{'id': 12, 'word': NULL, 'list': [b], 'kind': 1, 'pair': {'a': 0, 'b': 1}, 'zero': -0.0}	[word, list, kind, pair]
 
 # attaches that only read list the rows as well
 foreach attach dl dev words
