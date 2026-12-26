@@ -1608,7 +1608,8 @@ void DuckLakeRESTCommit::ApplyRequests(const RESTCommitTransactionRequest &param
 			next_request = requests[i + 1].get();
 		}
 		auto type = requests[i]->type;
-		if (type != RESTCommitRequestType::CREATE_BRANCH && type != RESTCommitRequestType::DROP_BRANCH) {
+		if (type != RESTCommitRequestType::CREATE_BRANCH && type != RESTCommitRequestType::DROP_BRANCH &&
+		    type != RESTCommitRequestType::MERGE_BRANCH && type != RESTCommitRequestType::REBASE_BRANCH) {
 			// a change of a branch checks the version ahead of this
 			catalog.VerifyWritable();
 		}

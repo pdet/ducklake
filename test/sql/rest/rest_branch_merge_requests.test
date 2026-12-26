@@ -203,15 +203,22 @@ FROM (SELECT 'plan at next' AS request, * FROM plan('{}', prefix := 'rest_lake_n
         FROM merge('{}', prefix := 'rest_lake_next', ahead := getvariable('verify'))
     UNION ALL SELECT 'plan at 9', * FROM plan('{}', prefix := 'rest_lake_9')
     UNION ALL SELECT 'plan at 10', * FROM plan('{}', prefix := 'rest_lake_10')
-    UNION ALL SELECT 'merge at 10', * FROM merge('{}', prefix := 'rest_lake_10'))
+    UNION ALL SELECT 'merge at 10', * FROM merge('{}', prefix := 'rest_lake_10')
+    UNION ALL SELECT 'merge of another lake at 10', *
+        FROM merge('{"ducklake": {"data_path": "another/"}}', prefix := 'rest_lake_10')
+    UNION ALL SELECT 'rebase of another lake at 10', * FROM merge('{}', prefix := 'rest_lake_10',
+        ahead := '{"rebase_branch": {"branch_id": 2, "branch_name": "next", "head_snapshot_id": 9,
+            "head_snapshot_time": "2001-01-01 00:00:00+00", "ducklake": {"main_schema_uuid": "u", "data_path": "p"}}}, '))
 ORDER BY ALL
 ----
 merge at 10	400	Cannot write to "rest_lake_10", which is attached in read-only mode
 merge at next	400	The DuckLake REST server serves another DuckLake or branch under "rest_lake_next" than the one this client is attached to: detach the catalog and attach it again
 merge at next with its token	501	A DuckLake attached at a branch does not support merging branches yet: merge branches on an attach of main
+merge of another lake at 10	400	The DuckLake REST server serves another DuckLake under "rest_lake_10" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again
 plan at 10	200	NULL
 plan at 9	400	Cannot merge branch "next" on a DuckLake attached at snapshot 9, a merge is planned at the head of main, snapshot 10
 plan at next	400	The DuckLake REST server serves another DuckLake or branch under "rest_lake_next" than the one this client is attached to: detach the catalog and attach it again
+rebase of another lake at 10	400	The DuckLake REST server serves another DuckLake under "rest_lake_10" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again
 
 # no refused request left a branch or a snapshot
 query II rest_db:rest_server_con
