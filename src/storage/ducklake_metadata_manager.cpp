@@ -5902,7 +5902,7 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 	auto inlined_table_name = GetInlinedDeletionTableName(table_id, end_snapshot, include_local_changes, read_chain);
 	bool has_inlined_table = !inlined_table_name.empty();
 	// a flush moves inlined deletions to a delete file, a catalog that shows concurrent commits reads them first
-	bool inlined_read_first = has_inlined_table && ShowsConcurrentCommits();
+	bool inlined_read_first = has_inlined_table && (CommitsEachStatement() || MetadataCatalogIsReadCommitted());
 	map<idx_t, unordered_map<idx_t, idx_t>> inlined_deletions;
 	string inlined_files;
 	if (inlined_read_first) {
