@@ -97,7 +97,7 @@ DETACH {branch}
 
 endloop
 
-# main comments on every table but the last and renames one of them
+# main comments on five of the tables and renames one of them
 foreach name again two viewed there_back moved
 
 statement ok
