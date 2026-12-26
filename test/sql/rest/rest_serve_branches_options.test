@@ -1,0 +1,34 @@
+# name: test/sql/rest/rest_serve_branches_options.test
+# description: A client attaches at a branch by the address of main whatever the settings of the server are
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT 1 AS i
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+# a request at the branch begins no transaction on a database that it does not use, such as this one of the same name
+statement ok rest_db:rest_server_con
+ATTACH ':memory:' AS "rest_lake@dev"
+
+statement ok rest_db:rest_server_con
+SET GLOBAL immediate_transaction_mode = true
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (2)
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2]
+
+statement ok
+DETACH dev
+
+include test/template/rest_teardown.test_template

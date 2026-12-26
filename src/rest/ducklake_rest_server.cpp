@@ -10,6 +10,7 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/statement/attach_statement.hpp"
@@ -134,8 +135,12 @@ DuckLakeRESTRequest::DuckLakeRESTRequest(DatabaseInstance &db, DuckLakeRESTReque
 }
 
 void DuckLakeRESTRequest::Begin(const string &catalog_name) {
-	connection.BeginTransaction();
 	auto &context = *connection.context;
+	if (!branch_suffix.empty()) {
+		// a SQLite file takes no commit of the branch while an immediate transaction on main is open
+		Settings::Set<ImmediateTransactionModeSetting>(context, SetScope::SESSION, Value::BOOLEAN(false));
+	}
+	connection.BeginTransaction();
 	auto &entry = Catalog::GetCatalog(context, Identifier(catalog_name));
 	if (entry.GetCatalogType() != "ducklake") {
 		throw InvalidInputException("Catalog \"%s\" is not a DuckLake catalog", catalog_name);
