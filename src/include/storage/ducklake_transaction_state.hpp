@@ -435,7 +435,7 @@ public:
 	                                    const std::function<unique_ptr<QueryResult>(string)> &executor);
 	//! Refuses a merge of inlined rows where main reads other columns and lists no change of the table
 	static void
-	CheckMergedInlinedColumns(const DuckLakeBranchMerge &merge, const DuckLakeBranchChain &chain,
+	CheckMergedInlinedColumns(DuckLakeBranchMerge &merge, const DuckLakeBranchChain &chain,
 	                          const DuckLakeSnapshot &target_snapshot, bool row_visibility,
 	                          const std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string)> &executor);
 	//! Fails on the first snapshot of a merge or a rebase that meets a conflict on main
