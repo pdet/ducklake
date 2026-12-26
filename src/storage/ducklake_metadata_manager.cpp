@@ -5806,8 +5806,8 @@ DuckLakeMetadataManager::GetTableInsertions(DuckLakeTableEntry &table, DuckLakeS
 		// the join matches the begins, so a branch chooses one delete file per data file and begin
 		delete_files = ChosenDeleteFiles(chain, DeleteFiles(table_id, chain), delete_filter, true);
 	} else {
-		delete_files =
-		    StringUtil::Format("SELECT *\n\tFROM %s\n\tWHERE %s", DeleteFiles(table_id, chain), delete_filter);
+		delete_files = StringUtil::Format("SELECT *\n\tFROM %s%s\n\tWHERE %s", DeleteFiles(table_id, chain),
+		                                  WritesFileVisibilityEvents() ? " del_src" : "", delete_filter);
 	}
 	auto query = StringUtil::Format(R"(
 SELECT %s
@@ -5823,7 +5823,7 @@ WHERE data.table_id=%d AND data.begin_snapshot <= {SNAPSHOT_ID} AND (
 	                                select_list, DataFiles(table_id, chain), delete_files, table_id.index,
 	                                start_snapshot.snapshot_id, start_snapshot.snapshot_id);
 
-	auto result = Query(end_snapshot, query);
+	auto result = QueryInOneStatement(end_snapshot, query);
 	result->ThrowIfError("Failed to get table insertion file list from DuckLake: ");
 	auto rewrite_snapshots = GetTableRewriteSnapshots(table_id, start_snapshot, end_snapshot, read_chain);
 	vector<DuckLakeFileListEntry> files;
