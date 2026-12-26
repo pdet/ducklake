@@ -41,6 +41,10 @@ endloop
 statement ok
 DELETE FROM dl.deleted
 
+# a flush drops the inlined table that the alter supersedes
+statement ok
+ALTER TABLE dl.altered ADD COLUMN j INTEGER
+
 # trimmed has a file with eleven rows and inlines the deletions of seven
 statement ok
 CREATE TABLE dl.trimmed AS SELECT range::INTEGER AS i FROM range(1, 12)
@@ -76,7 +80,7 @@ ATTACH 'ducklake:rest:{rest_uri}' AS lake
 statement ok
 ATTACH 'ducklake:rest:' || getvariable('dev_uri') AS lake_dev (BRANCH 'dev')
 
-foreach catalog,tbl lake,scanned lake,appended lake,altered lake,trimmed lake_dev,branched
+foreach catalog,tbl lake,scanned lake,appended lake,trimmed lake_dev,branched
 
 statement ok
 CREATE VIEW {tbl}_answer AS SELECT list(i ORDER BY i)::VARCHAR AS answer FROM {catalog}.{tbl}
@@ -92,12 +96,16 @@ FROM ducklake_table_{feed}('lake', 'main', '{tbl}', 0, {head})
 endloop
 
 # the files of the first page, the other pages and the published rows of a request for the files of an update
+foreach tbl,id published,1 altered,5
+
 statement ok
-CREATE VIEW published_answer AS SELECT [json_array_length(response->'$.extended_files'),
-    json_array_length(response->'$.page_tokens'),
-    (response->>'$.published_inlined_data.row_count')::UBIGINT]::VARCHAR AS answer
-FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl/tables/1/scan',
+CREATE VIEW {tbl}_answer AS SELECT COALESCE(response->>'$.error.message', [
+    json_array_length(response->'$.extended_files'), json_array_length(response->'$.page_tokens'),
+    (response->>'$.published_inlined_data.row_count')::UBIGINT]::VARCHAR) AS answer
+FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl/tables/{id}/scan',
     '{"extended": true, "publish_inlined_data": true}')
+
+endloop
 
 statement ok
 CREATE TABLE answers (request VARCHAR, answer VARCHAR)
@@ -116,11 +124,16 @@ onlyif tbl=trimmed
 statement ok
 FROM on_server(hold_reads('ducklake_data_file'))
 
+# the server lists the inlined tables of altered behind the mapping
+onlyif tbl=altered
+statement ok
+FROM on_server(hold_reads('ducklake_inlined_data_tables'))
+
 statement ok
 CALL truncate_duckdb_logs()
 
 statement ok
-FROM on_server(arm_read(1))
+FROM on_server(arm_read(CASE '{tbl}' WHEN 'altered' THEN 2 ELSE 1 END))
 
 concurrentloop threadid 0 2
 
@@ -132,11 +145,10 @@ onlyif threadid=1
 statement ok
 {paused}
 
-# the flush drops the inlined table that the alter supersedes
 onlyif threadid=1
 onlyif tbl=altered
 statement ok
-ALTER TABLE other.altered ADD COLUMN j INTEGER
+FROM on_server(free_reads('ducklake_inlined_data_tables'))
 
 onlyif threadid=1
 skipif tbl=appended
@@ -174,13 +186,12 @@ FROM on_server('BEGIN;
         WHERE data_file_id < 1000 * (SELECT nextval(''main.read_began'')); COMMIT')
 
 statement ok
-INSERT INTO answers SELECT 'conflict', response->>'$.error.message'
-FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl/tables/1/scan', '{}')
+INSERT INTO answers SELECT 'conflict', answer FROM published_answer
 
 query TT
 SELECT request, answer FROM answers ORDER BY request
 ----
-altered	[1, 2, 3, 4]
+altered	[1, 1, 0]
 appended	[1, 2, 3, 4]
 branched	[1, 2, 3, 4]
 conflict	Transaction conflict - the inlined data of table published kept moving to files while it was read
