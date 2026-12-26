@@ -1,0 +1,98 @@
+# name: test/sql/branches/branch_revert_created_concurrent.test
+# description: a revert drops nothing that another connection writes into or alters before its commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# snapshot 2 adds a column, snapshots 3 and 4 create a table each
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN w INTEGER
+
+statement ok
+CREATE TABLE lake.c (i INTEGER)
+
+statement ok
+CREATE TABLE lake.d (i INTEGER)
+
+# another connection wrote a value behind the call, a DROP COLUMN would land over it
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_revert('lake', 2)
+
+statement ok con2
+INSERT INTO lake.t VALUES (1, 10)
+
+statement error con1
+COMMIT
+----
+attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# another connection altered the table behind the call, a DROP TABLE would land over it
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_revert('lake', 3)
+
+statement ok con2
+COMMENT ON TABLE lake.c IS 'since'
+
+statement error con1
+COMMIT
+----
+attempting to drop table with index "2" - but another transaction has altered it
+
+# or wrote a row into it
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_revert('lake', 4)
+
+statement ok con2
+INSERT INTO lake.d VALUES (1)
+
+statement error con1
+COMMIT
+----
+attempting to delete from table with index "3" - but another transaction has inserted into it
+
+statement ok
+DELETE FROM lake.d
+
+# a call that only explains its plan holds no row back, and a DROP TABLE of its own no ALTER
+statement ok con1
+BEGIN
+
+statement ok con1
+EXPLAIN CALL ducklake_revert('lake', 4)
+
+statement ok con1
+DROP TABLE lake.c
+
+statement ok con2
+INSERT INTO lake.d VALUES (2)
+
+statement ok con2
+COMMENT ON TABLE lake.c IS 'later'
+
+statement ok con1
+COMMIT
+
+statement ok
+DETACH lake

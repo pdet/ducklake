@@ -31,7 +31,7 @@ CREATE TABLE lake.u AS SELECT 1 AS i
 statement ok
 ALTER TABLE lake.u ADD COLUMN b INTEGER
 
-# snapshot 5 inserts a row and creates a tag, snapshot 6 inserts a row and adds a column
+# snapshot 5 inserts a row and creates a tag, snapshot 6 inserts a row, adds a column and changes a type
 statement ok
 BEGIN
 
@@ -52,6 +52,9 @@ INSERT INTO lake.u VALUES (2, 2)
 
 statement ok
 ALTER TABLE lake.u ADD COLUMN c INTEGER
+
+statement ok
+ALTER TABLE lake.u ALTER b TYPE BIGINT
 
 statement ok
 COMMIT
@@ -100,17 +103,17 @@ CALL ducklake_revert('lake', 0)
 statement error
 CALL ducklake_revert('lake', 1)
 ----
-<REGEX>:.*revert snapshot 1 of branch "main": it created table "t", which a revert does not undo yet\n.*
+<REGEX>:.*revert snapshot 1 of branch "main": it created table "t", which holds a row last written by snapshot 7\n.*
 
 statement error
 CALL ducklake_revert('lake', 3)
 ----
-<REGEX>:.*revert snapshot 3 of branch "main": it created table "u", which a revert does not undo yet\n.*
+<REGEX>:.*revert snapshot 3 of branch "main": table "u" was altered since, undo that first\n.*
 
 statement error
 CALL ducklake_revert('lake', 4)
 ----
-Cannot revert snapshot 4 of branch "main": it added column "b" of table "u", which a revert does not undo yet
+<REGEX>:.*revert snapshot 4 of branch "main": table "u" was altered since, undo that first\n.*
 
 # a row change beside another kind is refused by the other kind
 statement error
@@ -121,7 +124,7 @@ CALL ducklake_revert('lake', 5)
 statement error
 CALL ducklake_revert('lake', 6)
 ----
-Cannot revert snapshot 6 of branch "main": it added column "c" of table "u", which a revert does not undo yet
+<REGEX>:.*snapshot 6 of .*: it changed the type or a field name of column "b" .*, which a revert does not undo\n.*
 
 # a flush that moved an inlined row is refused by its flush kind
 statement error
@@ -432,7 +435,7 @@ SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
 4	2
 
-# snapshot 18 inlines a row and creates a tag, snapshot 19 adds a column and inlines a row
+# snapshot 18 inlines a row and creates a tag, snapshot 19 changes a type and inlines a row
 statement ok
 BEGIN
 
@@ -449,10 +452,10 @@ statement ok
 BEGIN
 
 statement ok
-ALTER TABLE inlining.u ADD COLUMN d INTEGER
+ALTER TABLE inlining.u ALTER i TYPE BIGINT
 
 statement ok
-INSERT INTO inlining.u VALUES (3, 3, 3, 3)
+INSERT INTO inlining.u VALUES (3, 3, 3)
 
 statement ok
 COMMIT
@@ -474,7 +477,7 @@ Cannot revert snapshot 18 of branch "main": it holds the change created_tag:"v2"
 statement error
 CALL ducklake_revert('inlining', 19)
 ----
-Cannot revert snapshot 19 of branch "main": it added column "d" of table "u", which a revert does not undo yet
+Cannot revert snapshot 19 of branch "main": it changed the type or a field name of column "i" of table "u", which a
 
 include test/template/branch_lake_state.test_template
 

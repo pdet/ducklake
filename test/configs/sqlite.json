@@ -396,6 +396,8 @@
         "test/sql/branches/branch_rebase_reset_concurrent.test",
         "test/sql/branches/branch_revert_alter_concurrent.test",
         "test/sql/branches/branch_revert_concurrent_inlined.test",
+        "test/sql/branches/branch_revert_created_concurrent.test",
+        "test/sql/branches/branch_revert_created_concurrent_flush.test",
         "test/sql/branches/branch_write_beside_checkpoint.test",
         "test/sql/branches/branch_write_beside_expiry.test",
         "test/sql/branches/branch_write_beside_flush.test",

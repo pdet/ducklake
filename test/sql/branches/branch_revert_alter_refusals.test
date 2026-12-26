@@ -80,7 +80,7 @@ COMMIT
 statement error
 CALL ducklake_revert('lake', 3)
 ----
-<REGEX>:.*it added column "a" of table "t", which a revert does not undo yet\n.*
+<REGEX>:.*table "t" was altered since, undo that first\n.*
 
 statement error
 CALL ducklake_revert('lake', 4)
@@ -198,7 +198,7 @@ COMMENT ON VIEW lake.w IS 'a view'
 statement error
 CALL ducklake_revert('lake', 26)
 ----
-it holds the change altered_view:12, only inserts, updates and deletes of rows, renames, NOT NULL, defaults and comments
+it holds the change altered_view:12, only inserts, updates and deletes of rows, created tables, added columns, renames
 
 # the list is set by hand to name the view as a table
 statement ok
@@ -216,7 +216,7 @@ UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:6' WHERE
 statement error
 CALL ducklake_revert('lake', 12)
 ----
-": it created table "r", which a revert does not undo yet
+": table 6 does not exist on the attached branch
 
 statement error
 CALL ducklake_revert('lake', 24)
@@ -276,6 +276,37 @@ statement error
 CALL ducklake_revert('lake', 29)
 ----
 <REGEX>:.*it dropped column "s" of table "c", .* from table "t" AT \(VERSION => 28\) write it again\n.*
+
+# snapshots 30 and 31 sort by a column they add, no statement is named, the next one to type would be a DROP COLUMN
+foreach change key name
+
+statement ok
+BEGIN
+
+onlyif change=name
+statement ok
+ALTER TABLE lake.c RENAME COLUMN n TO o
+
+statement ok
+ALTER TABLE lake.c ADD COLUMN n INTEGER
+
+statement ok
+ALTER TABLE lake.c SET SORTED BY (n)
+
+statement ok
+COMMIT
+
+endloop
+
+statement error
+CALL ducklake_revert('lake', 30)
+----
+<REGEX>:.*or the name of a column in the sort key of table "c", which a revert does not undo yet\n.*
+
+statement error
+CALL ducklake_revert('lake', 31)
+----
+<REGEX>:.*it gave another column the name of column "n" of table "c", .* does not undo beside a sort key yet\n.*
 
 statement ok
 DETACH lake

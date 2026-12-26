@@ -213,14 +213,23 @@ CREATE TABLE lake.r (i INTEGER)
 statement ok
 COMMIT
 
-# the text names the table as the snapshot left it
+# snapshot 20 renames the created table, no statement is named beside it, the next one to type would be a DROP TABLE
 statement ok
 ALTER TABLE lake.r RENAME TO r_next
 
 statement error
 CALL ducklake_revert('lake', 19)
 ----
-<REGEX>:.*revert snapshot 19 of branch "main": it created table "r", which a revert does not undo yet\n.*
+<REGEX>:.*table "r_next" was altered since, undo that first\n.*
+
+statement ok
+CALL ducklake_revert('lake', 20)
+
+query TTIII rowsort
+CALL ducklake_revert('lake', 19)
+----
+main	r	0	0	0
+main	r_old	0	0	0
 
 # the list is set by hand to name a view or a macro beside a table
 foreach change created_view:"main"."v" created_scalar_macro:"main"."m"

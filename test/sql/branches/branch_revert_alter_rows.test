@@ -131,5 +131,26 @@ CALL ducklake_revert('lake', 11)
 ----
 Cannot revert snapshot 11 of branch "main": it changed no rows
 
+# the old rows of snapshot 12 hold no value in the column it adds, they meet its NOT NULL ahead of the drop
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN w INTEGER
+
+statement ok
+UPDATE lake.t SET w = 1
+
+statement ok
+ALTER TABLE lake.t ALTER w SET NOT NULL
+
+statement ok
+COMMIT
+
+statement error
+CALL ducklake_revert('lake', 12)
+----
+Constraint Error: NOT NULL constraint failed: t.w
+
 statement ok
 DETACH lake

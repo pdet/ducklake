@@ -1,0 +1,107 @@
+# name: test/sql/branches/branch_revert_created_concurrent_flush.test
+# description: a revert drops no column and no table whose values a flush moved out of the sight of its transaction
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# snapshot 2 adds a column and snapshot 3 creates a table, 4 and 5 write into them
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN w INTEGER
+
+statement ok
+CREATE TABLE lake.c (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 10)
+
+statement ok
+INSERT INTO lake.c VALUES (1)
+
+# the ALTERs leave both rows in inlined data tables that a flush drops
+foreach table t c
+
+statement ok
+ALTER TABLE lake.{table} ALTER i SET NOT NULL
+
+statement ok
+ALTER TABLE lake.{table} ALTER i DROP NOT NULL
+
+endloop
+
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+query I con1
+SELECT id FROM lake.current_snapshot()
+----
+9
+
+query I con2
+SELECT id FROM lake.current_snapshot()
+----
+9
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+# the next read of a table takes those inlined data tables out of the cached schema of the open transactions too
+query II
+SELECT * FROM lake.t
+----
+1	10
+
+statement error con1
+CALL ducklake_revert('lake', 2)
+----
+another transaction has dropped an inlined data table of table "t", call it again in a new transaction
+
+statement error con2
+CALL ducklake_revert('lake', 3)
+----
+another transaction has dropped an inlined data table of table "c", call it again in a new transaction
+
+statement ok con1
+ROLLBACK
+
+statement ok con2
+ROLLBACK
+
+# a flush keeps the date of each row
+statement error con1
+CALL ducklake_revert('lake', 2)
+----
+it added column "w" of table "t", which holds a value in a row last written by snapshot 4
+
+# an inlined row of the commit goes with its table, a change that was undone dates it anew
+statement ok
+CREATE TABLE lake.d AS SELECT 1 AS i
+
+statement ok
+UPDATE lake.d SET i = 2
+
+statement ok
+CALL ducklake_revert('lake', 12)
+
+query TTIII
+CALL ducklake_revert('lake', 11)
+----
+main	d	0	0	1
+
+statement ok
+DETACH lake
