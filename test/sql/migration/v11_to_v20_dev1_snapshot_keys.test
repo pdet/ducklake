@@ -259,10 +259,15 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev')
 
-query II
-SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dev.t)
+query I
+SELECT list(i ORDER BY i) FROM dl.t
 ----
-[42, 43, 44, 45]	[42, 43, 44, 46]
+[42, 43, 44, 45]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[42, 43, 44, 46]
 
 query II
 SELECT snapshot_id, changes_made
