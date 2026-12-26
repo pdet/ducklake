@@ -104,7 +104,8 @@ go is attached again by its next request, and they end when the served catalog i
 well. A catalog that is on another server, at a snapshot or attached with `READ_ONLY` serves `main` alone.
 
 A branch can also be served by hand: a catalog that is attached with `BRANCH` in the database of the server is served by
-its name, under a prefix of its own. Clients of `main` are not led to such a prefix, the operator tells it to them.
+its name, under a prefix of its own. Clients of `main` are not led to such a prefix, the operator tells it to them. A
+prefix of the form above is refused.
 
 On a DuckDB file all attachments of one DuckLake are in one database, and each names the `METADATA_CATALOG` of the
 first (`__ducklake_metadata_<name>` if the first names none). A DuckLake on a DuckDB file that is served from a

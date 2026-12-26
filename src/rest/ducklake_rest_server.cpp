@@ -242,7 +242,8 @@ string DuckLakeRESTBranches::PrefixSuffix(idx_t branch_id, const string &catalog
 idx_t DuckLakeRESTBranches::ParsePrefix(const string &prefix, string &suffix) {
 	auto parts = StringUtil::Split(prefix, '~');
 	idx_t branch_id;
-	if (parts.size() < 3 || !TryCast::Operation<string_t, idx_t>(string_t(parts[parts.size() - 2]), branch_id)) {
+	if (parts.size() < 3 || !duckdb_re2::RE2::FullMatch(parts.back(), "[0-9a-f]{32}") ||
+	    !TryCast::Operation<string_t, idx_t>(string_t(parts[parts.size() - 2]), branch_id)) {
 		return 0;
 	}
 	suffix = "~" + parts[parts.size() - 2] + "~" + parts.back();
@@ -959,6 +960,12 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 	bool isolated = StringUtil::StartsWith(target_str, "ducklake:");
 	const string catalog_name = isolated ? "ducklake_rest" : target_str;
 	string prefix = prefix_val.IsNull() ? catalog_name : StringValue::Get(prefix_val);
+	string suffix;
+	if (DuckLakeRESTBranches::ParsePrefix(prefix, suffix) != 0) {
+		throw BinderException("ducklake_rest_serve: the prefix \"%s\" has the form of that of a branch, choose "
+		                      "another one",
+		                      prefix);
+	}
 	// a refused catalog leaves the one served under the prefix in place
 	string isolated_query;
 	// the branch that the catalog is served at, an isolated DuckLake is at main

@@ -53,12 +53,13 @@ ATTACH 'ducklake:rest:{lake_uri}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 
 statement ok
 INSERT INTO dev.t VALUES (10)
 
-# a stop of the prefix of main ends those of its branches, which are no catalogs of the server themselves
-query I
-SELECT stopped FROM ducklake_rest_stop(replace('{lake_uri}', 'lake', getvariable('dev_prefix')))
+# a prefix with the form of that of a branch would lead its clients to the branch once it is stopped
+statement error
+SELECT * FROM ducklake_rest_serve('lake', prefix := getvariable('dev_prefix'), port := getvariable('lake_port'))
 ----
-false
+ducklake_rest_serve: the prefix "lake~1~
 
+# a stop of the prefix of main ends those of its branches
 query I
 SELECT stopped FROM ducklake_rest_stop('{lake_uri}')
 ----
@@ -214,20 +215,20 @@ FROM dev.t
 ----
 The server serves no catalog under the prefix "lake~1~
 
-# a server that has the DuckLake from another one serves no branch of it
+# a server that has the DuckLake from another one serves no branch of it, a prefix that ends in no digest is allowed
 statement ok
-SELECT * FROM ducklake_rest_serve('main_client', prefix := 'lake_relay', port := getvariable('lake_port'))
+SELECT * FROM ducklake_rest_serve('main_client', prefix := 'lake~1~relay', port := getvariable('lake_port'))
 
 statement error
-ATTACH 'ducklake:rest:{lake_uri}_relay' AS late (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+ATTACH 'ducklake:rest:{lake_uri}~1~relay' AS late (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 ----
-The DuckLake REST server has the DuckLake under "lake_relay" from another server: attach at branch "dev" on that server
+The DuckLake REST server has the DuckLake under "lake~1~relay" from another server: attach at branch "dev" on that server
 
 query II
 SELECT status, regexp_replace(response->>'$.error.message', '[0-9a-f]{32}', 'N')
-FROM ducklake_rest_request('{lake_uri}', 'GET', '/v1/lake_relay~1~d41d8cd98f00b204e9800998ecf8427e/metadata', '')
+FROM ducklake_rest_request('{lake_uri}', 'GET', '/v1/lake~1~relay~1~d41d8cd98f00b204e9800998ecf8427e/metadata', '')
 ----
-400	No branch of the DuckLake that is served under "lake_relay" has the prefix "lake_relay~1~N": detach the catalog and attach it again under "lake_relay" with the name of the branch
+400	No branch of the DuckLake that is served under "lake~1~relay" has the prefix "lake~1~relay~1~N": detach the catalog and attach it again under "lake~1~relay" with the name of the branch
 
 statement ok
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
