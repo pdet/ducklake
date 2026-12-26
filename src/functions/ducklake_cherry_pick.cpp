@@ -761,6 +761,8 @@ static unique_ptr<LogicalOperator> PlanDropCheck(ClientContext &context, Binder 
 static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTransaction &transaction,
                             const shared_ptr<DuckLakePickedCommit> &commit, DuckLakeTableEntry &table, bool writes_rows,
                             bool removes_rows, vector<unique_ptr<LogicalOperator>> &steps) {
+	auto &open_table = commit->open_tables[table.GetTableId()];
+	auto &written_table = open_table ? *open_table : table;
 	if (removes_rows) {
 		steps.push_back(PlanStepResult(binder, table,
 		                               PlanPickedCheck(context, binder, transaction, commit, table, writes_rows),
@@ -771,13 +773,13 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
 	}
 	if (removes_rows && writes_rows) {
 		// the written versions follow the delete, which must not read them under the row ids it deletes
-		auto update = make_uniq<DuckLakeLogicalCherryPickUpdate>(binder.GenerateTableIndex(), commit, table);
+		auto update = make_uniq<DuckLakeLogicalCherryPickUpdate>(binder.GenerateTableIndex(), commit, written_table);
 		update->SetChild(ScanWrittenRows(context, binder, transaction, *commit, table, true));
 		steps.push_back(PlanStepResult(binder, table, std::move(update), ROWS_UPDATED_COLUMN));
 	}
 	if (writes_rows) {
 		// the rows that are not updated get new row ids through the insert of the attached branch
-		auto insert = make_uniq<LogicalInsert>(table, binder.GenerateTableIndex());
+		auto insert = make_uniq<LogicalInsert>(written_table, binder.GenerateTableIndex());
 		if (removes_rows) {
 			insert->children.push_back(ScanWrittenRows(context, binder, transaction, *commit, table, false));
 		} else {
@@ -897,7 +899,7 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 
 //! The steps that undo the ALTERs and created tables of the commit, fails unless the tables stand as it left them
 static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTransaction &transaction,
-                                                      const DuckLakePickedCommit &commit,
+                                                      DuckLakePickedCommit &commit,
                                                       vector<pair<TableIndex, FieldIndex>> &drops) {
 	auto &catalog = transaction.GetCatalog();
 	BoundAtClause previous("version", Value::BIGINT(NumericCast<int64_t>(commit.snapshot.snapshot_id) - 1));
@@ -965,6 +967,18 @@ static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTr
 			    PlanStepResult(binder, table, make_uniq<LogicalDrop>(std::move(drop)), DConstants::INVALID_INDEX));
 		}
 		for (auto &alter : entry.second) {
+			auto remove = dynamic_cast<RemoveColumnInfo *>(alter.get());
+			auto drop_not_null = dynamic_cast<DropNotNullInfo *>(alter.get());
+			if (remove || drop_not_null) {
+				// the rows go back ahead of the ALTERs, into a copy of the table without the NOT NULL that goes
+				auto &column = remove ? remove->removed_column : drop_not_null->column_path[0];
+				DropNotNullInfo open_column(alter->GetAlterEntryData(), {column});
+				auto &open_table = commit.open_tables[table.GetTableId()];
+				auto opened = (open_table ? *open_table : table).Alter(binder.context, transaction, open_column);
+				if (opened) {
+					open_table = unique_ptr_cast<CatalogEntry, DuckLakeTableEntry>(std::move(opened));
+				}
+			}
 			steps.push_back(
 			    PlanStepResult(binder, table, make_uniq<LogicalAlter>(std::move(alter)), DConstants::INVALID_INDEX));
 		}

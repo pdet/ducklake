@@ -78,6 +78,24 @@ SELECT column_name, is_nullable FROM duckdb_columns() WHERE database_name = 'lak
 i	false
 v	true
 
+# the revert of that revert inlines the NULL again, a flush takes it
+statement ok
+SET VARIABLE reverted = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot)
+
+query TTIII
+CALL ducklake_revert('lake', getvariable('reverted'))
+----
+main	t	2	0	1
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+query IT
+SELECT i, w FROM lake.t WHERE i IS NULL OR w = 'c' ORDER BY w
+----
+3	c
+NULL	d
+
 endloop
 
 statement ok
