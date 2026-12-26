@@ -1024,9 +1024,11 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
                                                     optional_idx end_snapshot_id) {
 	transaction.ReadPickedCommit(*commit, end_snapshot_id);
 	auto changes = GetPickedChanges(*commit, !commit->range.empty());
+	vector<SnapshotChangeInformation> range_changes;
 	for (auto &later : commit->range) {
-		auto later_changes = GetPickedChanges(later, true);
-		changes.altered_tables.insert(later_changes.altered_tables.begin(), later_changes.altered_tables.end());
+		range_changes.push_back(GetPickedChanges(later, true));
+		auto &altered_tables = range_changes.back().altered_tables;
+		changes.altered_tables.insert(altered_tables.begin(), altered_tables.end());
 	}
 	// the state ahead of the commit is read by the number of its snapshot alone
 	auto previous = commit->snapshot;
@@ -1042,8 +1044,8 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	set<TableIndex> tables_inserted_inlined;
 	set<TableIndex> deleted_tables;
 	AddPickedTables(transaction, *commit, changes, inserted_tables, tables_inserted_inlined, deleted_tables);
-	for (auto &later : commit->range) {
-		AddPickedTables(transaction, later, GetPickedChanges(later, true), inserted_tables, tables_inserted_inlined,
+	for (idx_t i = 0; i < range_changes.size(); i++) {
+		AddPickedTables(transaction, commit->range[i], range_changes[i], inserted_tables, tables_inserted_inlined,
 		                deleted_tables);
 	}
 	// a revert removes the rows the commit inserted and writes the rows it deleted
