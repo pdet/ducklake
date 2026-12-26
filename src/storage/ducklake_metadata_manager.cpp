@@ -3043,6 +3043,14 @@ static string SnapshotTableRebuildSql(const DuckLakeMetadataManager::V2_0Snapsho
 		}
 		return result;
 	}
+	if (table.old_has_branch_column) {
+		// the old table is a rebuilt one, so it moves back with the branch of each row
+		if (table.has_rebuild) {
+			result += StringUtil::Format("DROP TABLE {METADATA_CATALOG}.%s;\n", rebuild_table);
+		}
+		result += StringUtil::Format("ALTER TABLE {METADATA_CATALOG}.%s RENAME TO %s;\n", old_table, table.name);
+		return result;
+	}
 	bool changes = table.name == "ducklake_snapshot_changes";
 	if (!table.has_rebuild) {
 		result += StringUtil::Format("CREATE TABLE {METADATA_CATALOG}.%s(%s);\n", rebuild_table,
@@ -3110,6 +3118,7 @@ DuckLakeMetadataManager::V2_0SnapshotAdditions DuckLakeMetadataManager::ProbeV2_
 		table.has_table = HasMetadataColumn(name, "snapshot_id");
 		table.has_branch_column = HasMetadataColumn(name, "branch_id");
 		table.has_rebuild = HasMetadataColumn(name + "_rebuild", "branch_id");
+		table.old_has_branch_column = HasMetadataColumn(name + "_old", "branch_id");
 		table.has_old = HasMetadataColumn(name + "_old", "snapshot_id");
 		// each table rebuilds on its own probes, a missing table reads as a missing branch column
 		if (!table.has_branch_column || table.has_rebuild || table.has_old) {

@@ -211,3 +211,106 @@ SELECT list(i ORDER BY i) FROM dl.t
 
 statement ok
 DETACH dl
+
+# a client that is late in its migration renames the rebuilt tables of a catalog in use
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev')
+
+# the first commit of the branch has the id of a snapshot of main
+statement ok
+INSERT INTO dev.t VALUES (46, 3)
+
+foreach table,late_name ducklake_snapshot,ducklake_snapshot_old ducklake_snapshot_changes,ducklake_snapshot_changes_old ducklake_data_file,ducklake_data_file_ranges ducklake_delete_file,ducklake_delete_file_ranges
+
+statement ok
+ALTER TABLE meta.{table} RENAME TO {late_name}
+
+endloop
+
+# a server that commits each statement keeps the rebuild table of a copy that failed
+statement ok
+CREATE TABLE meta.ducklake_snapshot_rebuild(snapshot_id BIGINT, snapshot_time TIMESTAMPTZ, schema_version BIGINT,
+    next_catalog_id BIGINT, next_file_id BIGINT, branch_id BIGINT DEFAULT 0, PRIMARY KEY(branch_id, snapshot_id))
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+----
+catalog version is 2.0-dev1, but the catalog lacks the branch key of the snapshot tables
+
+# the migration moves the tables back, so each commit stays on its branch
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev')
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+[42, 43, 44, 45]	[42, 43, 44, 46]
+
+query II
+SELECT snapshot_id, changes_made
+FROM meta.ducklake_snapshot JOIN meta.ducklake_snapshot_changes USING (snapshot_id, branch_id) WHERE branch_id = 1
+----
+6	inserted_into_table:1
+
+statement error
+SELECT * FROM meta.ducklake_snapshot_rebuild
+----
+does not exist
+
+# an expiry of an older release deletes both rows of a snapshot, then no key stops a copy that gives main the commit
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id = 6 AND branch_id = 0
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 6 AND branch_id = 0
+
+# one table alone moves back too
+foreach table ducklake_snapshot ducklake_snapshot_changes
+
+statement ok
+ALTER TABLE meta.{table} RENAME TO {table}_old
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[42, 43, 44, 46]
+
+query II
+SELECT snapshot_id, changes_made
+FROM meta.ducklake_snapshot JOIN meta.ducklake_snapshot_changes USING (snapshot_id, branch_id) WHERE branch_id = 1
+----
+6	inserted_into_table:1
+
+endloop
