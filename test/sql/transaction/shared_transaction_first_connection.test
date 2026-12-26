@@ -1,0 +1,94 @@
+# name: test/sql/transaction/shared_transaction_first_connection.test
+# description: The connection that used a DuckLake first in a shared transaction leaves it while the others go on
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE lake.tbl (i INTEGER)
+
+# a transaction logs its metadata queries through the connection that used the DuckLake first in it
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+CREATE TEMP SEQUENCE steps
+
+statement ok
+SELECT nextval('steps')
+
+statement ok
+BEGIN
+
+statement ok
+SET VARIABLE txid = [share_transaction()]
+
+foreach txid <variable:txid>
+
+concurrentloop threadid 0 4
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+onlyif threadid=0
+statement ok
+FROM lake.tbl
+
+onlyif threadid=0
+statement ok
+SELECT nextval('steps')
+
+# the others wait until the first connection has used the DuckLake
+skipif threadid=0
+query I
+SELECT list_reduce(range(3000), lambda a, b:
+    CASE WHEN currval('steps') = 2 THEN 1 WHEN sleep_ms(10) IS NULL THEN 0 END) = 1
+----
+true
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+# the transactions of the first connection begin and end while the others look tables up and read the metadata
+loop i 0 20000
+
+onlyif threadid=0
+statement ok
+SELECT 1
+
+endloop
+
+loop i 0 100
+
+skipif threadid=0
+statement ok
+EXPLAIN FROM query(repeat('FROM lake.tbl UNION ALL ', 200) || 'FROM lake.tbl')
+
+skipif threadid=0
+query I
+SELECT count(*) FROM lake.snapshots()
+----
+2
+
+endloop
+
+skipif threadid=0
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+statement ok
+COMMIT

@@ -866,7 +866,12 @@ static transaction_t RunningQuery(const weak_ptr<ClientContext> &context) {
 	if (!client || !client->transaction.HasActiveTransaction()) {
 		return MAXIMUM_QUERY_ID;
 	}
-	return client->transaction.GetActiveQuery();
+	try {
+		return client->transaction.GetActiveQuery();
+	} catch (InternalException &) {
+		// a client can leave a transaction that it shares while another one asks
+		return MAXIMUM_QUERY_ID;
+	}
 }
 
 transaction_t DuckLakeTransaction::GetActiveQuery() const {
@@ -3330,7 +3335,9 @@ void DuckLakeTransaction::ReportMetadataQuery(const string &query, std::chrono::
 
 	auto caller_context = starting_context.lock();
 	if (caller_context) {
-		DUCKDB_LOG(*caller_context, DuckLakeMetadataLogType, catalog_name, query, elapsed_ms);
+		// a client replaces its logger with each statement, also while others that share its transaction are here
+		auto logger = caller_context->GetContext().GetLoggerPtr();
+		DUCKDB_LOG(logger, DuckLakeMetadataLogType, catalog_name, query, elapsed_ms);
 	} else {
 		// LCOV_EXCL_START
 		DUCKDB_LOG(db, DuckLakeMetadataLogType, catalog_name, query, elapsed_ms);
