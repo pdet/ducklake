@@ -98,15 +98,16 @@ SELECT list(i ORDER BY i) FROM reader.t
 [1, 2, 10]
 
 # the config of main names a branch and its prefix only if the request asks for it, the name is the stored one
-query IIII
+query IIIII
 SELECT asked.status, asked.response->>'$.branch_name',
     asked.response->>'$.overrides.prefix' = 'lake~2~' || md5(asked.response->>'$.catalog_token'),
-    plain.response::VARCHAR = main.response::VARCHAR
+    plain.response::VARCHAR = main.response::VARCHAR, at_main.response::VARCHAR = main.response::VARCHAR
 FROM ducklake_rest_request('{lake_uri}', 'GET', '/v1/config?catalog=lake&branch=DEV&serve_branch=true', '') asked,
     ducklake_rest_request('{lake_uri}', 'GET', '/v1/config?catalog=lake&branch=DEV&serve_branch=false', '') plain,
+    ducklake_rest_request('{lake_uri}', 'GET', '/v1/config?catalog=lake&branch=MAIN&serve_branch=true', '') at_main,
     ducklake_rest_request('{lake_uri}', 'GET', '/v1/config?catalog=lake', '') main
 ----
-200	dev	true	true
+200	dev	true	true	true
 
 query II
 SELECT status, response->>'$.error.message'
