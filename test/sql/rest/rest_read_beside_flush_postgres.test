@@ -81,7 +81,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_shared (METADATA_SCHEMA '{schema}', METADATA_CATALOG 'dl_meta')
 
 statement ok
-SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl'))
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl', files_per_page := 1))
 
 set variable rest_uri <variable:rest_uri>
 
@@ -117,10 +117,10 @@ FROM ducklake_table_{feed}('lake', 'main', '{tbl}', 0, {head})
 
 endloop
 
-# the number of files that a request for the fourth table returns, or its error
+# the files of the first page and the other pages of a request for the fourth table, or its error
 statement ok
-CREATE VIEW altered_answer AS SELECT COALESCE(response->>'$.error.message',
-    json_array_length(response->'$.files')::VARCHAR) AS answer
+CREATE VIEW altered_answer AS SELECT COALESCE(response->>'$.error.message', [
+    json_array_length(response->'$.files'), json_array_length(response->'$.page_tokens')]::VARCHAR) AS answer
 FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl/tables/4/scan', '{}')
 
 statement ok
@@ -211,13 +211,38 @@ endloop
 query TT
 SELECT request, answer FROM answers ORDER BY request
 ----
-altered	2
+altered	[1, 1]
 branched	[1, 2, 3, 4]
 deleted	[1, 2, 3, 4]
 inserted	[1, 2, 3, 4]
 merged	[1, 2, 3, 4]
 scanned	[1, 2, 3, 4]
 shared	[1, 2, 3, 4]
+
+# requests that fail at every attempt leave the pages of another request among the ones that the server keeps
+statement ok
+SET VARIABLE page_token = (SELECT response->>'$.page_tokens[0]'
+    FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl/tables/1/scan', '{}'))
+
+set variable page_token <variable:page_token>
+
+statement ok
+CALL postgres_execute('pg', 'DROP TABLE {schema}.ducklake_inlined_data_1_1')
+
+loop i 0 26
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl/tables/1/scan', '{}')
+----
+404
+
+endloop
+
+query II
+SELECT status, json_array_length(response->'$.files')
+FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl/tables/1/scan', '{"page_token": "{page_token}"}')
+----
+200	1
 
 foreach catalog lake lake_dev lake_shared
 

@@ -707,7 +707,7 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 		}
 	}
 	ReadBesideFlushes(request, table, snapshot, [&]() {
-		result.page_tokens.clear();
+		request.server->Plans().Remove(result.page_tokens);
 		if (parameters.extended) {
 			result.extended_files = metadata_manager.GetExtendedFilesForTable(table, snapshot, filters.get());
 		} else {
@@ -785,7 +785,7 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 	RESTTableChangesResponse result;
 	bool deletions = parameters.changes == "deletions";
 	ReadBesideFlushes(request, table, snapshot, [&]() {
-		result.page_tokens.clear();
+		request.server->Plans().Remove(result.page_tokens);
 		if (deletions) {
 			result.deletions = metadata_manager.GetTableDeletions(table, start_snapshot, snapshot);
 			SplitIntoPages(request, table.GetTableId(), result.deletions, &DuckLakeRESTPlan::deletions,

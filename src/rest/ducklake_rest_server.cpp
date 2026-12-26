@@ -238,6 +238,14 @@ shared_ptr<DuckLakeRESTPlan> DuckLakeRESTPlans::Get(const string &id) {
 	return entry->second;
 }
 
+void DuckLakeRESTPlans::Remove(vector<string> &page_tokens) {
+	lock_guard<mutex> guard(lock);
+	for (auto &page_token : page_tokens) {
+		plans.erase(page_token.substr(0, page_token.rfind('.')));
+	}
+	page_tokens.clear();
+}
+
 void DuckLakeRESTServer::SetClientProperties(map<string, string> defaults, map<string, string> overrides) {
 	lock_guard<mutex> guard(catalog_lock);
 	client_defaults = std::move(defaults);
