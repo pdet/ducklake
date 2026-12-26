@@ -75,7 +75,7 @@ attempting to delete from table with index "3" - but another transaction has ins
 statement ok
 DELETE FROM lake.d
 
-# a call that only explains its plan holds no row back, and a DROP TABLE of its own no ALTER
+# an explained call holds back no row of another connection, a typed DROP TABLE beside it no ALTER
 statement ok con1
 BEGIN
 

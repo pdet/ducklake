@@ -280,7 +280,7 @@ public:
 	idx_t last_writer = 0;
 };
 
-//! Counts the rows the call removes from a table, refuses it unless the attached branch holds each as the commit did
+//! Checks the rows that the call removes from a table against the commit, or that a drop loses no row written since
 class DuckLakeCherryPickCheck : public PhysicalOperator {
 public:
 	DuckLakeCherryPickCheck(PhysicalPlan &physical_plan, const vector<LogicalType> &types,
@@ -808,7 +808,7 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
                                                const DuckLakeTableEntry &to, string &refusal) {
 	auto added = from.GetNewFields(to);
 	auto refuse = [&](const string &change, const string &remark, const string &alter = string()) {
-		// beside an added column no ALTER is named, the next statement to type would be a DROP COLUMN
+		// beside an added column the ALTER is left out, the next statement to type would be a DROP COLUMN
 		refusal = StringUtil::Format("it %s of table %s, which a revert does not undo%s%s", change, from.name, remark,
 		                             added.empty() ? alter : string());
 		return vector<unique_ptr<AlterInfo>>();
