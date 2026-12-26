@@ -20,6 +20,8 @@ struct SideTableChanges {
 	//! Its version rows born on the side, and whether one is older than the side
 	idx_t born = 0;
 	bool older = false;
+	//! The newest snapshot of the side that dropped it, a read beside an expiry can miss the ends of its rows
+	optional_idx dropped_at;
 	//! Its version row that lives at the head, the one at the shared snapshot and its newest one
 	optional_ptr<const DuckLakeTableVersion> head;
 	optional_ptr<const DuckLakeTableVersion> shared;
@@ -49,6 +51,10 @@ void CountSteps(SideTables &tables, const vector<DuckLakeBranchStep> &steps) {
 		auto changes = SnapshotChangeInformation::ParseChangesMade(step.changes_made);
 		auto id = step.snapshot_id;
 		CountStep(tables, id, {&changes.dropped_tables}, nullptr);
+		for (auto &table_id : changes.dropped_tables) {
+			auto &dropped_at = tables[table_id].dropped_at;
+			dropped_at = dropped_at.IsValid() ? MaxValue(dropped_at.GetIndex(), id) : id;
+		}
 		CountStep(tables, id, {&changes.altered_tables}, &SideTableChanges::altered);
 		CountStep(tables, id, {&changes.inserted_tables, &changes.tables_inserted_inlined},
 		          &SideTableChanges::inserted_into);
@@ -72,7 +78,7 @@ void AddVersions(SideTables &tables, const vector<DuckLakeTableVersion> &version
 	for (auto &version : versions) {
 		auto &table = tables[version.table_id];
 		TakeNewer(table.last, version);
-		if (version.at_head) {
+		if (version.at_head && (!table.dropped_at.IsValid() || version.begin_snapshot >= table.dropped_at.GetIndex())) {
 			TakeNewer(table.head, version);
 		}
 		if (version.at_shared) {
