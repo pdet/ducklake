@@ -494,6 +494,8 @@ struct DuckLakeMergedInlinedTable {
 	TableIndex table_id;
 	idx_t schema_version = 0;
 	bool holds_rows = false;
+	//! The top level columns of the table, read by the check of its columns
+	vector<Identifier> columns;
 };
 
 //! A branch that a commit merges into the branch it continues from, or rebases onto the head of that branch
