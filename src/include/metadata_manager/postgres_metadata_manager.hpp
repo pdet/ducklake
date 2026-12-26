@@ -58,7 +58,6 @@ public:
 
 	using DuckLakeMetadataManager::Query;
 	unique_ptr<QueryResult> Query(string &query) override;
-	unique_ptr<QueryResult> QueryOneState(DuckLakeSnapshot snapshot, string &query) override;
 	unique_ptr<QueryResult> Execute(DuckLakeSnapshot snapshot, string &query) override;
 	unique_ptr<QueryResult> ExecuteDropInTransaction(string &query) override;
 	unique_ptr<QueryResult> AttachMetadata(const string &attach_query) override;
@@ -83,6 +82,7 @@ protected:
 	                          DuckLakeSnapshot snapshot, const string &metadata_table_prefix,
 	                          PartitionFiles &files) override;
 	bool MaterializeStatsCTEs() const override;
+	unique_ptr<QueryResult> QueryInOneStatement(DuckLakeSnapshot snapshot, string &query) override;
 	string CastValueToTarget(const Value &value, const LogicalType &type) override;
 	string CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) override;
 };

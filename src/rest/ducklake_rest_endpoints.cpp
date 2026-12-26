@@ -613,8 +613,8 @@ FROM (
 WHERE table_id = %d AND file_id >= %d AND begin_snapshot <= {SNAPSHOT_ID})",
 	                                metadata_manager.DataFiles(table_id), metadata_manager.DeleteFiles(table_id),
 	                                table_id.index, next_file_id);
-	// a merge can replace a flushed file meanwhile, one state shows one of the two
-	auto result = metadata_manager.QueryOneState(snapshot, query);
+	// a merge can replace a flushed file meanwhile, one statement shows one of the two
+	auto result = metadata_manager.QueryInOneStatement(snapshot, query);
 	result->ThrowIfError("Failed to look for flushed files in DuckLake: ");
 	for (auto &row : *result) {
 		if (!row.IsNull(0)) {

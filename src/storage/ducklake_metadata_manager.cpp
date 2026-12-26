@@ -6740,6 +6740,10 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::Query(string &query) {
 	return transaction.ExecuteRaw(query);
 }
 
+unique_ptr<QueryResult> DuckLakeMetadataManager::QueryInOneStatement(DuckLakeSnapshot snapshot, string &query) {
+	return Query(snapshot, query);
+}
+
 unique_ptr<QueryResult> DuckLakeMetadataManager::Execute(string &&query) {
 	return Execute(query);
 }
