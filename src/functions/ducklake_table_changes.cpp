@@ -26,6 +26,7 @@ ON d.snapshot_id = i.snapshot_id AND d.rowid = i.rowid
 //! Keeps the deletion a row id starts with and the insertion it ends with
 static string TableNetChangesMacroBody(const string &call) {
 	// list_unique tells two images apart without the collation of the session
+	// a row that comes back in a later snapshot than its deletion has the values it was deleted with
 	// a second window stands above the check because a filter of a caller can run ahead of QUALIFY
 	return StringUtil::Format(R"(
 SELECT snapshot_id, rowid,
@@ -43,7 +44,9 @@ FROM (
     )
     WINDOW row_events AS (PARTITION BY rowid ORDER BY snapshot_id ASC, change_type ASC
                           ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
-    QUALIFY CASE WHEN CASE lead(change_type) OVER row_events WHEN 'insert' THEN change_type = 'insert'
+    QUALIFY CASE WHEN CASE lead(change_type) OVER row_events WHEN change_type THEN true
+                           WHEN 'insert' THEN CASE WHEN lead(snapshot_id) OVER row_events > snapshot_id
+                                                   THEN list_unique([lead(image) OVER row_events, image]) = 2 END
                            WHEN 'delete' THEN lead(image) OVER row_events IS DISTINCT FROM image END
                  THEN error('Cannot tell the net change of row id ' || rowid || ': its insertions and deletions do not '
                             'match, as files of an older release, a file added twice or a value that a rewrite changed '
