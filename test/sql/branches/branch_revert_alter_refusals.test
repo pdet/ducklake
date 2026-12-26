@@ -198,7 +198,7 @@ COMMENT ON VIEW lake.w IS 'a view'
 statement error
 CALL ducklake_revert('lake', 26)
 ----
-it holds the change altered_view:12, only inserts, updates and deletes of rows, created tables, added columns, renames
+it holds the change altered_view:12, only inserts, updates and deletes of rows, created tables, views and schemas, added
 
 # the list is set by hand to name the view as a table
 statement ok

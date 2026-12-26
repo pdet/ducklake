@@ -1,0 +1,66 @@
+# name: test/sql/branches/branch_revert_view_concurrent.test
+# description: a revert drops no view and no schema that another connection changes between the call and its commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshots 1 and 2 create a view and a schema
+statement ok
+CREATE VIEW lake.v AS SELECT 1 AS i
+
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_revert('lake', 1)
+
+statement ok con2
+COMMENT ON COLUMN lake.v.i IS 'since'
+
+statement error con1
+COMMIT
+----
+attempting to drop view with index "1" - but another transaction has altered it
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_revert('lake', 2)
+
+statement ok con2
+CREATE VIEW lake.s.later AS SELECT 1 AS i
+
+statement error con1
+COMMIT
+----
+attempting to drop schema with name "s" - but another transaction has created an entry in this schema
+
+# a DROP VIEW of a transaction without a revert lands over the comment
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP VIEW lake.v
+
+statement ok con2
+COMMENT ON VIEW lake.v IS 'later'
+
+statement ok con1
+COMMIT
+
+statement ok
+DETACH lake

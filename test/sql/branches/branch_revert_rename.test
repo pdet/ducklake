@@ -231,18 +231,15 @@ CALL ducklake_revert('lake', 19)
 main	r	0	0	0
 main	r_old	0	0	0
 
-# the list is set by hand to name a view or a macro beside a table
-foreach change created_view:"main"."v" created_scalar_macro:"main"."m"
-
+# the list is set by hand to name a macro beside a table
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'created_table:"main"."q",{change}' WHERE snapshot_id = 12
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'created_table:"main"."q",created_scalar_macro:"main"."m"'
+WHERE snapshot_id = 12
 
 statement error
 CALL ducklake_revert('lake', 12)
 ----
-<REGEX>:.*it holds the change created_(view:"main"."v"|scalar_macro:"main"."m"), only inserts.*
-
-endloop
+it holds the change created_scalar_macro:"main"."m", only inserts
 
 statement ok
 DETACH lake

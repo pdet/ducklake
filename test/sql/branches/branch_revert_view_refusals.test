@@ -1,0 +1,216 @@
+# name: test/sql/branches/branch_revert_view_refusals.test
+# description: a revert drops no view and no schema that does not stand as its commit left it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 1 creates a schema with a view
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+CREATE VIEW lake.s.v AS SELECT 1 AS i
+
+statement ok
+COMMIT
+
+# what else a schema holds is told by its name, main's text would ask for a DROP SCHEMA .. CASCADE
+foreach held table view macro table_macro schema
+
+statement ok
+BEGIN
+
+onlyif held=table
+statement ok
+CREATE TABLE lake.s.later (i INTEGER)
+
+onlyif held=view
+statement ok
+CREATE VIEW lake.s.later AS SELECT 1 AS i
+
+onlyif held=macro
+statement ok
+CREATE MACRO lake.s.later() AS 1
+
+onlyif held=table_macro
+statement ok
+CREATE MACRO lake.s.later() AS TABLE SELECT 1 AS i
+
+onlyif held=schema
+statement ok
+CREATE SCHEMA lake.s.later
+
+statement error
+CALL ducklake_revert('lake', 1)
+----
+<REGEX>:.*it created schema "s", which holds (table|view|macro function|table macro function|schema) "later"\n.*
+
+statement ok
+ROLLBACK
+
+endloop
+
+# snapshots 2 to 5 comment on the view and on its column, each comment goes again
+statement ok
+COMMENT ON VIEW lake.s.v IS 'since'
+
+statement error
+CALL ducklake_revert('lake', 1)
+----
+<REGEX>:.*snapshot 1 of branch "main": view "v" was altered, replaced or dropped since\n.*
+
+statement ok
+COMMENT ON VIEW lake.s.v IS NULL
+
+statement ok
+COMMENT ON COLUMN lake.s.v.i IS 'since'
+
+statement error
+CALL ducklake_revert('lake', 1)
+----
+it created view "v", a column of which was commented on
+
+statement ok
+COMMENT ON COLUMN lake.s.v.i IS NULL
+
+# a comment that was taken back holds nothing back, the same view written over it is no change
+statement ok
+CREATE OR REPLACE VIEW lake.s.v AS SELECT 1 AS i
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_revert('lake', 1)
+
+statement ok
+ROLLBACK
+
+# snapshot 6 renames the view in the case of its name alone
+statement ok
+ALTER VIEW lake.s.v RENAME TO V
+
+statement error
+CALL ducklake_revert('lake', 1)
+----
+view "v" was altered, replaced or dropped since
+
+statement error
+CALL ducklake_revert('lake', 6)
+----
+snapshot 6 of branch "main": it renamed view "v", which a revert does not undo yet
+
+# the same view made anew is the work of a later commit
+statement ok
+DROP VIEW lake.s.V
+
+statement error
+CALL ducklake_revert('lake', 1)
+----
+<REGEX>:.*view "v" was altered, replaced or dropped since\n.*
+
+statement ok
+CREATE VIEW lake.s.v AS SELECT 1 AS i
+
+statement error
+CALL ducklake_revert('lake', 1)
+----
+view "v" was altered, replaced or dropped since, another entry has its name
+
+# snapshots 9 to 11 create a schema, drop it and make it anew
+statement ok
+CREATE SCHEMA lake.r
+
+statement ok
+DROP SCHEMA lake.r
+
+statement error
+CALL ducklake_revert('lake', 9)
+----
+snapshot 9 of branch "main": schema "r" was altered, replaced or dropped since
+
+statement ok
+CREATE SCHEMA lake.r
+
+statement error
+CALL ducklake_revert('lake', 9)
+----
+snapshot 9 of branch "main": schema "r" was altered, replaced or dropped since, another entry has its name
+
+query TTIII
+CALL ducklake_revert('lake', 11)
+----
+r	NULL	0	0	0
+
+# where the call drops a view or a schema too, no statement is named for a table, the next one to type would be a DROP
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t RENAME TO t_base
+
+statement ok
+CREATE VIEW lake.t AS FROM lake.t_base
+
+statement ok
+COMMIT
+
+statement ok
+COMMENT ON TABLE lake.t_base IS 'since'
+
+statement error
+CALL ducklake_revert('lake', 15)
+----
+<REGEX>:.*table "t_base" was altered since, undo that first\n.*
+
+statement ok
+CALL ducklake_revert('lake', 16)
+
+statement ok
+CALL ducklake_revert('lake', 15)
+
+# snapshot 19 exchanges the names of two tables beside a created schema
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA lake.q
+
+statement ok
+ALTER TABLE lake.t RENAME TO between
+
+statement ok
+ALTER TABLE lake.u RENAME TO t
+
+statement ok
+ALTER TABLE lake.between RENAME TO u
+
+statement ok
+COMMIT
+
+statement error
+CALL ducklake_revert('lake', 19)
+----
+<REGEX>:.*it exchanged table names, which a revert does not undo yet\n.*
+
+statement ok
+DETACH lake

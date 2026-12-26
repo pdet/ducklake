@@ -33,7 +33,7 @@ COPY (SELECT NULL::INTEGER AS i, 'added' AS v) TO '{TEST_DIR}/{BASE_TEST_NAME}_a
 statement error
 EXPLAIN ANALYZE INSERT INTO lake.t SELECT NULL, table_name FROM ducklake_revert('lake', 3)
 ----
-Binder Error: ducklake_revert: stands alone in its statement where it undoes an ALTER or a CREATE TABLE
+<REGEX>:Binder Error: ducklake_revert: stands alone in its statement where it undoes an ALTER or a CREATE\n.*
 
 statement error
 WITH written AS (INSERT INTO lake.t VALUES (NULL, 'b')) SELECT * FROM ducklake_revert('lake', 3)
