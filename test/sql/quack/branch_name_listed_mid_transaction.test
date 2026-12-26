@@ -177,6 +177,8 @@ SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'again')
 statement ok con1
 ROLLBACK
 
+include test/template/tags_read_changed.test_template
+
 # a name read ahead of a branch the transaction creates under it asks the tags again once the branch is dropped
 statement ok
 CALL ducklake_create_tag('dl', 'reread', version => 2)

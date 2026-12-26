@@ -423,6 +423,8 @@ public:
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags();
 	//! The AT clause of the snapshot id a live snapshot tag of the name stands for, fails when there is none
 	BoundAtClause AtClauseFromTag(const string &name);
+	//! Notes the snapshot of the tag that a read finds under a name, an invalid index when no tag has the name
+	void NoteReadTag(const string &name, idx_t snapshot_id);
 	//! Creates a branch that continues from the snapshot of the attached branch
 	void CreateBranch(const string &name, idx_t parent_branch_snapshot);
 	//! Creates a branch that continues from the snapshot an AT clause names in the chain of a branch, or from its head
@@ -565,6 +567,8 @@ private:
 	//! The committed tag that matches the name and this transaction did not drop
 	optional_ptr<const DuckLakeSnapshotTagInfo> FindCommittedSnapshotTag(const string &name,
 	                                                                     vector<DuckLakeSnapshotTagInfo> &tags);
+	//! Fails when others changed what the attached chain lists under the name of a tag since a read of the name
+	void CheckReadTag(const string &name, vector<DuckLakeSnapshotTagInfo> &tags);
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTagsInternal(bool with_snapshot_time = true, bool one_state = false);
 	//! The snapshot of a name under which this transaction changed a tag or a branch, unset when it changed neither
 	optional_idx ResolveChangedSnapshotName(const string &name);
@@ -696,6 +700,10 @@ private:
 	unique_ptr<DuckLakeTransactionState> state;
 	//! Snapshot cache for the AT (...) conditions that are referenced in the transaction
 	value_map_t<DuckLakeSnapshot> snapshot_cache;
+	//! Reads note the tag of a name while they hold the tag lock or the snapshot lock
+	mutex read_tags_lock;
+	//! The snapshots of the tags that reads found under each name, an invalid index where no tag had the name
+	case_insensitive_map_t<set<idx_t>> read_tags;
 	//! What the committed tags and the committed branches answered for the names this transaction changed
 	case_insensitive_map_t<optional_idx> committed_tag_names;
 	case_insensitive_map_t<optional_idx> committed_branch_names;

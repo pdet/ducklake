@@ -1,0 +1,78 @@
+# Calls that name a tag another connection changed on dl since the transaction read the name
+
+# kept lists latest at snapshot 1, main at snapshot 2
+statement ok
+CALL ducklake_create_tag('dl', 'latest', version => 1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kept')
+
+statement ok
+CALL ducklake_replace_tag('dl', 'latest', version => 2)
+
+# a tag that moved and one that was created under the name of a branch, a read in another case finds the new one
+foreach change,name replace,latest create,kept
+
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM dl.t AT (VERSION => '{name}')
+
+statement ok con2
+CALL ducklake_{change}_tag('dl', '{name}', version => 3)
+
+statement ok con1
+FROM dl.t AT (VERSION => upper('{name}'))
+
+statement error con1
+CALL ducklake_create_branch('dl', 'fork', version => upper('{name}'))
+----
+but another transaction has changed it already
+
+statement ok con1
+ROLLBACK
+
+endloop
+
+# a tag that moved back is not where the second read found it
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM dl.t AT (VERSION => 'latest')
+
+statement ok con2
+CALL ducklake_replace_tag('dl', 'latest', version => 2)
+
+statement ok con1
+FROM dl.t AT (VERSION => 'LATEST')
+
+statement ok con2
+CALL ducklake_replace_tag('dl', 'latest', version => 3)
+
+statement error con1
+CALL ducklake_create_branch('dl', 'fork', version => 'latest')
+----
+Transaction conflict - attempting to use tag with name latest - but another transaction has changed it already
+
+statement ok con1
+ROLLBACK
+
+# the tag that kept lists does not stand in for the one that was dropped
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM dl.t AT (VERSION => 'latest')
+
+statement ok con2
+CALL ducklake_drop_tag('dl', 'latest')
+
+statement error con1
+CALL ducklake_create_branch('dl', 'fork', from_branch => 'kept', version => 'latest')
+----
+Transaction conflict - attempting to use tag with name latest - but another transaction has changed it already
+
+statement ok con1
+ROLLBACK

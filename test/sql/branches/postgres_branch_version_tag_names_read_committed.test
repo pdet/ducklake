@@ -135,3 +135,5 @@ ORDER BY branch_id
 ----
 1	dev	0	1
 2	x	0	2
+
+include test/template/tags_read_changed.test_template

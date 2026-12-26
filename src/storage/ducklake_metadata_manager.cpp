@@ -10918,6 +10918,7 @@ idx_t DuckLakeMetadataManager::ResolveSnapshotVersion(const Value &version, idx_
 
 optional_idx DuckLakeMetadataManager::ResolveSnapshotTagName(const string &name) {
 	auto tagged = GetTaggedSnapshot(name);
+	transaction.NoteReadTag(name, tagged ? tagged->snapshot_id : DConstants::INVALID_INDEX);
 	if (!tagged) {
 		return optional_idx();
 	}

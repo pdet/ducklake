@@ -2460,10 +2460,31 @@ static BoundAtClause AtClauseFromTags(const string &name, const vector<DuckLakeS
 	return BoundAtClause("version", Value::BIGINT(NumericCast<int64_t>(snapshot_id.GetIndex())));
 }
 
+void DuckLakeTransaction::NoteReadTag(const string &name, idx_t snapshot_id) {
+	lock_guard<mutex> guard(read_tags_lock);
+	read_tags[name].insert(snapshot_id);
+}
+
+void DuckLakeTransaction::CheckReadTag(const string &name, vector<DuckLakeSnapshotTagInfo> &tags) {
+	if (state->new_snapshot_tags.count(name) || state->dropped_snapshot_tags.count(name) ||
+	    state->expired_snapshot_tags.count(name)) {
+		// the name stands for what this transaction made of the tag
+		return;
+	}
+	auto tag = FindCommittedSnapshotTag(name, tags);
+	set<idx_t> current {tag ? tag->snapshot_id : DConstants::INVALID_INDEX};
+	lock_guard<mutex> guard(read_tags_lock);
+	auto read = read_tags.find(name);
+	if (read != read_tags.end() && read->second != current) {
+		DuckLakeTransactionState::ThrowNameConflict(read->first, "use tag", "changed it already");
+	}
+}
+
 BoundAtClause DuckLakeTransaction::AtClauseFromTag(const string &name) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	auto tags = GetSnapshotTagsInternal(false, true);
 	VerifyAttachedBranchRow();
+	CheckReadTag(name, tags);
 	return AtClauseFromTags(name, tags, ducklake_catalog.AttachedChain(), "the attached branch");
 }
 
@@ -2659,11 +2680,12 @@ unique_ptr<DuckLakeSnapshot> DuckLakeTransaction::FindBranchSnapshot(const DuckL
 	auto &metadata_manager = GetMetadataManager();
 	if (at_clause && at_clause->GetValue().type().id() == LogicalTypeId::VARCHAR) {
 		// the tags of main and those the branch lists, read ahead of the head unless the caller gives it
+		auto &name = StringValue::Get(at_clause->GetValue());
 		auto tags = GetSnapshotTagsInternal(false, true);
+		CheckReadTag(name, tags);
 		auto branch_tags = metadata_manager.GetSnapshotTags(chain, false, true);
 		tags.insert(tags.end(), branch_tags.begin(), branch_tags.end());
-		auto tag_clause =
-		    AtClauseFromTags(StringValue::Get(at_clause->GetValue()), tags, chain, "branch \"" + branch_name + "\"");
+		auto tag_clause = AtClauseFromTags(name, tags, chain, "branch \"" + branch_name + "\"");
 		return FindBranchSnapshot(chain, branch_name, &tag_clause, action, head);
 	}
 	if (!head) {

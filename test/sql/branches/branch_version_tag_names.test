@@ -159,4 +159,57 @@ SELECT parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE bran
 ----
 0	2
 
+# kept lists latest, late and brief, main has a branch in place of its tag late
+statement ok
+CALL ducklake_create_tag('dl', 'brief', version => 2, expires_at => now()::TIMESTAMP + INTERVAL 1 SECOND)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kept')
+
+statement ok
+CALL ducklake_drop_tag('dl', 'late')
+
+statement ok
+CALL ducklake_create_branch('dl', 'late', version => 2)
+
+sleep 1100 milliseconds
+
+statement ok
+BEGIN
+
+foreach name latest brief dev late
+
+statement ok
+FROM dl.t AT (VERSION => '{name}')
+
+endloop
+
+statement ok
+CALL ducklake_drop_tag('dl', 'latest')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [999])
+
+statement ok
+CALL ducklake_create_tag('dl', 'dev', version => 2)
+
+# a name stands for what the transaction made of its tag, and late for the tag that kept alone lists
+foreach name latest brief dev late
+
+statement ok
+CALL ducklake_create_branch('dl', 'at_{name}', from_branch => 'kept', version => '{name}')
+
+endloop
+
+query II
+SELECT branch_name, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name LIKE 'at%' ORDER BY branch_name
+----
+at_brief	2
+at_dev	2
+at_late	3
+at_latest	3
+
+statement ok
+ROLLBACK
+
 include test/template/branch_write_invariants.test_template
