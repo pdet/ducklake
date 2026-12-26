@@ -131,6 +131,10 @@ void DuckLakeRESTClient::Discover(const string &catalog_name, const string &bran
 	// the name in the URL is the name of the catalog if there is none
 	request.catalog_name = catalog_name.empty() ? prefix : catalog_name;
 	request.branch_name = branch_name;
+	if (!branch_name.empty()) {
+		// a server that attaches branches returns the prefix of this one
+		request.serve_branch = true;
+	}
 	auto response = Config(request);
 	defaults = std::move(response.defaults);
 	overrides = std::move(response.overrides);

@@ -69,10 +69,10 @@ The client starts with a request to `GET /v1/config`, which is never prefixed, a
 the `catalog` of the request is the `META_CATALOG` option of the `ATTACH` (`ATTACH 'ducklake:rest:http://localhost:8181'
 AS lake (META_CATALOG 'sales')`), or the path of the URL, which is the name that the catalog is served under. A URL
 without a path and without `META_CATALOG` connects to the catalog of a server that serves exactly one catalog.
-A client that attaches at a branch names the catalog that is served at that branch, and the branch:
-`ATTACH 'ducklake:rest:http://localhost:8181/lake_dev' AS dev (BRANCH 'dev')`. The `branch` of the request is the
-`BRANCH` option. The response has the name of the branch, and the client does not connect to a server that does not
-return it.
+A client that attaches at a branch names the catalog at `main`, or one that is served at that branch, and the branch:
+`ATTACH 'ducklake:rest:http://localhost:8181/lake' AS dev (BRANCH 'dev')`. The `branch` of the request is the `BRANCH`
+option, and its `serve_branch` asks the catalog at `main` for the prefix of the branch. The response has the name of the
+branch, and the client does not connect to a server that does not return it.
 
 The response of the server has the `prefix` of the catalog in its `overrides`, which the client puts in the URLs of all
 other requests (`/v1/<prefix>/...`). The other `defaults` and `overrides` are properties for the client: the client uses a

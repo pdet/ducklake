@@ -1,0 +1,151 @@
+# name: test/sql/rest/rest_serve_branches.test
+# description: Clients attach at the branches of a DuckLake by the address of its main
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_tag('lake', 'v1')
+
+# the DuckLake is served once, everything behind it is a statement or a request of a client
+statement ok
+SET VARIABLE lake_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+
+set variable lake_uri <variable:lake_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{lake_uri}' AS main_client (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_create_branch('main_client', 'dev')
+
+# the first of two clients makes the server attach the branch, they share that attach
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+foreach client dev reader
+
+statement ok
+ATTACH 'ducklake:rest:{lake_uri}' AS {client} (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# an attach at a branch reads the uuid of the DuckLake once
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'lake@dev' AND contains(query, 'schema_uuid')
+----
+1
+
+# no list of databases has the attach, its name is free for a database of the server
+statement ok
+ATTACH ':memory:' AS "lake@dev"
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO main_client.t VALUES (2)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM reader.t), (SELECT list(i ORDER BY i) FROM main_client.t)
+----
+[1, 10]	[1, 2]
+
+statement ok
+DETACH "lake@dev"
+
+statement ok
+CALL ducklake_merge_branch('main_client', 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM main_client.t
+----
+[1, 2, 10]
+
+# the merge ended the branch, a client attaches again with the same statement once there is one with the name
+statement error
+SELECT list(i ORDER BY i) FROM reader.t
+----
+The branch "dev" that DuckLake "lake@dev" is attached at was dropped
+
+statement ok
+CALL ducklake_create_branch('main_client', 'dev')
+
+statement ok
+ATTACH OR REPLACE 'ducklake:rest:{lake_uri}' AS reader (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM reader.t
+----
+[1, 2, 10]
+
+# the config of main names a branch and its prefix only if the request asks for it, the name is the stored one
+query IIII
+SELECT asked.status, asked.response->>'$.branch_name',
+    asked.response->>'$.overrides.prefix' = 'lake~2~' || md5(asked.response->>'$.catalog_token'),
+    plain.response::VARCHAR = main.response::VARCHAR
+FROM ducklake_rest_request('{lake_uri}', 'GET', '/v1/config?catalog=lake&branch=DEV&serve_branch=true', '') asked,
+    ducklake_rest_request('{lake_uri}', 'GET', '/v1/config?catalog=lake&branch=DEV&serve_branch=false', '') plain,
+    ducklake_rest_request('{lake_uri}', 'GET', '/v1/config?catalog=lake', '') main
+----
+200	dev	true	true
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{lake_uri}', 'GET', '/v1/config?catalog=lake&branch=dev&serve_branch=x', '')
+----
+400	DuckLake REST: "x" is not a valid value for the parameter "serve_branch"
+
+# a tag and the id of a snapshot are no branches
+foreach name v1 2
+
+statement error
+ATTACH 'ducklake:rest:{lake_uri}' AS missing (BRANCH '{name}')
+----
+<REGEX>:.*No branch with the name "(v1|2)" exists.*
+
+endloop
+
+# no path of a request has the name of the branch
+statement ok
+CALL ducklake_create_branch('main_client', 'a/b c "d" 100%')
+
+statement ok
+ATTACH 'ducklake:rest:{lake_uri}' AS special (BRANCH 'a/b c "d" 100%', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO special.t VALUES (30)
+
+query I
+SELECT list(i ORDER BY i) FROM special.t
+----
+[1, 2, 10, 30]
+
+include test/template/branch_write_invariants.test_template
+
+foreach client main_client dev reader special
+
+statement ok
+DETACH {client}
+
+endloop
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract('{lake_uri}', '^(.*://[^/]+)', 1))

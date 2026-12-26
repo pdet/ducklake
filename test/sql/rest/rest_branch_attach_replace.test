@@ -19,11 +19,11 @@ ATTACH 'ducklake:rest:{rest_server}' AS c
 statement ok
 SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'c')
 
-# the prefix of main returns no branch, the statement fails as the attach does and the client stays
+# the DuckLake has no branch of the name, the statement fails as the attach does and the client stays
 statement error
-ATTACH OR REPLACE 'ducklake:rest:{rest_server}' AS c (BRANCH 'dev')
+ATTACH OR REPLACE 'ducklake:rest:{rest_server}' AS c (BRANCH 'missing')
 ----
-The DuckLake REST server does not serve branch "dev" under "rest_lake": a branch is served under a prefix of its own
+No branch with the name "missing" exists
 
 query II
 SELECT database_oid = getvariable('oid'), (SELECT list(i ORDER BY i) FROM c.t)

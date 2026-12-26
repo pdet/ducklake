@@ -27,11 +27,12 @@ SET VARIABLE rest_address_value = regexp_extract(getvariable('rest_listen_uri'),
 
 set variable rest_address <variable:rest_server_con:rest_address_value>
 
-# the server serves main alone so far, a client that names a branch and no catalog is refused with its prefix
-statement error
+# the server serves one catalog, a client that names a branch and no catalog attaches at the branch of that one
+statement ok
 ATTACH 'ducklake:rest:{rest_address}' AS dev (BRANCH 'dev')
-----
-The DuckLake REST server does not serve branch "dev" under "rest_lake": a branch is served under a prefix of its own
+
+statement ok
+DETACH dev
 
 include test/template/rest_branch_setup.test_template
 
@@ -57,22 +58,24 @@ SELECT list(i ORDER BY i) FROM dl.t
 statement ok
 DETACH dl
 
-# the prefix of main returns no branch, a client that named one does not connect
-statement error
+# the prefix of main attaches a client that names a branch at that branch, with each access mode
+statement ok
 ATTACH 'ducklake:rest:{rest_server}' AS dev (BRANCH 'dev')
-----
-The DuckLake REST server does not serve branch "dev" under "rest_lake": a branch is served under a prefix of its own
 
-# the access mode of the attach changes nothing
-statement error
+statement ok
+DETACH dev
+
+statement ok
 ATTACH 'ducklake:rest:{rest_server}' AS dev (BRANCH 'dev', READ_WRITE)
-----
-The DuckLake REST server does not serve branch "dev" under "rest_lake": a branch is served under a prefix of its own
 
-statement error
+statement ok
+DETACH dev
+
+statement ok
 ATTACH 'ducklake:rest:{rest_server}' AS dev (BRANCH 'dev', READ_ONLY)
-----
-The DuckLake REST server does not serve branch "dev" under "rest_lake": a branch is served under a prefix of its own
+
+statement ok
+DETACH dev
 
 # the prefix of the branch refuses a client that names no branch, and a client that names another branch
 statement error
@@ -300,7 +303,7 @@ endloop
 statement error
 ATTACH 'ducklake:rest:{rest_address}/old_lake' AS old (BRANCH 'dev')
 ----
-The DuckLake REST server does not serve branch "dev" under "old_lake": a branch is served under a prefix of its own
+<REGEX>:.*DuckLake 1\.[01] does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE to migrate the catalog to a newer version.*
 
 statement ok rest_db:rest_server_con
 DETACH old_lake
