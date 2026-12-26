@@ -153,7 +153,7 @@ void DuckLakeRESTRequest::Begin(const string &catalog_name) {
 		                              "its own",
 		                              catalog->GetName().GetIdentifierName());
 	}
-	if (catalog->IsREST() || catalog->CatalogSnapshot() || catalog->GetAttached().IsReadOnly()) {
+	if (catalog->IsREST() || catalog->GetAttached().IsReadOnly()) {
 		// such a DuckLake serves main alone
 		branches = nullptr;
 	}
