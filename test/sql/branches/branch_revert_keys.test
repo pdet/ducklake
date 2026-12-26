@@ -19,7 +19,7 @@ CREATE TABLE lake.t (i INTEGER, "a ""key" VARCHAR, d TIMESTAMP, s STRUCT(i INTEG
 
 # snapshots 2 to 4 set a partition key, another one and none, snapshots 5 to 7 do the same with a sort key
 statement ok
-ALTER TABLE lake.t SET PARTITIONED BY (year(d), month(d), day(d), hour(d), "a ""key")
+ALTER TABLE lake.t SET PARTITIONED BY ("a ""key", year(d), month(d), day(d), hour(d), bucket(1, i))
 
 statement ok
 ALTER TABLE lake.t SET PARTITIONED BY (epoch_year(d), epoch_month(d), epoch_day(d), epoch_hour(d), bucket(4, "a ""key"))
@@ -112,10 +112,10 @@ SELECT string_agg(transform || ' ' || column_id, ', ' ORDER BY partition_key_ind
 FROM meta.ducklake_partition_column LEFT JOIN meta.ducklake_partition_visibility USING (partition_id)
 GROUP BY partition_id ORDER BY partition_id
 ----
-year 3, month 3, day 3, hour 3, identity 2	3
+identity 2, year 3, month 3, day 3, hour 3, bucket(1) 1	3
 epoch_year 3, epoch_month 3, epoch_day 3, epoch_hour 3, bucket(4) 2	4
 epoch_year 3, epoch_month 3, epoch_day 3, epoch_hour 3, bucket(4) 2	12
-year 3, month 3, day 3, hour 3, identity 2	13
+identity 2, year 3, month 3, day 3, hour 3, bucket(1) 1	13
 identity 1, identity 2	18
 identity 2, identity 3	19
 identity 1, identity 2	NULL
@@ -134,9 +134,9 @@ a ASC NULLS_LAST, b ASC NULLS_LAST	16
 c ASC NULLS_LAST, b ASC NULLS_LAST	17
 a ASC NULLS_LAST, b ASC NULLS_LAST	NULL
 
-# another engine wrote the sort keys in its own dialect, one partition key on field s.i and one on a column that is gone
+# another engine wrote a sort field in its own dialect, one partition key on field s.i and one on a column that is gone
 statement ok
-UPDATE meta.ducklake_sort_expression SET dialect = 'spark', expression = 'a DIV 2'
+UPDATE meta.ducklake_sort_expression SET dialect = 'spark', expression = 'a DIV 2' WHERE sort_key_index = 1
 
 statement ok
 UPDATE meta.ducklake_partition_column SET column_id = 5 WHERE transform = 'identity'
