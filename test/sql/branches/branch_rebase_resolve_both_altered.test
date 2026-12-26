@@ -1,0 +1,207 @@
+# name: test/sql/branches/branch_rebase_resolve_both_altered.test
+# description: a rebase keeps the changes of both sides to a table and moves the inlined rows of the branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_both_altered_inlined.test_template
+
+# behind a flush on the branch every table can take both, its emptied inlined data tables still stand
+query TI
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('dev') ORDER BY ALL
+----
+across	3
+ahead	2
+behind	1
+filled	1
+noted	1
+
+statement ok
+INSERT INTO dev.noted VALUES (8, 'dev')
+
+statement ok
+DETACH dev
+
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	[main, both]
+2	[main, both]
+3	[main, both]
+4	[main, both]
+5	[main, both]
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'both', 5: 'both'})
+----
+11	22	{inlined_insert=[1]}	NULL	{both=[1]}
+12	23	{inlined_delete=[1]}	NULL	{both=[1]}
+13	24	{inlined_insert=[3]}	NULL	{both=[3]}
+14	25	{inlined_delete=[3]}	NULL	{both=[3]}
+15	26	{tables_altered=[1]}	NULL	{both=[1]}
+16	27	{tables_altered=[2]}	NULL	{both=[2]}
+17	28	{tables_altered=[3]}	NULL	{both=[3]}
+18	29	{tables_altered=[4]}	NULL	{both=[4]}
+19	30	{tables_altered=[5]}	NULL	{both=[5]}
+20	31	{inlined_insert=[2]}	NULL	{both=[2]}
+21	32	{inlined_insert=[3]}	NULL	{both=[3]}
+22	33	{inlined_insert=[4]}	NULL	{both=[4]}
+23	34	{inlined_insert=[5]}	NULL	{both=[5]}
+24	35	{flushed_inlined=[1, 2, 3, 4, 5]}	NULL	{both=[1, 2, 3, 4, 5]}
+25	36	{inlined_insert=[4]}	NULL	{both=[4]}
+
+# the inlined data table of the branch stays where it still holds a row
+query III
+SELECT table_id, schema_version, begin_snapshot FROM meta.ducklake_inlined_data_tables WHERE branch_id > 0 ORDER BY ALL
+----
+4	5	10
+
+# the emptied ones are dropped with the old branch
+foreach table 1_6 2_9 3_7 3_10 5_11
+
+statement error
+SELECT count(*) FROM meta.ducklake_inlined_data_{table}_1
+----
+does not exist
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+foreach name ahead behind across
+
+statement ok
+INSERT INTO dev.{name} VALUES (9, 'later', 90)
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 2
+
+endloop
+
+statement ok
+UPDATE dev.noted SET s = 'later' WHERE i IN (6, 8)
+
+query ITI
+SELECT i, t, m FROM dev.ahead ORDER BY i
+----
+1	fork	7
+3	main	30
+4	dev	7
+9	later	90
+
+query ITI
+SELECT i, t, m FROM dev.behind ORDER BY i
+----
+1	fork	7
+3	main	30
+6	dev	7
+9	later	90
+
+query ITI
+SELECT i, s, m FROM dev.across ORDER BY i
+----
+1	fork	7
+3	main	30
+4	dev	7
+6	dev	7
+9	later	90
+
+query ITI
+SELECT i, s, m FROM dev.noted ORDER BY i
+----
+1	fork	7
+2	fork	7
+3	main	30
+6	later	7
+8	later	7
+
+# main has none of it yet
+query ITI
+SELECT i, s, m FROM dl.across ORDER BY i
+----
+1	fork	7
+2	fork	7
+3	main	30
+
+# the merge takes the rows that the branch wrote under its own columns from data files
+foreach name ahead behind across
+
+query TI
+SELECT table_name = '{name}', rows_flushed FROM ducklake_flush_inlined_data('dev', table_name => '{name}')
+----
+true	1
+
+endloop
+
+# both sides change noted again, its older inlined data table has the columns of the first fork
+statement ok
+COMMENT ON TABLE dev.noted IS 'again'
+
+statement ok
+ALTER TABLE dl.noted ADD COLUMN n INTEGER DEFAULT 5
+
+query II
+SELECT schema_version, begin_snapshot FROM meta.ducklake_inlined_data_tables WHERE branch_id > 0 AND table_id = 4
+ORDER BY ALL
+----
+5	10
+9	43
+
+statement ok
+DETACH dev
+
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+4	[main, both]
+
+query III
+SELECT count(*), count(conflict), max(cardinality(resolved))
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {4: 'both'})
+----
+26	0	1
+
+query ITI
+SELECT i, t, m FROM dl.ahead ORDER BY i
+----
+1	fork	7
+3	main	30
+4	dev	7
+9	later	90
+
+query ITI
+SELECT i, t, m FROM dl.behind ORDER BY i
+----
+1	fork	7
+3	main	30
+6	dev	7
+9	later	90
+
+query ITI
+SELECT i, s, m FROM dl.across ORDER BY i
+----
+1	fork	7
+3	main	30
+4	dev	7
+6	dev	7
+9	later	90
+
+query ITII
+SELECT i, s, m, n FROM dl.noted ORDER BY i
+----
+1	fork	7	5
+2	fork	7	5
+3	main	30	5
+6	later	7	5
+8	later	7	5
+
+include test/template/branch_write_invariants.test_template

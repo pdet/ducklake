@@ -1,0 +1,67 @@
+# Attaches dl and its branch dev, both altered five tables, the branch has inlined rows in front of its change or behind
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the tables take the ids 1 to 5
+foreach name ahead behind across noted filled
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 'fork'), (2, 'fork')
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+foreach name ahead across
+
+statement ok
+INSERT INTO dev.{name} VALUES (4, 'dev'), (5, 'dev')
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 5
+
+endloop
+
+foreach name ahead behind
+
+statement ok
+ALTER TABLE dev.{name} RENAME COLUMN s TO t
+
+endloop
+
+statement ok
+ALTER TABLE dev.across ALTER COLUMN i TYPE BIGINT
+
+# a comment and a default leave the columns as they are
+statement ok
+COMMENT ON TABLE dev.noted IS 'of dev'
+
+statement ok
+ALTER TABLE dev.filled ALTER COLUMN s SET DEFAULT 'default'
+
+foreach name behind across noted filled
+
+statement ok
+INSERT INTO dev.{name} VALUES (6, 'dev')
+
+endloop
+
+foreach name ahead behind across noted filled
+
+statement ok
+ALTER TABLE dl.{name} ADD COLUMN m INTEGER DEFAULT 7
+
+statement ok
+INSERT INTO dl.{name} VALUES (3, 'main', 30)
+
+endloop

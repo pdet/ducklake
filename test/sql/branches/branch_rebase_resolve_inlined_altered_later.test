@@ -1,0 +1,221 @@
+# name: test/sql/branches/branch_rebase_resolve_inlined_altered_later.test
+# description: Rebase the inlined rows of a branch below changes of main, let the branch alter the tables and merge it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+foreach table_name altered renamed kept
+
+statement ok
+CREATE TABLE dl.{table_name}(i INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.{table_name} VALUES (1, 'a'), (2, 'b')
+
+endloop
+
+statement ok
+FROM ducklake_create_branch('dl', 'dev')
+
+statement ok
+ALTER TABLE dl.altered ADD COLUMN m INTEGER DEFAULT 9
+
+statement ok
+ALTER TABLE dl.renamed RENAME TO moved
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+foreach table_name altered renamed kept
+
+statement ok
+INSERT INTO dev.{table_name} VALUES (3, 'c'), (4, 'd')
+
+endloop
+
+query TT
+SELECT table_name, answers FROM ducklake_merge_conflicts('dl', 'dev')
+----
+altered	[main, both]
+
+query IIII
+SELECT source_snapshot, snapshot, changes, conflict
+FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both'}) ORDER BY ALL
+----
+7	10	{inlined_insert=[1]}	NULL
+8	11	{inlined_insert=[2]}	NULL
+9	12	{inlined_insert=[3]}	NULL
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the rows of the altered table keep the version of the old fork, those of the others move with their snapshots
+query III
+SELECT table_id, schema_version, begin_snapshot FROM meta.ducklake_inlined_data_tables WHERE branch_id = 2 ORDER BY ALL
+----
+1	3	6
+2	7	11
+3	8	12
+
+statement ok
+ALTER TABLE dev.altered DROP COLUMN s
+
+statement ok
+ALTER TABLE dev.moved RENAME COLUMN s TO t
+
+statement ok
+ALTER TABLE dev.kept ALTER i TYPE BIGINT
+
+foreach table_name altered moved kept
+
+statement ok
+DELETE FROM dev.{table_name} WHERE i = 4
+
+endloop
+
+query II
+FROM dev.altered ORDER BY ALL
+----
+1	9
+2	9
+3	9
+
+query II
+SELECT i, t FROM dev.moved ORDER BY ALL
+----
+1	a
+2	b
+3	c
+
+query II
+FROM dev.kept ORDER BY ALL
+----
+1	a
+2	b
+3	c
+
+query IIII
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+ORDER BY ALL
+----
+10	11	{inlined_insert=[1]}	NULL
+11	12	{inlined_insert=[2]}	NULL
+12	13	{inlined_insert=[3]}	NULL
+13	14	{tables_altered=[1]}	NULL
+14	15	{tables_altered=[2]}	NULL
+15	16	{tables_altered=[3]}	NULL
+16	17	{inlined_delete=[1]}	NULL
+17	18	{inlined_delete=[2]}	NULL
+18	19	{inlined_delete=[3]}	NULL
+
+query IIII
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'dev') ORDER BY ALL
+----
+10	11	{inlined_insert=[1]}	NULL
+11	12	{inlined_insert=[2]}	NULL
+12	13	{inlined_insert=[3]}	NULL
+13	14	{tables_altered=[1]}	NULL
+14	15	{tables_altered=[2]}	NULL
+15	16	{tables_altered=[3]}	NULL
+16	17	{inlined_delete=[1]}	NULL
+17	18	{inlined_delete=[2]}	NULL
+18	19	{inlined_delete=[3]}	NULL
+
+include test/template/branch_write_invariants.test_template
+
+query II
+FROM dl.altered ORDER BY ALL
+----
+1	9
+2	9
+3	9
+
+query II
+SELECT i, t FROM dl.moved ORDER BY ALL
+----
+1	a
+2	b
+3	c
+
+query II
+FROM dl.kept ORDER BY ALL
+----
+1	a
+2	b
+3	c
+
+# each replayed snapshot reads the columns it had on the branch
+query III
+SELECT i, s, m FROM dl.altered AT (VERSION => 13) ORDER BY ALL
+----
+1	a	9
+2	b	9
+3	c	9
+4	d	9
+
+query II
+SELECT i, s FROM dl.moved AT (VERSION => 13) ORDER BY ALL
+----
+1	a
+2	b
+3	c
+4	d
+
+query II
+FROM dl.kept AT (VERSION => 13) ORDER BY ALL
+----
+1	a
+2	b
+3	c
+4	d
+
+query II
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('dl') ORDER BY ALL
+----
+altered	4
+kept	4
+moved	4
+
+query II
+FROM dl.altered ORDER BY ALL
+----
+1	9
+2	9
+3	9
+
+query II
+SELECT i, t FROM dl.moved ORDER BY ALL
+----
+1	a
+2	b
+3	c
+
+query II
+FROM dl.kept ORDER BY ALL
+----
+1	a
+2	b
+3	c
+
+query III
+SELECT i, s, m FROM dl.altered AT (VERSION => 13) ORDER BY ALL
+----
+1	a	9
+2	b	9
+3	c	9
+4	d	9

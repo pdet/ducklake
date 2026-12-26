@@ -1,0 +1,244 @@
+# name: test/sql/branches/branch_merge_resolve_main_inlined_kinds.test
+# description: the answer main leaves out the inlined rows, deletions and flushes of tables that changed on both sides
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the tables take the ids 1 to 6, the view 7 and the macro 8
+foreach name altered dropped both renamed rows kept
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.{name} SELECT i, 'fork' FROM range(20) r(i)
+
+statement ok
+INSERT INTO dl.{name} VALUES (20, 'fork'), (21, 'fork')
+
+endloop
+
+statement ok
+CREATE VIEW dl.v AS SELECT 'fork' AS side
+
+statement ok
+CREATE MACRO dl.m() AS 'fork'
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# inlined rows, inlined deletions of a data file and of inlined rows of both sides, a flush and rows behind it
+foreach name altered dropped both renamed rows
+
+statement ok
+INSERT INTO dev.{name} VALUES (100, 'dev'), (101, 'dev')
+
+statement ok
+DELETE FROM dev.{name} WHERE i IN (3, 20, 100)
+
+endloop
+
+query TI
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('dev', table_name => 'altered')
+----
+altered	2
+
+statement ok
+INSERT INTO dev.altered VALUES (102, 'dev')
+
+# inlined rows of two versions of a table
+statement ok
+ALTER TABLE dev.both ADD COLUMN d INTEGER
+
+statement ok
+INSERT INTO dev.both VALUES (103, 'dev', 1)
+
+statement ok
+ALTER TABLE dev.renamed RENAME TO of_branch
+
+statement ok
+INSERT INTO dev.of_branch VALUES (104, 'dev')
+
+statement ok
+CREATE OR REPLACE VIEW dev.v AS SELECT 'dev' AS side
+
+statement ok
+CREATE OR REPLACE MACRO dev.m() AS 'dev'
+
+# a schema with a table that holds inlined rows and one with a data file
+statement ok
+CREATE SCHEMA dev.s
+
+statement ok
+CREATE TABLE dev.s.t (i INTEGER)
+
+statement ok
+INSERT INTO dev.s.t VALUES (1), (2)
+
+statement ok
+DELETE FROM dev.s.t WHERE i = 1
+
+statement ok
+CREATE TABLE dev.s.f AS SELECT i FROM range(50) r(i)
+
+statement ok
+INSERT INTO dev.kept VALUES (105, 'dev')
+
+statement ok
+DETACH dev
+
+statement ok
+ALTER TABLE dl.altered DROP COLUMN s
+
+statement ok
+DROP TABLE dl.dropped
+
+statement ok
+ALTER TABLE dl.both ADD COLUMN m INTEGER
+
+statement ok
+ALTER TABLE dl.renamed RENAME TO of_main
+
+statement ok
+UPDATE dl.rows SET s = 'main' WHERE i IN (3, 21)
+
+statement ok
+CREATE OR REPLACE VIEW dl.v AS SELECT 'main' AS side
+
+statement ok
+CREATE OR REPLACE MACRO dl.m() AS 'main'
+
+statement ok
+CREATE SCHEMA dl.s
+
+statement ok
+CREATE TABLE dl.s.t (i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO dl.s.t VALUES (9, 9)
+
+query TITIT
+SELECT unit, table_id, any_value(answers), count(*), any_value(tables_in_same_snapshots)
+FROM ducklake_merge_conflicts('dl', 'dev') GROUP BY ALL ORDER BY ALL ASC
+----
+data file	5	[main, prefer_main, prefer_branch]	1	[]
+macro	8	[main]	1	[10]
+macro	10	[main]	1	[8]
+schema	11	[main, both]	1	[12, 13]
+table	1	[main, both]	3	[]
+table	2	[main]	2	[]
+table	3	[main]	3	[]
+table	4	[main]	1	[]
+table	5	[main, prefer_main, prefer_branch]	3	[]
+table	12	[main]	1	[]
+view	7	[main]	1	[9]
+view	9	[main]	1	[7]
+
+# every entry that has a conflict takes main, with those that need it beside them
+statement ok
+SET VARIABLE answers = (SELECT map_from_entries(list((entry_id, 'main'))) FROM (SELECT DISTINCT
+    unnest(list_append(tables_in_same_snapshots, table_id)) AS entry_id FROM ducklake_merge_conflicts('dl', 'dev')))
+
+# main is no answer where a snapshot wrote a file for a table its list does not name: the list, emptied by hand
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = NULL WHERE branch_id = 1 AND snapshot_id = 22
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => getvariable('answers'))
+----
+Cannot merge branch "dev" yet, table 1 cannot take main: snapshot 22 of the branch changed a file without listing it
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inlined_delete:1' WHERE branch_id = 1 AND snapshot_id = 22
+
+query ITT
+SELECT count(*), list(changes) FILTER (WHERE cardinality(changes) > 0),
+    list_sort(list_distinct(flatten(list(resolved['main']))))
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => getvariable('answers'))
+----
+24	[{inlined_insert=[6]}]	[1, 10, 11, 12, 13, 2, 3, 4, 5, 7, 8, 9]
+
+# main reads as before, the rows of the one table without a conflict beside
+query IIIIII
+SELECT (SELECT count(*) FROM dl.altered), (SELECT count(*) FROM dl.both), (SELECT count(*) FROM dl.of_main),
+    (SELECT count(*) FROM dl.rows WHERE s = 'main'), (SELECT count(*) FROM dl.rows), (SELECT count(*) FROM dl.kept)
+----
+22	22	22	2	22	23
+
+query TTI
+SELECT (SELECT side FROM dl.v), dl.m(), (SELECT i + j FROM dl.s.t)
+----
+main	main	18
+
+query TT
+SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY ALL
+----
+main	altered
+main	both
+main	kept
+main	of_main
+main	rows
+s	t
+
+# neither an inlined data table nor a data file of the branch is left for them
+query II
+SELECT table_id, branch_id FROM meta.ducklake_inlined_data_tables ORDER BY ALL
+----
+1	0
+1	0
+2	0
+3	0
+3	0
+4	0
+4	0
+5	0
+6	0
+17	0
+
+query II
+SELECT table_id, count(*) FROM meta.ducklake_data_file GROUP BY ALL ORDER BY ALL
+----
+1	1
+2	1
+3	1
+4	1
+5	1
+6	1
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', dry_run => true, cleanup_all => true)
+----
+0
+
+include test/template/branch_write_invariants.test_template
+
+# main goes on with each of them
+foreach name altered of_main
+
+statement ok
+INSERT INTO dl.{name} (i) VALUES (200)
+
+endloop
+
+statement ok
+CHECKPOINT dl
+
+query IIII
+SELECT (SELECT count(*) FROM dl.altered), (SELECT count(*) FROM dl.of_main), (SELECT count(*) FROM dl.rows),
+    (SELECT count(*) FROM dl.kept)
+----
+23	23	22	23

@@ -1,0 +1,245 @@
+# name: test/sql/branches/branch_rebase_resolve_schemas.test
+# description: a rebase takes answers for tables, views, macros and schemas and keeps the inlined rows of the branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the table takes the id 1, the view 2 and the macro 3
+statement ok
+CREATE TABLE dl.x (i INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.x VALUES (1, 'fork')
+
+statement ok
+CREATE VIEW dl.v AS SELECT 'fork' AS side
+
+statement ok
+CREATE MACRO dl.m() AS 'fork'
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the schema 4 of the branch holds inlined rows, a data file, a view, a macro and a schema with inlined rows
+statement ok
+CREATE SCHEMA dev.s
+
+statement ok
+CREATE TABLE dev.s.t (i INTEGER)
+
+statement ok
+INSERT INTO dev.s.t VALUES (1), (2)
+
+statement ok
+DELETE FROM dev.s.t WHERE i = 1
+
+statement ok
+CREATE TABLE dev.s.f AS SELECT i FROM range(50) r(i)
+
+statement ok
+DELETE FROM dev.s.f WHERE i = 7
+
+statement ok
+CREATE VIEW dev.s.w AS SELECT * FROM dev.s.t
+
+statement ok
+CREATE MACRO dev.s.n(x) AS x * 2
+
+statement ok
+CREATE SCHEMA dev.s.child
+
+statement ok
+CREATE TABLE dev.s.child.t (i INTEGER)
+
+statement ok
+INSERT INTO dev.s.child.t VALUES (77)
+
+statement ok
+INSERT INTO dev.x VALUES (2, 'dev')
+
+statement ok
+CREATE OR REPLACE VIEW dev.v AS SELECT 'dev' AS side
+
+statement ok
+CREATE OR REPLACE MACRO dev.m() AS 'dev'
+
+statement ok
+DETACH dev
+
+statement ok
+CREATE SCHEMA dl.s
+
+statement ok
+CREATE TABLE dl.s.other (i INTEGER)
+
+statement ok
+INSERT INTO dl.s.other VALUES (9)
+
+statement ok
+UPDATE dl.x SET s = 'main' WHERE i = 1
+
+statement ok
+CREATE OR REPLACE VIEW dl.v AS SELECT 'main' AS side
+
+statement ok
+CREATE OR REPLACE MACRO dl.m() AS 'main'
+
+query TITTTTT
+SELECT unit, table_id, table_name, branch_change, main_change, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+macro	3	m	dropped_scalar_macro	dropped_scalar_macro	[main]	[12]
+macro	12	m	created_scalar_macro	created_scalar_macro	[main]	[3]
+schema	4	NULL	created_schema	created_schema	[main, both]	[5, 6, 7, 8, 9, 10]
+table	1	x	inlined_insert	inlined_delete	[main, both]	[]
+view	2	v	dropped_view	dropped_view	[main]	[11]
+view	11	v	created_view	created_view	[main]	[2]
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main', 3: 'main', 12: 'main', 4: 'both'})
+----
+Cannot rebase branch "dev", view 2 cannot take main alone: snapshot 17 of the branch also changed view 11, which has no answer 'main'
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'main', 11: 'main', 3: 'main', 12: 'main', 4: 'both'})
+----
+5	12	{}	NULL	{both=[4]}
+6	13	{tables_created=[s.t]}	NULL	{}
+7	14	{inlined_insert=[5]}	NULL	{}
+8	15	{inlined_delete=[5]}	NULL	{}
+9	16	{tables_created=[s.f], tables_inserted_into=[6]}	NULL	{}
+10	17	{inlined_delete=[6]}	NULL	{}
+11	18	{views_created=[s.w]}	NULL	{}
+12	19	{scalar_macros_created=[s.n]}	NULL	{}
+13	20	{schemas_created=[s.child]}	NULL	{}
+14	21	{tables_created=[s.child.t]}	NULL	{}
+15	22	{inlined_insert=[10]}	NULL	{}
+16	23	{inlined_insert=[1]}	NULL	{both=[1]}
+17	24	{}	NULL	{main=[2, 11]}
+18	25	{}	NULL	{main=[3, 12]}
+
+query T
+SELECT changes FROM ducklake_snapshots('dl') ORDER BY snapshot_id DESC LIMIT 1
+----
+{branches_created=[dev], branches_dropped=[dev], tables_resolved_main=[2, 3, 11, 12], tables_resolved_both=[1, 4]}
+
+# the inlined data tables of the branch move with its snapshots
+query IIII
+SELECT table_id, schema_version, begin_snapshot, branch_id FROM meta.ducklake_inlined_data_tables ORDER BY ALL
+----
+1	1	1	0
+1	17	23	2
+5	10	14	2
+10	16	22	2
+14	5	7	0
+
+# what the branch made in its schema stands in the one of main
+query IITII
+SELECT schema_id, parent_schema_id, schema_name, begin_snapshot, branch_id FROM meta.ducklake_schema ORDER BY ALL ASC
+----
+0	NULL	main	0	0
+9	13	child	20	2
+13	NULL	s	6	0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query TT
+SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY ALL
+----
+child	t
+main	x
+s	f
+s	other
+s	t
+
+query TTTTT
+SELECT (SELECT list(i) FROM dev.s.t), (SELECT count(*) FROM dev.s.f), (SELECT list(i) FROM dev.s.other),
+    (SELECT list(i) FROM dev.s.child.t), (SELECT list(i) FROM dev.s.w)
+----
+[2]	49	[9]	[77]	[2]
+
+query ITTTI
+SELECT i, s, (SELECT side FROM dev.v), dev.m(), dev.s.n(4) FROM dev.x ORDER BY i
+----
+1	main	main	main	8
+2	dev	main	main	8
+
+# a replayed snapshot reads the inlined rows it had
+query I
+FROM dev.s.t AT (VERSION => 14) ORDER BY i
+----
+1
+2
+
+# the branch goes on with the tables of both sides, main stays as it is
+statement ok
+INSERT INTO dev.s.t VALUES (3)
+
+statement ok
+INSERT INTO dev.s.other VALUES (10)
+
+query TT
+SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY ALL
+----
+main	x
+s	other
+
+# nothing is left to answer when the branch merges, the inlined rows of a table it created have to be flushed for that
+query TTI
+SELECT schema_name, table_name, rows_flushed FROM ducklake_flush_inlined_data('dev') ORDER BY ALL
+----
+main	x	1
+s	other	1
+s	t	3
+s.child	t	1
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+statement ok
+DETACH dev
+
+query II
+SELECT count(*), count(conflict) FROM ducklake_merge_branch('dl', 'dev')
+----
+17	0
+
+query TTTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.s.t), (SELECT count(*) FROM dl.s.f),
+    (SELECT list(i ORDER BY i) FROM dl.s.other), (SELECT list(i) FROM dl.s.child.t), (SELECT count(*) FROM dl.s.w)
+----
+[2, 3]	49	[9, 10]	[77]	2
+
+query ITTTI
+SELECT i, s, (SELECT side FROM dl.v), dl.m(), dl.s.n(4) FROM dl.x ORDER BY i
+----
+1	main	main	main	8
+2	dev	main	main	8
+
+# no inlined data table of the branch is left
+query II
+SELECT table_id, branch_id FROM meta.ducklake_inlined_data_tables ORDER BY ALL
+----
+1	0
+14	0
+
+include test/template/branch_write_invariants.test_template

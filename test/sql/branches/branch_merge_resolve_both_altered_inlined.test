@@ -1,0 +1,141 @@
+# name: test/sql/branches/branch_merge_resolve_both_altered_inlined.test
+# description: the answer both for a table that both sides altered and that the branch wrote inlined rows for
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_both_altered_inlined.test_template
+
+# main cannot read inlined rows that the branch wrote behind its own change of the columns
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	[main, both]
+2	[main]
+3	[main]
+4	[main, both]
+5	[main, both]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'both', 3: 'main', 4: 'both', 5: 'both'})
+----
+Cannot merge branch "dev" yet, table 2 cannot take both: the branch wrote inlined rows behind its own change of the columns, flush them on the branch first
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'main', 3: 'prefer_main', 4: 'both', 5: 'both'})
+----
+Cannot merge branch "dev" yet, table 3 cannot take prefer_main: the branch wrote inlined rows behind its own change of the columns, flush them on the branch first
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'prefer_branch', 3: 'main', 4: 'both', 5: 'both'})
+----
+Cannot rebase branch "dev" yet, table 2 cannot take prefer_branch: the branch wrote inlined rows behind its own change of the columns, flush them on the branch first
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'main', 3: 'main', 4: 'both', 5: 'both'})
+----
+11	22	{inlined_insert=[1]}	NULL	{both=[1]}
+12	23	{inlined_delete=[1]}	NULL	{both=[1]}
+13	24	{}	NULL	{main=[3]}
+14	25	{}	NULL	{main=[3]}
+15	26	{tables_altered=[1]}	NULL	{both=[1]}
+16	27	{}	NULL	{main=[2]}
+17	28	{}	NULL	{main=[3]}
+18	29	{tables_altered=[4]}	NULL	{both=[4]}
+19	30	{tables_altered=[5]}	NULL	{both=[5]}
+20	31	{}	NULL	{main=[2]}
+21	32	{}	NULL	{main=[3]}
+22	33	{inlined_insert=[4]}	NULL	{both=[4]}
+23	34	{inlined_insert=[5]}	NULL	{both=[5]}
+
+query ITI
+SELECT i, t, m FROM dl.ahead ORDER BY i
+----
+1	fork	7
+2	fork	7
+3	main	30
+4	dev	7
+
+foreach name behind across
+
+query ITI
+SELECT i, s, m FROM dl.{name} ORDER BY i
+----
+1	fork	7
+2	fork	7
+3	main	30
+
+endloop
+
+foreach name noted filled
+
+query ITI
+SELECT i, s, m FROM dl.{name} ORDER BY i
+----
+1	fork	7
+2	fork	7
+3	main	30
+6	dev	7
+
+endloop
+
+query TT
+SELECT table_name, comment FROM duckdb_tables() WHERE database_name = 'dl' AND comment IS NOT NULL
+----
+noted	of dev
+
+# the replayed snapshot in front of the change of the branch has both rows and the old name
+query ITI
+SELECT i, s, m FROM dl.ahead AT (VERSION => 22) ORDER BY i
+----
+1	fork	7
+2	fork	7
+3	main	30
+4	dev	7
+5	dev	7
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+INSERT INTO dl.filled (i) VALUES (9)
+
+query ITI
+FROM dl.filled WHERE i = 9
+----
+9	default	7
+
+# a flush writes the rows of main and of the branch under the columns of each
+query TI
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('dl') ORDER BY ALL
+----
+across	3
+ahead	5
+behind	3
+filled	5
+noted	4
+
+query ITI
+SELECT i, t, m FROM dl.ahead ORDER BY i
+----
+1	fork	7
+2	fork	7
+3	main	30
+4	dev	7
+
+query ITI
+SELECT i, s, m FROM dl.noted ORDER BY i
+----
+1	fork	7
+2	fork	7
+3	main	30
+6	dev	7
