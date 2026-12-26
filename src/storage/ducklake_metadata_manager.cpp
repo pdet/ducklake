@@ -2399,7 +2399,8 @@ DuckLakeMergedRewrite DuckLakeMetadataManager::ReadRewriteFiles(QueryResult &res
 	return rewrite;
 }
 
-string DuckLakeMetadataManager::EndedLaterRowFilesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot) {
+string DuckLakeMetadataManager::EndedLaterRowFilesQuery(const DuckLakeBranchChain &rows, idx_t added_by,
+                                                        idx_t after_snapshot) {
 	return StringUtil::Format(R"(
 SELECT ended.data_file_id, ended.snapshot_id
 FROM {METADATA_CATALOG}.ducklake_file_visibility ended
@@ -2407,9 +2408,8 @@ JOIN {METADATA_CATALOG}.ducklake_file_visibility added
     ON added.data_file_id = ended.data_file_id AND added.is_delete = FALSE
 JOIN {METADATA_CATALOG}.ducklake_data_file file ON file.data_file_id = ended.data_file_id
 WHERE %s AND ended.is_delete = TRUE AND ended.snapshot_id > %llu
-  AND NOT %s AND file.partial_max > %llu;)",
-	                          ChainConjunct(rows, "ended", "snapshot_id"), after_snapshot,
-	                          ChainConjunct(rows, "added", "snapshot_id"), after_snapshot);
+  AND added.branch_id = %llu AND file.partial_max > %llu;)",
+	                          ChainConjunct(rows, "ended", "snapshot_id"), after_snapshot, added_by, after_snapshot);
 }
 
 string DuckLakeMetadataManager::MergedInlinedFileChangesQuery(const Identifier &deletion_table,
