@@ -2396,6 +2396,7 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	// the renames of the first batch commit before the copies, so the copies see every commit a rename waited for
 	string from_version = from_dev1 ? "2.0-dev1" : "1.1";
 	auto layout = ProbeV2_0Layout();
+	VerifyV2_0BranchSnapshots();
 	VerifyV2_0RowCompanions(layout.rows);
 	VerifyV2_0InlinedStep(layout, from_version);
 	auto rename_query = V2_0SnapshotRenameSql(layout.additions) + V2_0FileRenameSql(layout.ranges);
@@ -3012,6 +3013,26 @@ void DuckLakeMetadataManager::VerifyV2_0InlinedStep(const V2_0Layout &layout, co
 			transaction.ReleaseMetadataTransaction();
 		}
 		throw;
+	}
+}
+
+void DuckLakeMetadataManager::VerifyV2_0BranchSnapshots() {
+	if (!HasMetadataColumn("ducklake_snapshot", "branch_id") ||
+	    !HasMetadataColumn("ducklake_snapshot_changes_old", "branch_id")) {
+		return;
+	}
+	// a branch that committed always keeps its newest snapshot
+	auto probe = Query(R"(SELECT COUNT(*) FROM {METADATA_CATALOG}.ducklake_snapshot_changes_old
+WHERE branch_id IN (SELECT branch_id FROM {METADATA_CATALOG}.ducklake_branch)
+  AND branch_id NOT IN (SELECT branch_id FROM {METADATA_CATALOG}.ducklake_snapshot);)");
+	probe->ThrowIfError("Failed to probe the snapshots of the branches of DuckLake: ");
+	for (auto &row : *probe) {
+		if (row.GetValue<int64_t>(0) > 0) {
+			throw InvalidInputException("Cannot migrate this DuckLake catalog: an older client copied the snapshots of "
+			                            "a branch to main. Restore a backup of the catalog, or set their branch_id in "
+			                            "ducklake_snapshot as in ducklake_snapshot_changes_old and attach again with "
+			                            "the migration");
+		}
 	}
 }
 

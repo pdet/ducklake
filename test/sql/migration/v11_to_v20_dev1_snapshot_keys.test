@@ -287,6 +287,13 @@ DELETE FROM meta.ducklake_snapshot WHERE snapshot_id = 6 AND branch_id = 0
 statement ok
 DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 6 AND branch_id = 0
 
+# a dropped branch leaves a row in the changes alone
+statement ok
+CALL ducklake_create_branch('dl', 'gone')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'gone')
+
 # one table alone moves back too
 foreach table ducklake_snapshot ducklake_snapshot_changes
 
@@ -319,3 +326,25 @@ FROM meta.ducklake_snapshot JOIN meta.ducklake_snapshot_changes USING (snapshot_
 6	inserted_into_table:1
 
 endloop
+
+# an older client that stopped behind its copy of the snapshots gave the commit of the branch to main
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 0 WHERE branch_id = 1
+
+statement ok
+ALTER TABLE meta.ducklake_snapshot_changes RENAME TO ducklake_snapshot_changes_old
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
+
+statement ok
+SET ducklake_max_retry_count = 0
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE)
+----
+an older client copied the snapshots of a branch to main
