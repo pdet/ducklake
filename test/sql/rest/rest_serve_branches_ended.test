@@ -1,0 +1,167 @@
+# name: test/sql/rest/rest_serve_branches_ended.test
+# description: A branch that a server attached for its clients ends under them, they read that and attach again
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+SET VARIABLE lake_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+
+set variable lake_uri <variable:lake_uri>
+
+# the prefix that a client of dev is led to, and what a request without the token of the branch gets there
+statement ok
+CREATE MACRO prefix_of_dev() AS TABLE SELECT response->>'$.overrides.prefix'
+FROM ducklake_rest_request('{lake_uri}', 'GET', '/v1/config?catalog=lake&branch=dev&serve_branch=true', '')
+
+statement ok
+CREATE MACRO metadata_at(prefix) AS TABLE
+SELECT status, regexp_replace(response->>'$.error.message', '[0-9a-f]{32}', 'N') AS message
+FROM ducklake_rest_request('{lake_uri}', 'GET', '/v1/' || prefix || '/metadata', '')
+
+statement ok
+ATTACH 'ducklake:rest:{lake_uri}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+# a rebase, a reset and a new creation give the name to another branch, the row of the open transaction lands in none
+foreach ended_by rebase reset create
+
+statement ok
+SET VARIABLE dev_prefix = (FROM prefix_of_dev())
+
+statement ok client
+BEGIN
+
+statement ok client
+INSERT INTO dev.t VALUES (20)
+
+onlyif ended_by=rebase
+statement ok
+CALL ducklake_rebase_branch('lake', 'dev')
+
+onlyif ended_by=reset
+statement ok
+CALL ducklake_reset_branch('lake', 'dev', version => 2)
+
+onlyif ended_by=create
+statement ok
+CALL ducklake_drop_branch('lake', 'dev');
+CALL ducklake_create_branch('lake', 'dev')
+
+query II
+SELECT status, message FROM metadata_at(getvariable('dev_prefix'))
+----
+400	The branch "dev" that DuckLake "lake@dev" is attached at was reset: detach and attach it again
+
+statement error client
+COMMIT
+----
+The branch "dev" that DuckLake "lake@dev" is attached at was reset: detach and attach it again
+
+statement error client
+FROM dev.t
+----
+The branch "dev" that DuckLake "lake@dev" is attached at was reset: detach and attach it again
+
+statement ok
+ATTACH OR REPLACE 'ducklake:rest:{lake_uri}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the rebased branch keeps the row that landed
+onlyif ended_by=rebase
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10]
+
+skipif ended_by=rebase
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1]
+
+endloop
+
+# behind a drop there is no branch to attach at
+statement ok
+SET VARIABLE dev_prefix = (FROM prefix_of_dev())
+
+statement ok client
+BEGIN
+
+statement ok client
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+CALL ducklake_drop_branch('lake', 'dev')
+
+query II
+SELECT status, message FROM metadata_at(getvariable('dev_prefix'))
+----
+400	The branch "dev" that DuckLake "lake@dev" is attached at was dropped
+
+statement error client
+COMMIT
+----
+The branch "dev" that DuckLake "lake@dev" is attached at was dropped
+
+statement error client
+FROM dev.t
+----
+The branch "dev" that DuckLake "lake@dev" is attached at was dropped
+
+statement error
+ATTACH OR REPLACE 'ducklake:rest:{lake_uri}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+----
+No branch with the name "dev" exists
+
+# the branch ends between the answer that has its prefix and the first request there
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+SET VARIABLE dev_prefix = (FROM prefix_of_dev())
+
+statement ok
+CALL ducklake_rebase_branch('lake', 'dev')
+
+# a prefix has the id and the digest of one branch, dev has the id 6 and the digest below is that of an empty token
+query II
+SELECT status, message
+FROM (FROM metadata_at(getvariable('dev_prefix'))
+      UNION ALL FROM metadata_at('lake~6~d41d8cd98f00b204e9800998ecf8427e')
+      UNION ALL FROM metadata_at('lake~7~d41d8cd98f00b204e9800998ecf8427e')
+      UNION ALL FROM metadata_at('lake~0~d41d8cd98f00b204e9800998ecf8427e')
+      UNION ALL FROM metadata_at('lake~d41d8cd98f00b204e9800998ecf8427e'))
+ORDER BY ALL
+----
+400	No branch of the DuckLake that is served under "lake" has the prefix "lake~5~N": detach the catalog and attach it again under "lake" with the name of the branch
+400	No branch of the DuckLake that is served under "lake" has the prefix "lake~6~N": detach the catalog and attach it again under "lake" with the name of the branch
+400	No branch of the DuckLake that is served under "lake" has the prefix "lake~7~N": detach the catalog and attach it again under "lake" with the name of the branch
+404	The server serves no catalog under the prefix "lake~0~N"
+404	The server serves no catalog under the prefix "lake~N"
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract('{lake_uri}', '^(.*://[^/]+)', 1))
