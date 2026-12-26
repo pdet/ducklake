@@ -109,10 +109,10 @@ struct DuckLakeRESTCommitGroup {
 //! The state of a single REST request, which runs in its own transaction on the served catalog
 class DuckLakeRESTRequest : public DuckLakeRESTRequestContext {
 public:
-	//! Throws if the catalog is a REST client at a branch or is attached at another branch than the one it is served at
-	DuckLakeRESTRequest(DatabaseInstance &db, const string &catalog_name,
-	                    DuckLakeRESTRequestContext request_context = DuckLakeRESTRequestContext());
+	DuckLakeRESTRequest(DatabaseInstance &db, DuckLakeRESTRequestContext request_context);
 
+	//! Throws if the catalog is a REST client at a branch or is attached at another branch than the one it is served at
+	void Begin(const string &catalog_name);
 	DuckLakeMetadataManager &GetMetadataManager();
 	//! The snapshot of a request: the snapshot, the snapshot with the id, or the latest snapshot if both are absent
 	DuckLakeSnapshot GetSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id);
@@ -124,8 +124,8 @@ public:
 	//! The attach of a branch that the server made, released behind the transaction
 	shared_ptr<AttachedDatabase> attached_branch;
 	Connection connection;
-	DuckLakeCatalog *catalog;
-	DuckLakeTransaction *transaction;
+	DuckLakeCatalog *catalog = nullptr;
+	DuckLakeTransaction *transaction = nullptr;
 	//! The content type of the response, set by the endpoint if it is not JSON
 	string content_type = "application/json";
 	//! Whether the request published its changes: a failed commit only runs again if it published nothing

@@ -129,9 +129,11 @@ void DuckLakeRESTCommitQueue::Submit(DuckLakeRESTPendingCommit &commit, idx_t ho
 //===--------------------------------------------------------------------===//
 // Request
 //===--------------------------------------------------------------------===//
-DuckLakeRESTRequest::DuckLakeRESTRequest(DatabaseInstance &db, const string &catalog_name,
-                                         DuckLakeRESTRequestContext request_context)
+DuckLakeRESTRequest::DuckLakeRESTRequest(DatabaseInstance &db, DuckLakeRESTRequestContext request_context)
     : DuckLakeRESTRequestContext(std::move(request_context)), connection(db) {
+}
+
+void DuckLakeRESTRequest::Begin(const string &catalog_name) {
 	connection.BeginTransaction();
 	auto &context = *connection.context;
 	auto &entry = Catalog::GetCatalog(context, Identifier(catalog_name));
@@ -246,34 +248,39 @@ idx_t DuckLakeRESTBranches::ParsePrefix(const string &prefix, string &suffix) {
 static shared_ptr<AttachedDatabase> AttachBranch(DuckLakeCatalog &catalog, idx_t metadata_oid, idx_t branch_id,
                                                  const string &suffix) {
 	Connection connection(catalog.GetDatabase());
-	connection.BeginTransaction();
 	auto &context = *connection.context;
-	auto branches = DuckLakeTransaction::Get(context, catalog).GetBranches();
-	auto branch = DuckLakeBranchChain::FindBranch(branches, branch_id);
-	if (!branch) {
+	string branch_name;
+	context.RunFunctionInTransaction([&]() {
+		auto branches = DuckLakeTransaction::Get(context, catalog).GetBranches();
+		auto branch = DuckLakeBranchChain::FindBranch(branches, branch_id);
+		if (branch) {
+			branch_name = branch->name;
+		}
+	});
+	if (branch_name.empty()) {
 		return nullptr;
 	}
-	// one metadata transaction at a time, a connection pool can have no room for a second one
-	connection.Commit();
-	connection.BeginTransaction();
 	context.GetContext().GetRegisteredState().GetOrCreate<DuckLakeServedBranchState>(
-	    DuckLakeServedBranchState::KEY, catalog, branch->name, metadata_oid);
+	    DuckLakeServedBranchState::KEY, catalog, branch_name, metadata_oid);
 	AttachInfo info;
-	info.name = Identifier(catalog.GetName().GetIdentifierName() + "@" + branch->name);
+	info.name = Identifier(catalog.GetName().GetIdentifierName() + "@" + branch_name);
 	AttachOptions options(DBConfig::GetConfig(context).options);
 	options.db_type = "ducklake";
-	auto result = catalog.GetDatabase().CreateAttachedDatabase(context, info, options);
-	// a detached database closes with its last reference
-	result->MarkDetached(DatabaseCloseAction::SKIP_CHECKPOINT);
-	result->Initialize(context);
-	result->FinalizeLoad(context);
-	// the token differs in another DuckLake, with another data path and for a branch that has the name since a reset
-	auto &branch_catalog = result->GetCatalog().Cast<DuckLakeCatalog>();
-	auto token = branch_catalog.GetCatalogToken(DuckLakeTransaction::Get(context, branch_catalog));
-	if (suffix != DuckLakeRESTBranches::PrefixSuffix(branch_id, token)) {
-		return nullptr;
-	}
-	connection.Commit();
+	shared_ptr<AttachedDatabase> result;
+	// a transaction of its own, a connection pool can have no room for two metadata transactions at a time
+	context.RunFunctionInTransaction([&]() {
+		auto attached = catalog.GetDatabase().CreateAttachedDatabase(context, info, options);
+		// a detached database closes with its last reference
+		attached->MarkDetached(DatabaseCloseAction::SKIP_CHECKPOINT);
+		attached->Initialize(context);
+		attached->FinalizeLoad(context);
+		// another DuckLake, another data path and a branch that has the name since a reset have another token
+		auto &branch_catalog = attached->GetCatalog().Cast<DuckLakeCatalog>();
+		auto token = branch_catalog.GetCatalogToken(DuckLakeTransaction::Get(context, branch_catalog));
+		if (suffix == DuckLakeRESTBranches::PrefixSuffix(branch_id, token)) {
+			result = std::move(attached);
+		}
+	});
 	return result;
 }
 
@@ -529,8 +536,10 @@ int32_t DuckLakeRESTServer::HandleRequest(const RESTRoute &route, optional_ptr<c
 void DuckLakeRESTServer::RunRequest(const ServedCatalog &served, const DuckLakeRESTRequestContext &context,
                                     const std::function<string(DuckLakeRESTRequest &)> &endpoint, string &response,
                                     string &content_type, DuckLakeCommitOutcome &outcome) {
-	DuckLakeRESTRequest request(*served.db, served.catalog_name, context);
+	DuckLakeRESTRequest request(*served.db, context);
 	try {
+		// the file of a detached database can break if its last transaction ends while an error unwinds the stack
+		request.Begin(served.catalog_name);
 		response = endpoint(request);
 		// a request at a branch that read no head checks its branch as the head read does
 		if (request.connection.HasActiveTransaction() && request.catalog->OnBranch() &&
