@@ -35,7 +35,8 @@ operation Config {
         branch_name: String
 
         /// Whether a catalog at `main` returns the prefix of the branch, `400` if the DuckLake has no such branch.
-        /// The response is the one of `main` if the server does not serve the branches of the catalog.
+        /// The response is the one of `main` if the server does not serve the branches of the catalog, and a `501` if
+        /// the catalog is on another server.
         @httpQuery("serve_branch")
         serve_branch: Boolean
     }

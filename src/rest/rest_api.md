@@ -99,9 +99,9 @@ client names the branch in its `config` and gets the prefix of the branch, `<pre
 digest of its `catalog_token`. The first request under that prefix attaches the branch in the server, on the metadata
 database and with the data path of the served catalog. No list of databases shows the attachment, no statement finds it,
 and the texts of errors name it `<catalog>@<branch>`. A prefix of `main` keeps at most 32 of them, a branch that was let
-go is attached again by its next request, and they end when the prefix of `main` is stopped or served again. A proxy
-that selects requests by their prefix has to pass those of the branches as well. A catalog that is on another server, at
-a snapshot or attached with `READ_ONLY` serves `main` alone.
+go is attached again by its next request, and they end when the served catalog is attached again and when the prefix of
+`main` is stopped or served again. A proxy that selects requests by their prefix has to pass those of the branches as
+well. A catalog that is on another server, at a snapshot or attached with `READ_ONLY` serves `main` alone.
 
 A branch can also be served by hand: a catalog that is attached with `BRANCH` in the database of the server is served by
 its name, under a prefix of its own. Clients of `main` are not led to such a prefix, the operator tells it to them.
@@ -130,10 +130,10 @@ at a snapshot, one with `READ_ONLY`, or one whose metadata catalog reads at READ
 `main`. The tables `files`, `insertions` and `deletions` end with the columns of the members that only a catalog at a
 branch sets (see [Arrow](#arrow)). The inlined rows of a `scan` and of `insertions` have no end snapshot.
 
-The commits of `main` and of a branch served by hand wait in two queues and meet at the id counters, where the later
+The commits of `main` and of a branch served by hand wait in two queues and meet at the id counters, where the later one
 is retried with the retry settings of its client (see [Commit scheduling](#commit-scheduling)). With the default retry
-count a commit at a branch can fail after its retries while clients of `main` commit in a row, with a `409` that names
-the `ducklake_max_retry_count` setting. The server writes a delete file that carries snapshots again when the commit
+count a commit at such a branch can fail after its retries while clients of `main` commit in a row, with a `409` that
+names the `ducklake_max_retry_count` setting. The server writes a delete file that carries snapshots again when a commit
 gets another snapshot than the client expected. Such a commit leaves the file that the server wrote whenever it then
 fails for good: for example when its retry count is used up at the id counters, or when a compaction, a drop, a reset,
 a merge or a rebase of its branch, or a delete of another writer on its data file, lands between two of its attempts.
@@ -181,7 +181,7 @@ attached and served again.
 
 ### Commit scheduling
 
-The requests of `commit_transaction` and `group_commit_transaction` for the same attached catalog wait in one queue within the server process and run one at a time. The queue is shared across URL prefixes and listeners that serve that catalog. A branch that the server attaches waits in the queue of `main`. The metadata transaction of a commit starts when it is its turn, so it sees earlier publications.
+The requests of `commit_transaction` and `group_commit_transaction` for the same attached catalog wait in one queue within the server process and run one at a time. The queue is shared across URL prefixes and listeners that serve that catalog. The commits of a branch that the server attaches wait in the queue of `main`. The metadata transaction of a commit starts when it is its turn, so it sees earlier publications.
 
 The commit at the front of the queue runs next. A `commit_transaction` runs alone and publishes a snapshot of its own. One that merges or rebases a branch also makes the plan again and writes the files that it changes, while the commits behind it wait. A `group_commit_transaction` that only appends rows or files runs together with the other such requests in the queue, also those behind requests that cannot join: they are published as one snapshot. A group has at most 256 requests. Its requests came in through the same listener and prefix, which was served at the same [branch](#branches) when each came in, and ask for the same response format (Arrow or JSON). Requests that differ in one of these wait for a group of their own. The responses of a group return the same snapshot, which has the commit information of the first of its requests. Conflicts of a group are checked against the oldest snapshot that one of its transactions started from. If the group cannot commit, its commits run one by one.
 
@@ -195,7 +195,7 @@ A server whose catalog is on another server passes its commits on to that server
 
 Clients choose the endpoint with the `ducklake_rest_group_commit` setting. A plain `SET ducklake_rest_group_commit = true` changes it for all connections of the database. `SET SESSION` changes it for the connection only.
 
-Direct writers, Quack writers, maintenance calls, and separate attachments of the same metadata database do not participate in this queue. They can still cause metadata retries. When the server expires snapshots and has to retry that commit, the queue waits for the end of the retry.
+Direct writers, Quack writers, maintenance calls, and other attachments of the same metadata database do not participate in this queue. They can still cause metadata retries. When the server expires snapshots and has to retry that commit, the queue waits for the end of the retry.
 
 ### Publishing inline rows for a scan
 
@@ -357,7 +357,7 @@ Parameters in the URL (the other fields of the request are the JSON body):
 |-----------|----|------|-------------|
 | `catalog` | query | `string` | The name that the catalog is served under. The catalog of the server if it serves exactly one. |
 | `branch` | query | `string` | The branch that the client attaches the catalog at, absent for `main`. A catalog that is attached at a branch fails the request with a `400` unless it names that branch. A catalog at `main` reads it with `serve_branch` only. |
-| `serve_branch` | query | `bool` | Whether a catalog at `main` returns the prefix of the branch, `400` if the DuckLake has no such branch. The response is the one of `main` if the server does not serve the branches of the catalog. |
+| `serve_branch` | query | `bool` | Whether a catalog at `main` returns the prefix of the branch, `400` if the DuckLake has no such branch. The response is the one of `main` if the server does not serve the branches of the catalog, and a `501` if the catalog is on another server. |
 
 Request: no body.
 
