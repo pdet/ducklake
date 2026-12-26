@@ -1,0 +1,187 @@
+# A rebase and a merge that name the snapshot main is expected to be at, needs dl and {writer_catalog}
+statement ok
+CREATE TABLE dl.expected (i INTEGER)
+
+statement ok
+INSERT INTO dl.expected VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'expected')
+
+statement ok
+CALL ducklake_create_branch('dl', 'beside')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS on_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'expected', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO on_branch.expected VALUES (2)
+
+statement ok
+INSERT INTO on_branch.expected VALUES (3)
+
+statement ok
+DETACH on_branch
+
+statement ok caller
+SET VARIABLE head = (SELECT id FROM dl.current_snapshot())
+
+# main is at another snapshot when the call runs, a dry run tells as well
+statement error caller
+CALL ducklake_rebase_branch('dl', 'expected', expected_snapshot => getvariable('head') - 1)
+----
+<REGEX>:.*Main is at snapshot \d+, not the expected snapshot \d+.*
+
+statement error caller
+CALL ducklake_merge_branch('dl', 'expected', dry_run => true, expected_snapshot => getvariable('head') + 1)
+----
+<REGEX>:.*Main is at snapshot \d+, not the expected snapshot \d+.*
+
+# the plan stands on the snapshot of main that the transaction read, so the call fails with the newer one
+statement ok caller
+BEGIN
+
+statement ok caller
+SET VARIABLE head = (SELECT id FROM dl.current_snapshot())
+
+statement ok other
+INSERT INTO dl.expected VALUES (4)
+
+statement error caller
+CALL ducklake_merge_branch('dl', 'expected', expected_snapshot => getvariable('head') + 1)
+----
+<REGEX>:.*Main is at snapshot \d+, not the expected snapshot \d+.*
+
+statement ok caller
+ROLLBACK
+
+# main commits twice between the call of the rebase and its commit
+statement ok caller
+SET VARIABLE head = (SELECT id FROM dl.current_snapshot())
+
+statement ok caller
+BEGIN
+
+query I caller
+SELECT count(*)
+FROM ducklake_rebase_branch('dl', 'expected', expected_snapshot => getvariable('head'))
+----
+2
+
+statement ok other
+INSERT INTO dl.expected VALUES (5)
+
+statement ok other
+INSERT INTO dl.expected VALUES (6)
+
+statement error caller
+COMMIT
+----
+<REGEX>:.*attempting to rebase branch "expected" - but main is at snapshot \d+, not the expected snapshot \d+.*
+
+# the snapshot a dry run names holds for the dry run alone, so the rebase between two of them lands behind main
+statement ok caller
+SET VARIABLE head = (SELECT id FROM dl.current_snapshot())
+
+statement ok caller
+BEGIN
+
+query I caller
+SELECT count(*)
+FROM ducklake_rebase_branch('dl', 'expected', dry_run => true, expected_snapshot => getvariable('head'))
+----
+2
+
+statement ok caller
+CALL ducklake_rebase_branch('dl', 'expected')
+
+query I caller
+SELECT count(*)
+FROM ducklake_merge_branch('dl', 'beside', dry_run => true, expected_snapshot => getvariable('head'))
+----
+0
+
+statement ok other
+INSERT INTO dl.expected VALUES (7)
+
+statement ok caller
+COMMIT
+
+# main commits once between the call of the merge and its commit
+statement ok caller
+SET VARIABLE head = (SELECT id FROM dl.current_snapshot())
+
+statement ok caller
+BEGIN
+
+query I caller
+SELECT count(*)
+FROM ducklake_merge_branch('dl', 'expected', expected_snapshot => getvariable('head'))
+----
+2
+
+statement ok other
+INSERT INTO dl.expected VALUES (8)
+
+statement error caller
+COMMIT
+----
+<REGEX>:.*attempting to merge branch "expected" - but main is at snapshot \d+, not the expected snapshot \d+.*
+
+# a drop of the branch moves main as well and is told first
+statement ok caller
+SET VARIABLE head = (SELECT id FROM dl.current_snapshot())
+
+statement ok caller
+BEGIN
+
+statement ok caller
+CALL ducklake_merge_branch('dl', 'beside', expected_snapshot => getvariable('head'))
+
+statement ok other
+CALL ducklake_drop_branch('dl', 'beside')
+
+statement error caller
+COMMIT
+----
+attempting to merge branch with name beside - but another transaction has dropped, merged, rebased or reset it already
+
+# a commit of the branch joins the merge that names the new head and moves no snapshot the call returned
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS on_branch (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'expected', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok caller
+SET VARIABLE head = (SELECT id FROM dl.current_snapshot())
+
+statement ok caller
+BEGIN
+
+statement ok caller
+CREATE TEMP TABLE merged AS SELECT snapshot
+FROM ducklake_merge_branch('dl', 'expected', expected_snapshot => getvariable('head'))
+
+statement ok
+INSERT INTO on_branch.expected VALUES (9)
+
+statement ok caller
+COMMIT
+
+statement ok
+DETACH on_branch
+
+statement ok caller
+SET VARIABLE first_merged = (SELECT min(snapshot) FROM merged)
+
+query TT caller
+SELECT (SELECT list(i ORDER BY i) FROM dl.expected AT (VERSION => getvariable('first_merged'))),
+    (SELECT list(i ORDER BY i) FROM dl.expected AT (VERSION => getvariable('first_merged') + 1))
+----
+[1, 2, 4, 5, 6, 7, 8]	[1, 2, 3, 4, 5, 6, 7, 8]
+
+query II caller
+SELECT getvariable('first_merged') - getvariable('head'),
+    (SELECT id FROM dl.current_snapshot()) - getvariable('head')
+----
+1	4

@@ -49,5 +49,7 @@ include test/template/branch_named_files.test_template
 
 include test/template/branch_merge_named_files.test_template
 
+include test/template/branch_expected_snapshot.test_template
+
 statement ok
 DETACH dl

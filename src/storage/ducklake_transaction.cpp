@@ -1012,6 +1012,7 @@ void DuckLakeTransaction::Rollback() {
 	state->reset_branch_heads.clear();
 	state->merged_branches.clear();
 	state->rebased_branches.clear();
+	state->expected_main_snapshot = optional_idx();
 	state->picked_commits.clear();
 	state->picks_in_flight = 0;
 	pending_name_map_cache_invalidations.clear();
@@ -1142,6 +1143,16 @@ bool DuckLakeTransaction::CommitChangesMade() const {
 bool DuckLakeTransaction::ChangesMadeBesidesMerges() const {
 	return CommitChangesMade() || ExpiresSnapshotsOnCommit() || !config_option_undo.empty() || metadata_written ||
 	       removed_scheduled_files || HasPickedCommits();
+}
+
+void DuckLakeTransaction::ExpectMainSnapshot(idx_t snapshot_id, bool dry_run) {
+	auto head = GetSnapshot().snapshot_id;
+	if (head != snapshot_id) {
+		throw InvalidInputException("Main is at snapshot %d, not the expected snapshot %d", head, snapshot_id);
+	}
+	if (!dry_run) {
+		state->expected_main_snapshot = snapshot_id;
+	}
 }
 
 bool DuckLakeTransaction::ExpiresSnapshotsOnCommit() const {

@@ -592,6 +592,16 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	auto branches = DuckLakeMetadataManager::ReadBranches(*result);
 	auto continuing = ContinuingBranches(branches);
 	CheckBranchConflicts(branches, continuing);
+	if (expected_main_snapshot.IsValid() && expected_main_snapshot.GetIndex() != latest_snapshot.snapshot_id) {
+		// a transaction holds one merge or one rebase, the text holds the name of its branch
+		merge_refused = true;
+		const bool rebase = merged_branches.empty();
+		auto &branch = rebase ? rebased_branches.front() : merged_branches.front();
+		throw TransactionException("Transaction conflict - attempting to %s branch \"%s\" - but main is at snapshot "
+		                           "%d, not the expected snapshot %d",
+		                           DuckLakeBranchMerge::Verb(rebase), branch.name, latest_snapshot.snapshot_id,
+		                           expected_main_snapshot.GetIndex());
+	}
 	CheckBranchForksExist(context);
 	parent_records = ParentRecords(branches, parent_heads);
 	try {

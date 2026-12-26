@@ -143,6 +143,8 @@ struct DuckLakeMergeBranchData : public TableFunctionData {
 	bool dry_run = false;
 	//! Whether the transaction held another change when the statement was bound
 	bool changes_made = false;
+	//! The newest snapshot main is expected to have, unset if the caller names none
+	optional_idx expected_snapshot_id;
 	//! Whether the function rebases the branch, it merges the branch otherwise
 	bool rebase = false;
 };
@@ -152,7 +154,9 @@ static FunctionSignature ReplayBranchSignature() {
 	auto signature = FunctionSignature()
 	                     .AddPositionalOnly("catalog", LogicalType::VARCHAR)
 	                     .AddPositionalOnly("branch_name", LogicalType::VARCHAR);
-	signature.WithTypedKwargs("options", [](TypedKwargs &options) { options.Add("dry_run", LogicalType::BOOLEAN); });
+	signature.WithTypedKwargs("options", [](TypedKwargs &options) {
+		options.Add("dry_run", LogicalType::BOOLEAN).Add("expected_snapshot", LogicalType::BIGINT);
+	});
 	return signature;
 }
 
@@ -168,6 +172,7 @@ static unique_ptr<FunctionData> ReplayBranchBind(ClientContext &context, TableFu
 	}
 	auto result = make_uniq<DuckLakeMergeBranchData>(
 	    catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
+	result->expected_snapshot_id = DuckLakeTableFunctionUtil::GetSnapshotIdOption(input, "expected_snapshot");
 	result->rebase = rebase;
 	result->dry_run = DuckLakeTableFunctionUtil::GetBooleanOption(input, "dry_run", false);
 	if (!result->dry_run) {
@@ -219,6 +224,9 @@ static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_
 			row.push_back(snapshot.conflict.empty() ? Value(LogicalType::VARCHAR) : Value(snapshot.conflict));
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.rewritten_files)));
 			state.rows.push_back(std::move(row));
+		}
+		if (data.expected_snapshot_id.IsValid()) {
+			transaction.ExpectMainSnapshot(data.expected_snapshot_id.GetIndex(), data.dry_run);
 		}
 	}
 	DuckLakeBaseMetadataFunction::ScanRows(state.rows, state.offset, output);

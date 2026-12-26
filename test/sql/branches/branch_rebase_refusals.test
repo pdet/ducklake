@@ -54,11 +54,16 @@ CALL ducklake_rebase_branch('dl', 'nowhere', dry_run => NULL)
 ----
 The dry_run option must be a non-null boolean.
 
-# the function takes no argument but the dry run
 statement error
-CALL ducklake_rebase_branch('dl', 'nowhere', expected_snapshot => 2)
+CALL ducklake_rebase_branch('dl', 'nowhere', expected_snapshot => NULL)
 ----
-Invalid named parameter "expected_snapshot" for function ducklake_rebase_branch
+The expected_snapshot option must be a non-null integer.
+
+# a call that cannot run at all says so ahead of the snapshot of main
+statement error
+CALL ducklake_rebase_branch('dl', 'nowhere', expected_snapshot => 0)
+----
+A branch with the name "nowhere" does not exist
 
 statement error
 CALL ducklake_rebase_branch('dl', 'nowhere', version => 2)
@@ -108,6 +113,11 @@ query I
 SELECT count(*) FROM ducklake_rebase_branch('dl', 'made', dry_run => true)
 ----
 0
+
+statement error
+CALL ducklake_rebase_branch('dl', 'made', dry_run => true, expected_snapshot => 0)
+----
+Main is at snapshot 3, not the expected snapshot 0
 
 statement ok
 CALL ducklake_drop_branch('dl', 'made')
