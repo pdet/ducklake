@@ -1137,11 +1137,23 @@ SELECT table_id, table_name, snapshots FROM ducklake_tables_changed_since('dl', 
 statement ok
 CALL disable_logging()
 
+foreach catalog <variable:catalog_type>
+
 # for the changed tables of dev the listing stands behind the version rows of the tables
+skipif catalog=quack
 query I
 FROM logged_table_steps()
 ----
 [head, branches, head, steps, schemas, tables, branches]
+
+# where reads show concurrent commits the snapshots at the two ends of the side are looked up behind it
+onlyif catalog=quack
+query I
+FROM logged_table_steps()
+----
+[head, branches, head, steps, schemas, tables, branches, ends]
+
+endloop
 
 statement ok
 CALL truncate_duckdb_logs()
