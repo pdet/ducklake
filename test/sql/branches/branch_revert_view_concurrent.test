@@ -62,5 +62,44 @@ COMMENT ON VIEW lake.v IS 'later'
 statement ok con1
 COMMIT
 
+# snapshot 8 replaces a view, a CREATE OR REPLACE typed for the call would land over the comment behind it
+statement ok
+CREATE VIEW lake.v AS SELECT 1 AS i
+
+statement ok
+CREATE OR REPLACE VIEW lake.v AS SELECT 2 AS i
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_revert('lake', 8)
+
+statement ok con2
+COMMENT ON VIEW lake.v IS 'since'
+
+statement error con1
+COMMIT
+----
+attempting to drop view with index "5" - but another transaction has altered it
+
+# snapshot 10 drops it, another connection takes its name behind the call
+statement ok
+DROP VIEW lake.v
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_revert('lake', 10)
+
+statement ok con2
+CREATE TABLE lake.v (i INTEGER)
+
+statement error con1
+COMMIT
+----
+attempting to create view "v" in schema "main" - but this table has been created by another transaction already
+
 statement ok
 DETACH lake

@@ -60,7 +60,11 @@ public:
 		dialect = std::move(dialect_p);
 	}
 	bool HasColumnComments() const {
-		return has_column_comments;
+		return !comments_of_columns.empty();
+	}
+	//! The comments on its columns by their names in the query, a comment of NULL is none
+	const identifier_map_t<Value> &GetColumnComments() const {
+		return comments_of_columns;
 	}
 
 public:
@@ -81,7 +85,7 @@ private:
 	string query_sql;
 	string dialect = "duckdb";
 	LocalChange local_change;
-	bool has_column_comments;
+	identifier_map_t<Value> comments_of_columns;
 };
 
 } // namespace duckdb

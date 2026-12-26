@@ -188,19 +188,19 @@ CALL ducklake_revert('lake', 24)
 ----
 it holds the change dropped_table:6, CREATE TABLE .. AS FROM .. AT (VERSION => 23) writes its rows again
 
-# snapshot 26 comments on a view, which is no table
+# snapshot 26 creates a macro
 statement ok
 CREATE VIEW lake.w AS SELECT 1 AS i
 
 statement ok
-COMMENT ON VIEW lake.w IS 'a view'
+CREATE MACRO lake.m() AS 1
 
 statement error
 CALL ducklake_revert('lake', 26)
 ----
-it holds the change altered_view:12, only inserts, updates and deletes of rows, created tables, views and schemas, added
+it holds the change created_scalar_macro:"main"."m", only inserts, updates and deletes of rows, changes of views, created
 
-# the list is set by hand to name the view as a table
+# the list is set by hand to name a view as a table
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:12' WHERE snapshot_id = 26
 

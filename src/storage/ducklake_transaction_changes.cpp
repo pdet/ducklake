@@ -180,7 +180,8 @@ bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, 
 		      (StringUtil::StartsWith(entry, "inlined_insert:") || StringUtil::StartsWith(entry, "inlined_delete:"))) &&
 		    !(alters &&
 		      (StringUtil::StartsWith(entry, "altered_table:") || StringUtil::StartsWith(entry, "created_table:") ||
-		       StringUtil::StartsWith(entry, "created_view:") || StringUtil::StartsWith(entry, "created_schema:")))) {
+		       StringUtil::StartsWith(entry, "created_view:") || StringUtil::StartsWith(entry, "altered_view:") ||
+		       StringUtil::StartsWith(entry, "dropped_view:") || StringUtil::StartsWith(entry, "created_schema:")))) {
 			return true;
 		}
 		pos++;

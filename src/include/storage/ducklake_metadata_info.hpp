@@ -866,7 +866,7 @@ struct DuckLakePickedCommit {
 	optional_idx previous_branch_id;
 	//! Whether the call found the snapshot rows of the commit and of the snapshot before it
 	bool snapshots_found = false;
-	//! Whether the call runs an ALTER or a DROP
+	//! Whether the call runs an ALTER, a DROP or a CREATE
 	bool runs_alters = false;
 	//! Copies of the tables without each NOT NULL that the call takes away, its rows are written into them
 	map<TableIndex, shared_ptr<DuckLakeTableEntry>> open_tables;
