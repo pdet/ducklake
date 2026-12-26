@@ -899,8 +899,12 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 	}
 	// the sort key is set ahead of the renames, so they are taken back in it, the last one first
 	auto sort = to.GetSortData() ? *to.GetSortData() : DuckLakeSort();
-	for (auto rename = renames.rbegin(); rename != renames.rend(); rename++) {
-		sort.RenameColumn(rename->second.Name(), rename->first.Name());
+	try {
+		for (auto rename = renames.rbegin(); rename != renames.rend(); rename++) {
+			sort.RenameColumn(rename->second.Name(), rename->first.Name());
+		}
+	} catch (ParserException &) {
+		return refuse("changed the non-DuckDB sort key", "");
 	}
 	if ((from.GetSortData() ? *from.GetSortData() : DuckLakeSort()).fields != sort.fields) {
 		auto orders = DuckLakeCompactor::ParseSortOrders(sort);

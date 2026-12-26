@@ -136,7 +136,7 @@ a ASC NULLS_LAST, b ASC NULLS_LAST	NULL
 
 # another engine wrote the sort keys in its own dialect, one partition key on field s.i and one on a column that is gone
 statement ok
-UPDATE meta.ducklake_sort_expression SET dialect = 'spark'
+UPDATE meta.ducklake_sort_expression SET dialect = 'spark', expression = 'a DIV 2'
 
 statement ok
 UPDATE meta.ducklake_partition_column SET column_id = 5 WHERE transform = 'identity'
@@ -154,6 +154,12 @@ statement error
 CALL ducklake_revert('lake', 7)
 ----
 it changed the non-DuckDB sort key of table "t", which a revert does not undo
+
+# snapshot 16 renamed a column beside such a key
+statement error
+CALL ducklake_revert('lake', 16)
+----
+it changed the non-DuckDB sort key of table "n", which a revert does not undo
 
 # snapshot 13 took the key on the field away, snapshot 4 the other one
 foreach snapshot 13 4
