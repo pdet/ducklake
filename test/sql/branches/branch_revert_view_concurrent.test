@@ -101,5 +101,11 @@ COMMIT
 ----
 attempting to create view "v" in schema "main" - but this table has been created by another transaction already
 
+# the table that took the name is not the view that snapshot 8 left
+statement error
+CALL ducklake_revert('lake', 8)
+----
+view "v" was altered, replaced or dropped since, another entry has its name
+
 statement ok
 DETACH lake
