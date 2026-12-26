@@ -94,5 +94,63 @@ COMMENT ON TABLE lake.c IS 'later'
 statement ok con1
 COMMIT
 
+# the last write counts wherever its row is read, a data file is read ahead of the inlined rows
+statement ok
+INSERT INTO lake.t SELECT i, i FROM range(20) r(i)
+
+statement error
+CALL ducklake_revert('lake', 2)
+----
+holds a value in a row last written by snapshot 12
+
+statement ok
+INSERT INTO lake.t VALUES (2, 20)
+
+statement error
+CALL ducklake_revert('lake', 2)
+----
+holds a value in a row last written by snapshot 13
+
+# one of three calls of a transaction drops a table, the rule of its commit holds
+statement ok
+INSERT INTO lake.d SELECT i FROM range(20) r(i)
+
+statement ok
+CREATE TABLE lake.e (i INTEGER)
+
+statement ok con1
+BEGIN
+
+foreach snapshot 14 15 12
+
+statement ok con1
+CALL ducklake_revert('lake', {snapshot})
+
+endloop
+
+statement ok con2
+COMMENT ON TABLE lake.e IS 'since'
+
+statement error con1
+COMMIT
+----
+attempting to drop table with index "4" - but another transaction has altered it
+
+# beside a call that undoes rows alone a typed DROP TABLE lands over the comment, as without the call
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_revert('lake', 14)
+
+statement ok con1
+DROP TABLE lake.e
+
+statement ok con2
+COMMENT ON TABLE lake.e IS 'later'
+
+statement ok con1
+COMMIT
+
 statement ok
 DETACH lake
