@@ -1,5 +1,5 @@
 # name: test/sql/data_inlining/postgres_retyped_row_width.test
-# description: an inlined row that fills a page of postgres gets no wider by a change of type that reads its text as it is
+# description: an inlined row that fills a page of postgres gets no wider by a DATE that becomes a TIMESTAMP
 # group: [data_inlining]
 
 require ducklake
@@ -44,9 +44,12 @@ statement ok
 ALTER TABLE dl.t ALTER COLUMN d TYPE TIMESTAMP
 
 statement ok
+ALTER TABLE dl.t ALTER COLUMN i TYPE FLOAT
+
+statement ok
 COMMIT
 
-query II
-SELECT d, (SELECT count(*) FROM ducklake_list_files('dl', 't')) FROM dl.t
+query III
+SELECT d, i, (SELECT count(*) FROM ducklake_list_files('dl', 't')) FROM dl.t
 ----
-2024-03-17 00:00:00	0
+2024-03-17 00:00:00	1.0	0

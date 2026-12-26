@@ -8,6 +8,8 @@ require parquet
 
 require icu
 
+require json
+
 test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
 
 test-env DATA_PATH {TEST_DIR}
@@ -68,3 +70,26 @@ query I
 SELECT count(*) FROM dl.t WHERE f = 0.1::FLOAT AND ts > TIMESTAMPTZ '2024-01-15 17:59:00+00'
 ----
 2
+
+# a text that is no JSON fails the commit, stored it would make the table unreadable
+statement ok
+CREATE TABLE dl.j (v VARCHAR)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.j VALUES ('{"a": 1')
+
+statement ok
+ALTER TABLE dl.j ALTER COLUMN v TYPE JSON
+
+statement error
+COMMIT
+----
+Malformed JSON
+
+query I
+SELECT count(*) FROM dl.j
+----
+0

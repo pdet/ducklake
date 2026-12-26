@@ -377,20 +377,6 @@ void LocalTableChanges::DeleteFromLocalInlinedData(ClientContext &context, DuckL
 	inlined_data.outdated_stats_table = table;
 }
 
-//! Whether the text of a value reads as the cast value in every session, its row is committed as it was written
-static bool TextReadsAsCast(const LogicalType &old_type, const LogicalType &new_type) {
-	switch (new_type.id()) {
-	case LogicalTypeId::TIMESTAMP_SEC:
-	case LogicalTypeId::TIMESTAMP_MS:
-	case LogicalTypeId::TIMESTAMP:
-	case LogicalTypeId::TIMESTAMP_NS:
-	case LogicalTypeId::VARCHAR:
-		return true;
-	default:
-		return old_type == new_type;
-	}
-}
-
 void LocalTableChanges::SetOutdatedStatsTable(TableIndex table_id, DuckLakeTableEntry &table) {
 	lock_guard<mutex> guard(lock);
 	auto table_changes = Find(table_id);
@@ -398,17 +384,21 @@ void LocalTableChanges::SetOutdatedStatsTable(TableIndex table_id, DuckLakeTable
 		return;
 	}
 	auto &inlined_data = *table_changes->new_inlined_data;
-	bool outdated = inlined_data.outdated_stats_table;
-	if (table.GetLocalChange().type == LocalChangeType::CHANGE_COLUMN_TYPE) {
-		auto &old_types = inlined_data.data->Types();
-		auto new_types = table.GetColumns().GetColumnTypes();
-		for (idx_t col_idx = 0; col_idx < old_types.size(); col_idx++) {
-			outdated = outdated || !TextReadsAsCast(old_types[col_idx], new_types[col_idx]);
-		}
-	}
-	if (outdated) {
+	if (inlined_data.outdated_stats_table || table.GetLocalChange().type == LocalChangeType::CHANGE_COLUMN_TYPE) {
 		inlined_data.outdated_stats_table = table;
 	}
+}
+
+//! The types to commit inlined rows with, a DATE stays where it reads as the same TIMESTAMP and takes less space
+static vector<LogicalType> GetCommitTypes(const DuckLakeInlinedData &inlined_data, const DuckLakeTableEntry &table) {
+	auto result = table.GetColumns().GetColumnTypes();
+	auto &old_types = inlined_data.data->Types();
+	for (idx_t col_idx = 0; col_idx < result.size(); col_idx++) {
+		if (old_types[col_idx].id() == LogicalTypeId::DATE && !StatsBoundsRequireOffset(result[col_idx])) {
+			result[col_idx] = LogicalType::DATE;
+		}
+	}
+	return result;
 }
 
 void LocalTableChanges::RecomputeOutdatedStats(ClientContext &context) {
@@ -419,7 +409,7 @@ void LocalTableChanges::RecomputeOutdatedStats(ClientContext &context) {
 			continue;
 		}
 		auto &table = *inlined_data->outdated_stats_table;
-		CastInlinedData(context, *inlined_data, table.GetColumns().GetColumnTypes());
+		CastInlinedData(context, *inlined_data, GetCommitTypes(*inlined_data, table));
 		DuckLakeInlineData::RecomputeColumnStats(table, *inlined_data);
 	}
 }
