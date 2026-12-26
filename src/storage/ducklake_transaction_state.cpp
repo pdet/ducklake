@@ -1729,11 +1729,13 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			entry->second = snapshot_id;
 		}
 	}
-	if (!own_altered_tables.empty() &&
-	    !(all_others.tables_merge_adjacent.empty() && all_others.tables_rewrite_delete.empty())) {
-		auto refined_columns = read(DuckLakeMetadataManager::MergedRefinedColumnsQuery(
-		                                source, target_rows, fork, fork_next_file_id, own_altered_tables),
-		                            "the column types of the branch");
+	bool altered_deleted = false;
+	bool altered_compacted = false;
+	GetOtherFileChanges(own_altered_tables, all_others, altered_deleted, altered_compacted);
+	if (altered_compacted) {
+		auto refined_columns =
+		    read(DuckLakeMetadataManager::MergedRefinedColumnsQuery(source, target_rows, fork, own_altered_tables),
+		         "the column types of the branch");
 		for (auto &row : *refined_columns) {
 			TableIndex table_id(row.GetValue<idx_t>(0));
 			auto &other = side_snapshot(target, row.GetValue<idx_t>(2));

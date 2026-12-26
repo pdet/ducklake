@@ -31,13 +31,26 @@ statement ok
 DELETE FROM dl.t WHERE id = 2
 
 statement ok
-CALL ducklake_rewrite_data_files('dl', delete_threshold => 0)
-
-# both continue from the snapshot ahead of the rewrite, which still reads the added file
-foreach name dev renamed
+CREATE TABLE dl.hive (id INTEGER, p FLOAT)
 
 statement ok
-CALL ducklake_create_branch('dl', '{name}', version => 4)
+COPY (SELECT i::INTEGER AS id, 0.1::DOUBLE AS p FROM range(1, 4) r(i))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_hive' (FORMAT parquet, PARTITION_BY (p))
+
+statement ok
+CALL ducklake_add_data_files('dl', 'hive', '{DATA_PATH}/{BASE_TEST_NAME}_hive/*/*.parquet', hive_partitioning => true)
+
+statement ok
+DELETE FROM dl.hive WHERE id = 2
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0)
+
+# they continue from the snapshot ahead of the rewrite, which still reads the added files
+foreach name dev renamed path
+
+statement ok
+CALL ducklake_create_branch('dl', '{name}', version => 7)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -54,11 +67,20 @@ SELECT id, ts::VARCHAR FROM dev.t ORDER BY id
 1	2026-01-01 10:00:00.35
 3	2026-01-01 10:00:00.35
 
+# the path holds a value with every digit of its text
+statement ok
+ALTER TABLE path.hive ALTER COLUMN p TYPE DOUBLE
+
+query R
+SELECT DISTINCT p FROM path.hive
+----
+0.1
+
 # a new name shows no value finer than main, also of a column whose type main changed
 statement ok
 ALTER TABLE renamed.t RENAME COLUMN retyped TO other
 
-foreach name dev renamed
+foreach name dev renamed path
 
 statement ok
 DETACH {name}
@@ -72,6 +94,11 @@ CALL ducklake_{verb}_branch('dl', 'dev')
 ----
 attempting to alter table with index "1" - but another transaction has compacted it
 
+statement error
+CALL ducklake_{verb}_branch('dl', 'path')
+----
+attempting to alter table with index "2" - but another transaction has compacted it
+
 endloop
 
 statement ok
@@ -82,3 +109,57 @@ SELECT id, ts::VARCHAR, other::VARCHAR FROM dl.t ORDER BY id
 ----
 1	2026-01-01 10:00:00	2026-01-01 10:00:00.35
 3	2026-01-01 10:00:00	2026-01-01 10:00:00.35
+
+# a branch adds a file ahead of the fork of finer, main takes it over behind the fork, so finer does not inherit it
+statement ok
+CREATE TABLE dl.taken (id INTEGER, ts TIMESTAMP_S)
+
+statement ok
+CALL ducklake_create_branch('dl', 'adds')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS adds (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'adds', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_add_data_files('adds', 'taken', '{DATA_PATH}/{BASE_TEST_NAME}.parquet', ignore_extra_columns => true)
+
+statement ok
+DETACH adds
+
+statement ok
+INSERT INTO dl.taken VALUES (9, '2026-01-01 10:00:00')
+
+statement ok
+CALL ducklake_create_branch('dl', 'finer')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS finer (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'finer', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE finer.taken ALTER COLUMN ts TYPE TIMESTAMP
+
+statement ok
+DETACH finer
+
+statement ok
+CALL ducklake_merge_branch('dl', 'adds')
+
+statement ok
+DELETE FROM dl.taken WHERE id = 2
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 'taken', delete_threshold => 0)
+----
+1	1
+
+statement ok
+CALL ducklake_merge_branch('dl', 'finer')
+
+query IT
+SELECT id, ts::VARCHAR FROM dl.taken ORDER BY id
+----
+1	2026-01-01 10:00:00
+3	2026-01-01 10:00:00
+9	2026-01-01 10:00:00
