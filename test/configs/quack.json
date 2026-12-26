@@ -281,6 +281,7 @@
       "paths": [
         "test/sql/autoloading/autoload_data_path.test",
         "test/sql/data_inlining/postgres_identifier_limit.test",
+        "test/sql/data_inlining/postgres_retyped_row_width.test",
         "test/sql/data_inlining/postgres_system_column_names.test",
         "test/sql/metadata/postgres_text_protocol.test",
         "test/sql/metadata/postgres_information_schema_introspection.test",

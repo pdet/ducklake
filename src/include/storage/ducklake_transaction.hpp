@@ -153,8 +153,9 @@ public:
 	void AppendInlinedData(ClientContext &context, TableIndex table_id, unique_ptr<DuckLakeInlinedData> new_data);
 	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name, set<idx_t> new_deletes);
 	void DeleteFromLocalInlinedData(ClientContext &context, DuckLakeTableEntry &table, set<idx_t> new_deletes);
+	//! Records the altered table when the commit has to cast its inlined rows or recompute their stats
 	void SetOutdatedStatsTable(TableIndex table_id, DuckLakeTableEntry &table);
-	//! Recompute the inlined column stats that deletes left outdated
+	//! Casts the inlined rows and recomputes the column stats that deletes and retypes left outdated
 	void RecomputeOutdatedStats(ClientContext &context);
 	void AddColumnToLocalInlinedData(ClientContext &context, TableIndex table_id, const LogicalType &new_column_type,
 	                                 FieldIndex new_field_index, const Value &default_value);

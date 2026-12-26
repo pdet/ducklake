@@ -1,0 +1,52 @@
+# name: test/sql/data_inlining/postgres_retyped_row_width.test
+# description: an inlined row that fills a page of postgres gets no wider by a change of type that reads its text as it is
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS postgres_retyped_row_width CASCADE')
+
+statement ok
+DETACH pg
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/pg_retyped_row_width', METADATA_SCHEMA 'postgres_retyped_row_width', DATA_INLINING_ROW_LIMIT 10)
+
+# 1012 BIGINT values, the text of a date and an INTEGER fill a page
+statement ok
+CREATE TABLE dl.t AS
+SELECT *, DATE '2024-03-17' AS d, 1 AS i
+FROM (PIVOT (SELECT 'c' || i AS k, i AS v FROM range(1012) r(i)) ON k USING first(v)) LIMIT 0
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t
+SELECT *, DATE '2024-03-17', 1 FROM (PIVOT (SELECT 'c' || i AS k, i AS v FROM range(1012) r(i)) ON k USING first(v))
+
+statement ok
+ALTER TABLE dl.t ALTER COLUMN d TYPE TIMESTAMP
+
+statement ok
+COMMIT
+
+query II
+SELECT d, (SELECT count(*) FROM ducklake_list_files('dl', 't')) FROM dl.t
+----
+2024-03-17 00:00:00	0
