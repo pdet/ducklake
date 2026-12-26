@@ -285,7 +285,7 @@ public:
 	void VerifyAttachedBranchRowIn(optional_ptr<const vector<DuckLakeBranchInfo>> listed, bool allow_missing = false);
 	//! Fails when an earlier lookup of the base branch by the same query found another row or shared snapshot
 	void VerifyBaseBranch(ClientContext &context, const string &name, idx_t branch_id, optional_idx shared_snapshot);
-	//! Fails behind a read of the side once another connection expired the snapshot at one of its ends
+	//! Fails behind a read of the side once the snapshot at one of its ends was expired
 	void VerifySideEnds(const DuckLakeBranchSide &side);
 
 	static DuckLakeTransaction &Get(ClientContext &context, Catalog &catalog);

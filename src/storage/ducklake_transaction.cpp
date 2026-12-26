@@ -3414,8 +3414,10 @@ void DuckLakeTransaction::VerifySideEnds(const DuckLakeBranchSide &side) {
 		if (existing.find(end) == existing.end()) {
 			// a drop or a reset of the attached branch is told first
 			VerifyAttachedBranchRow();
-			throw InvalidInputException("Snapshot %llu of the DuckLake catalog has been expired by another connection",
-			                            end.second);
+			lock_guard<mutex> guard(snapshot_lock);
+			throw InvalidInputException("Snapshot %llu of the DuckLake catalog has been expired by %s", end.second,
+			                            expired_snapshot_ids.count(end.second) ? "this transaction"
+			                                                                   : "another connection");
 		}
 	}
 }
