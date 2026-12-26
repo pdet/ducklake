@@ -832,6 +832,7 @@
         "test/sql/rest/rest_branch_write_refused.test",
         "test/sql/rest/rest_commit_group_served_again.test",
         "test/sql/rest/rest_serve_branches.test",
+        "test/sql/rest/rest_serve_branches_bound.test",
         "test/sql/rest/rest_serve_branches_ended.test",
         "test/sql/rest/rest_serve_branches_metadata_catalog.test",
         "test/sql/rest/rest_serve_branches_options.test",

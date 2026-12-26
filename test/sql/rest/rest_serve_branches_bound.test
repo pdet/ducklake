@@ -1,0 +1,71 @@
+# name: test/sql/rest/rest_serve_branches_bound.test
+# description: A server keeps 32 branches of a DuckLake attached, the one that was used least recently makes room
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT 1 AS i
+
+loop b 1 34
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'b{b}')
+
+endloop
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+loop b 1 33
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS b{b} (BRANCH 'b{b}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# b1 is used once more, so b33 takes the place of b2
+statement ok
+FROM b1.t
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS b33 (BRANCH 'b33', DATA_INLINING_ROW_LIMIT 0)
+
+# the client of b2 goes on, its branch is attached again and takes the place of b3
+statement ok
+INSERT INTO b2.t VALUES (2)
+
+query I
+SELECT list(i ORDER BY i) FROM b2.t
+----
+[1, 2]
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+query TI rest_db:rest_server_con
+SELECT catalog, count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE starts_with(query, 'SELECT schema_uuid') AND catalog IN ('rest_lake@b1', 'rest_lake@b2', 'rest_lake@b3')
+GROUP BY ALL ORDER BY ALL
+----
+rest_lake@b1	1
+rest_lake@b2	2
+rest_lake@b3	1
+
+# a branch that ended without an attach is not attached again
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('rest_lake', 'b3')
+
+statement error
+FROM b3.t
+----
+No branch of the DuckLake that is served under "rest_lake" has the prefix "rest_lake~3~
+
+loop b 1 34
+
+statement ok
+DETACH b{b}
+
+endloop
+
+include test/template/rest_teardown.test_template
