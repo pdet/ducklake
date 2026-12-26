@@ -247,6 +247,7 @@ static unique_ptr<FunctionData> BranchesBind(ClientContext &context, TableFuncti
 			// a branch this transaction creates has no id until its commit
 			row.emplace_back(LogicalType::BIGINT);
 		} else {
+			transaction.NoteBranch(branch);
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(branch.branch_id)));
 		}
 		row.emplace_back(branch.name);

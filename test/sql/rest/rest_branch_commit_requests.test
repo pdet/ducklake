@@ -364,6 +364,28 @@ Transaction conflict - attempting to use branch with name beside - but another t
 statement ok con1
 ROLLBACK
 
+# a branch that the transaction created and listed is not one it found under the name
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('lake', 'own', version => 1)
+
+statement ok con1
+FROM ducklake_branches('lake')
+
+statement ok con1
+CALL ducklake_drop_branch('lake', 'own')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'own', version => 1)
+
+statement ok con1
+CALL ducklake_drop_branch('lake', 'own')
+
+statement ok con1
+COMMIT
+
 statement ok
 DETACH lake
 

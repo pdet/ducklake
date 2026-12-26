@@ -2982,7 +2982,6 @@ vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
 	}
 	for (auto &branch : GetMetadataManager().LoadBranches()) {
 		if (!DuckLakeBranchChain::FindBranch(state->dropped_branches, branch.branch_id)) {
-			named_branches.emplace(branch.name, branch.branch_id);
 			result.push_back(std::move(branch));
 		}
 	}
@@ -2995,6 +2994,11 @@ vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
 
 const vector<DuckLakeBranchInfo> &DuckLakeTransaction::GetNewBranches() const {
 	return state->new_branches;
+}
+
+void DuckLakeTransaction::NoteBranch(const DuckLakeBranchInfo &branch) {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	named_branches.emplace(branch.name, branch.branch_id);
 }
 
 vector<DuckLakeBranchInfo> DuckLakeTransaction::GetDroppedBranches() {

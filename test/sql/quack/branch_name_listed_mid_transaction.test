@@ -225,7 +225,7 @@ ROLLBACK
 
 include test/template/branch_name_replaced.test_template
 
-# a dry run finds the branch as a listing does, a later listing does not change that, a cherry pick is refused as well
+# a dry run notes the branch too, a later listing changes nothing, a cherry pick is refused as well
 statement ok con1
 BEGIN
 
@@ -252,6 +252,34 @@ SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name = 'dev'
 
 statement error con1
 CALL ducklake_cherry_pick('dl', 'dev', 4)
+----
+attempting to use branch with name dev - but another transaction has dropped, merged, rebased or reset it already
+
+statement ok con1
+ROLLBACK
+
+# a comparison notes the branch it names and no other one
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM ducklake_shared_snapshot('dl', 'dev')
+
+foreach name dev newer
+
+statement ok con2
+CALL ducklake_drop_branch('dl', '{name}')
+
+statement ok con2
+CALL ducklake_create_branch('dl', '{name}', version => 3)
+
+endloop
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'newer')
+
+statement error con1
+CALL ducklake_drop_branch('dl', 'dev')
 ----
 attempting to use branch with name dev - but another transaction has dropped, merged, rebased or reset it already
 

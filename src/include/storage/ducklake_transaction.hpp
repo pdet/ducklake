@@ -461,6 +461,8 @@ public:
 	[[noreturn]] static void ThrowCannotCherryPick(const DuckLakePickedCommit &commit, const string &reason);
 	//! The branches this transaction creates in the order of their creation
 	const vector<DuckLakeBranchInfo> &GetNewBranches() const;
+	//! Notes the branch that the transaction first found under a name
+	void NoteBranch(const DuckLakeBranchInfo &branch);
 	//! The committed branches this transaction drops or resets
 	vector<DuckLakeBranchInfo> GetDroppedBranches();
 
@@ -581,7 +583,7 @@ private:
 	unique_ptr<DuckLakeSnapshot> FindBranchSnapshot(const DuckLakeBranchChain &chain, const string &branch_name,
 	                                                optional_ptr<const BoundAtClause> at_clause, const char *action,
 	                                                unique_ptr<DuckLakeSnapshot> &head);
-	//! Notes the branch that the transaction first found under a name, fails for another one that took the name since
+	//! Notes a branch that a call names, fails when its name stood for another one in this transaction
 	void CheckNamedBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
 	//! Loads the branches and returns the committed one of the name, fails for a name none has
 	const DuckLakeBranchInfo &LoadNamedBranch(const string &name, vector<DuckLakeBranchInfo> &branches);

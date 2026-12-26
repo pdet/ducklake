@@ -228,6 +228,7 @@ DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext 
 		} else if (!base) {
 			throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
 		} else {
+			transaction.NoteBranch(*base);
 			base_id = base->branch_id;
 		}
 	}
