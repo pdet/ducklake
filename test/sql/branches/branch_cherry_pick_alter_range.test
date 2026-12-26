@@ -46,6 +46,9 @@ statement ok
 ALTER TABLE dev.t ALTER cents SET NOT NULL
 
 statement ok
+ALTER TABLE dev.t ALTER i SET NOT NULL
+
+statement ok
 COMMIT
 
 statement ok
@@ -69,7 +72,7 @@ main	t	2	1	0
 query TT
 SELECT column_name, is_nullable FROM duckdb_columns() WHERE database_name = 'lake' ORDER BY column_index
 ----
-i	true
+i	false
 amount	false
 
 # a kind that is not taken is told of the range
