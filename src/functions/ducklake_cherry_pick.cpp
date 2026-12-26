@@ -916,8 +916,8 @@ static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTr
 		auto name = after.ParentSchema().GetQualifiedName(after.name);
 		auto before = previous_tables.GetEntryById(entry.first);
 		if (!before) {
-			// a created table has no ALTER and goes to no name, so a renamed one takes its name behind the drop
-			names.emplace_back(name, name.WithName(Identifier()));
+			// a created table has no ALTER and waits for no other, so a renamed one takes its name behind the drop
+			names.emplace_back(name, name);
 			table_alters.try_emplace(name.ToString(), after, vector<unique_ptr<AlterInfo>>());
 			drops.emplace_back(entry.first, FieldIndex());
 			continue;
