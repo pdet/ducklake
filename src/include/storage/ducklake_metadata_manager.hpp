@@ -17,6 +17,7 @@
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "common/ducklake_branch_chain.hpp"
+#include "common/ducklake_commit_outcome.hpp"
 #include "common/ducklake_row_helpers.hpp"
 #include "common/ducklake_snapshot.hpp"
 #include "storage/ducklake_partition_data.hpp"
@@ -331,6 +332,11 @@ public:
 	}
 	//! Whether the catalog rejected the commit with the error: it rolled back, so the commit is not in it
 	bool IsCatalogRejection(const string &message) const;
+	//! Whether a commit that was sent and failed is in the catalog, the unique names of its created files identify it
+	virtual DuckLakeCommitOutcome ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
+	                                                const vector<string> &created_files) {
+		return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
+	}
 	//! Advice added to the error of a commit that failed for good
 	virtual string CommitErrorHint(const string &message) const;
 	//! SQL that the commit of a transaction that changed options runs, so two commits cannot both insert an option
@@ -658,6 +664,8 @@ public:
 	//! The inserts of the given rows into the given table, in batches
 	static string InsertValuesIntoSql(const string &qualified_table_name, const vector<string> &values);
 	virtual identifier_set_t GetInlinedTableNames(TableIndex table_id);
+	//! The registered inlined data tables of a table in the chain of an attached branch
+	vector<DuckLakeInlinedTableInfo> GetRegisteredInlinedTables(TableIndex table_id);
 	//! The inlined data tables of a table at a snapshot: the tables that the catalog entry of the table holds, without
 	//! the tables that another attach dropped
 	virtual vector<DuckLakeInlinedTableInfo> GetInlinedDataTables(const DuckLakeTableEntry &table,
