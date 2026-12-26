@@ -112,8 +112,12 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/
 statement ok
 CREATE TABLE lake.t AS SELECT 1 AS i
 
+foreach branch dev late
+
 statement ok
-CALL ducklake_create_branch('lake', 'dev')
+CALL ducklake_create_branch('lake', '{branch}')
+
+endloop
 
 statement ok
 SET VARIABLE lake_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake', port := getvariable('port')))
@@ -137,6 +141,22 @@ SELECT status FROM ducklake_rest_request('{lake_uri}', 'GET', '/v1/' || getvaria
 
 endloop
 
+# a request whose branch fails to load does not try again
+statement ok
+SET VARIABLE late_prefix = (SELECT response->>'$.overrides.prefix' FROM ducklake_rest_request('{lake_uri}', 'GET',
+    '/v1/config?catalog=lake&branch=late&serve_branch=true', ''))
+
+statement ok
+ALTER TABLE meta.ducklake_metadata RENAME TO renamed_metadata
+
+query I
+SELECT status FROM ducklake_rest_request('{lake_uri}', 'GET', '/v1/' || getvariable('late_prefix') || '/metadata', '')
+----
+500
+
+statement ok
+ALTER TABLE meta.renamed_metadata RENAME TO ducklake_metadata
+
 statement ok
 CALL disable_logging()
 
@@ -144,13 +164,11 @@ query TI
 SELECT catalog, list(regexp_extract(query, '\.(ducklake_[a-z_]+)', 1) ORDER BY timestamp)
 FROM duckdb_logs_parsed('DuckLakeMetadata') GROUP BY ALL ORDER BY ALL
 ----
-lake	[ducklake_branch, ducklake_schema, ducklake_branch]
+lake	[ducklake_branch, ducklake_schema, ducklake_branch, ducklake_branch, ducklake_schema, ducklake_branch]
 lake@dev	[ducklake_metadata, ducklake_branch, ducklake_schema, ducklake_metadata, ducklake_branch, ducklake_metadata, ducklake_branch]
+lake@late	[ducklake_metadata, ducklake_metadata]
 
 # an option that an open transaction sets at main is none of a branch that is attached meanwhile
-statement ok
-CALL ducklake_create_branch('lake', 'late')
-
 statement ok operator
 BEGIN
 
