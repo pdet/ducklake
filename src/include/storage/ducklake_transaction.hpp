@@ -599,7 +599,7 @@ private:
 	                                                    bool dry_run, bool changes_made, bool rebase);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
-	//! The live tag of the name with the changes of this transaction, which fails when there is none
+	//! The live tag with the changes of this transaction, fails when the name has none or it changed since a listing
 	DuckLakeSnapshotTagInfo LiveSnapshotTag(const string &name);
 	//! Makes the changed tag the one the transaction commits for the live tag
 	void ChangeSnapshotTag(const DuckLakeSnapshotTagInfo &tag, DuckLakeSnapshotTagInfo changed);
@@ -701,6 +701,8 @@ private:
 	case_insensitive_map_t<optional_idx> committed_branch_names;
 	//! The id of the branch that a listing or a call first found under each name
 	case_insensitive_map_t<idx_t> named_branches;
+	//! The snapshot that created the tag which a listing first found under each name
+	case_insensitive_map_t<idx_t> listed_tags;
 	//! The snapshots the transaction expired, which its commit records in the snapshot changes
 	set<idx_t> expired_snapshot_ids;
 	//! The ducklake_add_data_files calls of one statement add their name maps in parallel while scans look them up

@@ -1,0 +1,34 @@
+# Calls that change a tag another connection changed on dl since the transaction listed it
+
+statement ok
+CALL ducklake_create_tag('dl', 'v', version => 2)
+
+foreach call drop_tag('dl','V') replace_tag('dl','V',version=>4) set_tag_expiry('dl','V',NULL)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT COUNT(*) FROM ducklake_tags('dl') WHERE tag_name = 'v'
+----
+1
+
+# the tag still names snapshot 2
+statement ok con2
+CALL ducklake_set_tag_expiry('dl', 'v', TIMESTAMPTZ '2100-01-01 00:00:00+00')
+
+# a later listing does not change what the transaction found first
+query I con1
+SELECT COUNT(*) FROM ducklake_tags('dl') WHERE tag_name = 'v'
+----
+1
+
+statement error con1
+CALL ducklake_{call}
+----
+Transaction conflict - attempting to change tag with name v - but another transaction has changed it already
+
+statement ok con1
+ROLLBACK
+
+endloop

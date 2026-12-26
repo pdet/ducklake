@@ -257,3 +257,5 @@ attempting to use branch with name dev - but another transaction has dropped, me
 
 statement ok con1
 ROLLBACK
+
+include test/template/tags_listed_changed.test_template

@@ -2376,6 +2376,11 @@ DuckLakeSnapshotTagInfo DuckLakeTransaction::LiveSnapshotTag(const string &name)
 	if (!committed) {
 		throw InvalidInputException("A snapshot tag with the name \"%s\" does not exist", name);
 	}
+	auto listed = listed_tags.find(name);
+	// every change of a tag writes a new row
+	if (listed != listed_tags.end() && listed->second != committed->created_snapshot_id.GetIndex()) {
+		DuckLakeTransactionState::ThrowNameConflict(committed->name, "change tag", "changed it already");
+	}
 	return *committed;
 }
 
@@ -2421,13 +2426,8 @@ void DuckLakeTransaction::DropSnapshotTag(const string &name) {
 		ExpireReleasedSnapshots();
 		return;
 	}
-	auto tags = GetMetadataManager().GetSnapshotTags();
-	VerifyAttachedBranchRow();
-	auto committed = FindCommittedSnapshotTag(name, tags);
-	if (!committed) {
-		throw InvalidInputException("A snapshot tag with the name \"%s\" does not exist", name);
-	}
-	state->dropped_snapshot_tags[committed->name] = *committed;
+	auto tag = LiveSnapshotTag(name);
+	state->dropped_snapshot_tags[tag.name] = tag;
 	ExpireReleasedSnapshots();
 }
 
@@ -3004,7 +3004,13 @@ vector<DuckLakeBranchInfo> DuckLakeTransaction::GetDroppedBranches() {
 
 vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::GetSnapshotTags() {
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	return GetSnapshotTagsInternal();
+	auto tags = GetSnapshotTagsInternal();
+	for (auto &tag : tags) {
+		if (tag.created_snapshot_id.IsValid()) {
+			listed_tags.emplace(tag.name, tag.created_snapshot_id.GetIndex());
+		}
+	}
+	return tags;
 }
 
 vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::GetSnapshotTagsInternal(bool with_snapshot_time) {

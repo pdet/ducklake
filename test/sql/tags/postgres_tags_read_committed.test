@@ -157,6 +157,8 @@ SELECT COUNT(*) FROM ducklake_tags('dl') WHERE tag_name = 'renewed'
 ----
 1
 
+include test/template/tags_listed_changed.test_template
+
 statement ok
 DETACH dl
 
