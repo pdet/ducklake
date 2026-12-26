@@ -78,11 +78,6 @@ COMMENT ON VIEW lake.s.v IS NULL
 statement ok
 COMMENT ON COLUMN lake.s.v.i IS 'since'
 
-statement error
-CALL ducklake_revert('lake', 1)
-----
-it created view "v", a column of which was commented on
-
 statement ok
 COMMENT ON COLUMN lake.s.v.i IS NULL
 
@@ -211,6 +206,55 @@ statement error
 CALL ducklake_revert('lake', 19)
 ----
 <REGEX>:.*it exchanged table names, which a revert does not undo yet\n.*
+
+# snapshot 20 copies a view with its comment, another comment or one on either column holds the call back
+statement ok
+CREATE VIEW memory.w AS SELECT 1 AS i, 2 AS j
+
+statement ok
+COMMENT ON VIEW memory.w IS 'came along'
+
+statement ok
+COPY FROM DATABASE memory TO lake
+
+statement ok
+COMMENT ON VIEW lake.w IS 'since'
+
+statement error
+CALL ducklake_revert('lake', 20)
+----
+view "w" was altered, replaced or dropped since
+
+statement ok
+COMMENT ON VIEW lake.w IS 'came along'
+
+statement ok
+COMMENT ON COLUMN lake.w.i IS 'since'
+
+statement ok
+COMMENT ON COLUMN lake.w.j IS 'since'
+
+statement ok
+COMMENT ON COLUMN lake.w.i IS NULL
+
+statement error
+CALL ducklake_revert('lake', 20)
+----
+it created view "w", a column of which was commented on
+
+statement ok
+COMMENT ON COLUMN lake.w.j IS NULL
+
+statement ok
+CALL ducklake_revert('lake', 20)
+
+statement ok
+CREATE TABLE lake.w (i INTEGER)
+
+statement error
+CALL ducklake_revert('lake', 20)
+----
+view "w" was altered, replaced or dropped since, another entry has its name
 
 statement ok
 DETACH lake
