@@ -45,9 +45,15 @@ DELETE FROM dl.deleted
 statement ok
 ALTER TABLE dl.altered ADD COLUMN j INTEGER
 
-# trimmed has a file with eleven rows and inlines the deletions of seven
+# trimmed has a file with eleven rows, no inlined table and inlines the deletions of seven
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0)
+
 statement ok
 CREATE TABLE dl.trimmed AS SELECT range::INTEGER AS i FROM range(1, 12)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10)
 
 statement ok
 DELETE FROM dl.trimmed WHERE i > 4
@@ -174,6 +180,14 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl' AND contains(qu
 
 endloop
 
+# a request of dev behind the flush of main reads the inlined rows once
+statement ok
+FROM branched_answer
+
+statement ok
+INSERT INTO answers SELECT 'inlined reads', count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'dl_dev' AND contains(query, 'ducklake_inlined_data_visibility')
+
 # every read of the files shows another file at the snapshot of the first one
 statement ok
 FROM on_server('BEGIN;
@@ -187,6 +201,13 @@ FROM on_server('BEGIN;
 statement ok
 INSERT INTO answers SELECT 'conflict', answer FROM published_answer
 
+# an error that every attempt meets is the answer
+statement ok
+FROM on_server('DROP VIEW main.ducklake_data_file')
+
+statement ok
+INSERT INTO answers SELECT 'failed', split_part(answer, chr(10), 1) FROM published_answer
+
 query TT
 SELECT request, answer FROM answers ORDER BY request
 ----
@@ -195,6 +216,8 @@ appended	[1, 2, 3, 4]
 branched	[1, 2, 3, 4]
 conflict	Transaction conflict - the inlined data of table "published" kept moving to files while it was read
 deleted	[1, 2, 3, 4]
+failed	Failed to get extended data file list from DuckLake: Table with name ducklake_data_file does not exist!
+inlined reads	1
 inserted	[1, 2, 3, 4]
 mapping reads	1
 published	[1, 1, 0]
