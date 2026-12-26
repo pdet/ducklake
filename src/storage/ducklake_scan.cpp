@@ -141,6 +141,11 @@ virtual_column_map_t DuckLakeVirtualColumns(ClientContext &context, optional_ptr
 	return result;
 }
 
+//! DuckDB calls this while it plans the scan, behind the plan of a WITH member that changes data
+static void DuckLakeScanDependency(LogicalDependencyList &, const FunctionData *bind_data) {
+	bind_data->Cast<MultiFileBindData>().file_list->Cast<DuckLakeMultiFileList>().CheckPlannedChanges();
+}
+
 vector<column_t> DuckLakeGetRowIdColumn(ClientContext &context, optional_ptr<const FunctionData> bind_data) {
 	vector<column_t> result;
 	result.emplace_back(MultiFileReader::COLUMN_IDENTIFIER_FILENAME);
@@ -267,6 +272,7 @@ TableFunction DuckLakeFunctions::GetDuckLakeScanFunction(DatabaseInstance &insta
 	function.get_virtual_columns = DuckLakeVirtualColumns;
 	function.get_row_id_columns = DuckLakeGetRowIdColumn;
 	function.get_partition_stats = DuckLakeGetPartitionStats;
+	function.dependency = DuckLakeScanDependency;
 
 	function.serialize = DuckLakeScanSerialize;
 	function.deserialize = DuckLakeScanDeserialize;

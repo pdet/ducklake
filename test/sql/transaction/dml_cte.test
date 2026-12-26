@@ -1,0 +1,195 @@
+# name: test/sql/transaction/dml_cte.test
+# description: a statement that changes a table in its WITH clause and uses the table again finds the changed table
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+# all changes in files, small changes inlined, all rows inlined
+foreach inlining 0 10 1000
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', {inlining})
+
+# the rows were written by the same transaction
+statement ok
+CREATE OR REPLACE TABLE lake.tree (id INTEGER, parent INTEGER)
+
+statement ok
+CREATE OR REPLACE TABLE lake.t (i INTEGER, v INTEGER)
+
+statement ok
+CREATE OR REPLACE TABLE lake.big (i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.tree VALUES (1, NULL), (2, 1), (3, 1), (4, NULL)
+
+query I
+WITH d AS (DELETE FROM lake.tree WHERE id = 1) DELETE FROM lake.tree WHERE parent = 1
+----
+2
+
+query II
+FROM lake.tree
+----
+4	NULL
+
+query I
+WITH d AS (DELETE FROM lake.tree) DELETE FROM lake.tree WHERE id = 4
+----
+0
+
+statement ok
+INSERT INTO lake.t VALUES (0, 0), (1, 0), (2, 0)
+
+query I
+WITH u AS (UPDATE lake.t SET v = 1 WHERE i = 0) UPDATE lake.t SET v = 1 WHERE i = 1
+----
+1
+
+query II
+FROM lake.t ORDER BY ALL
+----
+0	1
+1	1
+2	0
+
+query I
+WITH u AS (UPDATE lake.t SET v = 2 WHERE i = 0) MERGE INTO lake.t USING (VALUES (1)) s(k) ON i = k
+WHEN MATCHED THEN UPDATE SET v = 3
+----
+1
+
+statement ok
+INSERT INTO lake.big FROM range(100)
+
+query I
+WITH d AS (DELETE FROM lake.big WHERE i < 20) DELETE FROM lake.big WHERE i >= 80
+----
+20
+
+query I
+WITH d AS (DELETE FROM lake.big WHERE i = 20) SELECT count(*) FROM lake.big
+----
+59
+
+statement ok
+COMMIT
+
+query IIII
+SELECT (SELECT count(*) FROM lake.tree), (SELECT list(v ORDER BY i) FROM lake.t), count(*), min(i) FROM lake.big
+----
+0	[2, 3, 0]	59	21
+
+# the rows were committed before
+statement ok
+CREATE OR REPLACE TABLE lake.t AS SELECT range::INTEGER AS i, 0 AS v FROM range(100)
+
+statement ok
+CREATE OR REPLACE TABLE lake.copied (i INTEGER, v INTEGER)
+
+query III
+WITH u AS (UPDATE lake.t SET v = 7 WHERE i < 10)
+SELECT count(*), sum(v), (SELECT sum(i) FROM (FROM lake.t ORDER BY v DESC LIMIT 10)) FROM lake.t
+----
+100	70	45
+
+query I
+WITH u AS (UPDATE lake.t SET v = 8 WHERE i < 10) INSERT INTO lake.copied FROM lake.t
+----
+100
+
+query II
+SELECT count(*), sum(v) FROM lake.copied
+----
+100	80
+
+query I
+WITH u AS (UPDATE lake.t SET v = 9 WHERE i < 10) UPDATE lake.t SET v = v + 1 WHERE v = 9
+----
+10
+
+query I
+WITH u AS (UPDATE lake.t SET v = 20 WHERE i < 3) DELETE FROM lake.t WHERE v = 20
+----
+3
+
+query III
+SELECT count(*), min(i), sum(v) FROM lake.t
+----
+97	3	70
+
+# an inserted row gets its row id at the commit, also when the statement changes it again
+query I
+WITH n AS (INSERT INTO lake.t VALUES (500, 1)) DELETE FROM lake.t WHERE i = 500
+----
+1
+
+query I
+WITH n AS (INSERT INTO lake.t VALUES (600, 1)) UPDATE lake.t SET v = 2 WHERE i = 600
+----
+1
+
+query I
+WITH n AS (INSERT INTO lake.t VALUES (700, 1)) MERGE INTO lake.t USING (VALUES (700)) s(k) ON i = k
+WHEN MATCHED THEN UPDATE SET v = 3 WHEN NOT MATCHED THEN INSERT VALUES (k, 4)
+----
+1
+
+query IIII
+SELECT count(*), sum(v), count(DISTINCT rowid), max(rowid) < 1000000000000000000 FROM lake.t
+----
+99	75	99	true
+
+# the changed table decides over the rows of another one
+statement ok
+CREATE OR REPLACE TABLE lake.orders AS SELECT range::INTEGER AS i FROM range(10, 15)
+
+query I
+WITH u AS (UPDATE lake.t SET v = 0 WHERE i < 20) DELETE FROM lake.orders WHERE i NOT IN (SELECT i FROM lake.t)
+----
+0
+
+# a LIMIT lists the files of the table before its rows are deleted
+query I
+WITH d AS (DELETE FROM lake.t WHERE i < 50) SELECT count(*) FROM (FROM lake.t LIMIT 1000)
+----
+52
+
+endloop
+
+# a scan with an AT clause keeps its version
+statement ok
+SET VARIABLE version = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+query II
+WITH u AS (UPDATE lake.t SET v = 6 WHERE i < 60)
+SELECT sum(v), (SELECT sum(v) FROM lake.t AT (VERSION => getvariable('version')) WHERE i < 60) FROM lake.t WHERE i < 60
+----
+60	0
+
+# a scan ahead of the change keeps the rows it was bound with
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.ahead AS FROM (VALUES (1, 10), (2, 30), (3, 20)) v(i, v)
+
+query II
+WITH s AS MATERIALIZED (FROM lake.ahead ORDER BY v DESC LIMIT 1), d AS (DELETE FROM lake.ahead WHERE i = 1) FROM s
+----
+2	30
+
+statement ok
+COMMIT

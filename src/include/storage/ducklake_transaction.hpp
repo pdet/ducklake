@@ -304,6 +304,9 @@ public:
 	shared_ptr<DuckLakeInlinedData> GetTransactionLocalInlinedData(ClientContext &context, TableIndex table_id) const;
 	LocalFileDropResult TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id, const string &path);
 	bool HasTransactionLocalInserts(TableIndex table_id) const;
+	//! Notes that a statement of the connection was planned to change the table
+	void AddPlannedChange(ClientContext &context, TableIndex table_id);
+	idx_t GetPlannedChanges(connection_t connection_id, TableIndex table_id) const;
 	bool HasTransactionInlinedData(TableIndex table_id) const;
 	void AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files);
 	void AddDeletes(ClientContext &context, TableIndex table_id, vector<DuckLakeDeleteFile> files);
@@ -689,6 +692,9 @@ private:
 	unique_ptr<DuckLakeSchemaPinState> schema_pins;
 	//! The query that checked the attached branch last, a later one checks it again
 	transaction_t branch_checked_query = MAXIMUM_QUERY_ID;
+	//! How many changes of a table each connection planned
+	mutable mutex planned_changes_lock;
+	map<pair<connection_t, TableIndex>, idx_t> planned_changes;
 	//! Per-transaction mutable change state (new/dropped/renamed entries, local file changes, flushed
 	//! inlined tables) and the Commit loop. Owns the data formerly held directly on the transaction.
 	unique_ptr<DuckLakeTransactionState> state;

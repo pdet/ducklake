@@ -314,4 +314,10 @@ SELECT (SELECT count(DISTINCT main) FROM lake_state), (SELECT count(*) FROM dl.u
 ----
 1	0	[1, 2]
 
+# a scan of a branch lists its files before the WITH clause of its statement changes the table
+query I
+WITH d AS (DELETE FROM dev.t WHERE i = 41) SELECT list(i ORDER BY i) FROM dev.t
+----
+[2]
+
 include test/template/branch_write_invariants.test_template

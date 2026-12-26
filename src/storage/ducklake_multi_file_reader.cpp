@@ -237,6 +237,9 @@ shared_ptr<MultiFileList> DuckLakeMultiFileReader::CreateFileList(ClientContext 
 	}
 	auto result =
 	    make_shared_ptr<DuckLakeMultiFileList>(read_info, std::move(transaction_local_files), transaction_local_data);
+	if (read_info.include_local_changes) {
+		result->NotePlannedChanges(context);
+	}
 	return std::move(result);
 }
 
@@ -314,6 +317,8 @@ DuckLakeMultiFileReader::InitializeGlobalState(ClientContext &context, const Mul
                                                const MultiFileReaderBindData &bind_data, const MultiFileList &file_list,
                                                const vector<MultiFileColumnDefinition> &global_columns,
                                                const vector<ColumnIndex> &global_column_ids) {
+	// a WITH member that changed the table runs before the scan starts
+	transaction_local_data = file_list.Cast<DuckLakeMultiFileList>().RefreshLocalData(context);
 	// Materialize the file list here, while we are still single-threaded. It is otherwise first touched from
 	// the scan tasks, where every worker piles into DuckLakeMultiFileList::GetFiles() and blocks on its lock
 	// while one of them runs the metadata query - which costs far more in scheduler churn than the scan itself.

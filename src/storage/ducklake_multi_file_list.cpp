@@ -225,8 +225,7 @@ DuckLakeMultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &dynam
 		return nullptr;
 	}
 
-	return make_uniq<DuckLakeMultiFileList>(read_info, transaction_local_files, transaction_local_data,
-	                                        std::move(pushdown_info));
+	return CopyWithFilters(std::move(pushdown_info));
 }
 
 template <class FUNC>
@@ -428,8 +427,7 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::ComplexFilterPushdown(ClientCon
 		return nullptr;
 	}
 
-	return make_uniq<DuckLakeMultiFileList>(read_info, transaction_local_files, transaction_local_data,
-	                                        std::move(pushdown_info));
+	return CopyWithFilters(std::move(pushdown_info));
 }
 
 FileExpandResult DuckLakeMultiFileList::GetExpandResult() const {
@@ -539,14 +537,22 @@ OpenFileInfo DuckLakeMultiFileList::GetFile(idx_t i) const {
 	return result;
 }
 
+unique_ptr<DuckLakeMultiFileList> DuckLakeMultiFileList::CopyWithFilters(unique_ptr<FilterPushdownInfo> filters) const {
+	auto result = make_uniq<DuckLakeMultiFileList>(read_info, transaction_local_files, transaction_local_data,
+	                                               std::move(filters));
+	result->connection_id = connection_id;
+	result->planned_changes = planned_changes;
+	result->reads_planned_change = reads_planned_change;
+	return result;
+}
+
 unique_ptr<MultiFileList> DuckLakeMultiFileList::Copy() const {
 	unique_ptr<FilterPushdownInfo> filter_copy;
 	if (filter_info) {
 		filter_copy = filter_info->Copy();
 	}
 
-	auto result = make_uniq<DuckLakeMultiFileList>(read_info, transaction_local_files, transaction_local_data,
-	                                               std::move(filter_copy));
+	auto result = CopyWithFilters(std::move(filter_copy));
 	result->files = GetFiles();
 	result->has_projection = has_projection;
 	result->projection = projection;
@@ -638,7 +644,8 @@ vector<DuckLakeFileListExtendedEntry> DuckLakeMultiFileList::GetFilesExtended() 
 	}
 	ApplyLocalFileChanges(transaction, read_info.table_id, result);
 	idx_t transaction_row_start = DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START;
-	for (auto &file : transaction_local_files) {
+	// a delete lists the files again for a file that its statement wrote
+	for (auto &file : transaction.GetTransactionLocalFiles(read_info.table_id)) {
 		DuckLakeFileListExtendedEntry file_entry;
 		file_entry.row_count = file.row_count;
 		file_entry.file = GetFileData(file);
@@ -659,11 +666,11 @@ vector<DuckLakeFileListExtendedEntry> DuckLakeMultiFileList::GetFilesExtended() 
 		file_entry.data_type = DuckLakeDataType::INLINED_DATA;
 		result.push_back(std::move(file_entry));
 	}
-	if (transaction_local_data) {
+	if (transaction.HasTransactionInlinedData(read_info.table_id)) {
 		// we have transaction local inlined data - create the dummy file entry
 		DuckLakeFileListExtendedEntry file_entry;
 		file_entry.file.path = DUCKLAKE_TRANSACTION_LOCAL_INLINED_FILENAME;
-		file_entry.row_count = transaction_local_data->data->Count();
+		file_entry.row_count = 0;
 		file_entry.row_id_start = transaction_row_start;
 		file_entry.data_type = DuckLakeDataType::TRANSACTION_LOCAL_INLINED_DATA;
 		result.push_back(std::move(file_entry));
@@ -682,6 +689,32 @@ void DuckLakeMultiFileList::ApplyLocalChanges(DuckLakeTransaction &transaction) 
 			}
 		}
 	}
+}
+
+void DuckLakeMultiFileList::NotePlannedChanges(ClientContext &context) {
+	connection_id = context.GetConnectionId();
+	planned_changes = read_info.GetTransaction()->GetPlannedChanges(connection_id, read_info.table_id);
+}
+
+void DuckLakeMultiFileList::CheckPlannedChanges() const {
+	if (!planned_changes.IsValid()) {
+		return;
+	}
+	auto current_changes = read_info.GetTransaction()->GetPlannedChanges(connection_id, read_info.table_id);
+	reads_planned_change = current_changes != planned_changes.GetIndex();
+}
+
+shared_ptr<DuckLakeInlinedData> DuckLakeMultiFileList::RefreshLocalData(ClientContext &context) const {
+	lock_guard<mutex> l(file_lock);
+	if (reads_planned_change) {
+		auto transaction = read_info.GetTransaction();
+		transaction_local_files = transaction->GetTransactionLocalFiles(read_info.table_id);
+		transaction_local_data = transaction->GetTransactionLocalInlinedData(context, read_info.table_id);
+		// the optimizer can have read the file list already
+		files.clear();
+		read_file_list = false;
+	}
+	return transaction_local_data;
 }
 
 void DuckLakeMultiFileList::SetScanColumns(const vector<MultiFileColumnDefinition> &global_columns,

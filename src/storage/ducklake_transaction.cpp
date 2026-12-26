@@ -3571,6 +3571,17 @@ bool DuckLakeTransaction::HasTransactionLocalInserts(TableIndex table_id) const 
 	return state->local_changes.HasTransactionLocalInserts(table_id);
 }
 
+void DuckLakeTransaction::AddPlannedChange(ClientContext &context, TableIndex table_id) {
+	lock_guard<mutex> guard(planned_changes_lock);
+	planned_changes[make_pair(context.GetConnectionId(), table_id)]++;
+}
+
+idx_t DuckLakeTransaction::GetPlannedChanges(connection_t connection_id, TableIndex table_id) const {
+	lock_guard<mutex> guard(planned_changes_lock);
+	auto entry = planned_changes.find(make_pair(connection_id, table_id));
+	return entry == planned_changes.end() ? 0 : entry->second;
+}
+
 bool DuckLakeTransaction::HasTransactionInlinedData(TableIndex table_id) const {
 	return state->local_changes.HasTransactionInlinedData(table_id);
 }

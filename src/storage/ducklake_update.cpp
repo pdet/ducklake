@@ -8,6 +8,7 @@
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "storage/ducklake_delete.hpp"
+#include "storage/ducklake_multi_file_list.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_schema_entry.hpp"
@@ -256,7 +257,14 @@ PhysicalOperator &DuckLakeCatalog::PlanUpdate(ClientContext &context, PhysicalPl
 	auto &verified_plan = DuckLakeVerifyNotNull::Plan(planner, table, update_op);
 
 	auto &transaction = DuckLakeTransaction::Get(context, *this);
-	if (!transaction.HasTransactionLocalInserts(table.GetTableId())) {
+	auto table_id = table.GetTableId();
+	transaction.AddPlannedChange(context, table_id);
+	bool reads_local_rows = transaction.HasTransactionLocalInserts(table_id);
+	// a WITH member can insert rows before the scans of the update start
+	for (auto &file_list : update_op.delete_op.Cast<DuckLakeDelete>().delete_map->file_lists) {
+		reads_local_rows = reads_local_rows || file_list->Cast<DuckLakeMultiFileList>().ReadsPlannedChange();
+	}
+	if (!reads_local_rows) {
 		return PlanUpdateInsert(context, planner, table, verified_plan, copy_input);
 	}
 	// rows inserted in this transaction get their row ids at commit, so their new versions are written without them

@@ -50,6 +50,15 @@ public:
 	//! Set the columns a scan reads, before its file list is read
 	void SetScanColumns(const vector<MultiFileColumnDefinition> &global_columns,
 	                    const vector<ColumnIndex> &column_ids) const;
+	//! Called when the scan is bound, notes how many changes of the table its connection has planned
+	void NotePlannedChanges(ClientContext &context);
+	//! Called when the scan is planned, a change that was planned since the bind runs before the scan starts
+	void CheckPlannedChanges() const;
+	bool ReadsPlannedChange() const {
+		return reads_planned_change;
+	}
+	//! Called when the scan starts, takes the files and rows of the transaction again behind such a change
+	shared_ptr<DuckLakeInlinedData> RefreshLocalData(ClientContext &context) const;
 	optional_ptr<const FilterPushdownInfo> GetFilterInfo() const {
 		return filter_info.get();
 	}
@@ -67,6 +76,8 @@ protected:
 	OpenFileInfo GetFile(idx_t i) const override;
 
 private:
+	//! The list of the same scan with other filters
+	unique_ptr<DuckLakeMultiFileList> CopyWithFilters(unique_ptr<FilterPushdownInfo> filters) const;
 	void ApplyLocalChanges(DuckLakeTransaction &transaction) const;
 	void GetFilesForTable() const;
 	//! Read the committed files, and the committed inlined rows before them when each metadata query commits
@@ -127,9 +138,14 @@ private:
 	mutable vector<DuckLakeFileListEntry> files;
 	mutable bool read_file_list;
 	//! The set of transaction-local files
-	vector<DuckLakeDataFile> transaction_local_files;
+	mutable vector<DuckLakeDataFile> transaction_local_files;
 	//! Inlined transaction-local data
-	shared_ptr<DuckLakeInlinedData> transaction_local_data;
+	mutable shared_ptr<DuckLakeInlinedData> transaction_local_data;
+	//! The connection that bound the scan and how many changes of the table it had planned, unset for given files
+	connection_t connection_id = 0;
+	optional_idx planned_changes;
+	//! Whether the statement changes the table before the scan starts
+	mutable bool reads_planned_change = false;
 	//! Inlined data tables
 	mutable vector<DuckLakeInlinedTableInfo> inlined_data_tables;
 	//! The field ids a scan reads, set before its file list is read, with the snapshot id column under its own id
