@@ -27,7 +27,7 @@ CREATE VIEW lake.s.v AS SELECT 1 AS i
 statement ok
 COMMIT
 
-# what else a schema holds is told by its name, main's text would ask for a DROP SCHEMA .. CASCADE
+# what else a schema holds is told by kind and name, main's text would ask for a DROP SCHEMA .. CASCADE
 foreach held table view macro table_macro schema
 
 statement ok
@@ -35,28 +35,28 @@ BEGIN
 
 onlyif held=table
 statement ok
-CREATE TABLE lake.s.later (i INTEGER)
+CREATE TABLE lake.s."{held}" (i INTEGER)
 
 onlyif held=view
 statement ok
-CREATE VIEW lake.s.later AS SELECT 1 AS i
+CREATE VIEW lake.s."{held}" AS SELECT 1 AS i
 
 onlyif held=macro
 statement ok
-CREATE MACRO lake.s.later() AS 1
+CREATE MACRO lake.s."{held}"() AS 1
 
 onlyif held=table_macro
 statement ok
-CREATE MACRO lake.s.later() AS TABLE SELECT 1 AS i
+CREATE MACRO lake.s."{held}"() AS TABLE SELECT 1 AS i
 
 onlyif held=schema
 statement ok
-CREATE SCHEMA lake.s.later
+CREATE SCHEMA lake.s."{held}"
 
 statement error
 CALL ducklake_revert('lake', 1)
 ----
-<REGEX>:.*it created schema "s", which holds (table|view|macro function|table macro function|schema) "later"\n.*
+<REGEX>:.*schema "s", which holds (table "table"|view "view"|macro function "macro"|table macro function "table_macro"|schema "schema")\n.*
 
 statement ok
 ROLLBACK
