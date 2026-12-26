@@ -1,0 +1,182 @@
+# name: test/sql/table_changes/postgres_table_changes_read_committed.test
+# description: a change feed at READ COMMITTED on PostgreSQL answers what it answers at the default isolation level
+# group: [table_changes]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10)
+
+# an attach without a level reads at the one of the metadata catalog that it shares
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shared (METADATA_CATALOG 'meta')
+
+# the same lake at the default isolation level
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS plain
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+# snapshot 4 merges the files of the snapshots 2 and 3
+statement ok
+INSERT INTO lake.t SELECT range FROM range(20)
+
+statement ok
+INSERT INTO lake.t SELECT range + 100 FROM range(20)
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake', 't')
+
+# snapshot 5 adds a delete file with its data file
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t SELECT range + 200 FROM range(40)
+
+statement ok
+DELETE FROM lake.t WHERE i >= 200 AND i < 215
+
+statement ok
+COMMIT
+
+# snapshot 6 inlines rows and deletions, snapshot 7 rewrites the files with deletes
+statement ok
+UPDATE lake.t SET i = i + 1000 WHERE i IN (0, 220)
+
+statement ok
+CALL ducklake_rewrite_data_files('lake', 't', delete_threshold => 0)
+
+# snapshot 8 inlines deletions that stay
+statement ok
+DELETE FROM lake.t WHERE i IN (100, 221)
+
+# snapshot 9 of a branch adds a delete file with its data file
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS plain_dev (METADATA_CATALOG 'meta_dev', BRANCH 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO plain_dev.t SELECT range + 300 FROM range(40)
+
+statement ok
+DELETE FROM plain_dev.t WHERE i >= 300 AND i < 315
+
+statement ok
+COMMIT
+
+foreach one,other lake,plain plain,lake shared,plain plain,shared dev,plain_dev plain_dev,dev
+
+loop snapshot 1 10
+
+query IIII
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('{one}', 'main', 't', {snapshot}, 9)
+EXCEPT ALL
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('{other}', 'main', 't', {snapshot}, 9)
+----
+
+query IIII
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('{one}', 'main', 't', 1, {snapshot})
+EXCEPT ALL
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('{other}', 'main', 't', 1, {snapshot})
+----
+
+endloop
+
+endloop
+
+query II
+SELECT change_type, count(*) FROM ducklake_table_changes('plain_dev', 'main', 't', 1, 9) GROUP BY ALL ORDER BY ALL
+----
+delete	2
+insert	90
+update_postimage	2
+update_preimage	2
+
+# one statement of the server lists the inserted files, PostgreSQL 15 wants a name for every source of it
+foreach attach lake shared dev
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+statement ok
+FROM ducklake_table_insertions('{attach}', 'main', 't', 1, 9)
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT query LIKE '%postgres_query(%', len(regexp_extract_all(query, 'f\.\w+_file_id\)')) =
+       len(regexp_extract_all(query, 'f\.\w+_file_id\) (del_src|data)\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_data_file%'
+----
+true	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+endloop
+
+statement ok
+INSERT INTO lake.t SELECT range + 400 FROM range(20)
+
+statement ok
+INSERT INTO lake.t SELECT range + 500 FROM range(20)
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+set variable schema public
+
+# the scanner reads the delete files between the data files and their visibility
+set variable gated ducklake_delete_file
+
+include test/template/branch_read_gate.test_template
+
+statement ok
+{arm}
+
+# a merge replaces the files of the snapshots 10 and 11 while a listing of them waits in the server
+concurrentloop k 0 2
+
+onlyif k=0
+query I
+SELECT count(*) FROM ducklake_table_insertions('lake', 'main', 't', 1, 11)
+----
+107
+
+onlyif k=1
+statement ok
+{began}
+
+onlyif k=1
+query IIII
+CALL ducklake_merge_adjacent_files('lake', 't')
+----
+main	t	2	1
+
+onlyif k=1
+statement ok
+{release}
+
+endloop
