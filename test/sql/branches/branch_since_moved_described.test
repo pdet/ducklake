@@ -68,17 +68,20 @@ CREATE VIEW meta.ducklake_snapshot AS FROM meta.ducklake_snapshot_rows WHERE bra
 statement ok
 CREATE OR REPLACE SEQUENCE meta.listings
 
-# the calls name two bases
-statement error
-SELECT main.snapshot_id, low.snapshot_id
-FROM ducklake_shared_snapshot('dl', 'main', branch => 'high') main,
-    ducklake_shared_snapshot('dl', 'low', branch => 'high') low
-----
-Branch "high" was changed by another connection while its changes were read
-
+# the snapshots that high shares with two bases do not move with its head
 query II
 SELECT main.snapshot_id, low.snapshot_id
 FROM ducklake_shared_snapshot('dl', 'main', branch => 'high') main,
     ducklake_shared_snapshot('dl', 'low', branch => 'high') low
 ----
 2	1
+
+# its steps against two bases do
+statement ok
+CREATE OR REPLACE SEQUENCE meta.listings
+
+statement error
+SELECT count(*) FROM ducklake_snapshots_since('dl', 'main', branch => 'high'),
+    ducklake_snapshots_since('dl', 'low', branch => 'high')
+----
+Branch "high" was changed by another connection while its changes were read
