@@ -1396,7 +1396,7 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 
 } // namespace
 
-//! The tables that the snapshots of a side of a merge wrote data files for
+//! The tables that the snapshots of a side of a merge may have written data files for
 static set<TableIndex> GetWrittenTables(const vector<MergeSideSnapshot> &side) {
 	set<TableIndex> result;
 	for (auto &snapshot : side) {
@@ -1669,9 +1669,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	auto own_written_tables = GetWrittenTables(own);
 	auto other_written_tables = GetWrittenTables(others);
 	bool both_wrote_table =
-	    std::any_of(own_written_tables.begin(), own_written_tables.end(), [&](const TableIndex &table_id) {
-		    return other_written_tables.find(table_id) != other_written_tables.end();
-	    });
+	    std::any_of(own_written_tables.begin(), own_written_tables.end(),
+	                [&](const TableIndex &table_id) { return other_written_tables.count(table_id) > 0; });
 	if (both_wrote_table) {
 		auto paths_added_twice =
 		    read(DuckLakeMetadataManager::MergedPathsAddedTwiceQuery(source, target_rows, fork, fork_next_file_id),
