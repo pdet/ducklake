@@ -109,7 +109,10 @@ void DuckLakeInitializer::Initialize() {
 	// directly query a known ducklake metadata table to avoid scanning all attached catalogs via duckdb_tables()
 	// this prevents a corrupted ducklake catalog from blocking initialization of unrelated ducklake databases
 	// FIXME: verify that all ducklake tables are in the correct format
-	if (transaction.GetMetadataManager().MetadataExists()) {
+	if (options.shared_metadata_oid.IsValid()) {
+		// the attach of the DuckLake has checked it, and a request does not wait for an error that can pass
+		LoadExistingDuckLake(transaction);
+	} else if (transaction.GetMetadataManager().MetadataExists()) {
 		LoadExistingDuckLakeWithRetries(transaction);
 	} else {
 		if (!options.create_if_not_exists) {
@@ -392,7 +395,8 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 				VerifyCanChangeLayout();
 				metadata_cache_stale = true;
 			}
-			if (catalog_version == DuckLakeVersion::V2_0_DEV1 && target_version == DuckLakeVersion::V2_0_DEV1) {
+			if (catalog_version == DuckLakeVersion::V2_0_DEV1 && target_version == DuckLakeVersion::V2_0_DEV1 &&
+			    !options.shared_metadata_oid.IsValid()) {
 				// one dev version, so the shape of the catalog tells which of its steps are missing
 				missing_step = metadata_manager.MissingV2_0Step();
 				if (!missing_step.empty() && !options.automatic_migration) {

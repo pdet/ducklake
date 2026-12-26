@@ -46,12 +46,13 @@ endloop
 statement ok
 CALL disable_logging()
 
-# an attach at a branch reads the uuid of the DuckLake once
-query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE catalog = 'lake@dev' AND contains(query, 'schema_uuid')
+# an attach at a branch reads the uuid of the DuckLake once and checks no table again
+query II
+SELECT count(*) FILTER (contains(query, 'schema_uuid')),
+    count(*) FILTER (contains(query, 'ducklake_snapshot_remap') OR contains(query, 'ducklake_metadata LIMIT 1'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'lake@dev'
 ----
-1
+1	0
 
 # no list of databases has the attach, its name is free for a database of the server
 statement ok
