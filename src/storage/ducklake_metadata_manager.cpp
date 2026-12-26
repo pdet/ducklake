@@ -2223,7 +2223,7 @@ string DuckLakeMetadataManager::BothAlteredRowsQuery(const set<TableIndex> &tabl
 	    {"column", "table_id", "r.column_id, r.parent_column, NULL, r.column_name", ""},
 	    {"column_tag", "table_id", "r.column_id, NULL, r.key, NULL", ""},
 	    {"tag", "object_id", "NULL, NULL, r.key, NULL", ""},
-	    {"partition", "table_id", "k.column_id, NULL, NULL, NULL",
+	    {"partition", "table_id", "k.column_id, NULL, k.transform, NULL",
 	     "LEFT JOIN {METADATA_CATALOG}.ducklake_partition_column k ON k.partition_id = r.partition_id"},
 	    {"sort", "table_id", "NULL, NULL, NULL, k.expression",
 	     "LEFT JOIN {METADATA_CATALOG}.ducklake_sort_expression k ON k.sort_id = r.sort_id AND k.dialect = 'duckdb'"}};

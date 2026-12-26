@@ -1,0 +1,126 @@
+# name: test/sql/branches/branch_merge_resolve_both_bucket_type.test
+# description: a change of type that starts a bucket key anew takes both beside a change of another key column
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# renamed takes the id 1, widened 2, new_key 3
+foreach name renamed widened new_key
+
+statement ok
+CREATE TABLE dl.{name} (a INTEGER, b INTEGER)
+
+endloop
+
+foreach name renamed widened new_key
+
+statement ok
+ALTER TABLE dl.{name} SET PARTITIONED BY (bucket(4, a), bucket(4, b))
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 10), (2, 20)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name renamed widened new_key
+
+statement ok
+ALTER TABLE dev.{name} ALTER COLUMN a SET DATA TYPE DOUBLE
+
+statement ok
+INSERT INTO dev.{name} VALUES (3.5, 30)
+
+endloop
+
+statement ok
+ALTER TABLE dl.renamed RENAME COLUMN b TO c
+
+statement ok
+ALTER TABLE dl.widened ALTER COLUMN b SET DATA TYPE BIGINT
+
+# the buckets of b move as well, so main starts a key of its own
+statement ok
+ALTER TABLE dl.new_key ALTER COLUMN b SET DATA TYPE DOUBLE
+
+foreach name renamed widened new_key
+
+statement ok
+INSERT INTO dl.{name} VALUES (4, 40)
+
+endloop
+
+query II
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
+----
+1	[main, both]
+2	[main, both]
+3	[main]
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'main'})
+
+query II
+SELECT * FROM dl.renamed ORDER BY a
+----
+1.0	10
+2.0	20
+3.5	30
+4.0	40
+
+query II
+SELECT * FROM dl.widened ORDER BY a
+----
+1.0	10
+2.0	20
+3.5	30
+4.0	40
+
+# every file is found by the buckets of the key it was written under
+foreach value 1 2 3.5 4
+
+query II
+SELECT (SELECT count(*) FROM dl.renamed WHERE a = {value}::DOUBLE),
+       (SELECT count(*) FROM dl.widened WHERE a = {value}::DOUBLE)
+----
+1	1
+
+endloop
+
+foreach value 10 20 30 40
+
+query II
+SELECT (SELECT count(*) FROM dl.renamed WHERE c = {value}), (SELECT count(*) FROM dl.widened WHERE b = {value}::BIGINT)
+----
+1	1
+
+endloop
+
+# a row behind the merge goes by the new key
+foreach name renamed widened
+
+statement ok
+INSERT INTO dl.{name} VALUES (5.5, 50)
+
+query I
+SELECT count(*) FROM dl.{name} WHERE a = 5.5
+----
+1
+
+endloop

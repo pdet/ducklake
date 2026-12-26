@@ -1612,6 +1612,7 @@
         "test/sql/branches/branch_merge_resolve_picked.test",
         "test/sql/branches/branch_merge_resolve_both_attempted.test",
         "test/sql/branches/branch_merge_resolve_both_boundaries.test",
+        "test/sql/branches/branch_merge_resolve_both_bucket_type.test",
         "test/sql/branches/branch_merge_resolve_both_commit.test",
         "test/sql/branches/branch_merge_resolve_both_files.test",
         "test/sql/branches/branch_merge_resolve_both_hidden_file_compacted.test",

@@ -1536,6 +1536,8 @@ struct BothAlteredKey {
 	optional_idx column_id;
 	//! A sort key names its columns in the text of an expression
 	string expression;
+	//! What a partition key takes of its column
+	string transform;
 };
 
 //! A column of a table that main and the branch both altered, with what each of them did to it, main first
@@ -1575,6 +1577,8 @@ struct BothAlteredTable {
 	set<pair<idx_t, string>> comments[2];
 	set<string> changed_keys[2];
 	vector<BothAlteredKey> new_keys;
+	//! The columns of the partition key at the fork, each with its transform
+	set<pair<idx_t, string>> fork_partition_keys;
 
 	//! Takes in a row of BothAlteredRowsQuery
 	void AddRow(const QueryResultRow &row) {
@@ -1605,6 +1609,13 @@ struct BothAlteredTable {
 			column.kept[0] |= at_head;
 			column.kept[1] |= (at_fork || of_branch) && !ended_by_branch;
 		}
+		string transform;
+		if (kind == "partition") {
+			TryReadValue(row, 4, transform);
+			if (at_fork) {
+				fork_partition_keys.emplace(IdOrNone(column_id), transform);
+			}
+		}
 		const bool brought[] = {at_head, of_branch};
 		const bool changed[] = {at_head != at_fork, of_branch || ended_by_branch};
 		for (idx_t side = 0; side < 2; side++) {
@@ -1619,7 +1630,7 @@ struct BothAlteredTable {
 			} else if (kind == "partition" || kind == "sort") {
 				changed_keys[side].insert(kind);
 				if (brought[side]) {
-					new_keys.push_back({kind, side, begin_snapshot, column_id, text});
+					new_keys.push_back({kind, side, begin_snapshot, column_id, text, transform});
 				}
 			} else {
 				comments[side].emplace(IdOrNone(column_id), row.GetValue<string>(4));
@@ -1755,6 +1766,12 @@ private:
 		return result;
 	}
 
+	//! Whether a new partition key takes a column as that of the fork does, a change of type can start a key anew
+	bool KeepsForkKey(const BothAlteredKey &key, idx_t column_id) const {
+		return key.kind == "partition" &&
+		       fork_partition_keys.find(make_pair(column_id, key.transform)) != fork_partition_keys.end();
+	}
+
 	string KeyContradiction() const {
 		for (auto &kind : changed_keys[0]) {
 			if (changed_keys[1].find(kind) != changed_keys[1].end()) {
@@ -1767,6 +1784,10 @@ private:
 		for (auto &key : new_keys) {
 			auto other = 1 - key.side;
 			for (auto &column_id : KeyColumns(key)) {
+				if (KeepsForkKey(key, column_id) && !columns.at(column_id).DroppedBy(other)) {
+					// a change of its type that moves the buckets starts a key on that side too
+					continue;
+				}
 				if (changed[other].find(column_id) != changed[other].end()) {
 					contradictions.insert(
 					    StringUtil::Format("%s %s %s, which the new %s key of %s names", SideName(other),
