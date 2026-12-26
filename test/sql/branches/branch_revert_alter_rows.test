@@ -146,7 +146,7 @@ CALL ducklake_revert('lake', 11)
 ----
 Cannot revert snapshot 11 of branch "main": it changed no rows
 
-# snapshot 12 fills an old column and two of three new ones and sets them NOT NULL, a column of another table as well
+# snapshot 12 fills an old column and two of three new ones and sets them NOT NULL, another table's behind a DELETE
 statement ok
 BEGIN
 
@@ -175,7 +175,7 @@ statement ok
 ALTER TABLE lake.t ALTER i SET NOT NULL
 
 statement ok
-UPDATE lake.n SET i = 7
+DELETE FROM lake.n
 
 statement ok
 ALTER TABLE lake.n ALTER i SET NOT NULL
@@ -186,7 +186,7 @@ COMMIT
 query TTIII rowsort
 CALL ducklake_revert('lake', 12)
 ----
-main	n	0	1	0
+main	n	1	0	0
 main	t	1	4	0
 
 query I
