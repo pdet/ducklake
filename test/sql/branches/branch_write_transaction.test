@@ -320,4 +320,22 @@ WITH d AS (DELETE FROM dev.t WHERE i = 41) SELECT list(i ORDER BY i) FROM dev.t
 ----
 [2]
 
+# the WITH clause takes the place of the delete file that the transaction wrote for the same data file
+statement ok
+INSERT INTO dev.t VALUES (51), (52), (53)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 51
+
+query I
+WITH d AS (DELETE FROM dev.t WHERE i = 52) SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 53]
+
+statement ok
+ROLLBACK
+
 include test/template/branch_write_invariants.test_template
