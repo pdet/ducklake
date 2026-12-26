@@ -1,0 +1,94 @@
+# name: test/sql/rest/rest_serve_branches_concurrent.test
+# description: Clients of main and of branches that no client has named before attach, write and read at once
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 0 AS i
+
+loop b 0 4
+
+statement ok
+CALL ducklake_create_branch('lake', 'b{b}')
+
+endloop
+
+statement ok
+SET VARIABLE lake_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+
+set variable lake_uri <variable:lake_uri>
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# two clients of each branch and one of main, each reads its own row behind its commit
+concurrentloop i 0 9
+
+skipif i=8
+statement ok
+ATTACH 'ducklake:rest:{lake_uri}' AS c{i} (BRANCH 'b' || {i} % 4, DATA_INLINING_ROW_LIMIT 0)
+
+onlyif i=8
+statement ok
+ATTACH 'ducklake:rest:{lake_uri}' AS c{i} (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO c{i}.t VALUES (1 + {i})
+
+query I
+SELECT count(*) FROM c{i}.t WHERE i = 1 + {i}
+----
+1
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the clients of a branch share one attach of it
+query TI
+SELECT catalog, count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE starts_with(query, 'SELECT schema_uuid') AND catalog <> 'lake' GROUP BY ALL ORDER BY ALL
+----
+lake@b0	1
+lake@b1	1
+lake@b2	1
+lake@b3	1
+
+# each side has its own rows, each of them once
+loop i 0 4
+
+query I
+SELECT list(i ORDER BY i) = [0, 1 + {i}, 5 + {i}] FROM c{i}.t
+----
+true
+
+endloop
+
+query I
+SELECT list(i ORDER BY i) FROM c8.t
+----
+[0, 9]
+
+include test/template/branch_write_invariants.test_template
+
+loop i 0 9
+
+statement ok
+DETACH c{i}
+
+endloop
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract('{lake_uri}', '^(.*://[^/]+)', 1))
