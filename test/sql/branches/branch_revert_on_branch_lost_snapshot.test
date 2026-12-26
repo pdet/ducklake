@@ -21,6 +21,12 @@ statement ok
 CREATE TABLE ducklake.approved (i INTEGER)
 
 statement ok
+INSERT INTO ducklake.approved VALUES (0)
+
+statement ok
+DELETE FROM ducklake.approved
+
+statement ok
 CALL ducklake_create_branch('ducklake', 'dev')
 
 statement ok
@@ -45,10 +51,10 @@ SET VARIABLE lost = (SELECT table_name FROM meta.ducklake_inlined_data_tables WH
 set variable lost <variable:lost>
 
 statement ok
-DELETE FROM meta.ducklake_snapshot WHERE snapshot_id = 3 AND branch_id = 1
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id = 5 AND branch_id = 1
 
 statement ok
-DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 3 AND branch_id = 1
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 5 AND branch_id = 1
 
 statement ok
 DELETE FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1
@@ -61,13 +67,19 @@ statement ok
 INSERT INTO other.approved VALUES (1), (2)
 
 query TTIII
-CALL ducklake_revert('dev', 3)
+CALL ducklake_revert('dev', 5)
 ----
 main	approved	0	0	2
+
+# a commit of main that the branch continues from
+query TTIII
+CALL ducklake_revert('dev', 4)
+----
+main	approved	1	0	0
 
 query II
 SELECT (SELECT count(*) FROM dev.approved), (SELECT count(*) FROM other.approved)
 ----
-0	0
+1	1
 
 include test/template/branch_write_invariants.test_template
