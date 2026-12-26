@@ -10,7 +10,7 @@ CALL ducklake_create_branch('dl', 'kept')
 statement ok
 CALL ducklake_replace_tag('dl', 'latest', version => 2)
 
-# a tag that moved and one that was created under the name of a branch, a read in another case finds the new one
+# a tag that moved and one that was created under the name of a branch, the call writes the name in another case
 foreach change,name replace,latest create,kept
 
 statement ok con1
@@ -22,9 +22,6 @@ FROM dl.t AT (VERSION => '{name}')
 statement ok con2
 CALL ducklake_{change}_tag('dl', '{name}', version => 3)
 
-statement ok con1
-FROM dl.t AT (VERSION => upper('{name}'))
-
 statement error con1
 CALL ducklake_create_branch('dl', 'fork', version => upper('{name}'))
 ----
@@ -35,7 +32,7 @@ ROLLBACK
 
 endloop
 
-# a tag that moved back is not where the second read found it
+# a tag that moved back is not where the read behind a new branch of the name found it
 statement ok con1
 BEGIN
 
@@ -46,7 +43,10 @@ statement ok con2
 CALL ducklake_replace_tag('dl', 'latest', version => 2)
 
 statement ok con1
-FROM dl.t AT (VERSION => 'LATEST')
+CALL ducklake_create_branch('dl', 'latest')
+
+statement ok con1
+FROM dl.t AT (VERSION => 'latest')
 
 statement ok con2
 CALL ducklake_replace_tag('dl', 'latest', version => 3)

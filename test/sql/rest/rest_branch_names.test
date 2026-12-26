@@ -136,6 +136,29 @@ SELECT parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE bran
 ----
 0	3
 
+# a tag that moves meanwhile keeps the snapshot the client read, in every case of the name
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 'v1.0')
+----
+[2, 3]
+
+statement ok rest_db:rest_server_con
+CALL ducklake_replace_tag('dl', 'v1.0', version => 2)
+
+statement ok
+CALL ducklake_create_branch('client', 'late_fix', version => 'V1.0')
+
+statement ok
+COMMIT
+
+query I rest_db:rest_server_con
+SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'late_fix'
+----
+3
+
 statement ok
 DETACH client
 

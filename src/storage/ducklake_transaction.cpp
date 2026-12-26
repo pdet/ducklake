@@ -3571,10 +3571,13 @@ DuckLakeSnapshot DuckLakeTransaction::GetSnapshot(optional_ptr<BoundAtClause> at
 	auto &version = at_clause->GetValue();
 	DuckLakeTableFunctionUtil::VerifySnapshotIdentifier(version);
 	auto lookup_version = GetLookupVersion(version);
+	auto cached_version = version;
 	if (at_clause->Unit() == "version" && lookup_version.type().id() == LogicalTypeId::VARCHAR &&
 	    !DuckLakeUtil::TryParseSnapshotId(lookup_version)) {
-		// the tags and branches this transaction changed are not in the metadata yet
 		auto &name = StringValue::Get(lookup_version);
+		// a name in another case reads the same snapshot
+		cached_version = Value(StringUtil::Lower(name));
+		// the tags and branches this transaction changed are not in the metadata yet
 		lock_guard<mutex> tag_guard(snapshot_tag_lock);
 		auto changed_snapshot = ResolveChangedSnapshotName(name);
 		if (changed_snapshot.IsValid()) {
@@ -3587,7 +3590,7 @@ DuckLakeSnapshot DuckLakeTransaction::GetSnapshot(optional_ptr<BoundAtClause> at
 	// construct a struct value from the AT clause and the bound in the form of {"unit": value, "bound": bound}
 	// this is used as a caching key for the snapshot, as a timestamp resolves to another snapshot per bound
 	child_list_t<Value> values;
-	values.push_back(make_pair(Identifier(at_clause->Unit()), version));
+	values.push_back(make_pair(Identifier(at_clause->Unit()), std::move(cached_version)));
 	if (at_clause->Unit() != "version") {
 		// a version is the same snapshot for both bounds
 		values.push_back(make_pair(Identifier("bound"), Value::UTINYINT(static_cast<uint8_t>(bound))));

@@ -42,7 +42,7 @@ SELECT COUNT(*) FROM dl.t AT (VERSION => 'main')
 statement ok con2
 INSERT INTO dl.t VALUES (2)
 
-# another spelling of the name is resolved again, the transaction holds the first one
+# another spelling of the name reads the same snapshot
 query I con1
 SELECT COUNT(*) FROM dl.t AT (VERSION => 'MAIN')
 ----
@@ -153,7 +153,7 @@ SELECT COUNT(*) FROM dl.t AT (VERSION => 'main')
 statement ok con1
 ROLLBACK
 
-# a branch another connection drops mid transaction is no longer listed, the spelling the transaction read stays
+# a branch another connection drops mid transaction is no longer listed, the name the transaction read stays
 statement ok con1
 BEGIN
 
@@ -175,11 +175,10 @@ SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')
 ----
 [main, mid, newer, level]
 
-# another spelling of the name is resolved again and finds no branch
-statement error con1
+query I con1
 SELECT COUNT(*) FROM dl.t AT (VERSION => 'OLDER')
 ----
-No snapshot tag with the name "OLDER" exists, nor does a branch
+1
 
 statement ok con1
 ROLLBACK
