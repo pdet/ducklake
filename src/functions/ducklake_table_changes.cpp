@@ -26,7 +26,7 @@ ON d.snapshot_id = i.snapshot_id AND d.rowid = i.rowid
 //! Keeps the deletion a row id starts with and the insertion it ends with
 static string TableNetChangesMacroBody(const string &call) {
 	// list_unique tells two images apart without the collation of the session
-	// a row that comes back in a later snapshot than its deletion has the values it was deleted with
+	// a row that comes back in a later snapshot has the values of its deletion
 	// a second window stands above the check because a filter of a caller can run ahead of QUALIFY
 	return StringUtil::Format(R"(
 SELECT snapshot_id, rowid,
