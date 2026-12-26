@@ -336,7 +336,8 @@ the path without prefix (e.g. `GET /v1/snapshots`).
 
 A catalog is attached at `main` or at a branch of its DuckLake, see [Branches](#branches). A client that attaches at
 a branch names it with `branch`, and connects only if the response has the `branch_name` of that branch. A catalog
-at a branch fails a request that names another branch or none.
+at a branch fails a request that names another branch or none. A catalog at `main` answers a request with
+`serve_branch` with the prefix, the `branch_name` and the `catalog_token` of the branch, if it serves its branches.
 
 `GET /v1/config`
 
@@ -345,7 +346,8 @@ Parameters in the URL (the other fields of the request are the JSON body):
 | Parameter | In | Type | Description |
 |-----------|----|------|-------------|
 | `catalog` | query | `string` | The name that the catalog is served under. The catalog of the server if it serves exactly one. |
-| `branch` | query | `string` | The branch that the client attaches the catalog at, absent for `main`. A catalog that is attached at a branch fails the request with a `400` unless it names that branch. A catalog at `main` does not read it. |
+| `branch` | query | `string` | The branch that the client attaches the catalog at, absent for `main`. A catalog that is attached at a branch fails the request with a `400` unless it names that branch. A catalog at `main` reads it with `serve_branch` only. |
+| `serve_branch` | query | `bool` | Whether a catalog at `main` returns the prefix of the branch, `400` if the DuckLake has no such branch. The response is the one of `main` if the server does not serve the branches of the catalog. |
 
 Request: no body.
 
@@ -356,8 +358,8 @@ Response:
 | `defaults` | object of `string` (default `{}`) | Properties that the client uses if it has no value for them. |
 | `overrides` | object of `string` (default `{}`) | Properties that the client uses instead of its own values, e.g. `prefix`. |
 | `endpoints` | list of `string` (default `[]`) | The requests that the server supports. |
-| `branch_name` | `string` (optional) | The name of the branch that the catalog is attached at, absent for `main`. A client that named a branch does not connect unless the response has it. |
-| `catalog_token` | `string` (optional) | Identifies the DuckLake and the branch that the catalog is attached at, absent for `main`. A client returns it with every read of a snapshot, scan, request for changes and commit. |
+| `branch_name` | `string` (optional) | The name of the branch that the prefix of the response serves, absent for `main`. A client that named a branch does not connect unless the response has it. |
+| `catalog_token` | `string` (optional) | Identifies the DuckLake and the branch that the prefix of the response serves, absent for `main`. A client returns it with every read of a snapshot, scan, request for changes and commit. |
 
 ### `get_latest_snapshot`
 

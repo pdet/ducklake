@@ -1838,6 +1838,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTCon
 	                                   !RESTIsNull(value.catalog_name));
 	RESTWriteOptional<RESTStringCodec>(writer, result, "branch_name", value.branch_name,
 	                                   !RESTIsNull(value.branch_name));
+	RESTWriteOptional<RESTBoolCodec>(writer, result, "serve_branch", value.serve_branch,
+	                                 !RESTIsNull(value.serve_branch));
 	return result;
 }
 
@@ -1847,6 +1849,7 @@ RESTConfigRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTConfigRequest result;
 	RESTReadOptional<RESTStringCodec>(in, "catalog_name", result.catalog_name);
 	RESTReadOptional<RESTStringCodec>(in, "branch_name", result.branch_name);
+	RESTReadOptional<RESTBoolCodec>(in, "serve_branch", result.serve_branch);
 	return result;
 }
 
@@ -3002,7 +3005,9 @@ const vector<RESTRoute> &DuckLakeRESTAPI::GetRoutes() {
 	    {"config",
 	     "GET",
 	     "/v1/config",
-	     {{"catalog_name", RESTParameterType::STRING, "catalog"}, {"branch_name", RESTParameterType::STRING, "branch"}},
+	     {{"catalog_name", RESTParameterType::STRING, "catalog"},
+	      {"branch_name", RESTParameterType::STRING, "branch"},
+	      {"serve_branch", RESTParameterType::BOOL, "serve_branch"}},
 	     true},
 	    {"get_latest_snapshot",
 	     "GET",

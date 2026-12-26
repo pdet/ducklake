@@ -17,7 +17,8 @@ use ducklake.rest.codegen#noPrefix
 ///
 /// A catalog is attached at `main` or at a branch of its DuckLake, see [Branches](#branches). A client that attaches at
 /// a branch names it with `branch`, and connects only if the response has the `branch_name` of that branch. A catalog
-/// at a branch fails a request that names another branch or none.
+/// at a branch fails a request that names another branch or none. A catalog at `main` answers a request with
+/// `serve_branch` with the prefix, the `branch_name` and the `catalog_token` of the branch, if it serves its branches.
 @http(method: "GET", uri: "/v1/config")
 @readonly
 @noPrefix
@@ -29,9 +30,14 @@ operation Config {
 
         /// The branch that the client attaches the catalog at, absent for `main`.
         /// A catalog that is attached at a branch fails the request with a `400` unless it names that branch. A catalog
-        /// at `main` does not read it.
+        /// at `main` reads it with `serve_branch` only.
         @httpQuery("branch")
         branch_name: String
+
+        /// Whether a catalog at `main` returns the prefix of the branch, `400` if the DuckLake has no such branch.
+        /// The response is the one of `main` if the server does not serve the branches of the catalog.
+        @httpQuery("serve_branch")
+        serve_branch: Boolean
     }
 
     output := {
@@ -44,11 +50,11 @@ operation Config {
         /// The requests that the server supports.
         endpoints: StringList = []
 
-        /// The name of the branch that the catalog is attached at, absent for `main`.
+        /// The name of the branch that the prefix of the response serves, absent for `main`.
         /// A client that named a branch does not connect unless the response has it.
         branch_name: String
 
-        /// Identifies the DuckLake and the branch that the catalog is attached at, absent for `main`.
+        /// Identifies the DuckLake and the branch that the prefix of the response serves, absent for `main`.
         /// A client returns it with every read of a snapshot, scan, request for changes and commit.
         catalog_token: String
     }

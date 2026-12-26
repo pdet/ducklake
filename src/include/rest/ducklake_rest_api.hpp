@@ -1150,6 +1150,8 @@ struct RESTConfigRequest {
 	string catalog_name;
 	//! The branch that the client attaches the catalog at, absent for `main`.
 	string branch_name;
+	//! Whether a catalog at `main` returns the prefix of the branch, `400` if the DuckLake has no such branch.
+	RESTOptional<bool> serve_branch;
 };
 
 struct RESTConfigResponse {
@@ -1159,9 +1161,9 @@ struct RESTConfigResponse {
 	map<string, string> overrides;
 	//! The requests that the server supports.
 	vector<string> endpoints;
-	//! The name of the branch that the catalog is attached at, absent for `main`.
+	//! The name of the branch that the prefix of the response serves, absent for `main`.
 	string branch_name;
-	//! Identifies the DuckLake and the branch that the catalog is attached at, absent for `main`.
+	//! Identifies the DuckLake and the branch that the prefix of the response serves, absent for `main`.
 	string catalog_token;
 };
 
