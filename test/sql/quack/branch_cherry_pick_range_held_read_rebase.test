@@ -356,7 +356,7 @@ onlyif round=1
 query TT
 FROM beside_rebase('r1')
 ----
-listing 1	[rewrites, registrations, branch rows, snapshot rows, branch rows, branch rows, branch rows]
+listing 1	[rewrites, branch rows, snapshot rows, branch rows, branch rows, branch rows]
 
 onlyif round=2
 query TT
@@ -406,7 +406,7 @@ onlyif round=9
 query TT
 FROM beside_rebase('r9')
 ----
-listing 1	[rewrites, registrations, branch rows, snapshot rows, branch rows, head, branch rows, head, branch rows]
+listing 1	[rewrites, branch rows, snapshot rows, branch rows, head, branch rows, head, branch rows]
 
 # the attempts of a commit ran on the loop of the client
 query I
