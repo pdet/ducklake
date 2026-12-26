@@ -47,8 +47,9 @@ public:
 	idx_t Filter(row_t start_row_index, idx_t count, SelectionVector &result_sel) override;
 	void Initialize(ClientContext &context, const DuckLakeFileData &delete_file);
 	void Initialize(const DuckLakeInlinedDataDeletes &inlined_deletes);
-	//! Adds the rows that further delete files of the data file delete at the snapshot filter
-	void AddDeleteFiles(ClientContext &context, const vector<DuckLakeFileData> &delete_files);
+	//! Adds the rows that other delete files delete at the snapshot filter, dated_deletes takes them with snapshots
+	void AddDeleteFiles(ClientContext &context, const vector<DuckLakeOtherDeleteFile> &delete_files,
+	                    optional_ptr<vector<pair<idx_t, idx_t>>> dated_deletes);
 	void Initialize(ClientContext &context, const DuckLakeDeleteScanEntry &delete_scan);
 	void SetSnapshotFilter(idx_t snapshot_filter);
 

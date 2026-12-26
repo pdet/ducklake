@@ -485,7 +485,7 @@ public:
 	static string VisibilityEventRanges(const string &visibility_table, const string &file_id_column,
 	                                    const DuckLakeBranchChain &chain, const string &prefix,
 	                                    const string &file_ids = string());
-	//! The delete files the filter selects on a branch, one per data file (and begin) with the writer nearest the leaf
+	//! For each data file the selected delete files of the segment nearest the leaf, or the newest one of each begin
 	static string ChosenDeleteFiles(const DuckLakeBranchChain &chain, const string &source, const string &filter,
 	                                bool per_begin_snapshot = false);
 	bool WritesFileVisibilityEvents() const;

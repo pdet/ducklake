@@ -304,11 +304,20 @@ void DuckLakeDeleteFilter::Initialize(const DuckLakeInlinedDataDeletes &inlined_
 	delete_data->snapshot_ids = std::move(merged_snapshot_ids);
 }
 
-void DuckLakeDeleteFilter::AddDeleteFiles(ClientContext &context, const vector<DuckLakeFileData> &delete_files) {
+void DuckLakeDeleteFilter::AddDeleteFiles(ClientContext &context, const vector<DuckLakeOtherDeleteFile> &delete_files,
+                                          optional_ptr<vector<pair<idx_t, idx_t>>> dated_deletes) {
 	DuckLakeInlinedDataDeletes deletes;
 	for (auto &delete_file : delete_files) {
-		auto scan_result = ScanDeleteFile(context, delete_file, optional_idx(), snapshot_filter);
+		auto scan_result = ScanDeleteFile(context, delete_file.file, optional_idx(), snapshot_filter);
 		deletes.rows.insert(scan_result.deleted_rows.begin(), scan_result.deleted_rows.end());
+		if (!dated_deletes) {
+			continue;
+		}
+		for (idx_t i = 0; i < scan_result.deleted_rows.size(); i++) {
+			auto snapshot = scan_result.has_embedded_snapshots ? scan_result.snapshot_ids[i]
+			                                                   : delete_file.begin_snapshot.GetIndex();
+			dated_deletes->emplace_back(scan_result.deleted_rows[i], snapshot);
+		}
 	}
 	Initialize(deletes);
 }

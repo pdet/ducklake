@@ -682,6 +682,8 @@
         "test/sql/branches/branch_rebase_delete_files_failed.test",
         "test/sql/branches/branch_rebase_delete_files_retried.test",
         "test/sql/branches/branch_rebase_delete_files_retried_read_committed_postgres.test",
+        "test/sql/branches/branch_several_delete_files.test",
+        "test/sql/branches/branch_several_delete_files_release.test",
         "test/sql/branches/branch_rebase_encrypted.test",
         "test/sql/branches/branch_rebase_expired_changes.test",
         "test/sql/branches/branch_rebase_expired_changes_read_committed_postgres.test",

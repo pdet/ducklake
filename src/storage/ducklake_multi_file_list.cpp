@@ -597,8 +597,10 @@ static void SetDeleteBeginSnapshot(DuckLakeFileListExtendedEntry &entry, optiona
 static void MergeDeleteFile(DuckLakeFileListEntry &entry, DuckLakeFileListEntry &other) {
 	if (entry.delete_file.path < other.delete_file.path) {
 		std::swap(entry.delete_file, other.delete_file);
+		std::swap(entry.delete_file_id, other.delete_file_id);
+		std::swap(entry.delete_file_begin_snapshot, other.delete_file_begin_snapshot);
 	}
-	entry.other_delete_files.push_back(std::move(other.delete_file));
+	entry.other_delete_files.push_back({std::move(other.delete_file), other.delete_file_begin_snapshot});
 	entry.inlined_file_deletions.insert(other.inlined_file_deletions.begin(), other.inlined_file_deletions.end());
 }
 

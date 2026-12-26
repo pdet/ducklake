@@ -1,0 +1,78 @@
+# name: test/sql/branches/branch_several_delete_files_release.test
+# description: a branch of a lake that DuckDB 1.5.6 left with several visible delete files on a data file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+# a transaction with a DELETE and ducklake_flush_inlined_data left the live data file with two live delete files
+unzip data/old_ducklake/deleted_and_flushed.db.gz {TEST_DIR}/{BASE_TEST_NAME}_flushed.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_flushed.db' AS flushed (DATA_PATH 'data/old_ducklake/deleted_and_flushed/',
+    OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE, METADATA_CATALOG 'meta_flushed')
+
+statement ok
+CALL ducklake_create_branch('flushed', 'dev')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_flushed.db' AS dev (DATA_PATH 'data/old_ducklake/deleted_and_flushed/',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta_flushed', BRANCH 'dev')
+
+query I
+SELECT id FROM dev.t ORDER BY id
+----
+5
+6
+7
+8
+
+query II
+SELECT (SELECT count(*) FROM dev.t AT (VERSION => 2)), (SELECT count(*) FROM dev.t AT (VERSION => 3))
+----
+20	15
+
+query IIIII
+SELECT snapshot_id, change_type, count(*), min(id), max(id) FROM dev.table_changes('t', 3, 4) GROUP BY ALL ORDER BY ALL
+----
+3	delete	5	0	4
+4	delete	11	9	19
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH flushed
+
+# a flush gave the data file of a rewrite a second delete file that is visible at version 4
+unzip data/old_ducklake/flushed_after_rewrite.db.gz {TEST_DIR}/{BASE_TEST_NAME}_rewritten.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rewritten.db' AS rewritten (
+    DATA_PATH 'data/old_ducklake/flushed_after_rewrite/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
+    METADATA_CATALOG 'meta_rewritten')
+
+statement ok
+CALL ducklake_create_branch('rewritten', 'dev')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rewritten.db' AS dev (
+    DATA_PATH 'data/old_ducklake/flushed_after_rewrite/', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta_rewritten',
+    BRANCH 'dev')
+
+query III
+SELECT (SELECT count(*) FROM dev.t AT (VERSION => 3)), (SELECT count(*) FROM dev.t AT (VERSION => 4)),
+    (SELECT count(*) FROM dev.t)
+----
+900	899	899
+
+query I
+SELECT count(*) FROM dev.t AT (VERSION => 4) WHERE id < 100 OR id = 500
+----
+0
+
+query III
+SELECT snapshot_id, change_type, id FROM dev.table_changes('t', 4, 5)
+----
+4	delete	500

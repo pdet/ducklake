@@ -236,5 +236,91 @@ SELECT (SELECT count(*) FROM dl.paired), (SELECT count(*) FROM dl.single)
 statement ok
 DETACH dev
 
+# both delete files of several stand on its first data file, in paths above those of new files
+statement ok
+CREATE TABLE dl.several (i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO dl.several SELECT range, range FROM range(1000)
+
+statement ok
+INSERT INTO dl.several SELECT range, range FROM range(1000, 2000)
+
+statement ok
+DELETE FROM dl.several WHERE i < 20
+
+statement ok
+DELETE FROM dl.several WHERE i BETWEEN 1020 AND 1039
+
+query II
+SELECT data_file_id, delete_file_id FROM meta.ducklake_delete_file WHERE table_id = 3 ORDER BY ALL
+----
+8	10
+9	11
+
+statement ok
+UPDATE meta.ducklake_delete_file SET data_file_id = 8, path_is_relative = false,
+    path = '{DATA_PATH}/{BASE_TEST_NAME}_files/main/single/../several/' || path WHERE table_id = 3
+
+statement ok
+DELETE FROM dl.several WHERE i = 50
+
+statement ok
+CALL ducklake_create_branch('dl', 'later')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'later', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT count(*), min(i) FROM dev.several
+----
+1959	40
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+DELETE FROM dev.several WHERE i >= 0 AND i IN (SELECT min(j) FROM dev.several
+    WHERE file_row_number >= 0 AND sleep_ms(CASE WHEN j = 40 THEN 5000 ELSE 0 END) IS NULL)
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(2000)
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'several')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query III
+SELECT before_flush >= 1, behind_flush, delete_sources FROM listings_around_flush()
+----
+true	1	2
+
+# the delete takes the rows of both delete files from the first scan
+query II
+SELECT count(*), min(i) FROM dev.several
+----
+1958	41
+
+query II
+SELECT count(*), min(i) FROM dl.several
+----
+1959	40
+
+statement ok
+DETACH dev
+
 statement ok
 DETACH dl

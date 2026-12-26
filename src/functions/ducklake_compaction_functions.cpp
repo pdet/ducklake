@@ -658,7 +658,7 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 				}
 				result.delete_file = source.delete_files.back().data;
 				for (idx_t delete_idx = 0; delete_idx + 1 < source.delete_files.size(); delete_idx++) {
-					result.other_delete_files.push_back(source.delete_files[delete_idx].data);
+					result.other_delete_files.push_back({source.delete_files[delete_idx].data, optional_idx()});
 				}
 			}
 			break;

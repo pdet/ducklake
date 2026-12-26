@@ -1069,9 +1069,9 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 	string moved_ends;
 	for (auto &file : files) {
 		auto &table_path = table_paths[file.table_id.index];
-		if (file.replaced_begin_snapshot.IsValid()) {
-			DuckLakePath stored_path {file.replaced.path, file.replaced_path_is_relative};
-			file.replaced.path = DuckLakeMetadataManager::FromRelativePath(stored_path, table_path, separator);
+		for (auto &replaced : file.replaced) {
+			DuckLakePath stored_path {replaced.file.path, replaced.path_is_relative};
+			replaced.file.path = DuckLakeMetadataManager::FromRelativePath(stored_path, table_path, separator);
 		}
 		auto &written_file = file.rewritten;
 		if (written_file.file_name.empty()) {

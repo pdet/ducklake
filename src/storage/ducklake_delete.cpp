@@ -520,6 +520,7 @@ void DuckLakeDelete::FlushDeleteWithSnapshots(
 	auto &committed_delete_file = scanned_deletes.delete_file;
 
 	idx_t expected = new_deletes.Count() + scanned_deletes.inherited_inlined_deletions.size() +
+	                 scanned_deletes.other_deletes.size() +
 	                 (existing_delete_data ? existing_delete_data->deleted_rows.size() : 0);
 	DuckLakeDeletesWithSnapshots deletes(context, expected);
 	if (existing_delete_data) {
@@ -541,6 +542,10 @@ void DuckLakeDelete::FlushDeleteWithSnapshots(
 	for (auto &inlined_deletion : scanned_deletes.inherited_inlined_deletions) {
 		deletes.Add(inlined_deletion.first, inlined_deletion.second);
 	}
+	// the new delete file is the only one the branch reads, so it takes the rows of them all
+	for (auto &other_delete : scanned_deletes.other_deletes) {
+		deletes.Add(other_delete.first, other_delete.second);
+	}
 
 	// add new deletes with the commit snapshot
 	new_deletes.ForEach([&](idx_t pos) { deletes.Add(pos, new_delete_snapshot); });
@@ -552,7 +557,9 @@ void DuckLakeDelete::FlushDeleteWithSnapshots(
 	// set the delete file as overwriting existing deletes
 	delete_file.overwrites_existing_delete = true;
 
-	if (TryDropFullyDeletedFile(context, transaction, delete_file, data_file_info, deletes.Count())) {
+	// a data file with several delete files stays as on main, the change feed reads one of a file that ends
+	if (scanned_deletes.other_deletes.empty() &&
+	    TryDropFullyDeletedFile(context, transaction, delete_file, data_file_info, deletes.Count())) {
 		return;
 	}
 

@@ -421,6 +421,12 @@ struct DuckLakeMergedSnapshot {
 	idx_t rewritten_files = 0;
 };
 
+//! A live delete file of the target that the delete file of a merged branch stands in for
+struct DuckLakeReplacedDeleteFile {
+	DuckLakeOverwrittenDeleteFile file;
+	bool path_is_relative = false;
+};
+
 //! The delete file of a merged branch on a data file, with what the target holds on that data file
 struct DuckLakeMergedDeleteFile {
 	DataFileIndex delete_file_id;
@@ -441,9 +447,8 @@ struct DuckLakeMergedDeleteFile {
 	string encryption_key;
 	string data_file_path;
 	bool data_file_path_is_relative = false;
-	//! The delete file of the target that the file of the branch stands in for
-	DuckLakeOverwrittenDeleteFile replaced;
-	bool replaced_path_is_relative = false;
+	//! The delete files of the target on the data file, an older release could leave several, and their earliest begin
+	vector<DuckLakeReplacedDeleteFile> replaced;
 	optional_idx replaced_begin_snapshot;
 	//! The earliest inlined deletion of the target on the data file that the file of the branch carries
 	optional_idx folded_begin_snapshot;
@@ -616,12 +621,18 @@ struct DuckLakeFileColumnStats {
 	bool has_contains_nan = false;
 };
 
+//! A further visible delete file of a data file, an older release could leave a data file with several
+struct DuckLakeOtherDeleteFile {
+	DuckLakeFileData file;
+	//! The snapshot of its add event, only read on a branch
+	optional_idx begin_snapshot;
+};
+
 struct DuckLakeFileListEntry {
 	optional_idx data_file_id;
 	DuckLakeFileData file;
 	DuckLakeFileData delete_file;
-	//! The other visible delete files of the data file, an older release could leave it with several
-	vector<DuckLakeFileData> other_delete_files;
+	vector<DuckLakeOtherDeleteFile> other_delete_files;
 	optional_idx row_id_start;
 	optional_idx snapshot_id;
 	//! The branch of the add event the lineage reads the file through

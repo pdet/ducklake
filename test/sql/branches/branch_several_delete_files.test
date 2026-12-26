@@ -1,0 +1,451 @@
+# name: test/sql/branches/branch_several_delete_files.test
+# description: a branch applies every visible delete file of a data file and its merge leaves main with one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# each table has two data files with a delete file each, the deletes from them come in different orders
+foreach tbl,x,y,z m,>=1040,<5,<20 w,<5,>=1040,<20 s,%1000<5,<20,>=1040 r,<5,<20,>=1040 e,<5,<20,>=1040 b,<5,<20,>=1040
+
+statement ok
+CREATE TABLE dl.{tbl} (id INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO dl.{tbl} SELECT i, i FROM range(100) t(i)
+
+statement ok
+INSERT INTO dl.{tbl} SELECT i, i FROM range(1000, 1100) t(i)
+
+statement ok
+DELETE FROM dl.{tbl} WHERE id{x}
+
+statement ok
+DELETE FROM dl.{tbl} WHERE id{y}
+
+statement ok
+DELETE FROM dl.{tbl} WHERE id{z}
+
+endloop
+
+# an older release could leave a data file with two live delete files, here the delete file of the second data file
+# becomes one of the first, those of s share rows
+foreach first,second 0,1 5,6 10,11 16,17 21,22
+
+statement ok
+UPDATE meta.ducklake_delete_file SET data_file_id = {first} WHERE data_file_id = {second}
+
+endloop
+
+# an update moves the first of the two rows of r behind the other one where the metadata keeps rows in that order
+statement ok
+UPDATE meta.ducklake_delete_file SET delete_file_id = delete_file_id WHERE data_file_id = 16 AND delete_count = 20
+
+# main also holds an inlined deletion on the first data file of r and has rewritten the one of e
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM inl.r WHERE id = 39
+
+statement ok
+DETACH inl
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'e', delete_threshold => 0)
+
+query I
+SELECT id FROM dl.current_snapshot()
+----
+38
+
+foreach name dev moved whole early
+
+statement ok
+CALL ducklake_create_branch('dl', '{name}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# each of these tables holds the ids 20 to 39 of the first data file, except 39 in r
+query IIIIII
+SELECT table_name, count(*), count(DISTINCT id), min(id), max(id), sum(v) FROM (
+    SELECT 'm' AS table_name, * FROM dev.m UNION ALL SELECT 'r', * FROM dev.r UNION ALL
+    SELECT 's', * FROM dev.s UNION ALL SELECT 'e', * FROM dev.e
+) WHERE id < 1000 GROUP BY ALL ORDER BY ALL
+----
+e	20	20	20	39	590
+m	20	20	20	39	590
+r	19	19	20	38	551
+s	20	20	20	39	590
+
+# each version applies what the two delete files held then, the feed and the file counts are those of main
+query III
+SELECT (SELECT count(*) FROM dev.m AT (VERSION => 4)), (SELECT count(*) FROM dev.m AT (VERSION => 5)),
+    (SELECT count(*) FROM dev.m AT (VERSION => 6))
+----
+140	135	120
+
+query IIIII
+SELECT snapshot_id, change_type, count(*), min(id), max(id) FROM dev.table_changes('m', 4, 38) GROUP BY ALL ORDER BY ALL
+----
+4	delete	60	40	99
+5	delete	5	0	4
+6	delete	15	5	19
+
+query II
+SELECT file_count, delete_file_count FROM ducklake_table_info('dev') WHERE table_name = 'm'
+----
+2	2
+
+# the rewrite ended one of the two delete files of e with the data file, the feed reads both
+query IIIII
+SELECT snapshot_id, change_type, count(*), min(id), max(id) FROM dev.table_changes('e', 28, 38)
+GROUP BY ALL ORDER BY ALL
+----
+28	delete	5	0	4
+29	delete	15	5	19
+30	delete	60	40	99
+
+# main moves, and a delete file of b with rows deleted since the fork is given to the other data file
+statement ok
+DELETE FROM dl.b WHERE id BETWEEN 1020 AND 1029
+
+statement ok
+DELETE FROM dl.b WHERE id BETWEEN 30 AND 34
+
+statement ok
+UPDATE meta.ducklake_delete_file SET data_file_id = 26 WHERE data_file_id = 27
+
+query III
+SELECT count(*), min(id), max(id) FROM dl.b WHERE id < 1000
+----
+5	35	39
+
+# a transaction of a branch goes on reading the deletes up to the fork behind its own
+statement ok
+BEGIN
+
+query I
+DELETE FROM early.b WHERE id = 20
+----
+1
+
+query III
+SELECT count(*), min(id), max(id) FROM early.b WHERE id < 1000
+----
+19	21	39
+
+statement ok
+COMMIT
+
+query III
+SELECT count(*), min(id), max(id) FROM early.b WHERE id < 1000
+----
+19	21	39
+
+# a delete of a branch writes one delete file with the rows of both and their snapshots
+statement ok
+BEGIN
+
+query I
+DELETE FROM dev.m WHERE id BETWEEN 20 AND 34
+----
+15
+
+query I
+DELETE FROM dev.m WHERE id < 20 OR id BETWEEN 40 AND 99
+----
+0
+
+query III
+SELECT count(*), min(id), max(id) FROM dev.m WHERE id < 1000
+----
+5	35	39
+
+query I
+UPDATE dev.m SET v = v + 100 WHERE id IN (35, 36)
+----
+2
+
+query I
+DELETE FROM dev.s WHERE id BETWEEN 30 AND 49
+----
+10
+
+statement ok
+COMMIT
+
+query IIII
+SELECT count(*), min(id), max(id), sum(v) FROM dev.m WHERE id < 1000
+----
+5	35	39	385
+
+query IIIII
+SELECT snapshot_id, change_type, count(*), min(id), max(id) FROM dev.table_changes('m', 4, 39) GROUP BY ALL ORDER BY ALL
+----
+4	delete	60	40	99
+5	delete	5	0	4
+6	delete	15	5	19
+39	delete	15	20	34
+39	update_postimage	2	35	36
+39	update_preimage	2	35	36
+
+# the merge replaces both delete files of main by the one of the branch, which holds each row with its snapshot
+statement ok
+DETACH dev
+
+query IIII
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+39	45	NULL	2
+
+query IIII
+SELECT count(*), min(id), max(id), sum(v) FROM dl.m WHERE id < 1000
+----
+5	35	39	385
+
+query II
+SELECT data_file_id, delete_count FROM meta.ducklake_delete_file WHERE data_file_id IN (0, 10) ORDER BY ALL
+----
+0	97
+10	90
+
+query III
+SELECT (SELECT count(*) FROM dl.m AT (VERSION => 4)), (SELECT count(*) FROM dl.m AT (VERSION => 5)),
+    (SELECT count(*) FROM dl.m AT (VERSION => 6))
+----
+140	135	120
+
+query II
+SELECT (SELECT count(*) FROM dl.s), (SELECT count(*) FROM dl.s AT (VERSION => 17))
+----
+110	180
+
+query IIIII
+SELECT snapshot_id, change_type, count(*), min(id), max(id) FROM dl.table_changes('m', 4, 45) GROUP BY ALL ORDER BY ALL
+----
+4	delete	60	40	99
+5	delete	5	0	4
+6	delete	15	5	19
+45	delete	15	20	34
+45	update_postimage	2	35	36
+45	update_preimage	2	35	36
+
+# both replaced files are scheduled, beside an earlier one of main and the one of the branch with its own snapshots
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion WHERE path LIKE 'main/m/%'
+----
+4
+
+# a branch from before the merge applies the merged delete file up to its fork
+query III
+SELECT count(*), min(id), max(id) FROM early.m WHERE id < 1000
+----
+20	20	39
+
+query I
+DELETE FROM early.m WHERE id = 20
+----
+1
+
+query III
+SELECT count(*), min(id), max(id) FROM early.m WHERE id < 1000
+----
+19	21	39
+
+# a rebase writes the delete file of the branch once and leaves the two of main
+query I
+DELETE FROM moved.r WHERE id BETWEEN 20 AND 29
+----
+10
+
+statement ok
+DETACH moved
+
+query IIII
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'moved')
+----
+40	47	NULL	1
+
+query II
+SELECT count(*), max(delete_count) FROM meta.ducklake_delete_file WHERE data_file_id = 16
+----
+3	91
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS moved (METADATA_CATALOG 'meta', BRANCH 'moved', DATA_INLINING_ROW_LIMIT 0)
+
+query III
+SELECT count(*), min(id), max(id) FROM moved.r WHERE id < 1000
+----
+9	30	38
+
+query III
+SELECT count(*), min(id), max(id) FROM dl.r WHERE id < 1000
+----
+19	20	38
+
+statement ok
+DETACH moved
+
+statement ok
+CALL ducklake_merge_branch('dl', 'moved')
+
+query III
+SELECT count(*), min(id), max(id) FROM dl.r WHERE id < 1000
+----
+9	30	38
+
+query III
+SELECT (SELECT count(*) FROM dl.r AT (VERSION => 22)), (SELECT count(*) FROM dl.r AT (VERSION => 23)),
+    (SELECT count(*) FROM dl.r AT (VERSION => 24))
+----
+195	180	120
+
+query II
+SELECT count(*), max(delete_count) FROM meta.ducklake_delete_file WHERE data_file_id = 16
+----
+1	91
+
+# the data file stays when a branch deletes its last row, the feed lists each row once
+query I
+DELETE FROM whole.w WHERE id < 1000
+----
+20
+
+query II
+SELECT count(*), min(id) FROM whole.w
+----
+100	1000
+
+query IIIII
+SELECT snapshot_id, change_type, count(*), min(id), max(id) FROM whole.table_changes('w', 10, 41)
+GROUP BY ALL ORDER BY ALL
+----
+10	delete	5	0	4
+11	delete	60	40	99
+12	delete	15	5	19
+41	delete	20	20	39
+
+statement ok
+DETACH whole
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'whole')
+----
+41	50
+
+query II
+SELECT count(*), min(id) FROM dl.w
+----
+100	1000
+
+query III
+SELECT (SELECT count(*) FROM dl.w AT (VERSION => 10)), (SELECT count(*) FROM dl.w AT (VERSION => 11)),
+    (SELECT count(*) FROM dl.w AT (VERSION => 12))
+----
+195	135	120
+
+query IIIII
+SELECT snapshot_id, change_type, count(*), min(id), max(id) FROM dl.table_changes('w', 10, 50) GROUP BY ALL ORDER BY ALL
+----
+10	delete	5	0	4
+11	delete	60	40	99
+12	delete	15	5	19
+50	delete	20	20	39
+
+query III
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('dl', 'w', delete_threshold => 0)
+----
+w	1	0
+
+query II
+SELECT count(*), min(id) FROM dl.w
+----
+100	1000
+
+# a data file with three delete files beside one with a single one, main names one of the three by its full path
+statement ok
+CREATE TABLE dl.c (id INTEGER)
+
+foreach first 0 100 200 300
+
+statement ok
+INSERT INTO dl.c SELECT i FROM range({first}, {first} + 10) t(i)
+
+endloop
+
+foreach id 1 102 203 304
+
+statement ok
+DELETE FROM dl.c WHERE id = {id}
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_delete_file SET data_file_id = 47 WHERE data_file_id IN (48, 49)
+
+statement ok
+UPDATE meta.ducklake_delete_file SET path = '{DATA_PATH}/{BASE_TEST_NAME}_files/main/c/' || path,
+    path_is_relative = false WHERE delete_file_id = 52
+
+statement ok
+CALL ducklake_create_branch('dl', 'three')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS three (METADATA_CATALOG 'meta', BRANCH 'three', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT count(*), min(id) FROM three.c WHERE id < 100
+----
+7	0
+
+query I
+DELETE FROM three.c WHERE id IN (4, 305)
+----
+2
+
+query II
+SELECT count(*), min(id) FROM three.c WHERE id < 100
+----
+6	0
+
+statement ok
+DETACH three
+
+query I
+SELECT rewritten_files FROM ducklake_merge_branch('dl', 'three')
+----
+2
+
+query III
+SELECT id // 100, count(*), sum(id) FROM dl.c GROUP BY ALL ORDER BY ALL
+----
+0	6	35
+1	10	1045
+2	10	2045
+3	8	2436
+
+query II
+SELECT data_file_id, delete_count FROM meta.ducklake_delete_file WHERE data_file_id >= 47 ORDER BY ALL
+----
+47	4
+50	2
+
+# the four files of main are scheduled and the two of the branch with their own snapshots
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion WHERE path LIKE 'main/c/ducklake-%'
+----
+6

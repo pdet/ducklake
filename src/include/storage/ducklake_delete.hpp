@@ -73,6 +73,8 @@ struct DuckLakeDeleteFileWriter {
 struct DuckLakeScannedDeletes {
 	//! The snapshots of the inlined file deletions that other branches of the chain wrote, by row position
 	unordered_map<idx_t, idx_t> inherited_inlined_deletions;
+	//! The row positions in the other delete files of the data file with their snapshots
+	vector<pair<idx_t, idx_t>> other_deletes;
 	//! The committed delete file the copy was read from, unset when the transaction holds one of its own
 	DuckLakeOverwrittenDeleteFile delete_file;
 };
