@@ -228,6 +228,10 @@ LocalFileDropResult LocalTableChanges::TryDropTransactionLocalFile(ClientContext
 
 void LocalTableChanges::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files) {
 	lock_guard<mutex> guard(lock);
+	for (auto &file : files) {
+		file.local_row_id_start = next_local_row_id;
+		next_local_row_id += file.row_count;
+	}
 	auto &table_changes = changes[table_id];
 	if (table_changes.new_data_files.empty()) {
 		// If empty, just move the entire vector
@@ -283,14 +287,20 @@ static void CastInlinedData(ClientContext &context, DuckLakeInlinedData &inlined
 void LocalTableChanges::AppendInlinedData(ClientContext &context, TableIndex table_id,
                                           unique_ptr<DuckLakeInlinedData> new_data) {
 	lock_guard<mutex> guard(lock);
+	auto &row_ids = new_data->row_ids;
+	if (row_ids.empty()) {
+		// an update of rows of the table brings their row ids, all other rows are new
+		for (idx_t r = 0; r < new_data->Count(); r++) {
+			row_ids.push_back(NumericCast<int64_t>(next_local_row_id++));
+		}
+	}
 	auto &table_changes = changes[table_id];
 	if (table_changes.new_inlined_data) {
 		// already exists - append
 		auto &existing_data = *table_changes.new_inlined_data;
 		CastInlinedData(context, existing_data, new_data->data->Types());
 		existing_data.data->Append(*new_data->data);
-		// merge preserved row_ids from update inlining
-		existing_data.MergeRowIds(*new_data, new_data->data->Count());
+		existing_data.row_ids.insert(existing_data.row_ids.end(), row_ids.begin(), row_ids.end());
 		for (auto &entry : new_data->column_stats) {
 			auto stats_entry = existing_data.column_stats.find(entry.first);
 			if (stats_entry == existing_data.column_stats.end()) {
@@ -353,7 +363,7 @@ void LocalTableChanges::DeleteFromLocalInlinedData(ClientContext &context, DuckL
 				continue;
 			}
 			sel.set_index(selected_rows++, r);
-			new_row_ids.push_back(inlined_data.GetOutputRowId(position));
+			new_row_ids.push_back(inlined_data.row_ids[position]);
 		}
 		base_row_id += chunk.size();
 		if (selected_rows == 0) {

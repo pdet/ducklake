@@ -1,0 +1,206 @@
+# name: test/sql/rowid/transaction_row_ids_stay.test
+# description: test that a row of a transaction keeps its row id until the commit
+# group: [rowid]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/transaction_row_ids_stay', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t(id INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (0, 'committed')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t SELECT i, 'inlined' FROM range(1, 4) r(i)
+
+statement ok
+CREATE TEMP TABLE saved AS SELECT rowid AS rid, id FROM dl.t
+
+# neither a data file behind inlined rows nor inlined rows behind a data file change the row ids read before
+statement ok
+INSERT INTO dl.t SELECT i, 'file' FROM range(100, 120) r(i)
+
+statement ok
+INSERT INTO saved SELECT rowid, id FROM dl.t WHERE id >= 100
+
+statement ok
+INSERT INTO dl.t SELECT i, 'inlined' FROM range(4, 7) r(i)
+
+query III
+SELECT count(*), count(t.id), count(*) FILTER (WHERE t.id = s.id) FROM saved s LEFT JOIN dl.t t ON t.rowid = s.rid
+----
+24	24	24
+
+query II
+SELECT id, rowid FROM dl.t WHERE id IN (0, 1, 3, 100, 119, 4, 6) ORDER BY rowid
+----
+0	0
+1	1000000000000000000
+3	1000000000000000002
+100	1000000000000000003
+119	1000000000000000022
+4	1000000000000000023
+6	1000000000000000025
+
+query I
+SELECT id FROM dl.t WHERE rowid = 1000000000000000001
+----
+2
+
+query I
+DELETE FROM dl.t WHERE rowid IN (SELECT rid FROM saved WHERE id IN (2, 101))
+----
+2
+
+query I
+UPDATE dl.t SET v = 'updated' WHERE rowid IN (SELECT rid FROM saved WHERE id IN (0, 3, 102))
+----
+3
+
+# an updated row of the transaction takes a new row id, all other rows keep theirs
+query IIII
+SELECT count(*), count(DISTINCT rowid), (SELECT count(*) FROM saved s JOIN dl.t t ON t.rowid = s.rid AND t.id = s.id),
+    (SELECT count(*) FROM saved s JOIN dl.t t ON t.rowid = s.rid AND t.id <> s.id)
+FROM dl.t
+----
+25	25	20	0
+
+statement ok
+COMMIT
+
+query IIII
+SELECT count(*), count(DISTINCT rowid), min(rowid), max(rowid) < 1000 FROM dl.t
+----
+25	25	0	true
+
+query II
+SELECT id, v FROM dl.t WHERE id < 7 OR id < 104 AND id >= 100 ORDER BY id
+----
+0	updated
+1	inlined
+3	updated
+4	inlined
+5	inlined
+6	inlined
+100	file
+102	updated
+103	file
+
+# a data file whose rows are all deleted leaves the row ids of the other files and of the inlined rows
+statement ok
+CREATE TABLE dl.f(id INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.f SELECT i FROM range(20) r(i)
+
+statement ok
+INSERT INTO dl.f SELECT i FROM range(100, 120) r(i)
+
+statement ok
+INSERT INTO dl.f SELECT i FROM range(200, 205) r(i)
+
+statement ok
+CREATE TEMP TABLE saved_f AS SELECT rowid AS rid, id FROM dl.f
+
+query I
+DELETE FROM dl.f WHERE id < 20
+----
+20
+
+query II
+SELECT count(t.id), count(*) FILTER (WHERE t.id = s.id) FROM saved_f s LEFT JOIN dl.f t ON t.rowid = s.rid
+----
+25	25
+
+# the delete of a single row leaves the row ids of the other rows of its file and of the inlined rows
+query I
+DELETE FROM dl.f WHERE rowid IN (SELECT rid FROM saved_f WHERE id IN (7, 102, 203))
+----
+2
+
+query II
+SELECT count(t.id), count(*) FILTER (WHERE t.id = s.id) FROM saved_f s LEFT JOIN dl.f t ON t.rowid = s.rid
+----
+23	23
+
+# the row ids of deleted rows are not used again
+query I
+DELETE FROM dl.f
+----
+23
+
+statement ok
+INSERT INTO dl.f SELECT i FROM range(300, 305) r(i)
+
+statement ok
+INSERT INTO dl.f SELECT i FROM range(400, 420) r(i)
+
+query III
+SELECT count(*), min(rowid), (SELECT count(*) FROM saved_f s JOIN dl.f t ON t.rowid = s.rid) FROM dl.f
+----
+25	1000000000000000045	0
+
+statement ok
+COMMIT
+
+query III
+SELECT count(*), count(DISTINCT rowid), max(rowid) < 1000 FROM dl.f
+----
+25	25	true
+
+# the table of the transaction itself, its rows were updated and got a column before the data file was written
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.own(id INTEGER)
+
+statement ok
+INSERT INTO dl.own SELECT i FROM range(5) r(i)
+
+statement ok
+UPDATE dl.own SET id = 10 WHERE id = 1
+
+statement ok
+ALTER TABLE dl.own ADD COLUMN v VARCHAR DEFAULT 'new'
+
+statement ok
+CREATE TEMP TABLE saved_own AS SELECT rowid AS rid, id FROM dl.own
+
+statement ok
+INSERT INTO dl.own SELECT i, 'file' FROM range(100, 120) r(i)
+
+query III
+SELECT count(DISTINCT rowid), (SELECT count(*) FROM saved_own s JOIN dl.own t ON t.rowid = s.rid AND t.id = s.id),
+    (SELECT count(*) FROM saved_own s JOIN dl.own t ON t.rowid = s.rid AND t.id <> s.id)
+FROM dl.own
+----
+25	5	0
+
+query I
+DELETE FROM dl.own WHERE rowid = (SELECT rid FROM saved_own WHERE id = 10)
+----
+1
+
+statement ok
+COMMIT
+
+query IIII
+SELECT count(*), count(*) FILTER (WHERE id = 10), count(DISTINCT rowid), max(rowid) < 1000 FROM dl.own
+----
+24	0	24	true

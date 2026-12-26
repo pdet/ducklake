@@ -20,7 +20,7 @@ struct DuckLakeInlinedData {
 	//! Explicit row count used when `data` is null.
 	idx_t external_row_count = 0;
 	map<FieldIndex, DuckLakeColumnStats> column_stats;
-	//! Row Ids for update inlining
+	//! The row id of each row that a transaction adds, an updated row of the table keeps its own
 	vector<int64_t> row_ids;
 	//! Set when rows were deleted, the table to recompute column_stats with before the commit
 	optional_ptr<DuckLakeTableEntry> outdated_stats_table;
@@ -29,11 +29,8 @@ struct DuckLakeInlinedData {
 	static unique_ptr<ColumnDataCollection> CreateCollection(ClientContext &context, vector<LogicalType> types);
 	//! Row count of the inlined collection.
 	idx_t Count() const;
+	//! Whether a row keeps a row id of the table, as an updated row does
 	bool HasPreservedRowIds() const;
-	//! Get the output row_id for a surviving (non-deleted) row
-	int64_t GetOutputRowId(idx_t position) const;
-	//! Merge preserved row_ids from update inlining
-	void MergeRowIds(const DuckLakeInlinedData &new_data, idx_t new_data_count);
 };
 
 //! The committed rows of an inlined table, read before the file list of a scan

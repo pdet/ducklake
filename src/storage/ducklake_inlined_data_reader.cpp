@@ -314,7 +314,7 @@ AsyncResult DuckLakeInlinedDataReader::Scan(ClientContext &context, GlobalTableF
 			case InlinedVirtualColumn::COLUMN_FILE_ROW_NUMBER: {
 				Vector ordinal_vector(LogicalType::BIGINT);
 				if (virtual_columns[c] == InlinedVirtualColumn::COLUMN_ROW_ID) {
-					// use preserved row_ids from update inlining
+					// use the row ids that the rows have in the transaction
 					auto ordinal_data = FlatVector::GetDataMutable<int64_t>(ordinal_vector);
 					for (idx_t r = 0; r < scan_chunk.size(); r++) {
 						ordinal_data[r] = data->row_ids[file_row_number + r];

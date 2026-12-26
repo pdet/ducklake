@@ -100,6 +100,8 @@ struct DuckLakeDataFile {
 	vector<DuckLakeRehomedDeletion> rehomed_deletions;
 	//! If the file was created by ducklake
 	bool created_by_ducklake = true;
+	//! The row id of the first row until the transaction that adds the file commits
+	idx_t local_row_id_start = 0;
 
 	//! The rows the file adds to its table, none for a flushed file, whose rows were inlined before
 	idx_t AddedRowCount() const {

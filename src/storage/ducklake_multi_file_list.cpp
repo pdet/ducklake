@@ -484,9 +484,6 @@ OpenFileInfo DuckLakeMultiFileList::GetFile(idx_t i) const {
 		// scanning transaction local data
 		extended_info->options["transaction_local_data"] = Value::BOOLEAN(true);
 		extended_info->options["inlined_data"] = Value::BOOLEAN(true);
-		if (file_entry.row_id_start.IsValid()) {
-			extended_info->options["row_id_start"] = Value::UBIGINT(file_entry.row_id_start.GetIndex());
-		}
 		extended_info->options["snapshot_id"] = Value(LogicalType::BIGINT);
 		if (file_entry.mapping_id.IsValid()) {
 			// LCOV_EXCL_START
@@ -637,7 +634,6 @@ vector<DuckLakeFileListExtendedEntry> DuckLakeMultiFileList::GetFilesExtended() 
 		                                                   GetProjection());
 	}
 	ApplyLocalFileChanges(transaction, read_info.table_id, result);
-	idx_t transaction_row_start = DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START;
 	for (auto &file : transaction_local_files) {
 		DuckLakeFileListExtendedEntry file_entry;
 		file_entry.row_count = file.row_count;
@@ -646,8 +642,6 @@ vector<DuckLakeFileListExtendedEntry> DuckLakeMultiFileList::GetFilesExtended() 
 		if (!file.delete_files.empty()) {
 			file_entry.delete_file_begin_snapshot = file.delete_files.back().begin_snapshot;
 		}
-		file_entry.row_id_start = transaction_row_start;
-		transaction_row_start += file.row_count;
 		result.push_back(std::move(file_entry));
 	}
 	// the member inlined_data_tables pairs with files, so this listing leaves it as it is
@@ -664,7 +658,6 @@ vector<DuckLakeFileListExtendedEntry> DuckLakeMultiFileList::GetFilesExtended() 
 		DuckLakeFileListExtendedEntry file_entry;
 		file_entry.file.path = DUCKLAKE_TRANSACTION_LOCAL_INLINED_FILENAME;
 		file_entry.row_count = transaction_local_data->data->Count();
-		file_entry.row_id_start = transaction_row_start;
 		file_entry.data_type = DuckLakeDataType::TRANSACTION_LOCAL_INLINED_DATA;
 		result.push_back(std::move(file_entry));
 	}
@@ -775,14 +768,12 @@ void DuckLakeMultiFileList::GetFilesForTable() const {
 	if (read_info.include_local_changes) {
 		ApplyLocalChanges(transaction);
 	}
-	idx_t transaction_row_start = DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START;
 	for (auto &file : transaction_local_files) {
 		DuckLakeFileListEntry file_entry;
 		file_entry.file = GetFileData(file);
-		file_entry.row_id_start = transaction_row_start;
+		file_entry.row_id_start = file.local_row_id_start;
 		file_entry.delete_file = GetDeleteData(file);
 		file_entry.mapping_id = file.mapping_id;
-		transaction_row_start += file.row_count;
 		files.emplace_back(std::move(file_entry));
 	}
 	for (auto &table : inlined_data_tables) {
@@ -797,7 +788,6 @@ void DuckLakeMultiFileList::GetFilesForTable() const {
 		// we have transaction local inlined data - create the dummy file entry
 		DuckLakeFileListEntry file_entry;
 		file_entry.file.path = DUCKLAKE_TRANSACTION_LOCAL_INLINED_FILENAME;
-		file_entry.row_id_start = transaction_row_start;
 		file_entry.data_type = DuckLakeDataType::TRANSACTION_LOCAL_INLINED_DATA;
 		files.push_back(std::move(file_entry));
 	}

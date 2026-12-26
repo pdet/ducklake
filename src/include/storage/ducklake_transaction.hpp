@@ -195,6 +195,8 @@ private:
 private:
 	mutable mutex lock;
 	map<TableIndex, LocalTableDataChanges> changes;
+	//! The row id of the next new row, which keeps it until the commit
+	idx_t next_local_row_id = DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START;
 	//! The files that were created before a change could name them
 	vector<string> pending_files;
 };

@@ -86,7 +86,7 @@ query IIIT
 SELECT rowid, id, a, s FROM dev.t ORDER BY rowid
 ----
 1	2	2	b
-1000000000000000000	12	12	z
+1000000000000000001	12	12	z
 
 # the row the first pick inserted stands under another row id than on main, the commit that updates it is refused
 statement error

@@ -7420,7 +7420,7 @@ static unique_ptr<SQLStatement> InlinedDataInsert(ClientContext &context, DuckLa
 		{
 			auto writer = FlatVector::Writer<int64_t>(input_chunk.data.back(), chunk.size());
 			for (idx_t r = 0; r < chunk.size(); r++) {
-				auto row_id = entry.data->GetOutputRowId(row_offset++);
+				auto row_id = entry.data->row_ids[row_offset++];
 				if (DuckLakeConstants::IsTransactionLocalRowId(row_id)) {
 					row_id = NumericCast<int64_t>(next_row_id++);
 				}
