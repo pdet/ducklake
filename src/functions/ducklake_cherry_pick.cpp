@@ -40,7 +40,7 @@
 
 namespace duckdb {
 
-//! The row a pick or a revert returns for a table of the picked commit
+//! The row a pick or a revert returns for a table, a view or a schema of the picked commit
 static vector<LogicalType> CherryPickResultTypes() {
 	return {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::BIGINT};
 }
@@ -52,7 +52,7 @@ static constexpr idx_t ROWS_DELETED_COLUMN = 4;
 //! The column behind them in the row of a step, the count of the removed rows that the check of the table held
 static constexpr idx_t ROWS_CHECKED_COLUMN = 5;
 
-//! The row a step of a pick or a revert returns for its table
+//! The row a step of a pick or a revert returns for its entry
 static vector<LogicalType> CherryPickStepTypes() {
 	auto types = CherryPickResultTypes();
 	types.push_back(LogicalType::BIGINT);
@@ -75,7 +75,7 @@ public:
 	idx_t offset = 0;
 };
 
-//! Collects the rows of the tables of a pick or a revert, fails where a delete missed a checked row, then records it
+//! Collects the rows of the answer to a pick or a revert, fails where a delete missed a checked row, then records it
 class DuckLakeCherryPick : public PhysicalOperator {
 public:
 	DuckLakeCherryPick(PhysicalPlan &physical_plan, const vector<LogicalType> &types, DuckLakeCatalog &catalog,
@@ -114,7 +114,7 @@ public:
 			for (idx_t col_idx = 0; col_idx < chunk.ColumnCount(); col_idx++) {
 				row.push_back(chunk.GetValue(col_idx, row_idx));
 			}
-			// the steps of a table return a row each, the counts follow the names of the schema and the table
+			// the steps of an entry return a row each, the counts follow the names of the schema and the entry
 			auto table_row = std::find_if(rows.begin(), rows.end(), [&](const vector<Value> &other) {
 				return other[0] == row[0] && Value::NotDistinctFrom(other[1], row[1]);
 			});
@@ -1126,7 +1126,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		    *commit, StringUtil::Format("it holds the change %s, %s", other_change, reason));
 	}
 	auto changes = SnapshotChangeInformation::ParseChangesMade(commit->changes_made);
-	// what the commit did to its tables is told ahead of what holds back its rows
+	// what the commit did beside its rows is told ahead of what holds them back
 	vector<unique_ptr<LogicalOperator>> alter_steps;
 	vector<unique_ptr<LogicalOperator>> steps;
 	// each added column with its table, a created table without one
