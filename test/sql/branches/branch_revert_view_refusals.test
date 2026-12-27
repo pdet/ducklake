@@ -364,4 +364,48 @@ CALL ducklake_revert('lake', 35)
 view "w" was altered, replaced or dropped since
 
 statement ok
+CALL ducklake_revert('lake', 36)
+
+query T
+SELECT comment FROM duckdb_views() WHERE database_name = 'lake' AND view_name = 'w'
+----
+first
+
+# snapshot 38 is the first comment on its column
+statement ok
+COMMENT ON COLUMN lake.q.w.i IS 'first'
+
+statement ok
+CALL ducklake_revert('lake', 38)
+
+query T
+SELECT comment FROM duckdb_columns() WHERE database_name = 'lake' AND schema_name = 'q' AND table_name = 'w'
+----
+NULL
+
+# snapshot 40 renames a table beside a comment on a view and a dropped view, a statement for the table is still named
+statement ok
+BEGIN
+
+statement ok
+COMMENT ON VIEW lake.q.w IS 'second'
+
+statement ok
+DROP VIEW lake.s.v
+
+statement ok
+ALTER TABLE lake.t RENAME TO t_base
+
+statement ok
+COMMIT
+
+statement ok
+COMMENT ON TABLE lake.t_base IS 'since'
+
+statement error
+CALL ducklake_revert('lake', 40)
+----
+table "t_base" was altered since, undo that first or alter the table by a statement
+
+statement ok
 DETACH lake
