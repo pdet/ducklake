@@ -173,9 +173,12 @@ BEGIN
     IF nextval(''{schema}.scans'') = 1 THEN
         hold := nextval(''{schema}.holds'');
         FOR tick IN 1..1200 LOOP
-            EXIT WHEN (SELECT is_called AND last_value >= hold FROM {schema}.releases);
+            IF (SELECT is_called AND last_value >= hold FROM {schema}.releases) THEN
+                RETURN true;
+            END IF;
             PERFORM pg_sleep(0.05);
         END LOOP;
+        RAISE EXCEPTION ''the scan was never released'';
     END IF;
     RETURN true;
 END $f$;
@@ -196,9 +199,12 @@ onlyif threadid=1
 statement ok
 CALL postgres_execute('pg', 'DO $w$ BEGIN
     FOR tick IN 1..1200 LOOP
-        EXIT WHEN (SELECT is_called AND last_value >= {n} FROM {schema}.holds);
+        IF (SELECT is_called AND last_value >= {n} FROM {schema}.holds) THEN
+            RETURN;
+        END IF;
         PERFORM pg_sleep(0.05);
     END LOOP;
+    RAISE EXCEPTION ''no scan waited'';
 END $w$')
 
 onlyif threadid=1
@@ -256,9 +262,12 @@ onlyif threadid=1
 statement ok
 CALL postgres_execute('pg', 'DO $w$ BEGIN
     FOR tick IN 1..1200 LOOP
-        EXIT WHEN (SELECT last_value >= 3 FROM {schema}.holds);
+        IF (SELECT last_value >= 3 FROM {schema}.holds) THEN
+            RETURN;
+        END IF;
         PERFORM pg_sleep(0.05);
     END LOOP;
+    RAISE EXCEPTION ''no scan waited'';
 END $w$;
 ALTER TABLE {schema}.taken_away RENAME TO {inlined_table}', prepare=FALSE)
 
