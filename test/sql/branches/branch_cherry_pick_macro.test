@@ -1,0 +1,242 @@
+# name: test/sql/branches/branch_cherry_pick_macro.test
+# description: a cherry pick creates, replaces and drops the macros and the schemas that its commit did
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+CREATE MACRO lake.f(x) AS x + 1
+
+# main refuses the DROP of a macro that a default calls, not its CREATE OR REPLACE
+statement ok
+CREATE TABLE lake.t (i INTEGER DEFAULT lake.f(1))
+
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+CREATE VIEW lake.s.v AS SELECT 1 AS i
+
+statement ok
+CREATE MACRO lake.s.g() AS TABLE SELECT 1 AS i
+
+statement ok
+CREATE SCHEMA lake.e
+
+statement ok
+COMMIT
+
+foreach name dev rel
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# snapshot 2 of dev creates two macros beside a row, 3 replaces one, 4 creates a schema that holds a macro and a view
+statement ok
+BEGIN
+
+statement ok
+CREATE MACRO dev.h(x, y := 2) AS x * y
+
+statement ok
+CREATE MACRO dev.top(n) AS TABLE FROM dev.t LIMIT n
+
+statement ok
+INSERT INTO dev.t VALUES (1)
+
+statement ok
+COMMIT
+
+statement ok
+CREATE OR REPLACE MACRO dev.f(x) AS x + 2
+
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA dev.n
+
+statement ok
+CREATE MACRO dev.n.m(x) AS -x
+
+statement ok
+CREATE VIEW dev.n.v AS SELECT dev.n.m(i) AS i FROM dev.main.t
+
+statement ok
+COMMIT
+
+# 5 drops a schema and a macro and puts another schema into the place of an empty one
+statement ok
+BEGIN
+
+statement ok
+DROP SCHEMA dev.s CASCADE
+
+statement ok
+DROP MACRO TABLE dev.top
+
+statement ok
+DROP SCHEMA dev.e
+
+statement ok
+CREATE SCHEMA dev.e
+
+statement ok
+COMMIT
+
+# 6 creates a macro that calls one of dev and 7 drops that one, 8 creates a macro beside a table
+statement ok
+CREATE MACRO dev.calls(x) AS dev.h(x)
+
+statement ok
+DROP MACRO dev.h
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dev.o (i INTEGER)
+
+statement ok
+CREATE MACRO dev.k() AS 1
+
+statement ok
+COMMIT
+
+# main takes them in order, a schema goes only where it holds what it held for dev
+query TTIII rowsort
+CALL ducklake_cherry_pick('lake', 'dev', 2)
+----
+main	h	0	0	0
+main	t	1	0	0
+main	top	0	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	f	0	0	0
+
+query TTIII rowsort
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+n	NULL	0	0	0
+n	m	0	0	0
+n	v	0	0	0
+
+statement ok
+CREATE TABLE lake.s.own (i INTEGER)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+of branch "dev": it dropped schema "s", which holds table "own" on the attached branch
+
+statement ok
+DROP TABLE lake.s.own
+
+query TTIII rowsort
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+e	NULL	0	0	0
+main	top	0	0	0
+s	NULL	0	0	0
+s	g	0	0	0
+s	v	0	0	0
+
+# rel takes them as a range, a macro that came and went in it is no change
+query TTIII rowsort
+CALL ducklake_cherry_pick('rel', 'dev', 2, end_snapshot => 5)
+----
+e	NULL	0	0	0
+main	f	0	0	0
+main	h	0	0	0
+main	t	1	0	0
+n	NULL	0	0	0
+n	m	0	0	0
+n	v	0	0	0
+s	NULL	0	0	0
+s	g	0	0	0
+s	v	0	0	0
+
+foreach name lake rel
+
+query I
+SELECT {name}.h(3)
+----
+6
+
+statement ok
+CALL ducklake_cherry_pick('{name}', 'dev', 7)
+
+# the macros that only one of the two has
+query TT rowsort
+SELECT schema_name, function_name FROM duckdb_functions() WHERE database_name IN ('dev', '{name}')
+GROUP BY schema_name, function_name, parameters, macro_definition HAVING count(*) = 1
+----
+main	calls
+main	k
+
+query I
+FROM {name}.n.v
+----
+-1
+
+query T
+SELECT schema_name FROM duckdb_schemas() WHERE database_name = '{name}' ORDER BY ALL
+----
+e
+main
+n
+
+# a macro that does not bind is not created, as by the typed statement, and one that is not the one of before stays
+statement error
+CALL ducklake_cherry_pick('{name}', 'dev', 6)
+----
+macro function "calls" does not bind on the attached branch: Scalar Function with name h does not exist!
+
+statement error
+CALL ducklake_cherry_pick('{name}', 'dev', 3)
+----
+the attached branch does not hold macro function "f" as it was before that snapshot, another entry has its name
+
+statement error
+CALL ducklake_cherry_pick('{name}', 'dev', 4)
+----
+Schema with name "n" already exists!
+
+statement error
+CALL ducklake_cherry_pick('{name}', 'dev', 8)
+----
+of branch "dev": it created table "o", which a cherry pick does not take yet
+
+endloop
+
+# snapshot 9 creates a macro of another engine
+statement ok
+CREATE MACRO dev.other() AS 9
+
+statement ok
+UPDATE meta.ducklake_macro_impl SET dialect = 'spark' WHERE sql = '9'
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+of branch "dev": macro "other" has an implementation that DuckDB cannot call

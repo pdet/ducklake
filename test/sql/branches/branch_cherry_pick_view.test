@@ -1,0 +1,251 @@
+# name: test/sql/branches/branch_cherry_pick_view.test
+# description: a cherry pick creates, replaces, comments on, renames and drops the views that its commit did
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, a INTEGER)
+
+statement ok
+CREATE TABLE lake.o (i INTEGER)
+
+statement ok
+CREATE VIEW lake.v AS SELECT i FROM lake.t
+
+statement ok
+CREATE VIEW lake.u AS SELECT i FROM lake.o
+
+statement ok
+COMMENT ON VIEW lake.u IS 'first'
+
+statement ok
+COMMIT
+
+# a tag under another key, copied from the comment row so it has the row layout of the catalog
+statement ok
+INSERT INTO meta.ducklake_tag SELECT * REPLACE ('owner' AS key, 'alice' AS value) FROM meta.ducklake_tag
+
+foreach name dev rel
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# snapshot 2 of dev writes a row, 3 creates a view with names of its own, 4 and 5 comment on the view and on a column
+statement ok
+INSERT INTO dev.t VALUES (1, 10)
+
+statement ok
+CREATE VIEW dev.w ("the i", s) AS SELECT i, a + 1 FROM dev.t
+
+statement ok
+COMMENT ON VIEW dev.w IS 'it''s w'
+
+statement ok
+COMMENT ON COLUMN dev.w."the i" IS 'an i'
+
+# 6 puts a view into the place of a table and replaces the one that read it, 7 renames a view
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.t RENAME TO t_base
+
+statement ok
+CREATE VIEW dev.t AS SELECT i, a FROM dev.t_base WHERE i > 0
+
+statement ok
+CREATE OR REPLACE VIEW dev.v AS SELECT a FROM dev.t
+
+statement ok
+INSERT INTO dev.t_base VALUES (2, 20)
+
+statement ok
+COMMIT
+
+statement ok
+ALTER VIEW dev.w RENAME TO x
+
+# 8 puts a table into the place of a view, 9 comments on the view that read this table and does not bind any more
+statement ok
+BEGIN
+
+statement ok
+DROP VIEW dev.v
+
+statement ok
+ALTER TABLE dev.o RENAME TO v
+
+statement ok
+COMMIT
+
+statement ok
+COMMENT ON VIEW dev.u IS 'reads o'
+
+# 10 creates a table and 11 a view that reads it, 12 drops a view
+statement ok
+CREATE TABLE dev.n (i INTEGER)
+
+statement ok
+CREATE VIEW dev.y AS SELECT i FROM dev.n
+
+statement ok
+DROP VIEW dev.u
+
+# a branch takes them in order, its views have ids of their own
+query TTIII
+CALL ducklake_cherry_pick('rel', 'dev', 2)
+----
+main	t	1	0	0
+
+foreach commit 3 4 5
+
+query TTIII
+CALL ducklake_cherry_pick('rel', 'dev', {commit})
+----
+main	w	0	0	0
+
+endloop
+
+query TTIII rowsort
+CALL ducklake_cherry_pick('rel', 'dev', 6)
+----
+main	t	1	0	0
+main	v	0	0	0
+
+query I
+FROM rel.v ORDER BY a
+----
+10
+20
+
+query TTIII rowsort
+CALL ducklake_cherry_pick('rel', 'dev', 7)
+----
+main	w	0	0	0
+main	x	0	0	0
+
+query TTIII rowsort
+CALL ducklake_cherry_pick('rel', 'dev', 8)
+----
+main	o	0	0	0
+main	v	0	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('rel', 'dev', 9)
+----
+main	u	0	0	0
+
+# a view that came and went in a range is no change of it, main holds what dev holds
+query TTIII rowsort
+CALL ducklake_cherry_pick('lake', 'dev', 2, end_snapshot => 9)
+----
+main	o	0	0	0
+main	t	2	0	0
+main	u	0	0	0
+main	v	0	0	0
+main	x	0	0	0
+
+foreach name lake rel
+
+# the views that only one of the two has, 11 and 12 of dev are not picked
+query T rowsort
+SELECT view_name FROM duckdb_views() WHERE database_name IN ('dev', '{name}') AND NOT internal
+GROUP BY view_name, comment, sql HAVING count(*) = 1
+----
+u
+y
+
+query TT
+SELECT comment, tags FROM duckdb_views() WHERE database_name = '{name}' AND view_name = 'u'
+----
+reads o	{owner=alice}
+
+query II
+SELECT count(*), any_value(comment) FROM duckdb_columns() WHERE database_name = '{name}' AND column_name = 'the i'
+----
+1	an i
+
+query II
+FROM {name}.x ORDER BY ALL
+----
+1	11
+2	21
+
+# a view that does not bind is not created, as by the typed statement
+statement error
+CALL ducklake_cherry_pick('{name}', 'dev', 11)
+----
+of branch "dev": view "y" does not bind on the attached branch: Table with name n does not exist!
+
+# a view that is not the one that the commit found is left alone, no other one goes for it
+statement error
+CALL ducklake_cherry_pick('{name}', 'dev', 7)
+----
+of branch "dev": the attached branch does not hold view "w" as it was before that snapshot
+
+statement ok
+CREATE VIEW {name}.w AS SELECT 'own' AS own
+
+foreach commit 4 7
+
+statement error
+CALL ducklake_cherry_pick('{name}', 'dev', {commit})
+----
+of branch "dev": the attached branch does not hold view "w" as it was before that snapshot
+
+endloop
+
+statement error
+CALL ducklake_cherry_pick('{name}', 'dev', 3)
+----
+View with name "w" already exists!
+
+endloop
+
+# the branch gave its view another tag since, a DROP would lose it
+statement ok
+UPDATE meta.ducklake_tag SET value = 'bob' WHERE key = 'owner' AND branch_id > 0
+
+statement ok
+DROP VIEW rel.w
+
+statement error
+CALL ducklake_cherry_pick('rel', 'dev', 12)
+----
+of branch "dev": the attached branch does not hold view "u" as it was before that snapshot, another entry has its name
+
+# the revert of the range gives back each view, also its other tags
+query TTIII rowsort
+CALL ducklake_revert('lake', 4)
+----
+main	t	0	0	0
+main	t_base	0	0	2
+main	u	0	0	0
+main	v	0	0	0
+main	x	0	0	0
+
+query TTT
+SELECT view_name, comment, tags FROM duckdb_views() WHERE database_name = 'lake' AND NOT internal ORDER BY ALL
+----
+u	first	{owner=alice}
+v	NULL	{}
+w	NULL	{}
