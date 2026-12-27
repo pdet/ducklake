@@ -293,7 +293,9 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	                     catalog.MetadataPath() + "\"");
 	auto &metadata_database = transaction.GetMetadataCatalog().GetAttached();
 	const bool reuses_database = attached_before == metadata_database.oid;
-	catalog.SetMetadataDatabase(metadata_database, attaches_metadata);
+	// over Quack each ATTACH brings a new database, also for the one that the client attached
+	const bool brings_database = !reuses_database && !transaction.GetMetadataManager().CommitsEachStatement();
+	catalog.SetMetadataDatabase(metadata_database, attaches_metadata || brings_database);
 	// a rollback of the attach would take the database from another DuckLake that uses it
 	transaction.ReleaseMetadataTransaction();
 	// the extension of the metadata database registers its profile when the ATTACH loads it

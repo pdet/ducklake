@@ -54,3 +54,18 @@ query I
 SELECT id FROM lake_c.t
 ----
 3
+
+# a DuckLake that fails to attach takes its metadata database along, also where it replaced one of the client
+statement ok
+ATTACH '{TEST_DIR}/name_taken_client.sqlite' AS client_meta (TYPE sqlite)
+
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/name_taken_missing.sqlite' AS lake_d (
+	DATA_PATH '{TEST_DIR}/name_taken_sqlite_d/', METADATA_CATALOG 'client_meta', CREATE_IF_NOT_EXISTS FALSE)
+----
+creating a new DuckLake is explicitly disabled
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name = 'client_meta'
+----
+0
