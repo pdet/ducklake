@@ -940,8 +940,8 @@ static bool IsUnaltered(const CatalogEntry &entry, optional_ptr<CatalogEntry> ot
 	// a view that came back has another id
 	auto &view = entry.Cast<DuckLakeViewEntry>();
 	auto &other_view = other->Cast<DuckLakeViewEntry>();
-	return other_view.ToSQL() == view.ToSQL() && other_view.GetDialect() == view.GetDialect() &&
-	       other_view.GetColumnComments() == view.GetColumnComments();
+	return other_view.GetQuerySQL() == view.GetQuerySQL() && other_view.ToSQL() == view.ToSQL() &&
+	       other_view.GetDialect() == view.GetDialect() && other_view.GetColumnComments() == view.GetColumnComments();
 }
 
 //! A step that returns no row, the entry has one in the answer all the same

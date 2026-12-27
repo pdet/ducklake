@@ -172,5 +172,28 @@ SELECT sql FROM meta.ducklake_view WHERE begin_snapshot = 18
 ----
 SELECT id FROM {DUCKLAKE_CATALOG}.main.orders
 
+# snapshot 20 creates the view again, its query names the catalog as an attach under another name stored it
+statement ok
+DROP VIEW lake.older
+
+statement ok
+CREATE VIEW lake.older AS SELECT id FROM lake.orders
+
+statement ok
+UPDATE meta.ducklake_view SET sql = 'SELECT id FROM lake.main.orders' WHERE begin_snapshot = 20
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# both queries read alike in this attach, the later view is another one all the same
+statement error
+CALL ducklake_revert('lake', 18)
+----
+view "older" was altered, replaced or dropped since, another entry has its name
+
 statement ok
 DETACH lake
