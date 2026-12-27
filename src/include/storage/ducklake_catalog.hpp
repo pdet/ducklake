@@ -245,6 +245,8 @@ public:
 	}
 	//! Whether a DuckLake that is attached under its name has the metadata catalog of this one
 	bool SharesMetadataCatalog();
+	//! Detaches the metadata database that a failed attach of this DuckLake left behind
+	void DetachMetadataDatabase(idx_t metadata_oid);
 	bool IsInitialized() const {
 		return initialized;
 	}
@@ -616,6 +618,8 @@ private:
 	void RegisterCatalog(ClientContext &context);
 	//! Returns whether no other DuckLake uses the metadata catalog
 	bool UnregisterCatalog();
+	//! Requires the lock of the attached catalogs
+	bool MetadataCatalogUnused();
 	//! Gives an entry loaded from the catalog the oid of its id, so it keeps its oid across snapshots
 	void AssignStableOid(CatalogEntry &entry, idx_t id);
 

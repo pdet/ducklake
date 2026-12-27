@@ -1,0 +1,97 @@
+# name: test/sql/attach/postgres_attach_failed_other_lake.test
+# description: an ATTACH behind one that did not go through reads its own DuckLake, not the other one in the database
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+foreach lake attach_failed_a attach_failed_b
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS {lake} CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{lake}', METADATA_SCHEMA '{lake}',
+    DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT '{lake}' AS lake
+
+statement ok
+DETACH dl
+
+endloop
+
+statement ok
+SET ducklake_max_retry_count = 0
+
+# a migration to 2.0 commits its first batch, its second one creates a table of this name
+statement ok
+CALL postgres_execute('pg', 'CREATE TABLE attach_failed_a.ducklake_branch(note VARCHAR)')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (META_SCHEMA 'attach_failed_a', DUCKLAKE_VERSION '2.0-dev1',
+    AUTOMATIC_MIGRATION TRUE)
+----
+already exists
+
+statement ok
+CALL postgres_execute('pg', 'DROP TABLE attach_failed_a.ducklake_branch')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (META_SCHEMA 'attach_failed_b', DUCKLAKE_VERSION '2.0-dev1',
+    AUTOMATIC_MIGRATION TRUE)
+
+query I
+FROM dl.t
+----
+attach_failed_b
+
+statement ok
+DETACH dl
+
+# the commit of the transaction that migrated fails
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE attach_failed_a.ducklake_schema
+    ADD CONSTRAINT no_such_schema CHECK (schema_name <> ''refused'')')
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (META_SCHEMA 'attach_failed_a', DUCKLAKE_VERSION '2.0-dev1',
+    AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+CREATE SCHEMA dl.refused
+
+statement error
+COMMIT
+----
+no_such_schema
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (META_SCHEMA 'attach_failed_b')
+
+query I
+FROM dl.t
+----
+attach_failed_b
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA attach_failed_a, attach_failed_b CASCADE')

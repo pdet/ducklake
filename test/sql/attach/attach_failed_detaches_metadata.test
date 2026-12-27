@@ -1,0 +1,132 @@
+# name: test/sql/attach/attach_failed_detaches_metadata.test
+# description: an ATTACH that does not go through leaves no metadata database attached
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/attach_failed_detaches_metadata',
+    METADATA_CATALOG 'dl_meta', METADATA_SCHEMA 'attach_failed_missing', CREATE_IF_NOT_EXISTS FALSE)
+----
+does not exist
+
+statement error
+DETACH dl_meta
+----
+database not found
+
+# a migration to 2.0 commits its first batch, its second one creates a table of this name
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/attach_failed_detaches_metadata',
+    METADATA_CATALOG 'dl_meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+statement ok
+CREATE TABLE dl_meta.ducklake_branch(note VARCHAR)
+
+statement ok
+DETACH dl
+
+statement ok
+SET ducklake_max_retry_count = 0
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'dl_meta', DUCKLAKE_VERSION '2.0-dev1',
+    AUTOMATIC_MIGRATION TRUE)
+----
+already exists
+
+statement error
+DETACH dl_meta
+----
+database not found
+
+# the transaction of a failed ATTACH that goes on and commits
+statement ok
+BEGIN
+
+statement ok
+SET current_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'dl_meta', DUCKLAKE_VERSION '2.0-dev1',
+    AUTOMATIC_MIGRATION TRUE)
+----
+already exists
+
+statement ok
+COMMIT
+
+statement error
+DETACH dl_meta
+----
+database not found
+
+# a metadata database that was attached before stays attached
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS dl_meta
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'dl_meta', DUCKLAKE_VERSION '2.0-dev1',
+    AUTOMATIC_MIGRATION TRUE)
+----
+already exists
+
+statement ok
+DROP TABLE dl_meta.ducklake_branch
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'dl_meta', DUCKLAKE_VERSION '2.0-dev1',
+    AUTOMATIC_MIGRATION TRUE)
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl2 (METADATA_CATALOG 'dl_meta', SNAPSHOT_VERSION 1000)
+----
+No snapshot found at version 1000
+
+query I
+FROM dl.t
+----
+42
+
+statement ok
+DETACH dl
+
+# a failed ATTACH has used no name, the next one of its transaction takes the name and is rolled back
+statement ok
+ATTACH ':memory:' AS other
+
+statement ok
+BEGIN
+
+statement ok
+SET current_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'other')
+----
+metadata catalog "other" is the name of another attached database
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'dl_meta')
+
+query I
+FROM dl.t
+----
+42
+
+statement ok
+ROLLBACK
+
+statement error
+DETACH dl_meta
+----
+database not found

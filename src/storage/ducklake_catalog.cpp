@@ -421,6 +421,15 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 		if (meta_transaction.GetReferencedDatabase(GetAttached().GetName()).get() == &GetAttached()) {
 			meta_transaction.DetachDatabase(GetAttached());
 		}
+		UnregisterCatalog();
+		// nor its metadata database, also where the calling transaction goes on
+		auto transaction = meta_transaction.TryGetTransaction(GetAttached());
+		if (transaction) {
+			try {
+				transaction->Cast<DuckLakeTransaction>().Rollback();
+			} catch (std::exception &) { // NOLINT
+			}
+		}
 		throw;
 	}
 	db.tags["data_path"] = DataPath();
@@ -2025,7 +2034,7 @@ bool DuckLakeCatalog::SharesMetadataCatalog() {
 		    !(other.MetadataDatabaseName() == MetadataDatabaseName())) {
 			continue;
 		}
-		// a DuckLake whose ATTACH failed stays registered, one under its name has attached its metadata database
+		// a DuckLake is registered ahead of its attach, one under its name has attached its metadata database
 		lookups.emplace_back();
 		lookups.back() = db_manager.GetDatabase(other.GetAttached().GetName());
 		if (lookups.back().get() == &other.GetAttached()) {
@@ -2035,22 +2044,43 @@ bool DuckLakeCatalog::SharesMetadataCatalog() {
 	return false;
 }
 
+bool DuckLakeCatalog::MetadataCatalogUnused() {
+	for (auto &entry : attached_catalogs->catalogs) {
+		auto &other = entry.get();
+		if (&other != this && other.OwnsMetadataDatabase() && other.MetadataDatabaseName() == MetadataDatabaseName()) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void DuckLakeCatalog::DetachMetadataDatabase(idx_t metadata_oid) {
+	{
+		// a rollback has detached it already unless its attach was committed, then another one can have the name
+		auto metadata_database = DatabaseManager::Get(GetDatabase()).GetDatabase(MetadataDatabaseName());
+		lock_guard<mutex> guard(attached_catalogs->lock);
+		if (!metadata_database || metadata_database->oid != metadata_oid || !MetadataCatalogUnused()) {
+			return;
+		}
+	}
+	// the calling transaction can be over, and the attach reports its own error
+	Connection fresh_conn(GetDatabase());
+	fresh_conn.Query("DETACH DATABASE IF EXISTS " +
+	                 SQLQuotedIdentifier::ToString(MetadataDatabaseName().GetIdentifierName()));
+}
+
 bool DuckLakeCatalog::UnregisterCatalog() {
 	if (!attached_catalogs) {
 		return true;
 	}
 	lock_guard<mutex> guard(attached_catalogs->lock);
 	auto &catalogs = attached_catalogs->catalogs;
-	bool metadata_catalog_unused = true;
 	for (idx_t i = catalogs.size(); i > 0; i--) {
-		auto &other = catalogs[i - 1].get();
-		if (&other == this) {
+		if (&catalogs[i - 1].get() == this) {
 			catalogs.erase_at(i - 1);
-		} else if (other.OwnsMetadataDatabase() && other.MetadataDatabaseName() == MetadataDatabaseName()) {
-			metadata_catalog_unused = false;
 		}
 	}
-	return metadata_catalog_unused;
+	return MetadataCatalogUnused();
 }
 
 } // namespace duckdb
