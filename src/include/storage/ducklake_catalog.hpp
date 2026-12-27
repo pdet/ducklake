@@ -139,6 +139,8 @@ struct DuckLakeSchemaCacheEntry : public ObjectCacheEntry {
 struct DuckLakeAttachedCatalogs : public ObjectCacheEntry {
 	mutex lock;
 	vector<reference<DuckLakeCatalog>> catalogs;
+	//! The metadata databases that DuckLakes attached, for as long as one of them uses it
+	identifier_map_t<weak_ptr<AttachedDatabase>> metadata_databases;
 
 	static string ObjectType() {
 		return "ducklake_attached_catalogs";
@@ -245,8 +247,10 @@ public:
 	}
 	//! Whether a DuckLake that is attached under its name has the metadata catalog of this one
 	bool SharesMetadataCatalog();
-	//! Detaches the metadata database that a failed attach of this DuckLake left behind
-	void DetachMetadataDatabase(idx_t metadata_oid);
+	//! Whether the metadata database is not attached yet or a DuckLake has attached it
+	bool AttachesMetadataDatabase();
+	//! Called with the metadata database that was attached for this DuckLake, which an undone attach detaches
+	void SetAttachedMetadata(AttachedDatabase &metadata_database);
 	bool IsInitialized() const {
 		return initialized;
 	}
@@ -616,10 +620,8 @@ private:
 	void EvictCacheEntries();
 	//! Fails when the name or the metadata catalog is taken, or the calling transaction holds writes under the name
 	void RegisterCatalog(ClientContext &context);
-	//! Returns whether no other DuckLake uses the metadata catalog
-	bool UnregisterCatalog();
-	//! Requires the lock of the attached catalogs
-	bool MetadataCatalogUnused();
+	//! Returns whether no other DuckLake uses the metadata catalog, which an undone attach then detaches
+	bool UnregisterCatalog(bool undo_attach);
 	//! Gives an entry loaded from the catalog the oid of its id, so it keeps its oid across snapshots
 	void AssignStableOid(CatalogEntry &entry, idx_t id);
 

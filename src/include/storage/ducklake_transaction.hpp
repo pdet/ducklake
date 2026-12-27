@@ -352,8 +352,6 @@ public:
 	//! Whether statements of this transaction wrote to its metadata transaction
 	bool WroteMetadata();
 	void MarkMetadataWritten();
-	//! Called when this transaction has attached the metadata database, which it detaches unless it commits
-	void MarkMetadataAttached(idx_t metadata_oid);
 	//! Whether this transaction created the DuckLake, which no other transaction writes before it commits
 	bool CreatedCatalog() const;
 	void MarkCatalogCreated();
@@ -534,8 +532,6 @@ private:
 	//! Lists the branch rows and fails when they no longer give the attached branch its chain, which sets check_failed
 	void VerifyAttachedChain(optional_ptr<bool> check_failed = nullptr);
 	unique_ptr<Connection> NewMetadataConnection();
-	//! Ends the metadata connection of a transaction that does not commit
-	void CloseMetadataConnection();
 	void BeginMetadataTransaction();
 	void ReportMetadataQuery(const string &query, std::chrono::steady_clock::duration elapsed);
 	void FlushNameMapCacheInvalidations();
@@ -669,8 +665,6 @@ private:
 	optional_idx expiry_snapshot_id;
 	//! Whether statements wrote to the metadata transaction, which a retried commit rolls back
 	bool metadata_written = false;
-	//! The oid of the metadata database that this transaction attached
-	optional_idx attached_metadata_oid;
 	//! Whether statements removed files scheduled for deletion, also on a catalog that commits each statement
 	bool removed_scheduled_files = false;
 	bool catalog_created = false;

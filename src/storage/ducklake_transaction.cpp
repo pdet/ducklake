@@ -957,7 +957,6 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 			UndoConfigOptions();
 		}
 		ClearMaintenanceChanges();
-		CloseMetadataConnection();
 		throw;
 	}
 	if (ExpiredSnapshotsInMetadataTransaction() && !ExpiresSnapshotsOnCommit()) {
@@ -994,15 +993,15 @@ void DuckLakeTransaction::Rollback() {
 			}
 		} catch (std::exception &) {
 			// nothing references the written files, so they are removed also when the rollback fails
-			CloseMetadataConnection();
+			connection.reset();
 			try {
 				state->CleanupFiles();
 			} catch (std::exception &) { // NOLINT
 			}
 			throw;
 		}
+		connection.reset();
 	}
-	CloseMetadataConnection();
 	state->CleanupFiles();
 	state->local_changes.Clear();
 	state->new_snapshot_tags.clear();
@@ -3249,20 +3248,6 @@ bool DuckLakeTransaction::ExpiredSnapshotsInMetadataTransaction() {
 
 bool DuckLakeTransaction::WroteMetadata() {
 	return metadata_written || !config_option_undo.empty() || ExpiredSnapshotsInMetadataTransaction();
-}
-
-void DuckLakeTransaction::MarkMetadataAttached(idx_t metadata_oid) {
-	attached_metadata_oid = metadata_oid;
-}
-
-void DuckLakeTransaction::CloseMetadataConnection() {
-	connection.reset();
-	if (attached_metadata_oid.IsValid()) {
-		// a migration and a Quack catalog commit the attach, so a rollback of the metadata transaction keeps it
-		auto metadata_oid = attached_metadata_oid.GetIndex();
-		attached_metadata_oid = optional_idx();
-		ducklake_catalog.DetachMetadataDatabase(metadata_oid);
-	}
 }
 
 void DuckLakeTransaction::MarkMetadataWritten() {

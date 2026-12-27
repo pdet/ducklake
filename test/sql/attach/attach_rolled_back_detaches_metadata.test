@@ -1,0 +1,115 @@
+# name: test/sql/attach/attach_rolled_back_detaches_metadata.test
+# description: an ATTACH that is rolled back leaves no metadata database attached
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/attach_rolled_back_detaches_metadata',
+    METADATA_CATALOG 'dl_meta')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+statement ok
+DETACH dl
+
+# two DuckLakes that share the metadata database
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'dl_meta')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl2 (METADATA_CATALOG 'dl_meta')
+
+query I
+SELECT dl.t.i + dl2.t.i FROM dl.t, dl2.t
+----
+84
+
+statement ok
+ROLLBACK
+
+statement error
+DETACH dl_meta
+----
+database not found
+
+# a connection still reads the DuckLake
+statement ok con1
+BEGIN
+
+statement ok con1
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'dl_meta')
+
+statement ok con2
+BEGIN
+
+query I con2
+FROM dl.t
+----
+42
+
+statement ok con1
+ROLLBACK
+
+query I con2
+SELECT count(*) FROM dl.t
+----
+1
+
+statement ok con2
+COMMIT
+
+statement error
+DETACH dl_meta
+----
+database not found
+
+# the COMMIT fails in a database that commits behind the DuckLake and ahead of the list of databases
+statement ok
+ATTACH ':memory:' AS other
+
+statement ok
+CREATE TABLE other.t(i INTEGER PRIMARY KEY)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM duckdb_databases()
+
+statement ok con1
+INSERT INTO other.t VALUES (1)
+
+statement ok con1
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'dl_meta')
+
+statement ok con2
+INSERT INTO other.t VALUES (1)
+
+statement error con1
+COMMIT
+----
+duplicate key
+
+statement error
+DETACH dl_meta
+----
+database not found
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'dl_meta')
+
+query I
+FROM dl.t
+----
+42

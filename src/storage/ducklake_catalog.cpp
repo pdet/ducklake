@@ -359,7 +359,7 @@ void DuckLakeCatalog::SetMetadataProfile(shared_ptr<const DuckLakeMetadataProfil
 DuckLakeCatalog::~DuckLakeCatalog() {
 	// a transaction can still cache entries after DETACH, and a rolled back ATTACH never detaches
 	EvictCacheEntries();
-	UnregisterCatalog();
+	UnregisterCatalog(true);
 }
 
 void DuckLakeCatalog::ConnectREST() {
@@ -421,7 +421,6 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 		if (meta_transaction.GetReferencedDatabase(GetAttached().GetName()).get() == &GetAttached()) {
 			meta_transaction.DetachDatabase(GetAttached());
 		}
-		UnregisterCatalog();
 		// nor its metadata database, also where the calling transaction goes on
 		auto transaction = meta_transaction.TryGetTransaction(GetAttached());
 		if (transaction) {
@@ -430,6 +429,7 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 			} catch (std::exception &) { // NOLINT
 			}
 		}
+		UnregisterCatalog(true);
 		throw;
 	}
 	db.tags["data_path"] = DataPath();
@@ -1418,7 +1418,7 @@ optional_ptr<BoundAtClause> DuckLakeCatalog::CatalogSnapshot() const {
 void DuckLakeCatalog::OnDetach(ClientContext &context) {
 	EvictCacheEntries();
 	// the metadata database stays attached while another DuckLake uses it
-	if (!UnregisterCatalog() || !OwnsMetadataDatabase()) {
+	if (!UnregisterCatalog(false) || !OwnsMetadataDatabase()) {
 		return;
 	}
 	auto &db_manager = DatabaseManager::Get(context);
@@ -2044,43 +2044,53 @@ bool DuckLakeCatalog::SharesMetadataCatalog() {
 	return false;
 }
 
-bool DuckLakeCatalog::MetadataCatalogUnused() {
-	for (auto &entry : attached_catalogs->catalogs) {
-		auto &other = entry.get();
-		if (&other != this && other.OwnsMetadataDatabase() && other.MetadataDatabaseName() == MetadataDatabaseName()) {
-			return false;
-		}
-	}
-	return true;
-}
-
-void DuckLakeCatalog::DetachMetadataDatabase(idx_t metadata_oid) {
-	{
-		// a rollback has detached it already unless its attach was committed, then another one can have the name
-		auto metadata_database = DatabaseManager::Get(GetDatabase()).GetDatabase(MetadataDatabaseName());
-		lock_guard<mutex> guard(attached_catalogs->lock);
-		if (!metadata_database || metadata_database->oid != metadata_oid || !MetadataCatalogUnused()) {
-			return;
-		}
-	}
-	// the calling transaction can be over, and the attach reports its own error
-	Connection fresh_conn(GetDatabase());
-	fresh_conn.Query("DETACH DATABASE IF EXISTS " +
-	                 SQLQuotedIdentifier::ToString(MetadataDatabaseName().GetIdentifierName()));
-}
-
-bool DuckLakeCatalog::UnregisterCatalog() {
-	if (!attached_catalogs) {
+bool DuckLakeCatalog::AttachesMetadataDatabase() {
+	auto metadata_database = DatabaseManager::Get(GetDatabase()).GetDatabase(MetadataDatabaseName());
+	if (!metadata_database) {
 		return true;
 	}
 	lock_guard<mutex> guard(attached_catalogs->lock);
+	auto entry = attached_catalogs->metadata_databases.find(MetadataDatabaseName());
+	return entry != attached_catalogs->metadata_databases.end() && entry->second.lock() == metadata_database;
+}
+
+void DuckLakeCatalog::SetAttachedMetadata(AttachedDatabase &metadata_database) {
+	lock_guard<mutex> guard(attached_catalogs->lock);
+	attached_catalogs->metadata_databases[MetadataDatabaseName()] = metadata_database.shared_from_this();
+}
+
+bool DuckLakeCatalog::UnregisterCatalog(bool undo_attach) {
+	if (!attached_catalogs) {
+		return true;
+	}
+	// released after the registry lock, the last reference closes the database
+	shared_ptr<AttachedDatabase> metadata_database;
+	lock_guard<mutex> guard(attached_catalogs->lock);
 	auto &catalogs = attached_catalogs->catalogs;
+	bool metadata_catalog_unused = true;
 	for (idx_t i = catalogs.size(); i > 0; i--) {
-		if (&catalogs[i - 1].get() == this) {
+		auto &other = catalogs[i - 1].get();
+		if (&other == this) {
 			catalogs.erase_at(i - 1);
+		} else if (other.OwnsMetadataDatabase() && other.MetadataDatabaseName() == MetadataDatabaseName()) {
+			metadata_catalog_unused = false;
 		}
 	}
-	return MetadataCatalogUnused();
+	auto &metadata_databases = attached_catalogs->metadata_databases;
+	auto entry = metadata_databases.find(MetadataDatabaseName());
+	if (!metadata_catalog_unused || entry == metadata_databases.end()) {
+		return metadata_catalog_unused;
+	}
+	if (undo_attach) {
+		// a rollback of the metadata transaction has detached it already, unless the attach was committed there
+		metadata_database = AttachedDatabase::TryGetReference(entry->second);
+		auto &db_manager = DatabaseManager::Get(GetDatabase());
+		if (metadata_database && db_manager.DetachInternal(MetadataDatabaseName(), metadata_database.get())) {
+			metadata_database->MarkDetached(DatabaseCloseAction::SKIP_CHECKPOINT);
+		}
+	}
+	metadata_databases.erase(entry);
+	return true;
 }
 
 } // namespace duckdb

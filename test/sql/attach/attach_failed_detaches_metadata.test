@@ -1,5 +1,5 @@
 # name: test/sql/attach/attach_failed_detaches_metadata.test
-# description: an ATTACH that does not go through leaves no metadata database attached
+# description: an ATTACH that fails leaves no metadata database attached
 # group: [attach]
 
 require ducklake
@@ -21,7 +21,6 @@ DETACH dl_meta
 ----
 database not found
 
-# a migration to 2.0 commits its first batch, its second one creates a table of this name
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/attach_failed_detaches_metadata',
     METADATA_CATALOG 'dl_meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
@@ -38,6 +37,7 @@ DETACH dl
 statement ok
 SET ducklake_max_retry_count = 0
 
+# a migration to 2.0 commits its first batch, its second one creates a table of this name
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'dl_meta', DUCKLAKE_VERSION '2.0-dev1',
     AUTOMATIC_MIGRATION TRUE)
@@ -100,7 +100,7 @@ FROM dl.t
 statement ok
 DETACH dl
 
-# a failed ATTACH has used no name, the next one of its transaction takes the name and is rolled back
+# a failed ATTACH has used no name, the next one of its transaction takes the name
 statement ok
 ATTACH ':memory:' AS other
 
@@ -124,7 +124,10 @@ FROM dl.t
 42
 
 statement ok
-ROLLBACK
+COMMIT
+
+statement ok
+DETACH dl
 
 statement error
 DETACH dl_meta
