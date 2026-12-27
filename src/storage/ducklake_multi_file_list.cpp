@@ -57,7 +57,7 @@ void ColumnFilterInfo::Serialize(Serializer &serializer) const {
 	auto filter = table_filter->expr->Copy();
 	// equal filters have equal bytes wherever they stand in the query
 	ExpressionIterator::EnumerateExpression(filter, [](Expression &child) {
-		child.SetAlias(Identifier());
+		child.ClearAlias();
 		child.SetQueryLocation(QueryLocation());
 	});
 	serializer.WriteProperty(100, "column_field_index", column_field_index);
@@ -448,7 +448,7 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::ComplexFilterPushdown(ClientCon
 
 	auto &filter_trees = pushdown_info->filter_trees;
 	if (!filter_trees.empty() && !filter_trees[0].source) {
-		// the trees of a copied scan have no source and are built again from the same filters
+		// the trees of a copied scan have no source to compare, the filters of this pushdown replace them
 		filter_trees.clear();
 	}
 
