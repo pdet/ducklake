@@ -2460,9 +2460,9 @@ static BoundAtClause AtClauseFromTags(const string &name, const vector<DuckLakeS
 	return BoundAtClause("version", Value::BIGINT(NumericCast<int64_t>(snapshot_id.GetIndex())));
 }
 
-void DuckLakeTransaction::NoteReadTag(const string &name, idx_t snapshot_id) {
+void DuckLakeTransaction::NoteReadTag(const string &name, optional_idx snapshot_id) {
 	lock_guard<mutex> guard(read_tags_lock);
-	read_tags[name].insert(snapshot_id);
+	read_tags[name].insert(snapshot_id.IsValid() ? snapshot_id.GetIndex() : DConstants::INVALID_INDEX);
 }
 
 void DuckLakeTransaction::CheckReadTag(const string &name, vector<DuckLakeSnapshotTagInfo> &tags) {
@@ -3534,6 +3534,7 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 		auto tag = committed_tag_names.find(name);
 		if (tag == committed_tag_names.end()) {
 			tag = committed_tag_names.emplace(name, metadata_manager->ResolveSnapshotTagName(name)).first;
+			NoteReadTag(name, tag->second);
 		}
 		resolved = tag->second;
 	}
@@ -3549,7 +3550,7 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 		auto branch = committed_branch_names.find(name);
 		if (branch == committed_branch_names.end()) {
 			// the tags are not asked again, the tag this transaction dropped or expired can still be listed
-			auto head = metadata_manager->ResolveBranchName(name, GetNewestVisibleSnapshotId(), false);
+			auto head = metadata_manager->ResolveBranchName(name, GetNewestVisibleSnapshotId(), nullptr);
 			branch = committed_branch_names.emplace(name, head).first;
 		}
 		resolved = branch->second;

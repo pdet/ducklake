@@ -423,8 +423,8 @@ public:
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags();
 	//! The AT clause of the snapshot id a live snapshot tag of the name stands for, fails when there is none
 	BoundAtClause AtClauseFromTag(const string &name);
-	//! Notes the snapshot of the tag that a read finds under a name, an invalid index when no tag has the name
-	void NoteReadTag(const string &name, idx_t snapshot_id);
+	//! Notes the snapshot of the tag that a read answers under a name, unset when no tag has the name
+	void NoteReadTag(const string &name, optional_idx snapshot_id);
 	//! Creates a branch that continues from the snapshot of the attached branch
 	void CreateBranch(const string &name, idx_t parent_branch_snapshot);
 	//! Creates a branch that continues from the snapshot an AT clause names in the chain of a branch, or from its head

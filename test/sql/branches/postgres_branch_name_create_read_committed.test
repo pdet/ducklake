@@ -79,10 +79,23 @@ concurrentloop threadid 0 2
 
 # the reader lists the tags ahead of the commit and the branches behind it, the name reads the tag
 onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
 query I
 SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'x')
 ----
 [2, 3]
+
+# the tag stands as the read answered it, so a branch continues from its snapshot
+onlyif threadid=0
+statement ok
+CALL ducklake_create_branch('dl', 'fork', version => 'x')
+
+onlyif threadid=0
+statement ok
+ROLLBACK
 
 # the other thread starts once the listing of the reader waits
 onlyif threadid=1

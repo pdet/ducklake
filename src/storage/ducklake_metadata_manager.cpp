@@ -10906,19 +10906,17 @@ idx_t DuckLakeMetadataManager::ResolveSnapshotVersion(const Value &version, idx_
 	}
 	auto &name = StringValue::Get(version);
 	// a live tag answers ahead of a branch of its name
-	auto resolved = ResolveSnapshotTagName(name);
-	if (!resolved.IsValid()) {
-		resolved = ResolveBranchName(name, newest_snapshot_id, true);
-	}
+	auto tagged = ResolveSnapshotTagName(name);
+	auto resolved = tagged.IsValid() ? tagged : ResolveBranchName(name, newest_snapshot_id, &tagged);
 	if (!resolved.IsValid()) {
 		ThrowUnknownSnapshotName(name);
 	}
+	transaction.NoteReadTag(name, tagged);
 	return resolved.GetIndex();
 }
 
 optional_idx DuckLakeMetadataManager::ResolveSnapshotTagName(const string &name) {
 	auto tagged = GetTaggedSnapshot(name);
-	transaction.NoteReadTag(name, tagged ? tagged->snapshot_id : DConstants::INVALID_INDEX);
 	if (!tagged) {
 		return optional_idx();
 	}
@@ -10945,7 +10943,7 @@ bool DuckLakeMetadataManager::NamesAttachedBranch(const string &name,
 }
 
 optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_t newest_snapshot_id,
-                                                        bool ask_tags_again) {
+                                                        optional_ptr<optional_idx> tagged) {
 	auto &catalog = transaction.GetCatalog();
 	// a branch row without a name reads as an empty name, which names no branch
 	if (!catalog.SupportsBranching() || name.empty()) {
@@ -10980,11 +10978,11 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 	} else {
 		// another branch answers its head when the attached chain reads that snapshot
 		auto head = GetHeadSnapshot(DuckLakeBranchChain::Resolve(branches, branch_id));
-		if (ask_tags_again) {
+		if (tagged) {
 			// a live tag listed between the two branch listings answers ahead of the branch
-			auto tagged = ResolveSnapshotTagName(name);
-			if (tagged.IsValid()) {
-				return tagged;
+			*tagged = ResolveSnapshotTagName(name);
+			if (tagged->IsValid()) {
+				return *tagged;
 			}
 		}
 		// the branches are listed again behind the head read, a row found now was there when the head was read
@@ -10992,7 +10990,7 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 		auto branch = DuckLakeBranchChain::FindBranch(branches, branch_id);
 		if (!branch || !StringUtil::CIEquals(branch->name, name)) {
 			// the name left its row behind the first listing, the rows of now answer it
-			return ResolveBranchName(name, newest_snapshot_id, ask_tags_again);
+			return ResolveBranchName(name, newest_snapshot_id, tagged);
 		}
 		if (!head) {
 			throw InvalidInputException("Branch \"%s\" holds no snapshot", name);

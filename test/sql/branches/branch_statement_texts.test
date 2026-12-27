@@ -396,13 +396,13 @@ COMMIT
 statement ok
 CALL disable_logging()
 
-# a transaction lists the tags once for each spelling of a tag name it reads and names no branch table
+# a transaction lists the tags once for a tag name that it reads in two spellings and names no branch table
 query II
 SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-2	0
+1	0
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -731,14 +731,14 @@ CALL disable_logging()
 statement ok
 ROLLBACK
 
-# the drop forgets both spellings of the name alone, each lists the tags and reads its snapshot once more
+# the drop forgets that name alone, the next read lists the tags and reads the snapshot once for both spellings
 query III
 SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
     count(*) FILTER (WHERE regexp_matches(query, 'WHERE snapshot_id = \d+ AND snapshot_id <= \d+')),
     count(*) FILTER (WHERE query LIKE '%ORDER BY snapshot_time::TIMESTAMPTZ%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-2	2	0
+1	1	0
 
 statement ok
 DETACH dl
