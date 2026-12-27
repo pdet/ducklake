@@ -3028,9 +3028,8 @@ WHERE branch_id IN (SELECT branch_id FROM {METADATA_CATALOG}.ducklake_branch)
   AND branch_id NOT IN (SELECT branch_id FROM {METADATA_CATALOG}.%s))",
 	                                    table))) {
 		throw InvalidInputException("Cannot migrate this DuckLake catalog: an older client copied the snapshots of a "
-		                            "branch to main. Restore a backup of the catalog, or set their branch_id in %s as "
-		                            "in ducklake_snapshot_changes_old and attach again with the migration",
-		                            table);
+		                            "branch to main. Restore a backup of the catalog from before that and attach again "
+		                            "with the migration");
 	}
 }
 
