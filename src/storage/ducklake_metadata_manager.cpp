@@ -3695,26 +3695,27 @@ COALESCE((SELECT COUNT(*) FROM {METADATA_CATALOG}.%s del
 		                                               inlined_deletion_table, data_files,
 		                                               InlinedDeletionView(file_events, chain, "del", "{SNAPSHOT_ID}"));
 	}
+	// a flush that commits meanwhile adds a file with deletions, both visible to the snapshot
+	string new_file_filter = exclude_new_files ? "\n              AND data.data_file_id < {NEXT_FILE_ID}" : "";
 	string query = StringUtil::Format(R"(
 SELECT
-  (SELECT %s FROM %s
+  (SELECT %s FROM %s data
             WHERE table_id = {TABLE_ID}%s
               AND {SNAPSHOT_ID} >= begin_snapshot
               AND ({SNAPSHOT_ID} < end_snapshot OR end_snapshot IS NULL))
   -
   (SELECT %s FROM %s del
             JOIN %s data ON del.data_file_id = data.data_file_id
-            WHERE del.table_id = {TABLE_ID}
+            WHERE del.table_id = {TABLE_ID}%s
               AND {SNAPSHOT_ID} >= del.begin_snapshot
               AND ({SNAPSHOT_ID} < del.end_snapshot OR del.end_snapshot IS NULL)
               AND {SNAPSHOT_ID} >= data.begin_snapshot
               AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL))
   -
   %s)",
-	                                  count_aggregate("record_count", "partial_max"), data_files,
-	                                  exclude_new_files ? "\n              AND data_file_id < {NEXT_FILE_ID}" : "",
+	                                  count_aggregate("record_count", "partial_max"), data_files, new_file_filter,
 	                                  count_aggregate("del.delete_count", "del.partial_max"), delete_files, data_files,
-	                                  inlined_deletion_subquery);
+	                                  new_file_filter, inlined_deletion_subquery);
 	return StringUtil::Replace(query, "{TABLE_ID}", to_string(table_id.index));
 }
 
