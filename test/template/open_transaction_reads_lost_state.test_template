@@ -1,0 +1,208 @@
+# name: test/template/open_transaction_reads_lost_state.test_template
+# description: A transaction reads the state that it began in, behind a reader of the catalog that was put back since
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS bare (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.deleted AS SELECT range AS i FROM range(11)
+
+statement ok
+CREATE TABLE dl.renamed AS SELECT 1 AS i, 10 AS j
+
+# this table has no inlined data table yet
+statement ok
+CREATE TABLE bare.added (i INTEGER, j INTEGER)
+
+statement ok
+CREATE TABLE dl.bounded AS SELECT NULL::INTEGER AS i FROM range(11)
+
+statement ok
+CREATE TABLE dl.unrelated (i INTEGER)
+
+statement ok
+ATTACH ':memory:' AS backup
+
+foreach table ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter ducklake_column_id_counter ducklake_table ducklake_table_visibility ducklake_column ducklake_column_visibility ducklake_schema_versions ducklake_inlined_data_tables ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats ducklake_column_mapping ducklake_name_mapping ducklake_inlined_data_4_4
+
+statement ok
+CREATE TABLE backup.{table} AS FROM meta.{table}
+
+endloop
+
+# the commits that the catalog loses
+statement ok
+DELETE FROM dl.deleted WHERE i = 3
+
+foreach table renamed added
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.{table} RENAME i TO k
+
+statement ok
+ALTER TABLE dl.{table} RENAME j TO i
+
+statement ok
+ALTER TABLE dl.{table} RENAME k TO j
+
+statement ok
+COMMIT
+
+endloop
+
+# its first inlined rows, under the names that the commit before gave the columns
+statement ok
+INSERT INTO dl.added VALUES (20, 2)
+
+statement ok
+ALTER TABLE dl.added ADD COLUMN l INTEGER
+
+statement ok
+INSERT INTO dl.bounded SELECT 3 FROM range(11)
+
+# a commit looks for values of a column whose bounds are unknown
+statement ok
+UPDATE meta.ducklake_table_column_stats SET min_value = NULL, max_value = NULL WHERE table_id = 4
+
+statement ok
+SET VARIABLE lost_head = (SELECT (snapshot_id, schema_version)::VARCHAR FROM meta.ducklake_snapshot
+    ORDER BY snapshot_id DESC LIMIT 1)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM ducklake_current_snapshot('dl')
+
+statement ok con2
+BEGIN
+
+statement ok con2
+FROM ducklake_current_snapshot('dl')
+
+statement ok con3
+BEGIN
+
+statement ok con3
+FROM ducklake_current_snapshot('dl')
+
+statement ok con4
+SET SESSION ducklake_max_retry_count = 0
+
+statement ok con4
+BEGIN
+
+statement ok con4
+INSERT INTO dl.bounded SELECT 5 FROM range(11)
+
+# the catalog is put back
+foreach table ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter ducklake_column_id_counter ducklake_table ducklake_table_visibility ducklake_column ducklake_column_visibility ducklake_schema_versions ducklake_inlined_data_tables ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats ducklake_column_mapping ducklake_name_mapping ducklake_inlined_data_4_4
+
+statement ok
+DELETE FROM meta.{table}
+
+statement ok
+INSERT INTO meta.{table} FROM backup.{table}
+
+endloop
+
+foreach table ducklake_inlined_delete_1 ducklake_inlined_data_3_7 ducklake_inlined_data_3_8
+
+statement ok
+DROP TABLE meta.{table}
+
+endloop
+
+# other commits take the snapshots and the schema versions of the lost ones
+statement ok
+CREATE TABLE other.one (i INTEGER)
+
+statement ok
+INSERT INTO other.added VALUES (1, 10)
+
+statement ok
+ALTER TABLE other.added ADD COLUMN l INTEGER
+
+loop i 0 3
+
+statement ok
+INSERT INTO other.unrelated VALUES ({i})
+
+endloop
+
+query I
+SELECT getvariable('lost_head') = (SELECT (snapshot_id, schema_version)::VARCHAR FROM meta.ducklake_snapshot
+    ORDER BY snapshot_id DESC LIMIT 1)
+----
+true
+
+query II
+SELECT count(i), sum(i) FROM dl.deleted
+----
+11	55
+
+query II
+SELECT i, j FROM dl.renamed
+----
+1	10
+
+query III
+SELECT i, j, l FROM dl.added
+----
+1	10	NULL
+
+query I
+SELECT count(i) FROM dl.bounded
+----
+0
+
+query II con2
+SELECT i, j FROM dl.renamed
+----
+10	1
+
+foreach catalog <variable:catalog_type>
+
+# a table that is dropped on PostgreSQL is gone for every transaction, so its rows are too
+skipif catalog=postgres
+query II con1
+SELECT count(i), sum(i) FROM dl.deleted
+----
+10	52
+
+onlyif catalog=postgres
+statement error con1
+SELECT count(i), sum(i) FROM dl.deleted
+----
+ducklake_inlined_delete_1
+
+skipif catalog=postgres
+query III con3
+SELECT i, j, l FROM dl.added
+----
+2	20	NULL
+
+endloop
+
+statement error con4
+COMMIT
+----
+Failed to commit DuckLake transaction
+
+# what the refused commit found in the lost state is not kept
+statement ok
+INSERT INTO dl.bounded SELECT 7 FROM range(11)
+
+query II
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 4
+----
+7	7

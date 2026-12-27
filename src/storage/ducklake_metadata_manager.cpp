@@ -3605,7 +3605,7 @@ DuckLakeTableSchemaVersions DuckLakeMetadataManager::GetTableSchemaVersions(Tabl
 DuckLakeSnapshot DuckLakeMetadataManager::GetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version) {
 	auto &catalog = transaction.GetCatalog();
 	DuckLakeSnapshot cached;
-	if (catalog.TryGetSchemaVersionRowSnapshot(table_id, schema_version, cached)) {
+	if (catalog.TryGetSchemaVersionRowSnapshot(transaction, table_id, schema_version, cached)) {
 		return cached;
 	}
 	// a schema version can name a table that did not change at it: an inlined data table or a data file is created
@@ -8021,8 +8021,8 @@ Identifier DuckLakeMetadataManager::GetInlinedDeletionTableName(TableIndex table
 	// Check catalog-level cache (persists across transactions)
 	auto &catalog = transaction.GetCatalog();
 	bool keep_verdict = KeepsInlinedDeletionVerdicts(read_chain);
-	if (keep_verdict &&
-	    catalog.CheckInlinedDeletionTableCache(table_id, snapshot) == InlinedDeletionCacheResult::DOES_NOT_EXIST) {
+	if (keep_verdict && catalog.CheckInlinedDeletionTableCache(transaction, table_id, snapshot) ==
+	                        InlinedDeletionCacheResult::DOES_NOT_EXIST) {
 		return Identifier(); // known to not exist
 	}
 	// A committed table may not be visible in this transaction's catalog snapshot.

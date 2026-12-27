@@ -1672,9 +1672,13 @@ unique_ptr<LogicalOperator> DuckLakeCatalog::BindAlterAddIndex(Binder &binder, T
 	throw NotImplementedException("Adding indexes or constraints is not supported in DuckLake");
 }
 
-InlinedDeletionCacheResult DuckLakeCatalog::CheckInlinedDeletionTableCache(TableIndex table_id,
+InlinedDeletionCacheResult DuckLakeCatalog::CheckInlinedDeletionTableCache(const DuckLakeTransaction &transaction,
+                                                                           TableIndex table_id,
                                                                            DuckLakeSnapshot snapshot) {
 	lock_guard<mutex> guard(inlined_deletion_cache_lock);
+	if (!ReadsKeptCatalog(transaction)) {
+		return InlinedDeletionCacheResult::UNKNOWN;
+	}
 	if (inlined_deletion_exists.find(table_id.index) != inlined_deletion_exists.end()) {
 		return InlinedDeletionCacheResult::EXISTS;
 	}
@@ -1691,7 +1695,7 @@ DuckLakeCatalog::GetInlinedDeletionTables(const DuckLakeTransaction &transaction
 	auto cached_listing = [&]() -> shared_ptr<const unordered_set<string>> {
 		lock_guard<mutex> guard(inlined_deletion_cache_lock);
 		auto entry = inlined_deletion_tables.find(snapshot_id);
-		return entry == inlined_deletion_tables.end() ? nullptr : entry->second;
+		return entry == inlined_deletion_tables.end() || !ReadsKeptCatalog(transaction) ? nullptr : entry->second;
 	};
 	auto tables = cached_listing();
 	if (tables) {
@@ -1737,7 +1741,8 @@ DuckLakeTableSchemaVersions DuckLakeCatalog::GetTableSchemaVersions(DuckLakeTran
 	{
 		lock_guard<mutex> guard(schema_version_snapshot_lock);
 		auto entry = table_schema_versions.find(table_id.index);
-		if (entry != table_schema_versions.end() && entry->second.first == snapshot.schema_version) {
+		if (entry != table_schema_versions.end() && entry->second.first == snapshot.schema_version &&
+		    ReadsKeptCatalog(transaction)) {
 			return entry->second.second;
 		}
 	}
@@ -1749,11 +1754,11 @@ DuckLakeTableSchemaVersions DuckLakeCatalog::GetTableSchemaVersions(DuckLakeTran
 	return schema_versions;
 }
 
-bool DuckLakeCatalog::TryGetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version,
-                                                     DuckLakeSnapshot &result) {
+bool DuckLakeCatalog::TryGetSchemaVersionRowSnapshot(const DuckLakeTransaction &transaction, TableIndex table_id,
+                                                     idx_t schema_version, DuckLakeSnapshot &result) {
 	lock_guard<mutex> guard(schema_version_snapshot_lock);
 	auto entry = schema_version_row_snapshots.find(make_pair(table_id.index, schema_version));
-	if (entry == schema_version_row_snapshots.end()) {
+	if (entry == schema_version_row_snapshots.end() || !ReadsKeptCatalog(transaction)) {
 		return false;
 	}
 	result = DuckLakeSnapshot(entry->second.first, entry->second.second, 0, 0);
@@ -1777,8 +1782,12 @@ bool DuckLakeCatalog::ColumnHoldsValues(TableIndex table_id, FieldIndex column_i
 	return columns_with_values.count(make_pair(table_id.index, column_id.index)) > 0;
 }
 
-void DuckLakeCatalog::SetColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id) {
+void DuckLakeCatalog::SetColumnHoldsValues(const DuckLakeTransaction &transaction, TableIndex table_id,
+                                           FieldIndex column_id, idx_t snapshot_id) {
 	lock_guard<mutex> guard(columns_with_values_lock);
+	if (!ReadsKeptCatalog(transaction)) {
+		return;
+	}
 	if (!columns_with_values_snapshot.IsValid() || columns_with_values_snapshot.GetIndex() != snapshot_id) {
 		columns_with_values.clear();
 		columns_with_values_snapshot = snapshot_id;

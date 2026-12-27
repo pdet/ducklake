@@ -343,7 +343,8 @@
       "reason": "FIXME: Each metadata query runs in its own server-side transaction on quack, so a transaction that is open while its catalog is put back reads the commits behind that.",
       "paths": [
         "test/sql/metadata/attach_after_lost_snapshot_older_state.test",
-        "test/sql/metadata/attach_after_lost_snapshot_open_transaction.test"
+        "test/sql/metadata/attach_after_lost_snapshot_open_transaction.test",
+        "test/sql/metadata/open_transaction_reads_lost_state.test"
       ]
     },
     {

@@ -558,7 +558,8 @@ public:
 	}
 
 	//! Check if an inlined deletion table is known to exist or not exist for the given table and snapshot
-	InlinedDeletionCacheResult CheckInlinedDeletionTableCache(TableIndex table_id, DuckLakeSnapshot snapshot);
+	InlinedDeletionCacheResult CheckInlinedDeletionTableCache(const DuckLakeTransaction &transaction,
+	                                                          TableIndex table_id, DuckLakeSnapshot snapshot);
 	//! Cache the result of an inlined deletion table existence check
 	void CacheInlinedDeletionTableResult(const DuckLakeTransaction &transaction, TableIndex table_id,
 	                                     DuckLakeSnapshot snapshot, bool exists);
@@ -570,14 +571,16 @@ public:
 	//! The schema versions of the table at the snapshot of the transaction
 	DuckLakeTableSchemaVersions GetTableSchemaVersions(DuckLakeTransaction &transaction, TableIndex table_id);
 	//! Look up the cached version row snapshot of a (table, schema version) pair, if it has been resolved before
-	bool TryGetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version, DuckLakeSnapshot &result);
+	bool TryGetSchemaVersionRowSnapshot(const DuckLakeTransaction &transaction, TableIndex table_id,
+	                                    idx_t schema_version, DuckLakeSnapshot &result);
 	//! Cache the version row snapshot of a committed (table, schema version) pair. Version rows are written once
 	//! with a new schema version and never updated, so only ForgetLoadedCatalog drops an entry.
 	void CacheSchemaVersionRowSnapshot(const DuckLakeTransaction &transaction, TableIndex table_id,
 	                                   idx_t schema_version, DuckLakeSnapshot snapshot);
 	//! Whether a commit found values of the column at the snapshot, which then keeps its unknown table bounds
 	bool ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
-	void SetColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
+	void SetColumnHoldsValues(const DuckLakeTransaction &transaction, TableIndex table_id, FieldIndex column_id,
+	                          idx_t snapshot_id);
 	//! The columns found with values stay valid for the snapshot of a commit that directly follows theirs
 	void AdvanceColumnsWithValues(idx_t snapshot_id);
 	//! The snapshot of the columns found with values if it is older than `snapshot_id` and they include the column

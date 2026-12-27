@@ -644,7 +644,7 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 		auto threshold = catalog.DataInliningRowLimit(context, table);
 		if (threshold > 0 && new_deletes.Count() <= threshold) {
 			// use inlined file deletions
-			if (catalog.CheckInlinedDeletionTableCache(table.GetTableId(), transaction.GetSnapshot()) !=
+			if (catalog.CheckInlinedDeletionTableCache(transaction, table.GetTableId(), transaction.GetSnapshot()) !=
 			    InlinedDeletionCacheResult::EXISTS) {
 				// this commit may create the inlined-delete table - take the client-side path
 				transaction.SetRequiresNewInlinedTable(true);
