@@ -317,6 +317,59 @@ SELECT count(*), sum(j), sum(k) FROM lake.narrows
 statement ok
 ROLLBACK
 
+# the optimizer copies the scan of a query that is read twice, a column that is dropped before the copy refuses it
+statement ok
+CREATE OR REPLACE TEMP SEQUENCE steps
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.copied AS SELECT 100 AS j, 1 AS i FROM range(5)
+
+statement ok
+SET VARIABLE txid = [share_transaction()]
+
+foreach txid <variable:txid>
+
+concurrentloop threadid 0 2
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+statement ok
+SET current_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+SELECT turn(2)
+
+# the list is reduced behind the plan of the scan and before its copy
+onlyif threadid=0
+statement maybe
+WITH twice AS NOT MATERIALIZED (SELECT i FROM lake.copied)
+SELECT CASE WHEN sum(i) = 10 THEN 1 ELSE error('wrong rows') END FROM (FROM twice UNION ALL FROM twice)
+WHERE list_reduce(range(200000), lambda a, b: a + b) > 0
+----
+altered concurrently
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(30)
+
+onlyif threadid=1
+statement ok
+ALTER TABLE lake.copied DROP COLUMN j
+
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+statement ok
+ROLLBACK
+
 # a dropped data file can be added again, its rows are new ones for a DELETE that read it before, a rollback removes it
 statement ok
 CREATE TABLE lake.added (i INTEGER) WITH (data_inlining_row_limit = 0)

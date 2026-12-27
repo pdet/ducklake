@@ -337,7 +337,13 @@ TableFunction DuckLakeTableEntry::GetScanFunction(ClientContext &context, unique
 			throw BinderException("Table with name %s does not exist", name);
 		}
 	}
-	return GetScanFunctionById(context, bind_data, lookup_info);
+	auto function = GetScanFunctionById(context, bind_data, lookup_info);
+	if (!lookup_info.GetAtClause() && context.transaction.IsInSharedTransaction() &&
+	    transaction.GetLayoutChanges(GetTableId()) != layout_changes) {
+		// another connection altered the table since it was looked up, the rows can have its columns
+		throw BinderException("The table was altered concurrently by a connection sharing the transaction");
+	}
+	return function;
 }
 
 TableFunction DuckLakeTableEntry::GetScanFunctionById(ClientContext &context, unique_ptr<FunctionData> &bind_data,

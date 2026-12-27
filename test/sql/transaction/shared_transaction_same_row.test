@@ -206,3 +206,26 @@ query III
 SELECT count(*), sum(i), sum(v) FROM lake.t
 ----
 50	1225	0
+
+# a flush reads the rows in the columns they were written with, also behind a column change of its transaction
+statement ok
+BEGIN
+
+statement ok
+SELECT share_transaction()
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN w INTEGER DEFAULT 7
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('lake', table_name => 't')
+----
+10
+
+statement ok
+COMMIT
+
+query IIII
+SELECT count(*), sum(i), sum(v), sum(w) FROM lake.t
+----
+50	1225	0	350

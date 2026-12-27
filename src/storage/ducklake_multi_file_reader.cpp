@@ -234,11 +234,6 @@ shared_ptr<MultiFileList> DuckLakeMultiFileReader::CreateFileList(ClientContext 
 		auto &transaction = DuckLakeTransaction::Get(context, read_info.table.ParentCatalog());
 		transaction_local_files = transaction.GetTransactionLocalFiles(read_info.table_id);
 		transaction_local_data = transaction.GetTransactionLocalInlinedData(context, read_info.table_id);
-		if (context.transaction.IsInSharedTransaction() &&
-		    transaction.GetLayoutChanges(read_info.table_id) != read_info.table.GetLayoutChanges()) {
-			// another connection altered the table since it was looked up, the rows can have its columns
-			throw BinderException("The table was altered concurrently by a connection sharing the transaction");
-		}
 	}
 	auto result =
 	    make_shared_ptr<DuckLakeMultiFileList>(read_info, std::move(transaction_local_files), transaction_local_data);
