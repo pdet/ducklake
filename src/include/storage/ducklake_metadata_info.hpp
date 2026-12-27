@@ -1021,7 +1021,7 @@ struct DuckLakePickedCommit {
 		return snapshot_id <= snapshot.snapshot_id ? *this : range[snapshot_id - snapshot.snapshot_id - 1];
 	}
 	DuckLakePickedCommit &At(idx_t snapshot_id) {
-		return snapshot_id == snapshot.snapshot_id ? *this : range[snapshot_id - snapshot.snapshot_id - 1];
+		return snapshot_id <= snapshot.snapshot_id ? *this : range[snapshot_id - snapshot.snapshot_id - 1];
 	}
 	const char *FunctionName() const {
 		return revert ? "ducklake_revert" : "ducklake_cherry_pick";
