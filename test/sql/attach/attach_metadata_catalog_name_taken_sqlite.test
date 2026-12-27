@@ -69,3 +69,32 @@ query I
 SELECT count(*) FROM duckdb_databases() WHERE database_name = 'client_meta'
 ----
 0
+
+# the first batch of a migration commits the ATTACH of the metadata database, also where it replaced one of the client
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/name_taken_old.sqlite' AS lake_old (
+	DATA_PATH '{TEST_DIR}/name_taken_sqlite_old/', METADATA_CATALOG 'old_meta', DUCKLAKE_VERSION '1.0')
+
+# a table of the second batch
+statement ok
+CREATE TABLE old_meta.ducklake_branch(note VARCHAR)
+
+statement ok
+DETACH lake_old
+
+statement ok
+ATTACH '{TEST_DIR}/name_taken_old.sqlite' AS old_meta (TYPE sqlite)
+
+statement ok
+SET ducklake_max_retry_count = 0
+
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/./name_taken_old.sqlite' AS lake_old (
+	METADATA_CATALOG 'old_meta', DUCKLAKE_VERSION '2.0-dev1', AUTOMATIC_MIGRATION TRUE)
+----
+already exists
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name = 'old_meta'
+----
+0
