@@ -1,0 +1,130 @@
+# name: test/sql/branches/branch_merge_resolve_names_given_up.test
+# description: a name that both sides gave to an entry and one of them gave up again, or took back in the same commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE VIEW dl.moved AS SELECT 'fork' AS side
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the views 2 to 4 of the branch, it renames the first of them again and drops the third
+foreach name renamed_by_dev dropped_by_main dropped_by_dev
+
+statement ok
+CREATE VIEW dev.{name} AS SELECT 'dev' AS side
+
+endloop
+
+statement ok
+ALTER VIEW dev.renamed_by_dev RENAME TO of_dev
+
+statement ok
+DROP VIEW dev.dropped_by_dev
+
+# one commit passes a view over a name that a table then has, the table takes the id 5
+statement ok
+BEGIN
+
+statement ok
+ALTER VIEW dev.moved RENAME TO passed
+
+statement ok
+ALTER VIEW dev.passed RENAME TO moved_by_dev
+
+statement ok
+CREATE TABLE dev.passed (i INTEGER)
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dev
+
+# the views of main take the ids 6 to 8, its table the id 9
+foreach name renamed_by_dev dropped_by_main dropped_by_dev
+
+statement ok
+CREATE VIEW dl.{name} AS SELECT 'main' AS side
+
+endloop
+
+statement ok
+DROP VIEW dl.dropped_by_main
+
+statement ok
+CREATE TABLE dl.passed (j INTEGER)
+
+query ITTTTT
+SELECT table_id, table_name, branch_change, main_change, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+2	of_dev	created_view	created_view	[main, prefer_main]	[]
+3	dropped_by_main	created_view	created_view	[main, both]	[]
+4	dropped_by_dev	created_view	created_view	[main, prefer_main]	[]
+5	passed	created_table	created_table	[main]	[1]
+
+# no answer drops a view of main under a name the branch gave up
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'main', 2: 'prefer_branch', 3: 'both', 4: 'prefer_main', 5: 'main'})
+----
+Cannot merge branch "dev", view 2 cannot take prefer_branch: main gave its name to view 6, which no answer drops
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'main', 2: 'prefer_main', 3: 'both', 4: 'prefer_main', 5: 'main'})
+----
+2	8	{}	NULL	{prefer_main=[2]}
+3	9	{views_created=[main.dropped_by_main]}	NULL	{both=[3]}
+4	10	{}	NULL	{prefer_main=[4]}
+5	11	{}	NULL	{prefer_main=[2]}
+6	12	{}	NULL	{prefer_main=[4]}
+7	13	{}	NULL	{main=[1, 5]}
+
+query T
+SELECT view_name FROM duckdb_views() WHERE database_name = 'dl' AND NOT internal ORDER BY view_name
+----
+dropped_by_dev
+dropped_by_main
+moved
+renamed_by_dev
+
+query TTTT
+SELECT (FROM dl.moved), (FROM dl.renamed_by_dev), (FROM dl.dropped_by_main), (FROM dl.dropped_by_dev)
+----
+fork	main	dev	main
+
+query T
+SELECT column_name FROM duckdb_columns() WHERE database_name = 'dl' AND table_name = 'passed'
+----
+j
+
+include test/template/branch_catalog_row_ends.test_template
+
+query TIITI
+SELECT kind, id, branch_id, name, end_snapshot FROM catalog_row_ends WHERE id > 0 ORDER BY ALL ASC
+----
+view	1	0	moved	NULL
+view	3	0	dropped_by_main	NULL
+view	6	0	renamed_by_dev	NULL
+view	7	0	dropped_by_main	6
+view	8	0	dropped_by_dev	NULL
+
+include test/template/branch_write_invariants.test_template

@@ -315,14 +315,13 @@ static bool IsLeftOut(const ParsedChange &change, const set<TableIndex> &entries
 	}
 }
 
-string SnapshotChangeInformation::WithoutEntries(const string &changes_made, const set<TableIndex> &entries,
-                                                 bool names_left_out, const case_insensitive_set_t &created_schemas) {
+static string FilterChanges(const string &changes_made, const std::function<bool(const ParsedChange &)> &left_out) {
 	string result;
 	idx_t pos = 0;
 	while (pos < changes_made.size()) {
 		auto start = pos;
 		auto change = ParseChangeEntry(changes_made, pos);
-		if (!IsLeftOut(change, entries, names_left_out, created_schemas)) {
+		if (!left_out(change)) {
 			if (!result.empty()) {
 				result += ",";
 			}
@@ -332,5 +331,44 @@ string SnapshotChangeInformation::WithoutEntries(const string &changes_made, con
 		pos++;
 	}
 	return result;
+}
+
+string SnapshotChangeInformation::WithoutEntries(const string &changes_made, const set<TableIndex> &entries,
+                                                 bool names_left_out, const case_insensitive_set_t &created_schemas) {
+	return FilterChanges(changes_made, [&](const ParsedChange &change) {
+		return IsLeftOut(change, entries, names_left_out, created_schemas);
+	});
+}
+
+//! Whether a map of created entries holds the entry a change names
+static bool HoldsCreatedEntry(const case_insensitive_map_t<identifier_map_t<string>> &created, const string &value) {
+	auto entry = DuckLakeUtil::ParseCatalogEntry(value);
+	auto schema = created.find(entry.SchemaKey());
+	return schema != created.end() && schema->second.find(entry.name) != schema->second.end();
+}
+
+string SnapshotChangeInformation::WithoutDefinitions(const string &changes_made,
+                                                     const SnapshotChangeInformation &left_out) {
+	return FilterChanges(changes_made, [&](const ParsedChange &change) {
+		auto &value = change.change_value;
+		switch (change.change_type) {
+		case ChangeType::CREATED_VIEW:
+			return HoldsCreatedEntry(left_out.created_tables, value);
+		case ChangeType::CREATED_SCALAR_MACRO:
+			return HoldsCreatedEntry(left_out.created_scalar_macros, value);
+		case ChangeType::CREATED_TABLE_MACRO:
+			return HoldsCreatedEntry(left_out.created_table_macros, value);
+		case ChangeType::ALTERED_VIEW:
+			return left_out.altered_views.count(TableIndex(StringUtil::ToUnsigned(value))) > 0;
+		case ChangeType::DROPPED_VIEW:
+			return left_out.dropped_views.count(TableIndex(StringUtil::ToUnsigned(value))) > 0;
+		case ChangeType::DROPPED_SCALAR_MACRO:
+			return left_out.dropped_scalar_macros.count(MacroIndex(StringUtil::ToUnsigned(value))) > 0;
+		case ChangeType::DROPPED_TABLE_MACRO:
+			return left_out.dropped_table_macros.count(MacroIndex(StringUtil::ToUnsigned(value))) > 0;
+		default:
+			return false;
+		}
+	});
 }
 } // namespace duckdb

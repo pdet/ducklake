@@ -1,0 +1,140 @@
+# name: test/sql/branches/branch_rebase_resolve_view_sides.test
+# description: a rebase gives each view that both sides changed to one side or keeps both changes, a merge then lands
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_view_sides.test_template
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_rebase_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'prefer_main', 2: 'prefer_branch', 3: 'both', 4: 'prefer_main', 5: 'prefer_branch', 6: 'both', 7: 'both',
+         8: 'prefer_main', 9: 'prefer_branch', 10: 'both', 11: 'prefer_main', 13: 'prefer_main', 14: 'prefer_branch',
+         15: 'prefer_main', 16: 'prefer_branch'})
+----
+13	28	{tables_inserted_into=[12], views_altered=[2, 3]}	NULL	{both=[3], prefer_main=[1, 11], prefer_branch=[2]}
+14	29	{}	NULL	{prefer_main=[4]}
+15	30	{views_created=[main.name_dev_by_dev]}	NULL	{prefer_branch=[5]}
+16	31	{}	NULL	{both=[6], prefer_main=[13]}
+17	32	{views_created=[main.text_dev], views_dropped=[18]}	NULL	{both=[7], prefer_branch=[14]}
+18	33	{}	NULL	{prefer_main=[15]}
+19	34	{views_created=[main.made_dev], views_dropped=[20]}	NULL	{prefer_branch=[16]}
+20	35	{tables_inserted_into=[12], views_dropped=[9]}	NULL	{both=[10], prefer_main=[8], prefer_branch=[9]}
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query TTT
+SELECT view_name, v.comment, c.comment
+FROM duckdb_views() v JOIN duckdb_columns() c ON v.database_name = c.database_name AND view_name = table_name
+WHERE v.database_name = 'dev' AND NOT v.internal ORDER BY view_name
+----
+drop_main	main	NULL
+made_dev	NULL	NULL
+made_main	NULL	NULL
+name_dev_by_dev	NULL	NULL
+name_main_by_main	NULL	NULL
+parts_by_main	dev	main
+text_dev	NULL	NULL
+text_main	NULL	NULL
+words_dev	dev	NULL
+words_main	main	NULL
+
+query TTTTI
+SELECT (SELECT side FROM dev.text_main), (SELECT side FROM dev.text_dev), (SELECT side FROM dev.made_main),
+    (SELECT side FROM dev.made_dev), (SELECT count(*) FROM dev.t)
+----
+main	dev	main	dev	2
+
+statement ok
+DETACH dev
+
+# main keeps its views, until the branch lands without an answer
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT view_name, comment FROM duckdb_views() WHERE database_name = 'dl' AND NOT internal ORDER BY view_name
+----
+drop_dev	main
+drop_main	main
+made_dev	NULL
+made_main	NULL
+name_dev_by_main	NULL
+name_main_by_main	NULL
+parts_by_main	NULL
+text_dev	NULL
+text_main	NULL
+words_dev	main
+words_main	main
+
+query I
+SELECT count(*) FILTER (WHERE conflict IS NULL) FROM ducklake_merge_branch('dl', 'dev')
+----
+8
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shown (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT view_name, comment FROM duckdb_views() WHERE database_name = 'shown' AND NOT internal ORDER BY view_name
+----
+drop_main	main
+made_dev	NULL
+made_main	NULL
+name_dev_by_dev	NULL
+name_main_by_main	NULL
+parts_by_main	dev
+text_dev	NULL
+text_main	NULL
+words_dev	dev
+words_main	main
+
+include test/template/branch_catalog_row_ends.test_template
+
+query TTIII
+SELECT kind, name, branch_id, ended_by, count(*) FROM catalog_row_ends GROUP BY ALL ORDER BY ALL ASC
+----
+comment	dev	0	NULL	2
+comment	main	0	0	2
+comment	main	0	NULL	2
+comment on side	main	0	0	1
+comment on side	main	0	NULL	1
+schema	main	0	NULL	1
+view	drop_dev	0	0	1
+view	drop_main	0	NULL	1
+view	gone	0	0	1
+view	made_dev	0	0	1
+view	made_dev	0	NULL	1
+view	made_main	0	NULL	1
+view	name_dev	0	0	1
+view	name_dev_by_dev	0	NULL	1
+view	name_dev_by_main	0	0	1
+view	name_main	0	0	1
+view	name_main_by_main	0	NULL	1
+view	parts	0	0	1
+view	parts_by_main	0	NULL	1
+view	text_dev	0	0	2
+view	text_dev	0	NULL	1
+view	text_main	0	0	1
+view	text_main	0	NULL	1
+view	twice	0	0	1
+view	words_dev	0	NULL	1
+view	words_main	0	NULL	1
+
+include test/template/branch_write_invariants.test_template

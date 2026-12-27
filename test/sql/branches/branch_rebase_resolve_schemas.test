@@ -102,12 +102,12 @@ query TITTTTT
 SELECT unit, table_id, table_name, branch_change, main_change, answers, tables_in_same_snapshots
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
 ----
-macro	3	m	dropped_scalar_macro	dropped_scalar_macro	[main]	[12]
-macro	12	m	created_scalar_macro	created_scalar_macro	[main]	[3]
+macro	3	m	dropped_scalar_macro	dropped_scalar_macro	[main, both]	[12]
+macro	12	m	created_scalar_macro	created_scalar_macro	[main, prefer_main, prefer_branch]	[3]
 schema	4	NULL	created_schema	created_schema	[main, both]	[5, 6, 7, 8, 9, 10]
 table	1	x	inlined_insert	inlined_delete	[main, both]	[]
-view	2	v	dropped_view	dropped_view	[main]	[11]
-view	11	v	created_view	created_view	[main]	[2]
+view	2	v	dropped_view	dropped_view	[main, both]	[11]
+view	11	v	created_view	created_view	[main, prefer_main, prefer_branch]	[2]
 
 statement error
 CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main', 3: 'main', 12: 'main', 4: 'both'})

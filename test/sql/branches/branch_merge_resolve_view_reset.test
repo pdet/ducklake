@@ -1,0 +1,127 @@
+# name: test/sql/branches/branch_merge_resolve_view_reset.test
+# description: a side for views that both sides changed holds for the commits a reset kept and for those behind it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the views take the ids 1 to 4
+foreach name to_main to_dev moved undone
+
+statement ok
+CREATE VIEW dl.{name} AS SELECT 'fork' AS side
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the reset keeps the first three commits
+foreach name to_main to_dev
+
+statement ok
+COMMENT ON VIEW dev.{name} IS 'kept'
+
+endloop
+
+statement ok
+ALTER VIEW dev.moved RENAME TO moved_by_dev
+
+foreach name to_main to_dev undone
+
+statement ok
+COMMENT ON VIEW dev.{name} IS 'undone'
+
+endloop
+
+statement ok
+DROP VIEW dev.moved_by_dev
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 7)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name to_main to_dev
+
+statement ok
+COMMENT ON VIEW dev.{name} IS 'behind'
+
+endloop
+
+statement ok
+DETACH dev
+
+foreach name to_main to_dev undone
+
+statement ok
+COMMENT ON VIEW dl.{name} IS 'main'
+
+endloop
+
+statement ok
+ALTER VIEW dl.moved RENAME TO moved_by_main
+
+query ITTTIIT
+SELECT table_id, table_name, branch_change, main_change, first_source_snapshot, main_snapshot, answers
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	to_main	altered_view	altered_view	5	7	[main, prefer_main, prefer_branch]
+2	to_dev	altered_view	altered_view	6	8	[main, prefer_main, prefer_branch]
+3	moved_by_main	created_view	created_view	7	10	[main, prefer_main, prefer_branch]
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_branch', 3: 'prefer_branch'})
+----
+5	11	{}	NULL	{prefer_main=[1]}
+6	12	{views_altered=[2]}	NULL	{prefer_branch=[2]}
+7	13	{views_created=[main.moved_by_dev]}	NULL	{prefer_branch=[3]}
+8	14	{}	NULL	{prefer_main=[1]}
+9	15	{views_altered=[2]}	NULL	{prefer_branch=[2]}
+
+query TT
+SELECT view_name, comment FROM duckdb_views() WHERE database_name = 'dl' AND NOT internal ORDER BY view_name
+----
+moved_by_dev	NULL
+to_dev	behind
+to_main	main
+undone	main
+
+include test/template/branch_catalog_row_ends.test_template
+
+query TIITITI
+SELECT kind, id, branch_id, name, begin_snapshot, ended_by, end_snapshot FROM catalog_row_ends WHERE id > 0
+ORDER BY ALL ASC
+----
+comment	1	0	main	7	NULL	NULL
+comment	2	0	behind	15	NULL	NULL
+comment	2	0	kept	12	0	15
+comment	2	0	main	8	0	12
+comment	4	0	main	9	NULL	NULL
+view	1	0	to_main	1	NULL	NULL
+view	2	0	to_dev	2	NULL	NULL
+view	3	0	moved	3	0	10
+view	3	0	moved_by_dev	13	NULL	NULL
+view	3	0	moved_by_main	10	0	13
+view	4	0	undone	4	NULL	NULL
+
+include test/template/branch_write_invariants.test_template

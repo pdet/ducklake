@@ -1,0 +1,104 @@
+# The branch "dev" and main change the same views of "dl" in each way, two commits of the branch also write rows
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the views take the ids 1 to 11, the table t the id 12
+foreach name words_main words_dev parts name_main name_dev text_main text_dev drop_main drop_dev twice gone
+
+statement ok
+CREATE VIEW dl.{name} AS SELECT 'fork' AS side
+
+endloop
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+foreach name words_main words_dev parts gone
+
+statement ok
+COMMENT ON VIEW dev.{name} IS 'dev'
+
+endloop
+
+statement ok
+INSERT INTO dev.t VALUES (1)
+
+statement ok
+COMMIT
+
+foreach name name_main name_dev
+
+statement ok
+ALTER VIEW dev.{name} RENAME TO {name}_by_dev
+
+endloop
+
+# the new views of the branch take the ids 13 to 16, those of main 17 to 20
+foreach name text_main text_dev made_main made_dev
+
+statement ok
+CREATE OR REPLACE VIEW dev.{name} AS SELECT 'dev' AS side
+
+endloop
+
+statement ok
+BEGIN
+
+foreach name drop_main drop_dev twice
+
+statement ok
+DROP VIEW dev.{name}
+
+endloop
+
+statement ok
+INSERT INTO dev.t VALUES (2)
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dev
+
+foreach name words_main words_dev drop_main drop_dev
+
+statement ok
+COMMENT ON VIEW dl.{name} IS 'main'
+
+endloop
+
+statement ok
+COMMENT ON COLUMN dl.parts.side IS 'main'
+
+foreach name parts name_main name_dev
+
+statement ok
+ALTER VIEW dl.{name} RENAME TO {name}_by_main
+
+endloop
+
+foreach name text_main text_dev made_main made_dev
+
+statement ok
+CREATE OR REPLACE VIEW dl.{name} AS SELECT 'main' AS side
+
+endloop
+
+foreach name twice gone
+
+statement ok
+DROP VIEW dl.{name}
+
+endloop

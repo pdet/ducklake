@@ -151,11 +151,11 @@ SELECT unit, schema_name, table_name, branch_change, answers, list_contains(getv
     len(tables_in_same_snapshots)
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
 ----
-macro	main	k	created_scalar_macro	[main]	1	3
-macro	s	k	created_table_macro	[main]	1	3
+macro	main	k	created_scalar_macro	[main, prefer_main, prefer_branch]	1	3
+macro	s	k	created_table_macro	[main, prefer_main, prefer_branch]	1	3
 table	main	u	created_view	[main]	0	0
-view	main	v	created_view	[main]	0	1
-view	main	w	created_view	[main]	0	0
+view	main	v	created_view	[main, both]	0	1
+view	main	w	created_view	[main, both]	0	0
 
 statement ok
 SET VARIABLE answers = (SELECT map_from_entries(list((entry_id, 'main'))) FROM
@@ -200,7 +200,7 @@ w	VIEW
 query TTTTT
 SELECT unit, table_name, branch_change, rule, answers FROM ducklake_merge_conflicts('dl', 'rows_only') ORDER BY ALL ASC
 ----
-macro	k	created_table_macro	attempting to create table "k" in schema "s" - but this table_macro has been created by another transaction already	[main]
+macro	k	created_table_macro	attempting to create table "k" in schema "s" - but this table_macro has been created by another transaction already	[main, prefer_main, prefer_branch]
 other	NULL	NULL	attempting to create view "gone" in schema "main" - but this view has been created by another transaction already	[]
 
 include test/template/branch_write_invariants.test_template

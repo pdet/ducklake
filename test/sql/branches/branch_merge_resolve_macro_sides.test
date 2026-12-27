@@ -1,0 +1,231 @@
+# name: test/sql/branches/branch_merge_resolve_macro_sides.test
+# description: a merge gives each macro that both sides changed to one side, a drop of both sides counts once
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the scalar macros take the ids 1 to 5, the table macros 6 to 8, the table t the id 9 and the schema 10
+foreach name to_main to_dev twice called newer
+
+statement ok
+CREATE MACRO dl.{name}(x) AS x || ' of fork'
+
+endloop
+
+foreach name rows_to_main rows_to_dev rows_twice
+
+statement ok
+CREATE MACRO dl.{name}(x) AS TABLE SELECT x || ' of fork' AS y
+
+endloop
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE SCHEMA dl.gone
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the new macros of the branch take the ids 11 to 17, the table that calls one of them the id 18
+foreach name to_main to_dev newer
+
+statement ok
+CREATE OR REPLACE MACRO dev.{name}(x) AS x || ' of dev'
+
+endloop
+
+foreach name rows_to_main rows_to_dev
+
+statement ok
+CREATE OR REPLACE MACRO dev.{name}(x) AS TABLE SELECT x || ' of dev' AS y
+
+endloop
+
+foreach name helper unused
+
+statement ok
+CREATE MACRO dev.gone.{name}(x) AS x || ' of dev'
+
+endloop
+
+statement ok
+CREATE TABLE dev.calls (i INTEGER, s VARCHAR DEFAULT gone.helper('default'))
+
+statement ok
+BEGIN
+
+foreach name twice called newer
+
+statement ok
+DROP MACRO dev.{name}
+
+endloop
+
+statement ok
+DROP MACRO TABLE dev.rows_twice
+
+statement ok
+INSERT INTO dev.t VALUES (1)
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dev
+
+# the new macros of main take the ids 19 to 22
+foreach name to_main to_dev
+
+statement ok
+CREATE OR REPLACE MACRO dl.{name}(x) AS x || ' of main'
+
+statement ok
+CREATE OR REPLACE MACRO dl.rows_{name}(x) AS TABLE SELECT x || ' of main' AS y
+
+endloop
+
+statement ok
+DROP MACRO dl.twice
+
+statement ok
+DROP MACRO TABLE dl.rows_twice
+
+statement ok
+DROP SCHEMA dl.gone
+
+# two tables of main call a macro that the branch dropped
+foreach name called newer
+
+statement ok
+CREATE TABLE dl.calls_{name} (i INTEGER, s VARCHAR DEFAULT main.{name}('default'))
+
+endloop
+
+query ITTTTT
+SELECT table_id, table_name, branch_change, main_change, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	to_main	dropped_scalar_macro	dropped_scalar_macro	[main, both]	[11]
+2	to_dev	dropped_scalar_macro	dropped_scalar_macro	[main, both]	[12]
+3	twice	dropped_scalar_macro	dropped_scalar_macro	[main, both]	[4, 5, 8, 9, 13]
+4	called	dropped_scalar_macro	created_table	[main, prefer_main]	[3, 5, 8, 9, 13]
+5	newer	dropped_scalar_macro	created_table	[main, prefer_main]	[3, 4, 8, 9, 13]
+6	rows_to_main	dropped_table_macro	dropped_table_macro	[main, both]	[14]
+7	rows_to_dev	dropped_table_macro	dropped_table_macro	[main, both]	[15]
+8	rows_twice	dropped_table_macro	dropped_table_macro	[main, both]	[3, 4, 5, 9, 13]
+11	to_main	created_scalar_macro	created_scalar_macro	[main, prefer_main, prefer_branch]	[1]
+12	to_dev	created_scalar_macro	created_scalar_macro	[main, prefer_main, prefer_branch]	[2]
+14	rows_to_main	created_table_macro	created_table_macro	[main, prefer_main, prefer_branch]	[6]
+15	rows_to_dev	created_table_macro	created_table_macro	[main, prefer_main, prefer_branch]	[7]
+16	helper	created_scalar_macro	dropped_schema	[main]	[18]
+17	unused	created_scalar_macro	dropped_schema	[main, prefer_main]	[]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'both', 2: 'both', 3: 'both', 4: 'prefer_main', 5: 'prefer_main', 6: 'both', 7: 'both', 8: 'both',
+         11: 'prefer_main', 12: 'prefer_branch', 14: 'prefer_main', 15: 'prefer_branch', 16: 'prefer_main',
+         17: 'prefer_main'})
+----
+Cannot merge branch "dev", macro 16 cannot take prefer_main: main has no macro of its name for table 18
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'both', 2: 'both', 3: 'both', 4: 'prefer_main', 5: 'prefer_main', 6: 'both', 7: 'both', 8: 'both',
+         11: 'prefer_main', 12: 'prefer_branch', 14: 'prefer_main', 15: 'prefer_branch', 16: 'main', 17: 'prefer_main',
+         18: 'main'})
+----
+11	21	{}	NULL	{both=[1], prefer_main=[11]}
+12	22	{scalar_macros_created=[main.to_dev], scalar_macros_dropped=[21]}	NULL	{both=[2], prefer_branch=[12]}
+13	23	{}	NULL	{prefer_main=[5, 13]}
+14	24	{}	NULL	{both=[6], prefer_main=[14]}
+15	25	{table_macros_created=[main.rows_to_dev], table_macros_dropped=[22]}	NULL	{both=[7], prefer_branch=[15]}
+16	26	{}	NULL	{main=[16]}
+17	27	{}	NULL	{prefer_main=[17]}
+18	28	{}	NULL	{main=[18]}
+19	29	{tables_inserted_into=[9]}	NULL	{both=[3, 8], prefer_main=[4, 13]}
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shown (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT function_name, function_type FROM duckdb_functions() WHERE database_name = 'shown' AND NOT internal
+ORDER BY ALL ASC
+----
+called	macro
+newer	macro
+rows_to_dev	table_macro
+rows_to_main	table_macro
+to_dev	macro
+to_main	macro
+
+query TTTT
+SELECT shown.to_main('text'), shown.to_dev('text'), (SELECT y FROM shown.rows_to_main('text')),
+    (SELECT y FROM shown.rows_to_dev('text'))
+----
+text of main	text of dev	text of main	text of dev
+
+query I
+SELECT count(*) FROM shown.t
+----
+1
+
+include test/template/branch_catalog_row_ends.test_template
+
+query IITTI
+SELECT id, branch_id, name, ended_by, end_snapshot FROM catalog_row_ends WHERE kind = 'macro' ORDER BY ALL ASC
+----
+1	0	to_main	0	12
+2	0	to_dev	0	14
+3	0	twice	0	16
+4	0	called	NULL	NULL
+5	0	newer	NULL	NULL
+6	0	rows_to_main	0	13
+7	0	rows_to_dev	0	15
+8	0	rows_twice	0	17
+12	0	to_dev	NULL	NULL
+15	0	rows_to_dev	NULL	NULL
+19	0	to_main	NULL	NULL
+20	0	rows_to_main	NULL	NULL
+21	0	to_dev	0	22
+22	0	rows_to_dev	0	25
+
+# the text of a macro goes with its last row
+query I
+SELECT DISTINCT macro_id FROM meta.ducklake_macro_impl ORDER BY macro_id
+----
+1
+2
+3
+4
+5
+6
+7
+8
+12
+15
+19
+20
+21
+22
+
+include test/template/branch_write_invariants.test_template

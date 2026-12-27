@@ -605,9 +605,9 @@ string DuckLakeMetadataManager::RowKeyType(const string &key) {
 	return "BIGINT";
 }
 
-//! The key column of an alias, collated byte for byte when the key is text like the tag writers match it
+//! The key column, of an alias unless it is empty, collated byte for byte when it is text like the tag writers match it
 static string KeyColumn(const string &alias, const string &key) {
-	auto qualified = alias + "." + key;
+	auto qualified = alias.empty() ? key : alias + "." + key;
 	if (DuckLakeMetadataManager::RowKeyType(key) == "VARCHAR") {
 		return DuckLakeUtil::WithBinaryCollation(qualified);
 	}
@@ -2255,13 +2255,14 @@ static constexpr const char *MACRO_KIND = R"(COALESCE((
 //! The statement that reads the macros a filter keeps with their kinds and the snapshots that made them
 static string FilteredMacrosQuery(const string &filter) {
 	return StringUtil::Format(R"(
-SELECT entry.macro_id, entry.schema_id, entry.macro_name, %s, entry.begin_snapshot
+SELECT entry.macro_id, entry.schema_id, entry.macro_name, %s, entry.begin_snapshot, entry.branch_id
 FROM {METADATA_CATALOG}.ducklake_macro entry WHERE %s;)",
 	                          MACRO_KIND, filter);
 }
 
-string DuckLakeMetadataManager::MergedMacrosQuery(const DuckLakeBranchChain &rows) {
-	return FilteredMacrosQuery(ChainConjunct(rows, "entry", "begin_snapshot"));
+string DuckLakeMetadataManager::MergedMacrosQuery(const DuckLakeBranchChain &rows, idx_t target, idx_t fork) {
+	return FilteredMacrosQuery(StringUtil::Format("%s OR (entry.branch_id = %llu AND entry.begin_snapshot > %llu)",
+	                                              ChainConjunct(rows, "entry", "begin_snapshot"), target, fork));
 }
 
 string DuckLakeMetadataManager::MacrosQuery(const DuckLakeBranchChain &chain, idx_t snapshot_id) {
@@ -2371,6 +2372,38 @@ FROM {METADATA_CATALOG}.%s r %s WHERE r.%s IN (%s))",
 		    GenerateIDList(tables)));
 	}
 	return StringUtil::Join(selects, "\nUNION ALL") + ";";
+}
+
+string DuckLakeMetadataManager::DefinitionRowsQuery(const set<TableIndex> &views, const set<TableIndex> &macros,
+                                                    const DuckLakeBranchChain &source,
+                                                    const DuckLakeBranchChain &target, idx_t fork, idx_t head) {
+	// what a kind of version row holds: the schema and the name of an entry, or a comment with its column and its key
+	struct DefinitionKind {
+		const char *kind;
+		const set<TableIndex> &entries;
+		const char *values;
+	};
+	const DefinitionKind kinds[] = {{"view", views, "r.schema_id, r.view_name, NULL, NULL"},
+	                                {"tag", views, "NULL, r.value, NULL, r.key"},
+	                                {"view_column_tag", views, "NULL, r.value, r.column_name, r.key"},
+	                                {"macro", macros, "r.schema_id, r.macro_name, NULL, NULL"}};
+	vector<string> selects;
+	for (auto &definition : kinds) {
+		if (definition.entries.empty()) {
+			continue;
+		}
+		auto &kind = RowKind(definition.kind);
+		selects.push_back(StringUtil::Format(
+		    R"(
+SELECT '%s', r.%s, %s, r.branch_id, r.begin_snapshot,
+       CASE WHEN %s THEN 1 ELSE 0 END, CASE WHEN %s THEN 1 ELSE 0 END, CASE WHEN %s THEN 1 ELSE 0 END
+FROM {METADATA_CATALOG}.%s r WHERE r.%s IN (%s))",
+		    definition.kind, kind.key_columns[0], definition.values, RowVisibility(target, "r", kind, to_string(fork)),
+		    RowVisibility(target, "r", kind, to_string(head)), ChainConjunct(source, "r", "begin_snapshot"),
+		    RowTableName(definition.kind), kind.key_columns[0], GenerateIDList(definition.entries)));
+	}
+	// the rows of the fork come first, main is held against them and each row of the branch against the one before
+	return StringUtil::Join(selects, "\nUNION ALL") + "\nORDER BY 9 DESC, 8 ASC;";
 }
 
 string DuckLakeMetadataManager::TargetRetypedColumnsQuery(TableIndex table_id, const DuckLakeBranchChain &target,
@@ -2951,6 +2984,67 @@ string DuckLakeMetadataManager::LeaveOutBranchEntriesSql(const DuckLakeBranchMer
 	}
 	if (!merge.left_out_schemas.empty()) {
 		delete_own_rows("schema", "schema_id", merge.left_out_schemas);
+	}
+	return result;
+}
+
+string DuckLakeMetadataManager::ResolveDefinitionsSql(const DuckLakeBranchMerge &merge) {
+	auto source = merge.branch.branch_id;
+	string result;
+	auto key_literal = [](const DuckLakeDefinitionPart &part, const string &column) {
+		if (RowKeyType(column) == "BIGINT") {
+			return to_string(part.entry_id.index);
+		}
+		return SQLString::ToString(column == "key" ? part.key : part.column_name);
+	};
+	auto key_column = [](const string &column) {
+		return KeyColumn(string(), column);
+	};
+	for (auto &left_out : merge.left_out_parts) {
+		auto &part = left_out.first;
+		auto filter = StringUtil::Format("branch_id = %llu", source);
+		for (auto &column : RowKind(part.kind).key_columns) {
+			filter += " AND " + key_column(column) + " = " + key_literal(part, column);
+		}
+		// the first version that stays ends the last one that goes
+		auto until = [&](const string &comparison) {
+			return left_out.second.IsValid() ? " AND " + comparison + " " + to_string(left_out.second.GetIndex()) : "";
+		};
+		result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s%s;\n",
+		                             RowVisibilityTableName(part.kind), filter, until("end_snapshot <="));
+		result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s%s;\n", RowTableName(part.kind), filter,
+		                             until("begin_snapshot <"));
+	}
+	if (!merge.kept_definitions.empty()) {
+		// the row of an end has one place in the target, which holds the end of the target already
+		auto entries = GenerateIDList(merge.kept_definitions);
+		for (auto &kind : {"view", "tag", "view_column_tag", "macro"}) {
+			auto &key_columns = RowKind(kind).key_columns;
+			auto keys = StringUtil::Join(key_columns, ", ", key_column) + ", row_branch_id, row_snapshot";
+			result += StringUtil::Format(R"(DELETE FROM {METADATA_CATALOG}.%s
+WHERE branch_id = %llu AND %s IN (%s) AND (%s) IN (
+    SELECT %s FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND %s IN (%s));
+)",
+			                             RowVisibilityTableName(kind), source, key_columns[0], entries, keys, keys,
+			                             RowVisibilityTableName(kind), merge.branch.parent_id.GetIndex(),
+			                             key_columns[0], entries);
+		}
+	}
+	// the ends move with those of the branch to the snapshot that writes them
+	map<string, vector<string>> ends;
+	for (auto &ended : merge.ended_definitions) {
+		auto &row = ended.first;
+		auto values = to_string(source);
+		for (auto &column : RowKind(row.part.kind).key_columns) {
+			values += ", " + key_literal(row.part, column);
+		}
+		ends[row.part.kind].push_back(
+		    StringUtil::Format("(%s, %llu, %llu, %llu)", values, row.branch_id, row.begin_snapshot, ended.second));
+	}
+	for (auto &entry : ends) {
+		auto columns = "branch_id, " + StringUtil::Join(RowKind(entry.first).key_columns, ", ") +
+		               ", row_branch_id, row_snapshot, end_snapshot";
+		result += InsertValuesSql(RowVisibilityTableName(entry.first) + " (" + columns + ")", entry.second) + "\n";
 	}
 	return result;
 }

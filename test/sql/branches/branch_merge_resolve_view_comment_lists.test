@@ -1,0 +1,161 @@
+# name: test/sql/branches/branch_merge_resolve_view_comment_lists.test
+# description: comments of a view take a side one by one, and the lists name a view where one of the branch lands
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the views take the ids 1 to 4
+foreach name columns renamed cleared expired
+
+statement ok
+CREATE VIEW dl.{name} AS SELECT 1 AS a, 2 AS b
+
+statement ok
+COMMENT ON VIEW dl.{name} IS 'fork'
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# one commit of the branch writes both comments of the view 1
+statement ok
+BEGIN
+
+statement ok
+COMMENT ON COLUMN dev.columns.a IS 'dev'
+
+statement ok
+COMMENT ON COLUMN dev.columns.b IS 'dev'
+
+statement ok
+COMMIT
+
+# the rename of the view 2 writes the comment on a again
+statement ok
+COMMENT ON COLUMN dev.renamed.a IS 'dev'
+
+statement ok
+BEGIN
+
+statement ok
+ALTER VIEW dev.renamed RENAME TO renamed_on_dev
+
+statement ok
+COMMENT ON COLUMN dev.renamed_on_dev.b IS 'dev'
+
+statement ok
+COMMIT
+
+statement ok
+COMMENT ON VIEW dev.cleared IS 'dev'
+
+# an expiry takes the first comment on the view 4, its change stays in the list
+foreach comment expired replaced
+
+statement ok
+COMMENT ON VIEW dev.expired IS '{comment}'
+
+endloop
+
+statement ok
+DROP VIEW dev.expired
+
+statement ok
+CALL ducklake_expire_snapshots('dev', versions => [13])
+
+statement ok
+DETACH dev
+
+foreach name columns renamed
+
+statement ok
+COMMENT ON COLUMN dl.{name}.b IS 'main'
+
+endloop
+
+statement ok
+COMMENT ON VIEW dl.cleared IS NULL
+
+statement ok
+COMMENT ON VIEW dl.expired IS 'main'
+
+query ITTTT
+SELECT table_id, table_name, branch_change, main_change, answers
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	columns	altered_view	altered_view	[main, prefer_main, prefer_branch]
+2	renamed	altered_view	altered_view	[main, prefer_main, prefer_branch]
+2	renamed	created_view	altered_view	[main, prefer_main, prefer_branch]
+3	cleared	altered_view	altered_view	[main, prefer_main, prefer_branch]
+4	expired	altered_view	altered_view	[main, prefer_main, prefer_branch]
+4	expired	dropped_view	altered_view	[main, prefer_main, prefer_branch]
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_main', 3: 'prefer_main', 4: 'prefer_main'})
+----
+9	14	{views_altered=[1]}	NULL	{prefer_main=[1]}
+10	15	{views_altered=[2]}	NULL	{prefer_main=[2]}
+11	16	{views_created=[main.renamed_on_dev]}	NULL	{prefer_main=[2]}
+12	17	{}	NULL	{prefer_main=[3]}
+13	18	{}	NULL	{prefer_main=[4]}
+14	19	{}	NULL	{prefer_main=[4]}
+15	20	{}	NULL	{prefer_main=[4]}
+16	21	{snapshots_expired=[13]}	NULL	{}
+
+query TT
+SELECT view_name, comment FROM duckdb_views() WHERE database_name = 'dl' AND NOT internal ORDER BY view_name ASC
+----
+cleared	NULL
+columns	fork
+expired	main
+renamed_on_dev	fork
+
+query TTT
+SELECT table_name, column_name, comment FROM duckdb_columns()
+WHERE database_name = 'dl' AND comment IS NOT NULL ORDER BY table_name ASC, column_index ASC
+----
+columns	a	dev
+columns	b	main
+renamed_on_dev	a	dev
+renamed_on_dev	b	main
+
+include test/template/branch_catalog_row_ends.test_template
+
+query TIITITI
+SELECT kind, id, branch_id, name, begin_snapshot, ended_by, end_snapshot FROM catalog_row_ends WHERE id > 0
+ORDER BY ALL ASC
+----
+comment	1	0	fork	2	NULL	NULL
+comment	2	0	fork	4	NULL	NULL
+comment	3	0	fork	6	0	12
+comment	3	0	NULL	12	NULL	NULL
+comment	4	0	fork	8	0	13
+comment	4	0	main	13	NULL	NULL
+comment on a	1	0	dev	14	NULL	NULL
+comment on a	2	0	dev	15	0	16
+comment on a	2	0	dev	16	NULL	NULL
+comment on b	1	0	main	10	NULL	NULL
+comment on b	2	0	main	11	NULL	NULL
+view	1	0	columns	1	NULL	NULL
+view	2	0	renamed	3	0	16
+view	2	0	renamed_on_dev	16	NULL	NULL
+view	3	0	cleared	5	NULL	NULL
+view	4	0	expired	7	NULL	NULL
+
+include test/template/branch_write_invariants.test_template

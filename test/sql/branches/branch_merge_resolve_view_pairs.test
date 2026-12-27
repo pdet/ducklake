@@ -68,15 +68,15 @@ query TITTTTT
 SELECT unit, table_id, table_name, branch_change, main_change, rule, answers
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
 ----
-view	1	comment_comment	altered_view	altered_view	attempting to alter view with index "1" - but another transaction has altered it	[main]
-view	2	comment_rename_main	altered_view	created_view	attempting to alter view with index "2" - but another transaction has renamed it	[main]
-view	3	comment_drop	altered_view	dropped_view	attempting to alter view with index "3" - but another transaction has dropped it	[main]
-view	4	rename_comment	created_view	altered_view	attempting to rename view with index "4" - but another transaction has altered it	[main]
-view	5	rename_rename_main	created_view	created_view	attempting to rename view with index "5" - but another transaction has renamed it	[main]
-view	6	rename_drop	created_view	dropped_view	attempting to rename view with index "6" - but another transaction has dropped it	[main]
-view	7	drop_comment	dropped_view	altered_view	attempting to drop view with index "7" - but another transaction has altered it	[main]
-view	8	drop_rename_main	dropped_view	created_view	attempting to drop view with index "8" - but another transaction has renamed it	[main]
-view	9	drop_drop	dropped_view	dropped_view	attempting to drop view with index "9" - but another transaction has dropped it already	[main]
+view	1	comment_comment	altered_view	altered_view	attempting to alter view with index "1" - but another transaction has altered it	[main, prefer_main, prefer_branch]
+view	2	comment_rename_main	altered_view	created_view	attempting to alter view with index "2" - but another transaction has renamed it	[main, both]
+view	3	comment_drop	altered_view	dropped_view	attempting to alter view with index "3" - but another transaction has dropped it	[main, prefer_main]
+view	4	rename_comment	created_view	altered_view	attempting to rename view with index "4" - but another transaction has altered it	[main, both]
+view	5	rename_rename_main	created_view	created_view	attempting to rename view with index "5" - but another transaction has renamed it	[main, prefer_main, prefer_branch]
+view	6	rename_drop	created_view	dropped_view	attempting to rename view with index "6" - but another transaction has dropped it	[main, prefer_main]
+view	7	drop_comment	dropped_view	altered_view	attempting to drop view with index "7" - but another transaction has altered it	[main, prefer_main, prefer_branch]
+view	8	drop_rename_main	dropped_view	created_view	attempting to drop view with index "8" - but another transaction has renamed it	[main, prefer_main, prefer_branch]
+view	9	drop_drop	dropped_view	dropped_view	attempting to drop view with index "9" - but another transaction has dropped it already	[main, both]
 
 query IT
 SELECT count(conflict), list(resolved['main'] ORDER BY source_snapshot) FROM ducklake_merge_branch('dl', 'dev',

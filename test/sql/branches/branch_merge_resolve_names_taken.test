@@ -1,0 +1,322 @@
+# name: test/sql/branches/branch_merge_resolve_names_taken.test
+# description: names that both sides gave to their views, some only for a while or together with a table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the schemas take the ids 1 and 2, the views the ids 3 to 16, the tables the ids 17 and 18
+foreach name first second
+
+statement ok
+CREATE SCHEMA dl.{name}
+
+endloop
+
+foreach name same of_main of_dev back keeper follower passer dropped first.one second.two passer_too bystander link last
+
+statement ok
+CREATE VIEW dl.{name} AS SELECT '{name}' AS at_fork
+
+endloop
+
+foreach name items items_too
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# both sides give one name to the view 3, and one name to the views 4 and 5
+statement ok
+ALTER VIEW dev.same RENAME TO agreed
+
+statement ok
+ALTER VIEW dev.of_dev RENAME TO wanted
+
+# the view 6 gets its own name again in one commit, then another one
+statement ok
+BEGIN
+
+statement ok
+ALTER VIEW dev.back RENAME TO for_a_while
+
+statement ok
+ALTER VIEW dev.for_a_while RENAME TO back
+
+statement ok
+COMMIT
+
+statement ok
+ALTER VIEW dev.back RENAME TO back_on_dev
+
+# the view 8 takes the name of the view 7 and is dropped under it
+statement ok
+ALTER VIEW dev.keeper RENAME TO rival
+
+statement ok
+ALTER VIEW dev.follower RENAME TO keeper
+
+statement ok
+DROP VIEW dev.keeper
+
+# a commit passes the view 9 over a name that the table 17 then has, another one the view 13 and the table 18
+statement ok
+BEGIN
+
+statement ok
+ALTER VIEW dev.passer RENAME TO passed
+
+statement ok
+ALTER VIEW dev.passed RENAME TO passed_on_dev
+
+statement ok
+ALTER TABLE dev.items RENAME TO passed
+
+statement ok
+ALTER VIEW dev.bystander RENAME TO bystander_on_dev
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+ALTER VIEW dev.passer_too RENAME TO passed_too
+
+statement ok
+ALTER VIEW dev.passed_too RENAME TO passed_too_on_dev
+
+statement ok
+ALTER TABLE dev.items_too RENAME TO passed_too
+
+statement ok
+COMMIT
+
+# the name of the view 10 goes to the view 15, that of 15 to the view 16 and that of 16 to the table 19
+statement ok
+DROP VIEW dev.dropped
+
+statement ok
+ALTER VIEW dev.link RENAME TO dropped
+
+statement ok
+ALTER VIEW dev.last RENAME TO link
+
+statement ok
+CREATE TABLE dev.last (i INTEGER)
+
+# the view 20 of the branch gives its name up and takes it again
+statement ok
+CREATE VIEW dev.again AS SELECT 'dev' AS side
+
+statement ok
+ALTER VIEW dev.again RENAME TO away
+
+statement ok
+ALTER VIEW dev.away RENAME TO again
+
+# one commit names a view of each schema, that of the second one for a while
+statement ok
+BEGIN
+
+statement ok
+ALTER VIEW dev.first.one RENAME TO one_on_dev
+
+statement ok
+ALTER VIEW dev.second.two RENAME TO taken
+
+statement ok
+ALTER VIEW dev.second.taken RENAME TO two_on_dev
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dev
+
+statement ok
+ALTER VIEW dl.same RENAME TO agreed
+
+statement ok
+ALTER VIEW dl.of_main RENAME TO wanted
+
+statement ok
+ALTER VIEW dl.back RENAME TO back_on_main
+
+foreach name passer passer_too
+
+statement ok
+ALTER VIEW dl.{name} RENAME TO {name}_on_main
+
+endloop
+
+statement ok
+BEGIN
+
+statement ok
+ALTER VIEW dl.dropped RENAME TO for_a_while
+
+statement ok
+ALTER VIEW dl.for_a_while RENAME TO dropped
+
+statement ok
+COMMENT ON VIEW dl.dropped IS 'main'
+
+statement ok
+COMMIT
+
+# the views 21 to 23 of main
+foreach name rival again second.taken
+
+statement ok
+CREATE VIEW dl.{name} AS SELECT 'main' AS side
+
+endloop
+
+query ITTTTT
+SELECT table_id, table_name, branch_change, main_change, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+3	agreed	created_view	created_view	[main, both]	[]
+3	agreed	created_view	created_view	[main, prefer_main, prefer_branch]	[]
+5	of_dev	created_view	created_view	[main, prefer_main]	[]
+6	back_on_main	created_view	created_view	[main, both]	[]
+6	back_on_main	created_view	created_view	[main, prefer_main, prefer_branch]	[]
+7	keeper	created_view	created_view	[main, prefer_main, prefer_branch]	[8]
+9	passer_on_main	created_view	created_view	[main, prefer_main, prefer_branch]	[14, 17]
+10	dropped	dropped_view	altered_view	[main, prefer_branch]	[15, 16, 19]
+10	dropped	dropped_view	created_view	[main, prefer_branch]	[15, 16, 19]
+12	two	created_view	created_view	[main, both]	[11]
+13	passer_too_on_main	created_view	created_view	[main, prefer_main, prefer_branch]	[18]
+15	link	created_view	created_view	[main]	[16, 19]
+20	again	created_view	created_view	[main, prefer_main, prefer_branch]	[]
+
+# the entries that took its name take main, which gives the view 10 no answer that the list has not
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {3: 'prefer_branch', 5: 'prefer_main',
+    6: 'prefer_branch', 7: 'prefer_main', 9: 'prefer_main', 10: 'prefer_main', 11: 'main', 12: 'main',
+    13: 'prefer_branch', 15: 'main', 16: 'main', 19: 'main', 20: 'prefer_branch'})
+----
+Cannot merge branch "dev", view 10 cannot take prefer_main: snapshot 29 of the branch gave its name to view 15, and snapshot 30 of the branch gave its name to view 16, and snapshot 31 of the branch gave its name to table 19
+
+# the changes of the snapshot 27 are read from its list below
+query IITTT
+SELECT source_snapshot, snapshot, CASE WHEN source_snapshot <> 27 THEN changes END, conflict, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {3: 'prefer_branch', 5: 'prefer_main',
+    6: 'prefer_branch', 7: 'prefer_main', 9: 'prefer_main', 10: 'prefer_branch', 11: 'main', 12: 'main',
+    13: 'prefer_branch', 15: 'main', 16: 'main', 19: 'main', 20: 'prefer_branch'})
+----
+19	29	{views_created=[main.agreed]}	NULL	{prefer_branch=[3]}
+20	30	{}	NULL	{prefer_main=[5]}
+21	31	{}	NULL	{prefer_branch=[6]}
+22	32	{views_created=[main.back_on_dev]}	NULL	{prefer_branch=[6]}
+23	33	{}	NULL	{prefer_main=[7]}
+24	34	{}	NULL	{prefer_main=[8]}
+25	35	{views_dropped=[8]}	NULL	{prefer_main=[8]}
+26	36	{tables_created=[main.passed], views_created=[main.bystander_on_dev]}	NULL	{prefer_main=[9]}
+27	37	NULL	NULL	{prefer_branch=[13]}
+28	38	{views_dropped=[10]}	NULL	{prefer_branch=[10]}
+29	39	{}	NULL	{main=[15]}
+30	40	{}	NULL	{main=[16]}
+31	41	{}	NULL	{main=[19]}
+32	42	{views_created=[main.again], views_dropped=[22]}	NULL	{prefer_branch=[20]}
+33	43	{views_created=[main.away]}	NULL	{prefer_branch=[20]}
+34	44	{views_created=[main.again]}	NULL	{prefer_branch=[20]}
+35	45	{}	NULL	{main=[11, 12]}
+
+query TTT
+SELECT schema_name, view_name, comment FROM duckdb_views() WHERE database_name = 'dl' AND NOT internal
+ORDER BY ALL ASC
+----
+first	one	NULL
+main	again	NULL
+main	agreed	NULL
+main	back_on_dev	NULL
+main	bystander_on_dev	NULL
+main	keeper	NULL
+main	last	NULL
+main	link	NULL
+main	of_dev	NULL
+main	passed_too_on_dev	NULL
+main	passer_on_main	NULL
+main	rival	NULL
+main	wanted	NULL
+second	taken	NULL
+second	two	NULL
+
+query T
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY table_name ASC
+----
+passed
+passed_too
+
+# a list holds the name of a view that a table then took where that name of the view lands
+query ITTT
+SELECT snapshot_id, contains(changes_made, 'created_view:"main"."passed"'),
+       contains(changes_made, 'created_view:"main"."passed_too"'),
+       contains(changes_made, 'created_view:"main"."bystander_on_dev"')
+FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND contains(changes_made, 'created_table:"main"."passed')
+ORDER BY snapshot_id ASC
+----
+36	0	0	1
+37	0	1	0
+
+include test/template/branch_catalog_row_ends.test_template
+
+query TIITITI
+SELECT kind, id, branch_id, name, begin_snapshot, ended_by, end_snapshot FROM catalog_row_ends WHERE id > 0
+ORDER BY ALL ASC
+----
+comment	10	0	main	25	0	38
+schema	1	0	first	1	NULL	NULL
+schema	2	0	second	2	NULL	NULL
+view	3	0	agreed	20	0	29
+view	3	0	agreed	29	NULL	NULL
+view	3	0	same	3	0	20
+view	4	0	of_main	4	0	21
+view	4	0	wanted	21	NULL	NULL
+view	5	0	of_dev	5	NULL	NULL
+view	6	0	back	6	0	22
+view	6	0	back_on_dev	32	NULL	NULL
+view	6	0	back_on_main	22	0	32
+view	7	0	keeper	7	NULL	NULL
+view	8	0	follower	8	0	35
+view	9	0	passer	9	0	23
+view	9	0	passer_on_main	23	NULL	NULL
+view	10	0	dropped	10	0	25
+view	10	0	dropped	25	0	38
+view	11	0	one	11	NULL	NULL
+view	12	0	two	12	NULL	NULL
+view	13	0	passed_too_on_dev	37	NULL	NULL
+view	13	0	passer_too	13	0	24
+view	13	0	passer_too_on_main	24	0	37
+view	14	0	bystander	14	0	36
+view	14	0	bystander_on_dev	36	NULL	NULL
+view	15	0	link	15	NULL	NULL
+view	16	0	last	16	NULL	NULL
+view	20	0	again	42	0	43
+view	20	0	again	44	NULL	NULL
+view	20	0	away	43	0	44
+view	21	0	rival	26	NULL	NULL
+view	22	0	again	27	0	42
+view	23	0	taken	28	NULL	NULL
+
+include test/template/branch_write_invariants.test_template

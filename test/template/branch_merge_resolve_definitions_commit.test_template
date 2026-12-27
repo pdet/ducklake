@@ -1,0 +1,208 @@
+# What a merge with a side for a view does at its commit when main changed the view again since the call
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the views take the ids 1 to 5, the schema s the id 6 with the view 7
+foreach name newer shared taken gone_too gone
+
+statement ok
+CREATE VIEW dl.{name} AS SELECT 'fork' AS side
+
+endloop
+
+statement ok
+CREATE SCHEMA dl.s
+
+statement ok
+CREATE VIEW dl.s.v AS SELECT 'fork' AS side
+
+foreach branch,name one,newer two,shared three,taken four,gone_too five,gone six,s.v
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 7)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+COMMENT ON VIEW {branch}.{name} IS '{branch}'
+
+endloop
+
+# the third branch gives the name of its view to a table, the last one drops the schema of its view
+statement ok
+ALTER VIEW three.taken RENAME TO free
+
+statement ok
+CREATE TABLE three.taken (i INTEGER)
+
+statement ok
+DROP SCHEMA six.s CASCADE
+
+foreach branch one two three four five six
+
+statement ok
+DETACH {branch}
+
+endloop
+
+foreach name newer taken gone_too gone s.v
+
+statement ok
+COMMENT ON VIEW dl.{name} IS 'main'
+
+endloop
+
+# main takes its last comment back, which leaves the view as it was
+statement ok
+COMMENT ON VIEW dl.s.v IS NULL
+
+statement ok
+ALTER VIEW dl.shared RENAME TO shared_by_main
+
+# the comment that main writes behind the call ends with the one before it
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'one', resolve_tables => MAP {1: 'prefer_branch'})
+----
+8	21	{views_altered=[1]}	NULL	{prefer_branch=[1]}
+
+statement ok con2
+COMMENT ON VIEW dl.newer IS 'main again'
+
+statement ok con1
+COMMIT
+
+query T
+SELECT comment FROM duckdb_views() WHERE database_name = 'dl' AND view_name = 'newer'
+----
+one
+
+# main changes the part of its view that the branch changed, so the view cannot keep both any more
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'two', resolve_tables => MAP {2: 'both'})
+----
+8	24	{views_altered=[2]}	NULL	{both=[2]}
+
+statement ok con2
+COMMENT ON VIEW dl.shared_by_main IS 'main again'
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "two" with answers - but view 2 cannot take both any more: main and the branch both changed the comment. Run the dry run again, in a new transaction
+
+# main takes the new name of the view, and a table of the branch has the name that the view would keep
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'three', resolve_tables => MAP {3: 'prefer_main'})
+----
+8	25	{}	NULL	{prefer_main=[3]}
+9	26	{views_created=[main.free]}	NULL	{prefer_main=[3]}
+10	27	{tables_created=[main.taken]}	NULL	{}
+
+statement ok con2
+CREATE VIEW dl.free AS SELECT 'main' AS side
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "three" with answers - but view 3 cannot take prefer_main any more: snapshot 10 of the branch gave its name to table 8. Run the dry run again, in a new transaction
+
+# main drops its view, so nothing of the branch is left to land
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'four', resolve_tables => MAP {4: 'prefer_main'})
+----
+8	26	{}	NULL	{prefer_main=[4]}
+
+statement ok con2
+DROP VIEW dl.gone_too
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE database_name = 'dl' AND view_name = 'gone_too'
+----
+0
+
+# no comment of the branch lands on a view that main dropped
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'five', resolve_tables => MAP {5: 'prefer_branch'})
+----
+8	29	{views_altered=[5]}	NULL	{prefer_branch=[5]}
+
+statement ok con2
+DROP VIEW dl.gone
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "five" with answers - but view 5 cannot take prefer_branch any more: snapshot 29 of main dropped it. Run the dry run again, in a new transaction
+
+# main comments on its view again, which it could keep only with the schema that the branch dropped
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'six', resolve_tables => MAP {7: 'prefer_main'})
+----
+8	30	{views_altered=[7]}	NULL	{prefer_main=[7]}
+9	31	{schemas_dropped=[6], views_dropped=[7]}	NULL	{prefer_main=[7]}
+
+statement ok con2
+COMMENT ON VIEW dl.s.v IS 'main again'
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "six" with answers - but view 7 cannot take prefer_main any more: snapshot 9 of the branch dropped the schema that holds it, schema 6. Run the dry run again, in a new transaction
+
+include test/template/branch_catalog_row_ends.test_template
+
+query TIITITI
+SELECT kind, id, branch_id, name, begin_snapshot, ended_by, end_snapshot FROM catalog_row_ends
+WHERE branch_id = 0 AND kind <> 'schema' ORDER BY ALL ASC
+----
+comment	1	0	main	14	0	21
+comment	1	0	main again	21	0	22
+comment	1	0	one	22	NULL	NULL
+comment	2	0	main again	24	NULL	NULL
+comment	3	0	main	15	NULL	NULL
+comment	4	0	main	16	0	26
+comment	5	0	main	17	0	29
+comment	7	0	main	18	0	19
+comment	7	0	main again	30	NULL	NULL
+comment	7	0	NULL	19	0	30
+view	1	0	newer	1	NULL	NULL
+view	2	0	shared	2	0	20
+view	2	0	shared_by_main	20	NULL	NULL
+view	3	0	taken	3	3	9
+view	4	0	gone_too	4	0	26
+view	5	0	gone	5	0	29
+view	7	0	v	7	6	9
+view	9	0	free	25	NULL	NULL
+
+include test/template/branch_write_invariants.test_template

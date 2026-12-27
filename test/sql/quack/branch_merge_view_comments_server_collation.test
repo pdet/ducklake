@@ -1,0 +1,69 @@
+# name: test/sql/quack/branch_merge_view_comments_server_collation.test
+# description: a merge tells the comments of two columns apart when the Quack server sets a default collation
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CALL quack_query_by_name('meta', 'SET GLOBAL default_collation = ''nocase''')
+
+# the names of the columns differ only in the case of a letter outside ASCII
+statement ok
+CREATE VIEW dl.v AS SELECT 1 AS "ö", 2 AS "Ö"
+
+statement ok
+BEGIN
+
+statement ok
+COMMENT ON COLUMN dl.v."ö" IS 'fork'
+
+statement ok
+COMMENT ON COLUMN dl.v."Ö" IS 'fork'
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dev', BRANCH 'dev')
+
+statement ok
+COMMENT ON COLUMN dev.v."ö" IS 'dev'
+
+statement ok
+DETACH dev
+
+statement ok
+COMMENT ON COLUMN dl.v."Ö" IS 'main'
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+
+query TT
+SELECT column_name, comment FROM duckdb_columns() WHERE database_name = 'dl' AND table_name = 'v'
+ORDER BY column_index ASC
+----
+ö	dev
+Ö	main
+
+# main ended the comment of one column, the branch that of the other one
+query IIII
+SELECT branch_id, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_view_column_tag_visibility
+ORDER BY ALL ASC
+----
+0	0	2	4
+0	0	2	5

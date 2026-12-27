@@ -84,13 +84,13 @@ SELECT unit, table_id, schema_name, table_name, branch_change, main_change, answ
     left_out_snapshots
 FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-view	2	main	replaced	dropped_view	dropped_view	[main]	[8]	1
-view	8	main	replaced	created_view	created_view	[main]	[2]	1
-view	3	main	commented	altered_view	altered_view	[main]	[]	1
-view	4	main	on_column	altered_view	altered_view	[main]	[]	1
-view	5	main	renamed_main	created_view	created_view	[main]	[]	1
-view	6	main	dropped	dropped_view	altered_view	[main]	[]	1
-view	9	main	made	created_view	created_view	[main]	[]	2
+view	2	main	replaced	dropped_view	dropped_view	[main, both]	[8]	1
+view	8	main	replaced	created_view	created_view	[main, prefer_main, prefer_branch]	[2]	1
+view	3	main	commented	altered_view	altered_view	[main, both]	[]	1
+view	4	main	on_column	altered_view	altered_view	[main, both]	[]	1
+view	5	main	renamed_main	created_view	created_view	[main, prefer_main, prefer_branch]	[]	1
+view	6	main	dropped	dropped_view	altered_view	[main, prefer_main, prefer_branch]	[]	1
+view	9	main	made	created_view	created_view	[main, prefer_main, prefer_branch]	[]	2
 
 query IT
 SELECT first_source_snapshot, rule FROM ducklake_merge_conflicts('dl', 'dev')
@@ -109,9 +109,10 @@ CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {2: 'main'})
 Cannot merge branch "dev", view 2 cannot take main alone: snapshot 8 of the branch also changed view 8, which has no answer 'main'
 
 statement error
-CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {3: 'both'})
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {2: 'main', 8: 'main', 3: 'main', 4: 'main', 5: 'main', 6: 'both', 9: 'main'})
 ----
-Cannot merge branch "dev", view 3 cannot take both: a view or a macro has no rows of both sides
+Cannot merge branch "dev", view 6 cannot take both: snapshot 12 of the branch dropped it, and main changed it
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {7: 'main'})

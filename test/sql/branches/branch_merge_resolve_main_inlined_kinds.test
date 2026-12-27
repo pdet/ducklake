@@ -136,8 +136,8 @@ SELECT unit, table_id, any_value(answers), count(*), any_value(tables_in_same_sn
 FROM ducklake_merge_conflicts('dl', 'dev') GROUP BY ALL ORDER BY ALL ASC
 ----
 data file	5	[main, prefer_main, prefer_branch]	1	[]
-macro	8	[main]	1	[10]
-macro	10	[main]	1	[8]
+macro	8	[main, both]	1	[10]
+macro	10	[main, prefer_main, prefer_branch]	1	[8]
 schema	11	[main, both]	1	[12, 13]
 table	1	[main, both]	3	[]
 table	2	[main]	2	[]
@@ -145,8 +145,8 @@ table	3	[main]	3	[]
 table	4	[main]	1	[]
 table	5	[main, prefer_main, prefer_branch]	3	[]
 table	12	[main]	1	[]
-view	7	[main]	1	[9]
-view	9	[main]	1	[7]
+view	7	[main, both]	1	[9]
+view	9	[main, prefer_main, prefer_branch]	1	[7]
 
 # every entry that has a conflict takes main, with those that need it beside them
 statement ok

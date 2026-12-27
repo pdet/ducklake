@@ -1,0 +1,184 @@
+# name: test/sql/branches/branch_merge_resolve_view_comments.test
+# description: a comment that a rename wrote again is no change, main's shows until the branch writes its own
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the views take the ids 1 and 2
+foreach name later again
+
+statement ok
+CREATE VIEW dl.{name} AS SELECT 1 AS a, 2 AS b
+
+statement ok
+COMMENT ON COLUMN dl.{name}.a IS 'fork'
+
+statement ok
+COMMENT ON COLUMN dl.{name}.b IS 'fork'
+
+endloop
+
+# main writes the comment of the view 3 in other letters and gives the view 4 an empty one
+statement ok
+CREATE VIEW dl.letters AS SELECT 1 AS a
+
+statement ok
+COMMENT ON VIEW dl.letters IS 'fork'
+
+statement ok
+CREATE VIEW dl.empty AS SELECT 1 AS a
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# each rename writes both comments again, the branch changes one of the view later alone
+foreach name later again
+
+statement ok
+ALTER VIEW dev.{name} RENAME TO {name}_on_dev
+
+endloop
+
+statement ok
+COMMENT ON COLUMN dev.later_on_dev.a IS 'dev'
+
+statement ok
+COMMENT ON VIEW dev.again_on_dev IS NULL
+
+statement ok
+BEGIN
+
+statement ok
+COMMENT ON VIEW dev.letters IS 'dev'
+
+statement ok
+COMMENT ON VIEW dev.empty IS 'dev'
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dev
+
+foreach name later again
+
+statement ok
+COMMENT ON COLUMN dl.{name}.a IS 'main'
+
+endloop
+
+statement ok
+COMMENT ON COLUMN dl.later.b IS NULL
+
+statement ok
+COMMENT ON VIEW dl.letters IS 'FORK'
+
+statement ok
+COMMENT ON VIEW dl.empty IS ''
+
+query ITTTT
+SELECT table_id, table_name, branch_change, main_change, answers
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	later	altered_view	altered_view	[main, prefer_main, prefer_branch]
+1	later	created_view	altered_view	[main, prefer_main, prefer_branch]
+2	again	altered_view	altered_view	[main, both]
+2	again	created_view	altered_view	[main, both]
+3	letters	altered_view	altered_view	[main, prefer_main, prefer_branch]
+4	empty	altered_view	altered_view	[main, prefer_main, prefer_branch]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'both', 2: 'both', 3: 'prefer_main', 4: 'prefer_main'})
+----
+Cannot merge branch "dev", view 1 cannot take both: main and the branch both changed the comment of its column "a"
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'prefer_branch', 2: 'both', 3: 'prefer_main', 4: 'prefer_main'})
+----
+10	16	{views_created=[main.later_on_dev]}	NULL	{prefer_branch=[1]}
+11	17	{views_created=[main.again_on_dev]}	NULL	{both=[2]}
+12	18	{views_altered=[1]}	NULL	{prefer_branch=[1]}
+13	19	{views_altered=[2]}	NULL	{both=[2]}
+14	20	{}	NULL	{prefer_main=[3, 4]}
+
+statement ok
+DETACH dl
+
+# the views of the replayed snapshots with the comments that each shows
+foreach version 16 17 18 19
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shown (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION {version})
+
+statement ok
+CREATE TEMP TABLE shown_{version} AS
+SELECT table_name, string_agg(column_name || ' ' || comment, ', ' ORDER BY column_name ASC) AS comments
+FROM duckdb_columns() WHERE database_name = 'shown' AND comment IS NOT NULL GROUP BY table_name
+
+statement ok
+DETACH shown
+
+endloop
+
+query ITT
+SELECT 16 AS version, * FROM shown_16 UNION ALL SELECT 17, * FROM shown_17 UNION ALL SELECT 18, * FROM shown_18
+UNION ALL SELECT 19, * FROM shown_19 ORDER BY ALL ASC
+----
+16	again	a main, b fork
+16	later_on_dev	a main
+17	again_on_dev	a main, b fork
+17	later_on_dev	a main
+18	again_on_dev	a main, b fork
+18	later_on_dev	a dev
+19	again_on_dev	a main, b fork
+19	later_on_dev	a dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_catalog_row_ends.test_template
+
+query TIITITI
+SELECT kind, id, branch_id, name, begin_snapshot, ended_by, end_snapshot FROM catalog_row_ends WHERE id > 0
+ORDER BY ALL ASC
+----
+comment	2	0	NULL	19	NULL	NULL
+comment	3	0	FORK	14	NULL	NULL
+comment	3	0	fork	8	0	14
+comment	4	0	(empty)	15	NULL	NULL
+comment on a	1	0	dev	18	NULL	NULL
+comment on a	1	0	fork	2	0	11
+comment on a	1	0	main	11	0	18
+comment on a	2	0	fork	5	0	12
+comment on a	2	0	main	12	NULL	NULL
+comment on b	1	0	fork	3	0	13
+comment on b	1	0	NULL	13	NULL	NULL
+comment on b	2	0	fork	6	0	17
+comment on b	2	0	fork	17	NULL	NULL
+view	1	0	later	1	0	16
+view	1	0	later_on_dev	16	NULL	NULL
+view	2	0	again	4	0	17
+view	2	0	again_on_dev	17	NULL	NULL
+view	3	0	letters	7	NULL	NULL
+view	4	0	empty	9	NULL	NULL
+
+include test/template/branch_write_invariants.test_template

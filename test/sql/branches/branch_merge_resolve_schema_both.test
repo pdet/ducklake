@@ -94,7 +94,13 @@ FROM ducklake_merge_conflicts('dl', 'dev')
 ----
 schema	1	n	NULL	created_schema	[main, both]	[2, 3, 4, 5, 6, 7, 8, 9]
 table	8	n	of_both	created_table	[main]	[]
-view	9	n	mixed	created_table	[main]	[]
+view	9	n	mixed	created_table	[main, prefer_main]	[]
+
+# no side of a schema can be preferred
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_main', 8: 'main', 9: 'main'})
+----
+Cannot merge branch "dev", schema 1 cannot take prefer_main: a schema has no rows of both sides
 
 # the names in it want an answer of their own
 statement error

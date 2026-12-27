@@ -88,8 +88,8 @@ SELECT unit, table_id, main_change, answers FROM ducklake_merge_conflicts('dl', 
 schema	5	created_schema	[main, both]
 table	1	inlined_delete	[main, both]
 table	2	inlined_delete	[main, both]
-view	3	dropped_view	[main]
-view	4	created_view	[main]
+view	3	dropped_view	[main, both]
+view	4	created_view	[main, prefer_main, prefer_branch]
 
 # main replaces its view again and fills its schema behind the call
 statement ok con1

@@ -94,15 +94,15 @@ SELECT unit, table_id, schema_name, table_name, branch_change, main_change, answ
     left_out_snapshots
 FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-macro	1	main	replaced	dropped_scalar_macro	dropped_scalar_macro	[main]	[7]	1
-macro	7	main	replaced	created_scalar_macro	created_scalar_macro	[main]	[1]	1
-macro	5	main	rows_replaced	dropped_table_macro	dropped_table_macro	[main]	[8]	1
-macro	8	main	rows_replaced	created_table_macro	created_table_macro	[main]	[5]	1
-macro	9	main	made	created_scalar_macro	created_scalar_macro	[main]	[]	1
-macro	10	main	rows_made	created_table_macro	created_table_macro	[main]	[]	1
-macro	2	main	dropped	dropped_scalar_macro	dropped_scalar_macro	[main]	[]	1
-macro	3	main	called	dropped_scalar_macro	created_table	[main]	[]	1
-macro	6	main	rows_dropped	dropped_table_macro	dropped_table_macro	[main]	[]	1
+macro	1	main	replaced	dropped_scalar_macro	dropped_scalar_macro	[main, both]	[7]	1
+macro	7	main	replaced	created_scalar_macro	created_scalar_macro	[main, prefer_main, prefer_branch]	[1]	1
+macro	5	main	rows_replaced	dropped_table_macro	dropped_table_macro	[main, both]	[8]	1
+macro	8	main	rows_replaced	created_table_macro	created_table_macro	[main, prefer_main, prefer_branch]	[5]	1
+macro	9	main	made	created_scalar_macro	created_scalar_macro	[main, prefer_main, prefer_branch]	[]	1
+macro	10	main	rows_made	created_table_macro	created_table_macro	[main, prefer_main, prefer_branch]	[]	1
+macro	2	main	dropped	dropped_scalar_macro	dropped_scalar_macro	[main, both]	[]	1
+macro	3	main	called	dropped_scalar_macro	created_table	[main, prefer_main]	[]	1
+macro	6	main	rows_dropped	dropped_table_macro	dropped_table_macro	[main, both]	[]	1
 
 query IT
 SELECT first_source_snapshot, rule FROM ducklake_merge_conflicts('dl', 'dev')
@@ -123,9 +123,10 @@ CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
 Cannot merge branch "dev", macro 1 cannot take main alone: snapshot 7 of the branch also changed macro 7, which has no answer 'main'
 
 statement error
-CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {5: 'both'})
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'main', 7: 'main', 5: 'main', 8: 'main', 9: 'main', 10: 'main', 2: 'main', 3: 'both', 6: 'main'})
 ----
-Cannot merge branch "dev", macro 5 cannot take both: a view or a macro has no rows of both sides
+Cannot merge branch "dev", macro 3 cannot take both: snapshot 13 of main created a table that calls it
 
 query IITTT
 SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>

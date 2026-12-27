@@ -421,8 +421,7 @@ struct DuckLakeInlinedTables {
 	}
 };
 
-//! How a call of a merge answers the conflicts of a table: main leaves out what the branch did to it, the others keep
-//! it, and the last two give a row that both sides changed to one side
+//! How a call of a merge answers a conflict: leave out what the branch did, keep both changes or prefer one side
 enum class DuckLakeMergeAnswer : uint8_t { MAIN, BOTH, PREFER_MAIN, PREFER_BRANCH };
 
 //! The word of an answer, as a call gives it
@@ -752,6 +751,32 @@ struct DuckLakeMergedEntryName {
 	Identifier name;
 };
 
+//! What one version row of a view or a macro holds: its name, its comment or the comment of a column
+struct DuckLakeDefinitionPart {
+	TableIndex entry_id;
+	//! The kind of the version row, "view", "macro", "tag" or "view_column_tag"
+	string kind;
+	//! The column and the key of a comment, empty for a name
+	string column_name;
+	string key;
+
+	bool operator<(const DuckLakeDefinitionPart &other) const {
+		return std::tie(entry_id, kind, column_name, key) <
+		       std::tie(other.entry_id, other.kind, other.column_name, other.key);
+	}
+};
+
+//! A version row of a view or a macro, named by the branch and the snapshot that wrote it
+struct DuckLakeDefinitionRow {
+	DuckLakeDefinitionPart part;
+	idx_t branch_id = 0;
+	idx_t begin_snapshot = 0;
+
+	bool operator<(const DuckLakeDefinitionRow &other) const {
+		return std::tie(part, branch_id, begin_snapshot) < std::tie(other.part, other.branch_id, other.begin_snapshot);
+	}
+};
+
 //! A branch that a commit merges into the branch it continues from, or rebases onto the head of that branch
 struct DuckLakeBranchMerge {
 	//! The branch, its parent fields name the target and the snapshot of it that the source continues from
@@ -800,11 +825,17 @@ struct DuckLakeBranchMerge {
 	map<TableIndex, idx_t> dropped_entries;
 	//! The newest names of the tables, views, macros and schemas the branch created or renamed, kept for the list
 	map<TableIndex, DuckLakeMergedEntryName> branch_names;
-	//! The tables, the views, the macros and the schemas that take main, set by the plan
+	//! The tables, the views, the macros and the schemas whose changes the merge leaves out whole, set by the plan
 	set<TableIndex> left_out_tables;
 	set<TableIndex> left_out_views;
 	set<TableIndex> left_out_macros;
 	set<TableIndex> left_out_schemas;
+	//! The names and comments left out of the views that stay, each up to a snapshot of the branch where one is set
+	map<DuckLakeDefinitionPart, optional_idx> left_out_parts;
+	//! The views and macros with an answer that are not left out whole, an end that both sides wrote counts once
+	set<TableIndex> kept_definitions;
+	//! The version rows of views and macros of the target that the branch ends, each with the snapshot of the branch
+	map<DuckLakeDefinitionRow, idx_t> ended_definitions;
 	//! The schemas the branch made that become one with a schema of the target, set by the plan
 	map<TableIndex, TableIndex> merged_schemas;
 	//! The tables that take main that the branch created, altered, renamed or dropped
@@ -829,7 +860,7 @@ struct DuckLakeBranchMerge {
 		return entries;
 	}
 
-	//! The tables and schemas whose answer keeps the changes of both sides
+	//! The tables, views, macros and schemas with another answer than main
 	set<TableIndex> PassedTables() const {
 		set<TableIndex> tables;
 		for (const auto &answer : answers) {

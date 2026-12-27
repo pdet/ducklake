@@ -78,7 +78,7 @@ query TITTT
 SELECT unit, table_id, table_name, answers, tables_in_same_snapshots FROM ducklake_merge_conflicts('dl', 'dev')
 ----
 table	1	beside	[main, both]	[2, 4, 5]
-view	4	v	[main]	[1, 2, 5]
+view	4	v	[main, prefer_main, prefer_branch]	[1, 2, 5]
 table	2	calls	[main, both]	[]
 table	3	alone	[main, both]	[]
 

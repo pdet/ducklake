@@ -1,0 +1,271 @@
+# name: test/sql/branches/branch_merge_resolve_view_chain.test
+# description: a view that keeps its name on main takes it back from the views of a branch that got it in turn
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the views take the ids 1 to 5
+foreach name first second third fourth held
+
+statement ok
+CREATE VIEW dl.{name} AS SELECT '{name}' AS at_fork
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch drops a view and moves its name on, the view 6 is new
+statement ok
+DROP VIEW dev.first
+
+statement ok
+ALTER VIEW dev.second RENAME TO first
+
+statement ok
+BEGIN
+
+statement ok
+ALTER VIEW dev.third RENAME TO second
+
+statement ok
+COMMENT ON VIEW dev.second IS 'dev'
+
+statement ok
+COMMIT
+
+statement ok
+CREATE VIEW dev.third AS SELECT 'dev' AS at_fork
+
+# a table of the branch holds the name of another view, it takes the id 7
+statement ok
+DROP VIEW dev.held
+
+statement ok
+CREATE TABLE dev.held (i INTEGER)
+
+statement ok
+DETACH dev
+
+foreach name first held
+
+statement ok
+COMMENT ON VIEW dl.{name} IS 'main'
+
+endloop
+
+statement ok
+COMMENT ON COLUMN dl.second.at_fork IS 'main'
+
+query ITTTTT
+SELECT table_id, table_name, branch_change, main_change, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	first	dropped_view	altered_view	[main, prefer_main, prefer_branch]	[2, 3, 6]
+2	second	created_view	altered_view	[main, both]	[3, 6]
+5	held	dropped_view	altered_view	[main, prefer_branch]	[7]
+
+# a table of the branch keeps its name, so main's view of that name cannot stay
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_main', 5: 'prefer_main'})
+----
+Cannot merge branch "dev", view 5 cannot take prefer_main: snapshot 11 of the branch gave its name to table 7
+
+# both keeps the new name of the view 2, so the view 1 cannot keep it
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_main', 2: 'both', 5: 'prefer_branch'})
+----
+Cannot merge branch "dev", view 1 cannot take prefer_main: snapshot 7 of the branch gave its name to view 2, which has the answer 'both'
+
+# the views 2 and 3 keep the names they had, the view 6 has none and goes, the comment of the branch lands
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'prefer_main', 2: 'prefer_main', 5: 'prefer_branch'})
+----
+6	10	{}	NULL	{prefer_main=[1]}
+7	11	{}	NULL	{prefer_main=[2]}
+8	12	{views_altered=[3]}	NULL	{prefer_main=[3]}
+9	13	{}	NULL	{prefer_main=[6]}
+10	14	{views_dropped=[5]}	NULL	{prefer_branch=[5]}
+11	15	{tables_created=[main.held]}	NULL	{}
+
+query T
+SELECT changes FROM dl.snapshots() ORDER BY snapshot_id DESC LIMIT 1
+----
+{branches_merged=[dev], tables_resolved_prefer_main=[1, 2], tables_resolved_prefer_branch=[5]}
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shown (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query TTT
+SELECT view_name, v.comment, c.comment
+FROM duckdb_views() v JOIN duckdb_columns() c ON v.database_name = c.database_name AND view_name = table_name
+WHERE v.database_name = 'shown' AND NOT v.internal ORDER BY view_name
+----
+first	main	NULL
+fourth	NULL	NULL
+second	NULL	main
+third	dev	NULL
+
+query TTTI
+SELECT (FROM shown.first), (FROM shown.second), (FROM shown.third), (SELECT count(*) FROM shown.held)
+----
+first	second	third	0
+
+# a branch gives the name of the view 1 to the view 2, and in the end the views 2 and 4 the name of each other
+statement ok
+CALL ducklake_create_branch('shown', 'circle')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS circle (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'circle', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DROP VIEW circle.first
+
+statement ok
+ALTER VIEW circle.second RENAME TO first
+
+statement ok
+ALTER VIEW circle.fourth RENAME TO second
+
+statement ok
+ALTER VIEW circle.first RENAME TO fourth
+
+statement ok
+DETACH circle
+
+foreach name first second
+
+statement ok
+COMMENT ON VIEW shown.{name} IS 'again'
+
+endloop
+
+query ITTT
+SELECT table_id, table_name, answers, tables_in_same_snapshots FROM ducklake_merge_conflicts('shown', 'circle')
+ORDER BY table_id ASC
+----
+1	first	[main, prefer_main, prefer_branch]	[2, 4]
+2	second	[main, both]	[4]
+
+query TT
+SELECT changes, resolved FROM ducklake_merge_branch('shown', 'circle', resolve_tables =>
+    MAP {1: 'prefer_main', 2: 'main', 4: 'main'})
+----
+{}	{prefer_main=[1]}
+{}	{main=[2]}
+{}	{main=[4]}
+{}	{main=[2]}
+
+# the view 2 has the name of the view 1 when the branch drops it, a table and a view of another schema stand beside them
+statement ok
+INSERT INTO shown.held VALUES (1), (2)
+
+statement ok
+CREATE SCHEMA shown.other
+
+statement ok
+CREATE VIEW shown.other.first AS SELECT 'other' AS at_fork
+
+statement ok
+CALL ducklake_create_branch('shown', 'beside')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS beside (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'beside', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DROP VIEW beside.first
+
+statement ok
+ALTER VIEW beside.second RENAME TO first
+
+statement ok
+BEGIN
+
+statement ok
+DROP VIEW beside.first
+
+statement ok
+DELETE FROM beside.held WHERE i = 1
+
+statement ok
+COMMIT
+
+statement ok
+DROP VIEW beside.other.first
+
+statement ok
+DETACH beside
+
+foreach name main.first main.second other.first
+
+statement ok
+COMMENT ON VIEW shown.{name} IS 'last'
+
+endloop
+
+statement ok
+DELETE FROM shown.held WHERE i = 2
+
+query ITTTTT
+SELECT table_id, table_name, branch_change, main_change, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('shown', 'beside') ORDER BY ALL ASC
+----
+1	first	dropped_view	altered_view	[main, prefer_main, prefer_branch]	[2, 7]
+2	second	created_view	altered_view	[main, prefer_main, prefer_branch]	[7]
+2	second	dropped_view	altered_view	[main, prefer_main, prefer_branch]	[7]
+7	held	NULL	NULL	[main, both]	[2]
+9	first	dropped_view	altered_view	[main, prefer_main, prefer_branch]	[]
+
+query TT
+SELECT changes, resolved FROM ducklake_merge_branch('shown', 'beside', resolve_tables =>
+    MAP {1: 'prefer_main', 2: 'prefer_main', 7: 'prefer_main', 9: 'prefer_main'})
+----
+{}	{prefer_main=[1]}
+{}	{prefer_main=[2]}
+{tables_deleted_from=[7]}	{prefer_main=[2, 7]}
+{}	{prefer_main=[9]}
+
+include test/template/branch_catalog_row_ends.test_template
+
+query TIITI
+SELECT kind, id, branch_id, name, end_snapshot FROM catalog_row_ends WHERE id > 0 ORDER BY ALL ASC
+----
+comment	1	0	again	29
+comment	1	0	last	NULL
+comment	1	0	main	18
+comment	2	0	again	30
+comment	2	0	last	NULL
+comment	3	0	dev	NULL
+comment	5	0	main	14
+comment	9	0	last	NULL
+comment on at_fork	2	0	main	NULL
+schema	8	0	other	NULL
+view	1	0	first	NULL
+view	2	0	second	NULL
+view	3	0	third	NULL
+view	4	0	fourth	NULL
+view	5	0	held	14
+view	9	0	first	NULL
+
+include test/template/branch_write_invariants.test_template

@@ -305,7 +305,7 @@ WHERE branch_id = 0 AND snapshot_id IN (14, 22)
 query TITTITTTIIITTIII
 SELECT * FROM ducklake_merge_conflicts('dl', 'dev') WHERE first_source_snapshot = 18
 ----
-view	77	NULL	NULL	NULL	attempting to alter view with index "77" - but another transaction has altered it	altered_view	altered_view	18	14	1	[main]	[6]	1	0	2
+view	77	NULL	NULL	NULL	attempting to alter view with index "77" - but another transaction has altered it	altered_view	altered_view	18	14	1	[main, both]	[6]	1	0	2
 data file	6	main	f	4	attempting to delete from file with index "4" - but another transaction has deleted from it	NULL	NULL	18	18	1	[main, both]	[77]	1	0	2
 data file	6	main	f	5	attempting to delete from file with index "5" - but another transaction has deleted from it	NULL	NULL	18	18	1	[main, both]	[77]	1	0	2
 
