@@ -80,7 +80,10 @@ unique_ptr<GlobalSinkState> DuckLakeFlushData::GetGlobalSinkState(ClientContext 
 		// a recursive CTE runs the operator once per iteration, a second run would move the rows again
 		transaction.ThrowBranchFlushNotAlone();
 	}
-	return make_uniq<DuckLakeInsertGlobalState>(table);
+	auto state = make_uniq<DuckLakeInsertGlobalState>(table);
+	// inlined rows passed the constraints of the table they were inserted into
+	state->not_null_fields.clear();
+	return std::move(state);
 }
 
 SinkResultType DuckLakeFlushData::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const {
