@@ -12,9 +12,16 @@
 
 namespace duckdb {
 
+static duckdb_re2::RE2::Options PatternOptions() {
+	duckdb_re2::RE2::Options options;
+	options.set_case_sensitive(false);
+	options.set_log_errors(false);
+	return options;
+}
+
 optional_ptr<const DuckLakeCommitErrorRule> DuckLakeMetadataProfile::FindCommitErrorRule(const string &message) const {
 	for (auto &rule : commit_errors) {
-		if (duckdb_re2::RE2::PartialMatch(message, *rule.pattern)) {
+		if (duckdb_re2::RE2::PartialMatch(message, duckdb_re2::RE2(rule.pattern, PatternOptions()))) {
 			return &rule;
 		}
 	}
@@ -99,9 +106,11 @@ private:
 		rules.IterateArray([&](JSONValue rule_value) {
 			ExpectObject("commit_errors", rule_value);
 			DuckLakeCommitErrorRule rule;
+			bool has_pattern = false;
 			rule_value.IterateObject([&](const string &key, JSONValue value) {
 				if (key == "pattern") {
-					rule.pattern = CompilePattern(GetString(key, value));
+					rule.pattern = GetPattern(key, value);
+					has_pattern = true;
 				} else if (key == "retryable") {
 					rule.retryable = GetBoolean(key, value);
 				} else if (key == "hint") {
@@ -115,22 +124,20 @@ private:
 					throw InvalidInputException("unknown field \"commit_errors.%s\"", key);
 				}
 			});
-			if (!rule.pattern) {
+			if (!has_pattern) {
 				throw InvalidInputException("a rule of \"commit_errors\" has no \"pattern\"");
 			}
 			profile.commit_errors.push_back(std::move(rule));
 		});
 	}
 
-	static shared_ptr<duckdb_re2::RE2> CompilePattern(const string &pattern) {
-		duckdb_re2::RE2::Options options;
-		options.set_case_sensitive(false);
-		options.set_log_errors(false);
-		auto result = make_shared_ptr<duckdb_re2::RE2>(pattern, options);
-		if (!result->ok()) {
-			throw InvalidInputException("invalid pattern \"%s\": %s", pattern, result->error());
+	static string GetPattern(const string &key, JSONValue value) {
+		auto pattern = GetString(key, value);
+		duckdb_re2::RE2 compiled(pattern, PatternOptions());
+		if (!compiled.ok()) {
+			throw InvalidInputException("invalid pattern \"%s\": %s", pattern, compiled.error());
 		}
-		return result;
+		return pattern;
 	}
 
 	static LogicalTypeId GetTypeId(const string &name) {

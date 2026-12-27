@@ -16,16 +16,13 @@
 #include "duckdb/common/set.hpp"
 #include "duckdb/common/types.hpp"
 
-namespace duckdb_re2 {
-class RE2;
-} // namespace duckdb_re2
-
 namespace duckdb {
 class DatabaseInstance;
 
 //! How a commit error whose message matches the pattern is handled
 struct DuckLakeCommitErrorRule {
-	shared_ptr<duckdb_re2::RE2> pattern;
+	//! Kept as text, the program that closes the database may free a compiled pattern with another copy of RE2
+	string pattern;
 	bool retryable = false;
 	//! Advice added to the error of a commit that failed for good
 	string hint;
