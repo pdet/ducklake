@@ -162,6 +162,7 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshotById(idx_t snapshot_id) {
 
 DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id) {
 	if (!RESTIsNull(snapshot)) {
+		carries_snapshot = true;
 		return snapshot;
 	}
 	if (!snapshot_id.IsValid()) {
@@ -396,9 +397,9 @@ void DuckLakeRESTServer::RunRequest(const ServedCatalog &served, const DuckLakeR
 	DuckLakeRESTRequest request(*served.db, served.catalog_name, context);
 	try {
 		response = endpoint(request);
-		// a request at a branch that read no head checks its branch as the head read does
+		// a request at a branch that carries a snapshot or read no head checks its branch as the head read does
 		if (request.connection.HasActiveTransaction() && request.catalog->OnBranch() &&
-		    !request.transaction->HasLatestSnapshot()) {
+		    (request.carries_snapshot || !request.transaction->HasLatestSnapshot())) {
 			request.catalog->VerifyAttachedChain(request.GetMetadataManager().LoadBranches());
 		}
 		content_type = request.content_type;

@@ -94,6 +94,26 @@ include test/template/rest_branch_setup.test_template
 statement ok
 ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
 
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT list(i ORDER BY i) FROM dev.n
+----
+[1, 2]
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the first scan of dev reads the head with the schema, its last statement lists the branches
+query I rest_db:rest_server_con
+SELECT arg_max(regexp_matches(query, '\.ducklake_branch\b'), timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
 # main reads its own deletes and inserts
 query III rest_db:rest_server_con
 SELECT (SELECT list(i ORDER BY i) FROM rest_lake.t), (SELECT list(i ORDER BY i) FROM rest_lake.n),

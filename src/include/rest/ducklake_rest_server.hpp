@@ -119,6 +119,8 @@ public:
 	DuckLakeTransaction *transaction;
 	//! The content type of the response, set by the endpoint if it is not JSON
 	string content_type = "application/json";
+	//! Whether the request carries a snapshot
+	bool carries_snapshot = false;
 	//! Whether the request published its changes: a failed commit only runs again if it published nothing
 	DuckLakeCommitOutcome commit_outcome = DuckLakeCommitOutcome::NOT_PUBLISHED;
 };
