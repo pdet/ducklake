@@ -1,0 +1,111 @@
+# name: test/sql/concurrent/postgres_expiry_retry_migration.test
+# description: a commit that migrated the DuckLake is refused where it would start over behind the retry of an expiry
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+include test/template/postgres_hold_expiry.test_template
+
+include test/template/postgres_wait_for.test_template
+
+# only the first snapshot is sent back, the one of the expiry
+statement ok
+CALL postgres_execute('meta', 'ALTER SEQUENCE snapshots_sent INCREMENT 3')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE migrated')
+
+# the catalog as a 2.0-dev1 build without the column id counter leaves it
+statement ok
+CALL postgres_execute('meta', 'DROP TABLE ducklake_column_id_counter')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS gate
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+FROM postgres_query('gate', 'SELECT wait_for(''migrated WHERE is_called'')', use_transaction = false)
+
+onlyif threadid=0
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [1])
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+
+onlyif threadid=1
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+onlyif threadid=1
+statement ok
+FROM postgres_query('gate', 'SELECT nextval(''migrated'')', use_transaction = false)
+
+# the retry of the expiry runs and sees this transaction
+onlyif threadid=1
+query I
+FROM postgres_query('gate', 'SELECT wait_for(''commit_seen WHERE is_called'')', use_transaction = false)
+----
+true
+
+onlyif threadid=1
+statement error
+COMMIT
+----
+created or migrated the DuckLake
+
+endloop
+
+# the migration went with the INSERT, which was not sent again
+query II
+SELECT * FROM postgres_query('gate',
+    'SELECT to_regclass(''ducklake_column_id_counter'') IS NULL, last_value FROM snapshots_sent')
+----
+true	4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT i FROM dl.t
+----
+1
+1
+
+statement ok
+CALL postgres_execute('gate', 'DROP FUNCTION hold_expiry() CASCADE')
+
+statement ok
+CALL postgres_execute('gate', 'DROP FUNCTION wait_for(VARCHAR)')
+
+statement ok
+CALL postgres_execute('gate', 'DROP SEQUENCE snapshots_sent, commit_seen, migrated')

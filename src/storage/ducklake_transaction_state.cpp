@@ -5318,6 +5318,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				// an expiry retries, the attempt starts over after it, but no more often than the commit may retry
 				start_overs++;
 				RollbackKeepingError(context);
+				context.verify_retry();
 				begin_retry();
 				continue;
 			}
