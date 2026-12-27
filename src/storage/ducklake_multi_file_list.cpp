@@ -448,7 +448,7 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::ComplexFilterPushdown(ClientCon
 
 	auto &filter_trees = pushdown_info->filter_trees;
 	if (!filter_trees.empty() && !filter_trees[0].source) {
-		// the trees of a copied scan have no source to compare, the filters of this pushdown replace them
+		// the trees of a deserialized scan have no source to compare, the filters of this pushdown replace them
 		filter_trees.clear();
 	}
 

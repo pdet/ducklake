@@ -174,7 +174,7 @@ struct DuckLakeFilterNode {
 //! A filter tree together with the expression it was derived from
 struct DuckLakeFilterTree {
 	unique_ptr<DuckLakeFilterNode> root;
-	//! Used to recognize the same filter being pushed down again, not set in a copied scan
+	//! Used to recognize the same filter being pushed down again, not serialized
 	unique_ptr<Expression> source;
 
 	DuckLakeFilterTree Copy() const {
