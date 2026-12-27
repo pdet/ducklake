@@ -1238,7 +1238,7 @@ public:
 	static string V2_0SnapshotRenameSql(const V2_0SnapshotAdditions &add);
 	//! The other additions, the second batch of a rebuild copies from the renamed tables
 	string V2_0SnapshotAdditionsSql(const V2_0SnapshotAdditions &add) const;
-	//! Gives the snapshots that an older client copied to main back to their branches, refuses where one is in doubt
+	//! Gives the snapshots an older client copied to main back to their branches, refuses where one is in doubt or lost
 	void RestoreV2_0BranchSnapshots(const string &from_version);
 	//! The shape of a catalog kind against the row companions, probed so an interrupted step resumes
 	struct V2_0RowCompanion {

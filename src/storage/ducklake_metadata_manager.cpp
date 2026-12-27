@@ -3031,8 +3031,7 @@ WHERE branch_id IN (SELECT branch_id FROM {METADATA_CATALOG}.ducklake_branch)
 	if (!TableHasRows("ducklake_snapshot_changes_old", filter)) {
 		return;
 	}
-	// an expiry keeps the changes of a snapshot and lists its id on that branch, a quoted name is skipped as a whole
-	// the newest changes of a branch without a name are the key that its reset took and no snapshot
+	// a branch owns the ids of its changes except the expired ones and the key that a reset leaves
 	string owners = R"((
 SELECT snapshot_id, MIN(branch_id) AS branch_id
 FROM (
@@ -3043,7 +3042,14 @@ FROM (
     SELECT CAST(UNNEST(regexp_extract_all(changes_made, '"[^"]*"|expired_snapshot:([0-9]+)', 1)) AS BIGINT), branch_id
     FROM {METADATA_CATALOG}.ducklake_snapshot_changes_old)
 GROUP BY snapshot_id HAVING COUNT(*) = 1) o)";
-	if (TableHasRows(table, " WHERE snapshot_id NOT IN (SELECT snapshot_id FROM " + owners + ")")) {
+	// a commit behind the copy is in the changes alone, changes in place are a copy as well
+	auto lost = StringUtil::Format(R"(
+JOIN {METADATA_CATALOG}.ducklake_branch USING (branch_id) WHERE branch_name IS NOT NULL
+GROUP BY branch_id HAVING MAX(snapshot_id) NOT IN (SELECT snapshot_id FROM {METADATA_CATALOG}.%s))",
+	                               table);
+	if (HasMetadataColumn("ducklake_snapshot_changes", "branch_id") ||
+	    TableHasRows("ducklake_snapshot_changes_old", lost) ||
+	    TableHasRows(table, " WHERE snapshot_id NOT IN (SELECT snapshot_id FROM " + owners + ")")) {
 		throw InvalidInputException("Cannot migrate this DuckLake catalog: an older client copied the snapshots of a "
 		                            "branch to main. Restore a backup of the catalog from before that and attach again "
 		                            "with the migration");

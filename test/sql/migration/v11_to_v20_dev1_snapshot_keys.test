@@ -214,6 +214,9 @@ DETACH dl
 
 # a client that is late in its migration renames the rebuilt tables of a catalog in use
 statement ok
+SET ducklake_default_data_inlining_row_limit = 0
+
+statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
 
 statement ok
@@ -280,9 +283,19 @@ SELECT * FROM meta.ducklake_snapshot_rebuild
 ----
 does not exist
 
-# a dropped branch leaves a row in the changes alone
+# a dropped branch leaves its rows in the changes alone
 statement ok
 CALL ducklake_create_branch('dl', 'gone')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS gone (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'gone')
+
+statement ok
+INSERT INTO gone.t VALUES (49, 6)
+
+statement ok
+DETACH gone
 
 statement ok
 CALL ducklake_drop_branch('dl', 'gone')
@@ -388,10 +401,6 @@ SELECT list(i ORDER BY i) FROM dev.t
 
 endloop
 
-# without the record of an expiry a snapshot may be one of main or of the branch, then the migration changes nothing
-statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = NULL WHERE changes_made = 'expired_snapshot:7'
-
 statement ok
 UPDATE meta.ducklake_snapshot SET branch_id = 0
 
@@ -407,6 +416,44 @@ DETACH dl
 statement ok
 SET ducklake_max_retry_count = 0
 
+# nothing is written where the copy lacks a commit, the changes are copied as well or a snapshot has two branches left
+foreach state late_commit copied_changes no_record
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+onlyif state=late_commit
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes_old (snapshot_id, branch_id) VALUES (13, 0)
+
+onlyif state=copied_changes
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes_old WHERE snapshot_id = 13
+
+onlyif state=copied_changes
+statement ok
+CREATE TABLE meta.ducklake_snapshot_changes(snapshot_id BIGINT, branch_id BIGINT)
+
+onlyif state=copied_changes
+statement ok
+ALTER TABLE meta.ducklake_delete_file RENAME TO ducklake_delete_file_ranges
+
+onlyif state=no_record
+statement ok
+DROP TABLE meta.ducklake_snapshot_changes
+
+onlyif state=no_record
+statement ok
+UPDATE meta.ducklake_snapshot_changes_old SET changes_made = NULL WHERE changes_made = 'expired_snapshot:7'
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0
+----
+0
+
+statement ok
+DETACH meta
+
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     AUTOMATIC_MIGRATION TRUE)
@@ -415,6 +462,8 @@ an older client copied the snapshots of a branch to main
 
 statement ok
 DETACH DATABASE IF EXISTS meta
+
+endloop
 
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS meta
