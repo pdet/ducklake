@@ -383,8 +383,11 @@ public:
 				                  : StringUtil::Format("snapshot %d", gstate.last_writer);
 				DuckLakeTransaction::ThrowCannotCherryPick(*commit, dropped + " last written by " + writer);
 			}
-			// a concurrent insert or update could have written what the drop would lose
-			DuckLakeTransaction::Get(context, table.catalog).MarkDeleteAttempted(table.GetTableId());
+			auto &catalog = table.catalog.Cast<DuckLakeCatalog>();
+			// a merge could lose what others wrote since, unless the branch added the column or the table itself
+			if (!catalog.OnBranch() || commit->snapshot.branch_id != catalog.AttachedBranchId()) {
+				DuckLakeTransaction::Get(context, catalog).MarkDeleteAttempted(table.GetTableId());
+			}
 			return SinkFinalizeType::READY;
 		}
 		auto table_name = table.name.GetIdentifierName();
@@ -1408,6 +1411,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	// the steps of a table run one after the other, as the members of an ordered union
 	for (auto &drop : drops) {
 		steps.push_back(PlanDropCheck(context, binder, transaction, commit, inserted_tables, drop.first, drop.second));
+		commit->checked_drops.insert(drop.first);
 	}
 	for (auto &entry : entries) {
 		auto &table = entry.get();

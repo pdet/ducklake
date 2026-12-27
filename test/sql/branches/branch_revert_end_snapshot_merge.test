@@ -202,6 +202,92 @@ CALL ducklake_revert('lake', 25, end_snapshot => 27)
 ----
 Cannot revert snapshot 26 of branch "main": the snapshot was expired
 
+# alt changes t, its key and its rows in one commit, renames u and makes a schema with a table, a view and a macro
+statement ok
+CALL ducklake_create_branch('lake', 'alt')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS alt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'alt', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE alt.t ADD COLUMN k INTEGER
+
+statement ok
+ALTER TABLE alt.t RENAME v TO w
+
+statement ok
+ALTER TABLE alt.t SET PARTITIONED BY (k)
+
+statement ok
+UPDATE alt.t SET k = i
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE alt.u RENAME TO o
+
+statement ok
+CREATE SCHEMA alt.s
+
+statement ok
+CREATE TABLE alt.s.n AS SELECT 1 AS i
+
+statement ok
+CREATE VIEW alt.x AS SELECT k FROM t
+
+statement ok
+CREATE MACRO alt.m() AS 1
+
+statement ok
+DETACH alt
+
+statement ok
+INSERT INTO lake.u VALUES (6)
+
+statement ok
+CALL ducklake_merge_branch('lake', 'alt')
+
+statement ok
+CALL ducklake_create_branch('lake', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+# the copies are the snapshots 32 to 37 of main, a branch of it undoes them as main does
+foreach alias late lake
+
+query TTIII rowsort
+CALL ducklake_revert('{alias}', 32, end_snapshot => 37)
+----
+main	m	0	0	0
+main	o	0	0	0
+main	t	0	5	0
+main	x	0	0	0
+s	NULL	0	0	0
+s	n	0	0	1
+
+query TTT
+SELECT (SELECT list(table_name || '.' || column_name ORDER BY table_name, column_index) FROM duckdb_columns()
+        WHERE database_name = '{alias}' AND NOT internal),
+    (SELECT list(i || v ORDER BY i) FROM {alias}.t), (SELECT list(i ORDER BY i) FROM {alias}.u)
+----
+[t.i, t.v, u.i]	[1a, 2B, 3c, 10x, 20later]	[5, 6, 7, 101, 102, 103]
+
+query III
+SELECT (SELECT count(*) FROM duckdb_schemas() WHERE database_name = '{alias}'),
+    (SELECT count(*) FROM duckdb_views() WHERE database_name = '{alias}' AND NOT internal),
+    (SELECT count(*) FROM duckdb_functions() WHERE database_name = '{alias}' AND NOT internal)
+----
+1	0	0
+
+endloop
+
 include test/template/branch_stored_files.test_template
 
 include test/template/branch_write_invariants.test_template

@@ -1,0 +1,255 @@
+# name: test/sql/branches/branch_revert_on_branch_kinds.test
+# description: a merge and a rebase bring each kind of schema change that a branch undid, beside what main did since
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR DEFAULT 'x')
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b')
+
+statement ok
+CREATE TABLE lake.o (i INTEGER)
+
+statement ok
+CREATE VIEW lake.w AS SELECT i FROM t
+
+statement ok
+CREATE MACRO lake.m(a) AS a + 1
+
+statement ok
+CREATE SCHEMA lake.s
+
+# the snapshots 7 to 16 of main are a kind each, dev continues from there
+statement ok
+ALTER TABLE lake.t RENAME v TO z
+
+statement ok
+ALTER TABLE lake.t ALTER i SET NOT NULL
+
+statement ok
+ALTER TABLE lake.t ALTER z DROP DEFAULT
+
+statement ok
+COMMENT ON COLUMN lake.t.i IS 'c'
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (i)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN k INTEGER
+
+statement ok
+UPDATE lake.t SET k = i * 10
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE lake.o RENAME TO r
+
+statement ok
+CREATE OR REPLACE VIEW lake.w AS SELECT z FROM t
+
+statement ok
+DROP MACRO lake.m
+
+statement ok
+BEGIN
+
+statement ok
+DROP SCHEMA lake.s
+
+statement ok
+CREATE SCHEMA lake.q
+
+statement ok
+CREATE TABLE lake.q.n AS SELECT 5 AS i
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach snapshot 16 15 14 13 12 11 10 9 8 7
+
+statement ok
+CALL ducklake_revert('dev', {snapshot})
+
+endloop
+
+# main writes a row elsewhere, a rebase and a merge give it what stood ahead of snapshot 7
+statement ok
+INSERT INTO lake.r VALUES (3)
+
+statement ok
+CALL ducklake_rebase_branch('lake', 'dev')
+
+statement ok
+CALL ducklake_merge_branch('lake', 'dev')
+
+statement ok
+DETACH dev
+
+query TT
+SELECT schema_name, string_agg(table_name, ' ' ORDER BY table_name)
+FROM duckdb_tables() WHERE database_name = 'lake' GROUP BY ALL
+----
+main	o t
+
+query TTTTT
+SELECT column_name, data_type, column_default, is_nullable, comment
+FROM duckdb_columns() WHERE database_name = 'lake' AND table_name = 't' ORDER BY column_index
+----
+i	INTEGER	NULL	1	NULL
+v	VARCHAR	'x'	1	NULL
+
+query TIT
+SELECT (SELECT list((i, v) ORDER BY i) FROM lake.t), lake.m(1), (SELECT list(i ORDER BY i) FROM lake.w)
+----
+[(1, a), (2, b)]	2	[1, 2]
+
+query TI
+SELECT string_agg(schema_name, ' ' ORDER BY schema_name), (SELECT i FROM lake.o)
+FROM duckdb_schemas() WHERE database_name = 'lake'
+----
+main s	3
+
+# own makes such changes itself, o takes the name of t there, and undoes them while main writes into both tables
+statement ok
+CALL ducklake_create_branch('lake', 'own')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own (METADATA_CATALOG 'meta', BRANCH 'own', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE own.t RENAME v TO z
+
+statement ok
+ALTER TABLE own.t ADD COLUMN k INTEGER
+
+statement ok
+ALTER TABLE own.t SET SORTED BY (k)
+
+statement ok
+ALTER TABLE own.t RENAME TO r
+
+statement ok
+ALTER TABLE own.o RENAME TO t
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE own.n AS SELECT 6 AS i
+
+statement ok
+CREATE OR REPLACE VIEW own.w AS SELECT i FROM n
+
+statement ok
+DROP MACRO own.m
+
+statement ok
+DROP SCHEMA own.s
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO lake.t VALUES (4, 'm')
+
+# the partition key of snapshot 11 is gone from main
+query I
+SELECT partition_id FROM meta.ducklake_data_file ORDER BY data_file_id DESC LIMIT 1
+----
+NULL
+
+statement ok
+UPDATE lake.o SET i = 4
+
+foreach snapshot 32 31
+
+statement ok
+CALL ducklake_revert('own', {snapshot})
+
+endloop
+
+statement ok
+CALL ducklake_rebase_branch('lake', 'own')
+
+statement ok
+CALL ducklake_merge_branch('lake', 'own')
+
+statement ok
+DETACH own
+
+query TITT
+SELECT (SELECT list((i, v) ORDER BY i) FROM lake.t), lake.m(1), (SELECT list(i ORDER BY i) FROM lake.w),
+    (SELECT list(i) FROM lake.o)
+----
+[(1, a), (2, b), (4, m)]	2	[1, 2, 4]	[4]
+
+query TT
+SELECT schema_name, (SELECT string_agg(table_name, ' ' ORDER BY table_name) FROM duckdb_tables() t
+    WHERE t.database_name = 'lake' AND t.schema_name = s.schema_name)
+FROM duckdb_schemas() s WHERE database_name = 'lake' ORDER BY ALL
+----
+main	o t
+s	NULL
+
+# late undoes the ten commits beside what main did with the same things since, the merge names what each one meets
+statement ok
+CALL ducklake_create_branch('lake', 'late', version => 16)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+foreach snapshot 16 15 14 13 12 11 10 9 8 7
+
+statement ok
+CALL ducklake_revert('late', {snapshot})
+
+endloop
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('lake', 'late', dry_run => true)
+----
+17	snapshot 20 of main - attempting to drop table with index "9" - but another transaction has dropped it already
+18	snapshot 21 of main - attempting to create scalar "m" in schema "main" - but this scalar_macro has been created by another transaction already
+19	snapshot 22 of main - attempting to drop view with index "7" - but another transaction has dropped it already
+20	snapshot 23 of main - attempting to create table "o" in schema "main" - but this table has been created by another transaction already
+21	snapshot 24 of main - attempting to insert into table with index "1" - but another transaction has altered it
+22	snapshot 24 of main - attempting to alter table with index "1" - but another transaction has altered it
+23	snapshot 24 of main - attempting to alter table with index "1" - but another transaction has altered it
+24	snapshot 24 of main - attempting to alter table with index "1" - but another transaction has altered it
+25	snapshot 24 of main - attempting to alter table with index "1" - but another transaction has altered it
+26	snapshot 24 of main - attempting to alter table with index "1" - but another transaction has altered it
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template

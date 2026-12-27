@@ -882,6 +882,8 @@ struct DuckLakePickedCommit {
 	bool snapshots_found = false;
 	//! Whether the call runs an ALTER, a DROP or a CREATE
 	bool runs_alters = false;
+	//! The tables that the call drops or takes a column from
+	set<TableIndex> checked_drops;
 	//! Copies of the tables without each NOT NULL that the call takes away, its rows are written into them
 	map<TableIndex, shared_ptr<DuckLakeTableEntry>> open_tables;
 	//! The change list, author, message and extra info of the commit

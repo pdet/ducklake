@@ -152,5 +152,121 @@ COMMENT ON TABLE lake.e IS 'later'
 statement ok con1
 COMMIT
 
+# a branch loses no row of a column or a table that it added itself either, twenty rows go to a file and one is inlined
 statement ok
-DETACH lake
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN x INTEGER
+
+statement ok
+CREATE TABLE dev.own (x INTEGER)
+
+foreach snapshot,table,rows 19,t,20 20,own,1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_revert('dev', {snapshot})
+
+statement ok con2
+INSERT INTO dev.{table} (x) SELECT x FROM range({rows}) r(x)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from table with index "[15]" - but another transaction has inserted into it.*
+
+endloop
+
+# snapshot 24 of dev has two drops to undo, two calls of one transaction and a range lose no row of the three
+statement ok
+CREATE TABLE dev.one (i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.one ADD COLUMN x INTEGER
+
+statement ok
+CREATE TABLE dev.two (x INTEGER)
+
+statement ok
+COMMIT
+
+statement ok
+CREATE TABLE dev.three (x INTEGER)
+
+foreach table one two three
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_revert('dev', 25)
+
+statement ok con1
+CALL ducklake_revert('dev', 24)
+
+statement ok con2
+INSERT INTO dev.{table} (x) VALUES (1)
+
+statement error con1
+COMMIT
+----
+but another transaction has inserted into it
+
+statement ok con2
+DELETE FROM dev.{table}
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_revert('dev', 24, end_snapshot => 25)
+
+statement ok con2
+INSERT INTO dev.{table} (x) VALUES (1)
+
+statement error con1
+COMMIT
+----
+but another transaction has inserted into it
+
+statement ok con2
+DELETE FROM dev.{table}
+
+endloop
+
+# on main the COMMIT names the row that another connection wrote beside a comment, not the comment
+statement ok
+CREATE TABLE lake.f (i INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_revert('lake', 20)
+
+statement ok con2
+COMMENT ON TABLE lake.f IS 'since'
+
+statement ok con2
+INSERT INTO lake.f VALUES (1)
+
+statement error con1
+COMMIT
+----
+but another transaction has inserted into it
+
+foreach name dev lake
+
+statement ok
+DETACH {name}
+
+endloop

@@ -474,6 +474,12 @@ void DuckLakeTransactionState::CheckForConflicts(const TransactionChangeInformat
 		ConflictCheck(changes.dropped_tables, "drop table", {{other_changes.altered_tables, "altered it"}});
 		ConflictCheck(changes.dropped_views, "drop view", {{other_changes.altered_views, "altered it"}});
 	}
+	for (auto &commit : picked_commits) {
+		// a concurrent insert or update could have written what a drop of the revert would lose
+		ConflictCheck(commit.checked_drops, "delete from table",
+		              {{other_changes.inserted_tables, "inserted into it"},
+		               {other_changes.tables_inserted_inlined, "inserted into it"}});
+	}
 }
 
 // the filter of a catalog before 2.0 alone lists the tagged snapshots, and tags need a 2.0 catalog

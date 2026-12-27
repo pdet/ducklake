@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_revert_on_branch_added_column.test
-# description: a branch that undid an added column neither merges nor rebases beside a row that main wrote since
+# description: a merge and a rebase ask what main wrote since into what a revert dropped, unless the branch added it
 # group: [branches]
 
 require ducklake
@@ -17,25 +17,45 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TE
 statement ok
 CREATE TABLE lake.t (i INTEGER)
 
-# snapshot 2 of main adds a column, two branches continue from there
+# snapshot 2 of main adds a column and snapshot 3 creates a table, seven branches continue from there
 statement ok
 ALTER TABLE lake.t ADD COLUMN v INTEGER
 
-foreach name dev kid
+statement ok
+CREATE TABLE lake.n (i INTEGER)
+
+foreach name dev pair kept typed col tab wide
 
 statement ok
-CALL ducklake_create_branch('lake', '{name}', version => 2)
+CALL ducklake_create_branch('lake', '{name}', version => 3)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
 
 endloop
 
-# snapshot 3 of dev adds a column of its own, dev undoes that one and kid the one of main
-statement ok
-ALTER TABLE dev.t ADD COLUMN k INTEGER
+# four of them add a column of their own to t in snapshot 4
+foreach name dev kept typed wide
 
-foreach name,snapshot dev,3 kid,2
+statement ok
+ALTER TABLE {name}.t ADD COLUMN k INTEGER
+
+endloop
+
+# a reset leaves snapshot 4 of kept to a row without a name
+statement ok
+CREATE TABLE kept.w (i INTEGER)
+
+statement ok
+CALL ducklake_reset_branch('lake', 'kept', version => 4)
+
+statement ok
+DETACH kept
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kept (METADATA_CATALOG 'meta', BRANCH 'kept', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name,snapshot dev,4 kept,4 col,2
 
 query TTIII
 CALL ducklake_revert('{name}', {snapshot})
@@ -44,53 +64,123 @@ main	t	0	0	0
 
 endloop
 
-# the check ahead of the drop counts as a delete that the branch tried
-query IIT
-SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id > 0 ORDER BY ALL
+query TTIII
+CALL ducklake_revert('tab', 3)
 ----
-1	3	altered_table:1
-1	4	delete_attempted_on_table:1,altered_table:1
-2	3	delete_attempted_on_table:1,altered_table:1
+main	n	0	0	0
 
-# a merge of kid would lose the value that main writes, dev is refused as well though main never had its column
+# wide undoes a range over the fork, pair a range of its own column and its own table
+query TTIII rowsort
+CALL ducklake_revert('wide', 2, end_snapshot => 4)
+----
+main	n	0	0	0
+main	t	0	0	0
+
+statement ok
+ALTER TABLE pair.n ADD COLUMN k INTEGER
+
+statement ok
+CREATE TABLE pair.o (i INTEGER)
+
+query TTIII rowsort
+CALL ducklake_revert('pair', 4, end_snapshot => 5)
+----
+main	n	0	0	0
+main	o	0	0	0
+
+# a DELETE that finds no row stands beside the call of typed
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_revert('typed', 4)
+
+statement ok
+DELETE FROM typed.t WHERE i = 1
+
+statement ok
+COMMIT
+
+# the drop of what the branch did not add itself counts as a delete that it tried
+query TT
+SELECT branch_name, changes_made FROM meta.ducklake_branch JOIN meta.ducklake_snapshot_changes USING (branch_id)
+WHERE changes_made LIKE '%attempted%' ORDER BY branch_name
+----
+col	delete_attempted_on_table:1,altered_table:1
+kept	delete_attempted_on_table:1,altered_table:1
+tab	dropped_table:2,delete_attempted_on_table:2
+typed	delete_attempted_on_table:1,altered_table:1
+wide	dropped_table:2,delete_attempted_on_table:1,delete_attempted_on_table:2,altered_table:1
+
+# a merge of col, tab and wide would lose what main writes, the DELETE of typed read a table without the row
 statement ok
 INSERT INTO lake.t VALUES (1, 10)
 
-foreach name dev kid
+statement ok
+INSERT INTO lake.n VALUES (1)
+
+foreach name col tab wide typed
 
 foreach call ducklake_merge_branch ducklake_rebase_branch
 
 statement error
 CALL {call}('lake', '{name}')
 ----
+<REGEX>:.*attempting to delete from table with index "[12]" - but another transaction has inserted into it.*
+
+endloop
+
+endloop
+
+# snapshot 4 of kept is not of the branch itself any more, so its merge is refused though main never had the column
+statement error
+CALL ducklake_merge_branch('lake', 'kept')
+----
 attempting to delete from table with index "1" - but another transaction has inserted into it
 
+# dev and pair undid what they added themselves
+foreach name dev pair
+
+foreach call ducklake_rebase_branch ducklake_merge_branch
+
+statement ok
+CALL {call}('lake', '{name}')
+
 endloop
 
 endloop
 
-# dev merges with a typed DROP COLUMN in the place of its revert
-statement ok
-CALL ducklake_reset_branch('lake', 'dev', version => 3)
-
-statement ok
-DETACH dev
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
-
-statement ok
-ALTER TABLE dev.t DROP COLUMN k
-
-statement ok
-CALL ducklake_merge_branch('lake', 'dev')
-
-query II
-FROM lake.t
+query III
+SELECT * FROM lake.t, lake.n
 ----
-1	10
+1	10	1
 
-foreach name kid dev lake
+# kid undoes a column of typed, a merge that landed on typed would have to ask what typed wrote since
+statement ok
+CALL ducklake_create_branch('lake', 'kid', from_branch => 'typed', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_revert('kid', 4)
+
+query T
+SELECT changes_made FROM meta.ducklake_branch JOIN meta.ducklake_snapshot_changes USING (branch_id)
+WHERE branch_name = 'kid'
+----
+delete_attempted_on_table:1,altered_table:1
+
+foreach call ducklake_merge_branch ducklake_rebase_branch
+
+statement error
+CALL {call}('lake', 'kid')
+----
+and it has to continue from main
+
+endloop
+
+foreach name kid wide tab col typed kept pair dev lake
 
 statement ok
 DETACH {name}
