@@ -45,7 +45,7 @@ statement ok
 CREATE MACRO lake.m() AS 1
 
 statement ok
-CREATE MACRO lake.same() AS 1
+CREATE MACRO lake.same() AS TABLE VALUES (1)
 
 statement ok
 CREATE SCHEMA lake.a
@@ -99,8 +99,9 @@ CREATE OR REPLACE VIEW lake.v AS SELECT {number} AS p
 statement ok
 CREATE OR REPLACE MACRO lake.m() AS {number}
 
+# a macro that comes back is stored in the words of its printed text
 statement ok
-CREATE OR REPLACE MACRO lake.same() AS {again}
+CREATE OR REPLACE MACRO lake.same() AS TABLE SELECT * FROM (VALUES ({again})) AS valueslist
 
 endloop
 
@@ -156,7 +157,7 @@ ROLLBACK
 
 # the range left one macro as it was, so a later change of it stays
 statement ok
-CREATE OR REPLACE MACRO lake.same() AS 4
+CREATE OR REPLACE MACRO lake.same() AS TABLE VALUES (4)
 
 query TTIII rowsort
 CALL ducklake_revert('lake', 12, end_snapshot => 32)
@@ -173,7 +174,7 @@ s	n	0	0	2
 query TTIIIII
 SELECT (SELECT list(table_name ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'lake'),
        (SELECT list(schema_name ORDER BY schema_name) FROM duckdb_schemas() WHERE database_name = 'lake'),
-       (SELECT p FROM lake.v), lake.same(), (SELECT p FROM lake.a.w), lake.a.n(1), (SELECT count(*) FROM lake.t)
+       (SELECT p FROM lake.v), (FROM lake.same()), (SELECT p FROM lake.a.w), lake.a.n(1), (SELECT count(*) FROM lake.t)
 ----
 [old, t]	[a, main]	1	4	1	2	1
 
@@ -216,7 +217,7 @@ statement ok
 ALTER TABLE lake.t RENAME TO t_old
 
 statement ok
-CREATE TABLE lake.t AS SELECT 5 AS i
+CREATE TABLE lake.t (i INTEGER)
 
 foreach from,to t_old,free t,t_old free,t
 
@@ -234,7 +235,7 @@ CALL ducklake_revert('lake', 47, end_snapshot => 49)
 query TTIII
 CALL ducklake_revert('lake', 45, end_snapshot => 49)
 ----
-main	t_old	0	0	1
+main	t_old	0	0	0
 
 query TI
 SELECT (SELECT list(table_name) FROM duckdb_tables() WHERE database_name = 'lake'), i FROM lake.t

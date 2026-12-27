@@ -165,12 +165,12 @@ SELECT list(i ORDER BY i) FROM lake.t
 ----
 [5, 6, 7, 8, 9, 10, 11, 14, 22]
 
-# a range that created a table and filled it does not drop it over an ALTER since, where a typed DROP TABLE lands
+# a range that created a table and altered it does not drop it over an ALTER since, where a typed DROP TABLE lands
 statement ok
 CREATE TABLE lake.n (i INTEGER)
 
 statement ok
-INSERT INTO lake.n VALUES (1)
+ALTER TABLE lake.n ADD COLUMN c INTEGER
 
 statement ok con1
 BEGIN
@@ -178,7 +178,7 @@ BEGIN
 query TTIII con1
 CALL ducklake_revert('lake', 23, end_snapshot => 24)
 ----
-main	n	0	0	1
+main	n	0	0	0
 
 statement ok con2
 COMMENT ON TABLE lake.n IS 'since'
@@ -186,4 +186,4 @@ COMMENT ON TABLE lake.n IS 'since'
 statement error con1
 COMMIT
 ----
-<REGEX>:.*table with index "3" - but another transaction has altered it\n
+attempting to drop table with index "3" - but another transaction has altered it
