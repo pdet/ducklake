@@ -1,0 +1,57 @@
+# name: test/sql/transaction/immediate_transaction_mode_sqlite_memory.test
+# description: with immediate_transaction_mode a DuckLake works next to a database that allows one transaction at a time
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH ':memory:' AS sqlite_memory (TYPE sqlite)
+
+statement ok
+SET immediate_transaction_mode = true
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/immediate_transaction_mode_sqlite_memory/')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+# the metadata connection of the lake begins no transaction in the SQLite database
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok
+COMMIT
+
+statement ok
+DETACH lake
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+statement ok
+COMMIT
+
+query I
+SELECT i FROM lake.t ORDER BY i
+----
+1
+2
+3

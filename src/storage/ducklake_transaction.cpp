@@ -1047,6 +1047,8 @@ unique_ptr<Connection> DuckLakeTransaction::NewMetadataConnection() {
 	Settings::Set<ErrorsAsJSONSetting>(*result->context, SetScope::SESSION, Value::BOOLEAN(false));
 	// metadata queries compare text byte for byte, which a global SET default_collation would change
 	Settings::Set<DefaultCollationSetting>(*result->context, SetScope::SESSION, Value(""));
+	// a global SET immediate_transaction_mode would open every attached database in the metadata transaction
+	Settings::Set<ImmediateTransactionModeSetting>(*result->context, SetScope::SESSION, Value::BOOLEAN(false));
 	return result;
 }
 

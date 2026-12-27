@@ -1,0 +1,86 @@
+# name: test/sql/transaction/immediate_mode_invalidated_database_commit.test
+# description: With immediate_transaction_mode a commit does not end on another database that was invalidated
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_meta.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other
+
+statement ok
+CREATE TABLE other.x (i INTEGER)
+
+statement ok
+SET immediate_transaction_mode = true
+
+# the transaction of the user opens the lake alone and its commit is sent once
+statement ok con1
+SET SESSION immediate_transaction_mode = false
+
+statement ok con1
+SET ducklake_max_retry_count = 0
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (2)
+
+# a failed checkpoint invalidates the other database
+statement ok con2
+SET auto_checkpoint_skip_wal_threshold = 0
+
+statement ok con2
+SET wal_autocheckpoint_entries = 1
+
+statement ok con2
+SET debug_checkpoint_abort = 'before_truncate'
+
+statement error con2
+INSERT INTO other.x VALUES (1)
+----
+Checkpoint failed for database
+
+statement ok con2
+SET debug_checkpoint_abort = 'none'
+
+statement ok con2
+SET wal_autocheckpoint_entries = 0
+
+statement ok con2
+RESET auto_checkpoint_skip_wal_threshold
+
+statement ok con1
+COMMIT
+
+query I
+SELECT current_setting('immediate_transaction_mode')
+----
+true
+
+statement ok
+SET immediate_transaction_mode = false
+
+statement ok
+DETACH other
+
+# snapshots that insert, files listed, rows, files in the data path
+query IITI
+SELECT (SELECT count(*) FROM dl.snapshots() WHERE changes = {'tables_inserted_into': ['1']}),
+       (SELECT count(*) FROM ducklake_list_files('dl', 't')),
+       (SELECT list(i ORDER BY i) FROM dl.t),
+       (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/**/*.parquet'))
+----
+2	2	[1, 2]	2
