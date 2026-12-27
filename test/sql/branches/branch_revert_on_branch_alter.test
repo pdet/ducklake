@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_revert_on_branch_alter.test
-# description: a revert of an ALTER through an attach of a branch is refused as the ALTER itself is there
+# description: a revert through an attach of a branch undoes an ALTER of main below the fork or of the branch itself there
 # group: [branches]
 
 require ducklake
@@ -40,56 +40,161 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-statement error
+query TTIII
 CALL ducklake_revert('dev', 3)
-----
-<REGEX>:Not implemented Error: A DuckLake attached at a branch does not support schema changes yet\s*
-
-# a created table is refused as well, ahead of the ALTER since that holds its drop back
-statement error
-CALL ducklake_revert('dev', 1)
-----
-<REGEX>:Not implemented Error: A DuckLake attached at a branch does not support schema changes yet\s*
-
-# the call undid the row ahead of the column, nothing of it stays and dev takes the next revert
-query IT
-SELECT i, w FROM dev.t
-----
-3	b
-
-statement ok
-INSERT INTO dev.t VALUES (4, 'c')
-
-query TTIII
-CALL ducklake_revert('dev', 4)
-----
-main	t	0	0	1
-
-query IIT
-SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id > 0
-----
-1	4	inserted_into_table:1
-1	5	deleted_from_table:1
-
-# main undoes the row and the name of the column, dev keeps both
-query TTIII
-CALL ducklake_revert('lake', 3)
 ----
 main	t	0	1	0
 
 query IT
-SELECT i, v FROM lake.t
+SELECT i, v FROM dev.t
 ----
 2	b
 
 query IT
-SELECT i, w FROM dev.t
+SELECT i, w FROM lake.t
 ----
 3	b
 
-# a created view is refused as well, ahead of the comment that holds its drop back
+# commits of dev itself, 5 a row and a NOT NULL, main commits 5 and 6 of its own in between
 statement ok
-CREATE VIEW lake.v AS FROM lake.t
+INSERT INTO lake.t VALUES (50, 'm')
+
+statement ok
+ALTER TABLE lake.t RENAME w TO z
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (5, 'e')
+
+statement ok
+ALTER TABLE dev.t ALTER v SET NOT NULL
+
+statement ok
+ALTER TABLE dev.t ALTER i SET DEFAULT 7
+
+statement ok
+COMMENT ON COLUMN dev.t.v IS 'text'
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, list_sort(string_split(changes_made, ','))::VARCHAR FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 1 ORDER BY ALL
+----
+4	['altered_table:1', 'deleted_from_table:1', 'inserted_into_table:1']
+5	['altered_table:1', 'inserted_into_table:1']
+
+query TTIII
+CALL ducklake_revert('dev', 5)
+----
+main	t	0	0	1
+
+statement ok
+INSERT INTO dev.t (v) VALUES (NULL)
+
+query IT
+SELECT i, v FROM dev.t ORDER BY ALL
+----
+2	b
+NULL	NULL
+
+query T
+SELECT comment FROM duckdb_columns() WHERE database_name = 'dev' AND table_name = 't' AND column_name = 'v'
+----
+NULL
+
+query IT
+SELECT i, z FROM lake.t ORDER BY ALL
+----
+3	b
+50	m
+
+# a merge of kid brings the revert of the ALTER where main did not alter the table since
+statement ok
+CREATE TABLE lake.u (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.u VALUES (1, 'a')
+
+statement ok
+ALTER TABLE lake.u RENAME v TO w
+
+statement ok
+CALL ducklake_create_branch('lake', 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND changes_made = 'altered_table:2'
+----
+9
+
+query TTIII
+CALL ducklake_revert('kid', 9)
+----
+main	u	0	0	0
+
+statement ok
+INSERT INTO kid.u (i, v) VALUES (2, 'b')
+
+statement ok
+CALL ducklake_merge_branch('lake', 'kid')
+
+query IT
+SELECT i, v FROM lake.u ORDER BY ALL
+----
+1	a
+2	b
+
+# a created table and an added column of dev go as on main, unless dev wrote to them since
+statement ok
+CREATE TABLE dev.c AS SELECT 8 AS i
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN k INTEGER
+
+statement ok
+INSERT INTO dev.t (k) VALUES (9)
+
+query II
+SELECT snapshot_id, list_sort(string_split(changes_made, ','))::VARCHAR FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 1 AND snapshot_id > 7 ORDER BY ALL
+----
+8	['created_table:"main"."c"', 'inserted_into_table:3']
+9	['altered_table:1']
+10	['inserted_into_table:1']
+
+statement error
+CALL ducklake_revert('dev', 9)
+----
+it added column "k" of table "t", which holds a value in a row last written by snapshot 10
+
+foreach snapshot 10 9 8
+
+statement ok
+CALL ducklake_revert('dev', {snapshot})
+
+endloop
+
+query T
+SELECT table_name FROM ducklake_table_info('dev')
+----
+t
+
+query IT
+SELECT * FROM dev.t ORDER BY ALL
+----
+2	b
+NULL	NULL
+
+# a created view of main goes from a branch once the comment behind it is undone there, main keeps the view
+statement ok
+CREATE VIEW lake.v AS FROM lake.u
 
 statement ok
 COMMENT ON VIEW lake.v IS 'x'
@@ -102,6 +207,41 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_T
     METADATA_CATALOG 'meta', BRANCH 'other')
 
 statement error
-CALL ducklake_revert('other', 6)
+CALL ducklake_revert('other', 14)
 ----
-<REGEX>:Not implemented Error: A DuckLake attached at a branch does not support schema changes yet\s*
+view "v" was altered, replaced or dropped since
+
+foreach snapshot 15 14
+
+query TTIII
+CALL ducklake_revert('other', {snapshot})
+----
+main	v	0	0	0
+
+endloop
+
+query T
+SELECT database_name FROM duckdb_views() WHERE database_name IN ('lake', 'other') AND view_name = 'v'
+----
+lake
+
+# main undoes both renames and the UPDATE of t, the branch that forked behind them keeps them
+statement ok
+CALL ducklake_revert('lake', 6)
+
+query TTIII
+CALL ducklake_revert('lake', 3)
+----
+main	t	0	1	0
+
+query IT
+SELECT i, v FROM lake.t ORDER BY ALL
+----
+2	b
+50	m
+
+query IT
+SELECT i, z FROM other.t ORDER BY ALL
+----
+3	b
+50	m

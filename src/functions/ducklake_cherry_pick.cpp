@@ -1257,10 +1257,6 @@ static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTr
 		    StringUtil::Format("%s exchanged table names, which a revert does not undo yet%s", CommitText(commit),
 		                       no_alter ? "" : ", ALTER TABLE .. RENAME TO does by way of a third name"));
 	}
-	if ((!names.empty() || no_alter) && catalog.OnBranch()) {
-		// told ahead of what holds a drop back, else a person undoes rows of the branch for nothing
-		catalog.ThrowUnsupportedOnBranch("schema changes");
-	}
 	vector<unique_ptr<LogicalOperator>> steps;
 	// a renamed table can take its name back from a view
 	PlanEntryDrops(binder, commit, previous_tables, tables.GetTableIdMap(), steps);

@@ -1,0 +1,98 @@
+# name: test/sql/branches/branch_revert_on_branch_added_column.test
+# description: a branch that undid an added column neither merges nor rebases beside a row that main wrote since
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+# snapshot 2 of main adds a column, two branches continue from there
+statement ok
+ALTER TABLE lake.t ADD COLUMN v INTEGER
+
+foreach name dev kid
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# snapshot 3 of dev adds a column of its own, dev undoes that one and kid the one of main
+statement ok
+ALTER TABLE dev.t ADD COLUMN k INTEGER
+
+foreach name,snapshot dev,3 kid,2
+
+query TTIII
+CALL ducklake_revert('{name}', {snapshot})
+----
+main	t	0	0	0
+
+endloop
+
+# the check ahead of the drop counts as a delete that the branch tried
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id > 0 ORDER BY ALL
+----
+1	3	altered_table:1
+1	4	delete_attempted_on_table:1,altered_table:1
+2	3	delete_attempted_on_table:1,altered_table:1
+
+# a merge of kid would lose the value that main writes, dev is refused as well though main never had its column
+statement ok
+INSERT INTO lake.t VALUES (1, 10)
+
+foreach name dev kid
+
+foreach call ducklake_merge_branch ducklake_rebase_branch
+
+statement error
+CALL {call}('lake', '{name}')
+----
+attempting to delete from table with index "1" - but another transaction has inserted into it
+
+endloop
+
+endloop
+
+# dev merges with a typed DROP COLUMN in the place of its revert
+statement ok
+CALL ducklake_reset_branch('lake', 'dev', version => 3)
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE dev.t DROP COLUMN k
+
+statement ok
+CALL ducklake_merge_branch('lake', 'dev')
+
+query II
+FROM lake.t
+----
+1	10
+
+foreach name kid dev lake
+
+statement ok
+DETACH {name}
+
+endloop
