@@ -1978,7 +1978,7 @@ bool DuckLakeReadHead::SharesCommit(const DuckLakeReadHead &other, idx_t shared_
 	       Value::NotDistinctFrom(entry->second, other_entry->second);
 }
 
-idx_t DuckLakeCatalog::SetLastReadHead(DuckLakeReadHead head) {
+idx_t DuckLakeCatalog::SetLastReadHead(DuckLakeMetadataManager &metadata_manager, DuckLakeReadHead head) {
 	lock_guard<mutex> guard(last_read_head_lock);
 	auto &last_head = last_read_head;
 	if (head.read_time.end <= last_head.read_time.begin) {
@@ -1992,6 +1992,10 @@ idx_t DuckLakeCatalog::SetLastReadHead(DuckLakeReadHead head) {
 	auto shared_snapshot = overtaken ? head.snapshot_id : last_head.snapshot_id;
 	if (!shared_snapshot.IsValid() || !last_head.SharesCommit(head, shared_snapshot.GetIndex())) {
 		// a catalog that was put back to a backup gives the ids of its lost snapshots to other commits
+		if (last_head.snapshot_id.IsValid()) {
+			// a scanner that caches the metadata tables can hold an inlined data table under the columns it had
+			metadata_manager.ClearCache();
+		}
 		ForgetLoadedCatalog(head.read_time.end);
 	} else if (below_last) {
 		return catalog_generation;

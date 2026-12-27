@@ -1,0 +1,98 @@
+# name: test/sql/concurrent/head_read_lost_inlined_table_postgres.test
+# description: An inlined data table that the catalog lost can come back with another type under the same name
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS head_read_types CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'head_read_types', METADATA_CATALOG 'meta_other', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE other.t (i INTEGER)
+
+statement ok
+INSERT INTO other.t VALUES (1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'head_read_types', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CALL postgres_execute('pg', 'DO $b$
+DECLARE
+    name TEXT;
+BEGIN
+    DROP SCHEMA IF EXISTS head_read_types_backup CASCADE;
+    CREATE SCHEMA head_read_types_backup;
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''head_read_types'' LOOP
+        EXECUTE format(''CREATE TABLE head_read_types_backup.%I AS TABLE head_read_types.%I'', name, name);
+    END LOOP;
+END $b$')
+
+# the catalog loses this commit, both attaches read the inlined data table that it made
+statement ok
+ALTER TABLE other.t ADD COLUMN j BIGINT
+
+statement ok
+INSERT INTO other.t VALUES (2, 20)
+
+query II
+FROM dl.t ORDER BY i
+----
+1	NULL
+2	20
+
+statement ok
+CALL postgres_execute('pg', 'DO $p$
+DECLARE
+    name TEXT;
+BEGIN
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''head_read_types'' LOOP
+        EXECUTE format(''DELETE FROM head_read_types.%I'', name);
+    END LOOP;
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''head_read_types_backup'' LOOP
+        EXECUTE format(''INSERT INTO head_read_types.%I TABLE head_read_types_backup.%I'', name, name);
+    END LOOP;
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''head_read_types''
+            AND tablename NOT IN (SELECT tablename FROM pg_tables WHERE schemaname = ''head_read_types_backup'') LOOP
+        EXECUTE format(''DROP TABLE head_read_types.%I'', name);
+    END LOOP;
+END $p$')
+
+statement ok
+ALTER TABLE other.t ADD COLUMN j DOUBLE
+
+statement ok
+INSERT INTO other.t VALUES (2, 2.5)
+
+query II
+FROM dl.t ORDER BY i
+----
+1	NULL
+2	2.5
+
+statement ok
+UPDATE dl.t SET j = j + 1
+
+query II
+FROM other.t ORDER BY i
+----
+1	NULL
+2	3.5

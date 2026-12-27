@@ -9619,7 +9619,7 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 		throw InvalidInputException("No snapshot found in DuckLake");
 	}
 	head.snapshot_id = snapshot->snapshot_id;
-	head_generation = catalog.SetLastReadHead(std::move(head));
+	head_generation = catalog.SetLastReadHead(*this, std::move(head));
 	auto attached_version = DuckLakeVersionToString(transaction.GetCatalog().GetDuckLakeVersion());
 	if (!catalog_version.empty() && catalog_version != attached_version) {
 		throw InvalidInputException("The catalog was migrated by another connection from version %s to %s, reattach "

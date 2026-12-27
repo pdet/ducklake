@@ -42,6 +42,7 @@ struct DuckLakeGlobalStatsInfo;
 class DuckLakeCatalog;
 class ColumnList;
 class DuckLakeFieldData;
+class DuckLakeMetadataManager;
 struct DuckLakeFileListEntry;
 struct DuckLakeConfigOption;
 struct DuckLakeConfigOptionUndo;
@@ -417,7 +418,7 @@ public:
 	DuckLakeReadHead LastReadHead() const;
 	//! Keeps the head unless a newer one is known, and forgets what was loaded when it is the head of another catalog.
 	//! Returns the generation of its catalog.
-	idx_t SetLastReadHead(DuckLakeReadHead head);
+	idx_t SetLastReadHead(DuckLakeMetadataManager &metadata_manager, DuckLakeReadHead head);
 	//! The end of the read that found the catalog whose contents this DuckLake keeps
 	idx_t CatalogGeneration() const {
 		return catalog_generation;
