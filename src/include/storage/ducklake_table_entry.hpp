@@ -201,6 +201,9 @@ public:
 	static string ResolveSkippedStatsColumns(const ColumnList &columns, const DuckLakeFieldData &field_data,
 	                                         optional_ptr<const DuckLakePartition> partition_data,
 	                                         const Identifier &table_name, const Value &val);
+	//! Evaluates the expressions of table options, which can bind a view
+	static case_insensitive_map_t<unique_ptr<ParsedExpression>>
+	EvaluateTableOptions(ClientContext &context, const case_insensitive_map_t<unique_ptr<ParsedExpression>> &options);
 	//! Validates table options and normalizes their values
 	static map<string, string> ParseTableOptions(ClientContext &context, DuckLakeCatalog &catalog,
 	                                             const case_insensitive_map_t<unique_ptr<ParsedExpression>> &options,

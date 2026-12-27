@@ -259,20 +259,59 @@ SELECT comment FROM duckdb_columns() WHERE database_name = 'lake' AND table_name
 ----
 comment
 
-# neither do the bindings of two views that each flush the DuckLake of the other
+# neither do the bindings of two views that each flush the DuckLake of the other, or of one view in a table option
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_other_files')
 
 statement ok
-CREATE VIEW lake.flushes_other AS SELECT rows_flushed
-FROM range(CASE WHEN sleep_ms(300) IS NULL THEN 1 ELSE 1 END), ducklake_flush_inlined_data('other')
+CREATE TEMP SEQUENCE bound_0
 
 statement ok
-CREATE VIEW other.flushes_lake AS SELECT rows_flushed
-FROM range(CASE WHEN sleep_ms(300) IS NULL THEN 1 ELSE 1 END), ducklake_flush_inlined_data('lake', table_name => 'new_00')
+CREATE TEMP SEQUENCE bound_1
+
+# a connection that binds a view waits until the other one binds a view too
+statement ok
+CREATE TEMP MACRO meet(own, other) AS CASE WHEN nextval(own) > 0 THEN CASE WHEN list_reduce(range(3000), lambda a, b:
+    CASE WHEN currval(other) > 1 THEN 1 WHEN sleep_ms(10) IS NULL THEN 0 END) = 1 THEN 1
+    ELSE error('the other connection does not bind a view') END END
+
+statement ok
+CREATE TEMP MACRO other_binds() AS
+    CASE getvariable('me') WHEN 0 THEN meet('bound_0', 'bound_1') WHEN 1 THEN meet('bound_1', 'bound_0') ELSE 1 END
+
+statement ok
+CREATE VIEW lake.flushes_other AS SELECT rows_flushed
+FROM range(other_binds()), ducklake_flush_inlined_data('other')
+
+foreach db other lake
+
+statement ok
+CREATE VIEW {db}.flushes_lake AS SELECT rows_flushed
+FROM range(other_binds()), ducklake_flush_inlined_data('lake', table_name => 'new_00')
+
+endloop
+
+statement ok
+CREATE TEMP MACRO option_value(x BIGINT) AS 7
+
+foreach scene views alter create
+
+statement ok
+CREATE OR REPLACE TEMP SEQUENCE bound_0
+
+statement ok
+CREATE OR REPLACE TEMP SEQUENCE bound_1
+
+query II
+SELECT nextval('bound_0'), nextval('bound_1')
+----
+1	1
 
 statement ok
 BEGIN
+
+statement ok
+CREATE TABLE lake.unbound_{scene} (i INTEGER)
 
 statement ok
 SET VARIABLE txid = [share_transaction()]
@@ -284,15 +323,34 @@ concurrentloop threadid 0 2
 statement ok
 JOIN TRANSACTION '{txid}'
 
-onlyif threadid=0
+statement ok
+SET VARIABLE me = {threadid}
+
+onlyif scene=views&&threadid=0
 query I
 SELECT name FROM pragma_table_info('lake.flushes_other')
 ----
 rows_flushed
 
-onlyif threadid=1
+onlyif scene=alter&&threadid=0
+statement ok
+ALTER TABLE lake.unbound_views SET (data_inlining_row_limit = option_value((SELECT count(*) FROM lake.flushes_lake)))
+
+onlyif scene=create&&threadid=0
+statement ok
+CREATE TABLE lake.created_with_option (i INTEGER)
+WITH (data_inlining_row_limit = option_value((SELECT count(*) FROM lake.flushes_lake)))
+
+onlyif scene=views&&threadid=1
 query I
 SELECT name FROM pragma_table_info('other.flushes_lake')
+----
+rows_flushed
+
+skipif scene=views
+onlyif threadid=1
+query I
+SELECT name FROM pragma_table_info('lake.flushes_lake')
 ----
 rows_flushed
 
@@ -305,6 +363,15 @@ endloop
 
 statement ok
 COMMIT
+
+endloop
+
+query II
+SELECT scope_entry, value FROM ducklake_options('lake')
+WHERE option_name = 'data_inlining_row_limit' AND scope = 'TABLE' ORDER BY ALL
+----
+main.created_with_option	7
+main.unbound_views	7
 
 # a table is changed and dropped behind its flush or while the flush runs, the version before keeps its rows
 foreach scene flushed flush

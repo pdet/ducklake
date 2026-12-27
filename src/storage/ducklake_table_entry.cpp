@@ -1458,6 +1458,23 @@ void DuckLakeTableEntry::SetTableOptions(map<string, string> options) {
 	table_options = std::move(options);
 }
 
+static Value EvaluateTableOption(ClientContext &context, const ParsedExpression &option) {
+	auto binder = Binder::CreateBinder(context);
+	ConstantBinder constant_binder(*binder, context, "table option");
+	return ExpressionExecutor::EvaluateScalar(context, *constant_binder.Bind(option), true);
+}
+
+case_insensitive_map_t<unique_ptr<ParsedExpression>>
+DuckLakeTableEntry::EvaluateTableOptions(ClientContext &context,
+                                         const case_insensitive_map_t<unique_ptr<ParsedExpression>> &options) {
+	case_insensitive_map_t<unique_ptr<ParsedExpression>> result;
+	for (auto &entry : options) {
+		auto value = entry.second ? EvaluateTableOption(context, *entry.second) : Value();
+		result[entry.first] = ConstantExpression::FromValue(value);
+	}
+	return result;
+}
+
 map<string, string>
 DuckLakeTableEntry::ParseTableOptions(ClientContext &context, DuckLakeCatalog &catalog,
                                       const case_insensitive_map_t<unique_ptr<ParsedExpression>> &options,
@@ -1469,9 +1486,7 @@ DuckLakeTableEntry::ParseTableOptions(ClientContext &context, DuckLakeCatalog &c
 		auto option = StringUtil::Lower(entry.first);
 		Value value;
 		if (entry.second) {
-			auto binder = Binder::CreateBinder(context);
-			ConstantBinder constant_binder(*binder, context, "table option");
-			value = ExpressionExecutor::EvaluateScalar(context, *constant_binder.Bind(*entry.second), true);
+			value = EvaluateTableOption(context, *entry.second);
 		}
 		if (value.IsNull()) {
 			throw BinderException("Table option \"%s\" requires a value", entry.first);
