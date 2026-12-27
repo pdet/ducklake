@@ -64,6 +64,25 @@ SELECT id FROM first_lake.t
 ----
 3
 
+# also one that replaced the metadata database of a DuckLake
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/name_taken_third.db' AS third_lake (
+	DATA_PATH '{TEST_DIR}/name_taken_third/', METADATA_CATALOG 'third_meta')
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/name_taken_first.db' AS third_meta (
+	METADATA_CATALOG '__ducklake_metadata_first_lake')
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/name_taken_third.db' AS third_too (METADATA_CATALOG 'third_meta')
+----
+is the name of another attached database
+
+query I
+SELECT id FROM third_meta.t
+----
+3
+
 # the default name of the metadata catalog
 statement ok
 ATTACH ':memory:' AS __ducklake_metadata_lake_d
