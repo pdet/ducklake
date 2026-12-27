@@ -1,0 +1,46 @@
+# name: test/sql/rest/rest_topn_beside_merge.test
+# description: a top n over REST reads the files it was planned with while another connection merges them
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS lake
+
+include test/template/topn_beside_merge.test_template
+
+# with one thread and no read-ahead a scan opens a file only when it is done with the one before
+statement ok
+SET threads = 1
+
+statement ok
+SET read_ahead_depth = 0
+
+foreach first,last 100,140 200,240
+
+statement ok
+INSERT INTO lake.t SELECT range, range, 'w' || range, NULL FROM range({first}, {last})
+
+endloop
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE i = 139
+
+# the filter rules out the last file and the top n the merged ones, so each of its two scans reads one file
+query IIII
+SELECT * FROM lake.t WHERE v < 150 ORDER BY v DESC LIMIT 1
+----
+138	138	w138	NULL
+
+query II
+EXPLAIN ANALYZE SELECT * FROM lake.t WHERE v < 150 ORDER BY v DESC LIMIT 1
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1 .*Total Files Read: 1 .*
+
+statement ok
+ROLLBACK
+
+include test/template/rest_teardown.test_template

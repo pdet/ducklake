@@ -1,0 +1,88 @@
+# A top n whose files another connection flushes and merges between the plan and the scans, needs lake
+
+# the log carries the signals between the two connections
+statement ok
+CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
+
+# logs the wait, then returns true once the event is in the log and fails after a minute
+statement ok
+CREATE MACRO wait_for(event) AS (
+    WITH RECURSIVE wait(happened, tick, z) AS (
+        SELECT false, 0, write_log('waits for ' || event)::VARCHAR
+        UNION ALL
+        SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = event), tick + 1, sleep_ms(10)::VARCHAR
+        FROM wait
+        WHERE NOT happened AND tick < 6000
+    )
+    SELECT CASE WHEN bool_or(happened) THEN true ELSE error('never ' || event) END FROM wait)
+
+statement ok
+CREATE TABLE lake.gate (is_open BOOLEAN)
+
+foreach maintenance flush_inlined_data merge_adjacent_files
+
+statement ok
+CREATE OR REPLACE TABLE lake.t (i INTEGER, v INTEGER, w VARCHAR)
+
+# two files, and ten rows that are inlined where the attach allows it
+foreach first,last 0,40 40,90 90,100
+
+statement ok
+INSERT INTO lake.t SELECT range, range, 'w' || range FROM range({first}, {last})
+
+endloop
+
+# the flush drops the inlined table of the columns before
+statement ok
+ALTER TABLE lake.t ADD COLUMN x INTEGER
+
+# the scans of the statement start behind its WITH clause, which waits for the other connection
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+INSERT INTO lake.t VALUES (1000, 97, 'own', 1)
+
+onlyif threadid=0
+statement ok
+DELETE FROM lake.t WHERE i IN (5, 96)
+
+onlyif threadid=0
+query IIII
+WITH waits AS (INSERT INTO lake.gate SELECT wait_for('{maintenance} done'))
+SELECT count(*), sum(v), min(v), sum(length(w)) FROM (SELECT * FROM lake.t ORDER BY v DESC LIMIT 20)
+UNION ALL
+SELECT count(*), sum(v), min(v), sum(length(w)) FROM (SELECT * FROM lake.t WHERE v < 98 ORDER BY i LIMIT 20)
+----
+20	1791	80	60
+20	205	0	51
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+onlyif threadid=1
+query I
+SELECT wait_for('waits for {maintenance} done')
+----
+true
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_{maintenance}('lake')
+
+onlyif threadid=1
+statement ok
+SELECT write_log('{maintenance} done')
+
+endloop
+
+endloop

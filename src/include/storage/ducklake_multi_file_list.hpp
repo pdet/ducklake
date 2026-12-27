@@ -84,6 +84,8 @@ private:
 	vector<DuckLakeFileListEntry>
 	ReadCommittedFiles(DuckLakeTransaction &transaction,
 	                   identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows) const;
+	//! Keep to the files and inlined rows that the optimizer listed when the new list names other files
+	void KeepPlannedFiles(DuckLakeMetadataManager &metadata_manager) const;
 	//! Read the files of the insertions or deletions between the snapshots of the scan
 	void GetTableChanges() const;
 	//! The columns that the scan reads, null if they are not known
@@ -157,6 +159,8 @@ private:
 	mutable vector<DuckLakeDeleteScanEntry> delete_scans;
 	//! Filter pushdown information
 	unique_ptr<FilterPushdownInfo> filter_info;
+	//! The list that the optimizer read for this scan and the scan it is joined with, unset if it read none
+	optional_ptr<const DuckLakeMultiFileList> planned_list;
 };
 
 } // namespace duckdb

@@ -227,7 +227,11 @@ DuckLakeMultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &dynam
 
 	// the scan starts here, each iteration of a recursion takes its list from this one
 	RefreshLocalData(context);
-	return CopyWithFilters(std::move(pushdown_info));
+	auto result = CopyWithFilters(std::move(pushdown_info));
+	if (read_file_list) {
+		result->planned_list = this;
+	}
+	return std::move(result);
 }
 
 template <class FUNC>
@@ -800,6 +804,39 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 	                           read_info.table.name);
 }
 
+void DuckLakeMultiFileList::KeepPlannedFiles(DuckLakeMetadataManager &metadata_manager) const {
+	if (!planned_list || !metadata_manager.ShowsConcurrentCommits()) {
+		return;
+	}
+	auto &planned_files = planned_list->GetFiles();
+	unordered_set<idx_t> planned_ids;
+	for (auto &entry : planned_files) {
+		if (entry.file_id.IsValid()) {
+			planned_ids.insert(entry.file_id.index);
+		}
+	}
+	// the inlined data tables stay behind the new files
+	auto new_files = std::stable_partition(files.begin(), files.end(), [&](const DuckLakeFileListEntry &entry) {
+		return planned_ids.count(entry.file_id.index) > 0;
+	});
+	if (NumericCast<idx_t>(files.end() - new_files) == inlined_data_tables.size()) {
+		return;
+	}
+	// a merge takes planned files out of the new list, which then does not tell which of them the filters rule out
+	bool merged = NumericCast<idx_t>(new_files - files.begin()) < planned_ids.size();
+	if (!merged && !metadata_manager.CommitsEachStatement()) {
+		// a flush moved the inlined rows that are read after the list to its new file
+		return;
+	}
+	files.erase(merged ? files.begin() : new_files, files.end());
+	for (auto &entry : planned_files) {
+		if (entry.data_type == DuckLakeDataType::INLINED_DATA || (merged && entry.file_id.IsValid())) {
+			files.push_back(entry);
+		}
+	}
+	inlined_data_tables = planned_list->inlined_data_tables;
+}
+
 void DuckLakeMultiFileList::GetFilesForTable() const {
 	auto transaction_ref = read_info.GetTransaction();
 	auto &transaction = *transaction_ref;
@@ -822,6 +859,7 @@ void DuckLakeMultiFileList::GetFilesForTable() const {
 		}
 		files.push_back(std::move(file_entry));
 	}
+	KeepPlannedFiles(transaction.GetMetadataManager());
 	AddLocalEntries(transaction);
 }
 

@@ -1,0 +1,51 @@
+# name: test/sql/compaction/topn_beside_merge_read_committed_postgres.test
+# description: a top n at READ COMMITTED reads the files it was planned with while another connection merges them
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 5)
+
+include test/template/topn_beside_merge.test_template
+
+# the scans read the inlined rows behind their lists, so rows that a flush moves are read from its file
+statement ok
+INSERT INTO lake.t SELECT range, range, 'w' || range, NULL FROM range(100, 105)
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query IIII
+WITH waits AS (INSERT INTO lake.gate SELECT wait_for('rows moved'))
+SELECT * FROM lake.t WHERE v < 104 ORDER BY i DESC LIMIT 2
+----
+103	103	w103	NULL
+102	102	w102	NULL
+
+onlyif threadid=1
+query I
+SELECT wait_for('waits for rows moved')
+----
+true
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+onlyif threadid=1
+statement ok
+SELECT write_log('rows moved')
+
+endloop

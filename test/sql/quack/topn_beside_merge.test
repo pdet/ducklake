@@ -1,0 +1,19 @@
+# name: test/sql/quack/topn_beside_merge.test
+# description: a top n on Quack reads the files and inlined rows it was planned with while another connection moves them
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+include test/template/topn_beside_merge.test_template
