@@ -325,8 +325,11 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateViewExtended(CatalogTransa
 	if (info.security_type == ViewSecurityType::SECURE_VIEW) {
 		throw NotImplementedException("DuckLake does not support secure views");
 	}
-	StripCatalogFromPivots(*info.query->node, ParentCatalog().GetName());
-	auto query_sql = info.query->ToString();
+	if (info.query) {
+		StripCatalogFromPivots(*info.query->node, ParentCatalog().GetName());
+	}
+	// a view that a revert brings back has the text of its query alone
+	auto query_sql = info.query ? info.query->ToString() : info.sql;
 	if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
 		auto existing_entry = GetEntry(transaction, CatalogType::VIEW_ENTRY, info.GetViewName());
 		// a definition that depends on the view is rejected by the conflict handling below

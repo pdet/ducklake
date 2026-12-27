@@ -81,9 +81,16 @@ public:
 	void TryDropSchema(CatalogTransaction transaction, bool cascade);
 
 	static bool CatalogTypeIsSupported(CatalogType type);
+	DuckLakeCatalogSet &GetCatalogSet(CatalogType type);
+	//! Marks a macro that has an implementation DuckDB cannot call
+	void SetIncomplete(const CatalogEntry &macro) {
+		incomplete_macros.insert(macro.oid);
+	}
+	static bool IsIncomplete(const CatalogEntry &macro) {
+		return macro.ParentSchema().Cast<DuckLakeSchemaEntry>().incomplete_macros.count(macro.oid) > 0;
+	}
 
 private:
-	DuckLakeCatalogSet &GetCatalogSet(CatalogType type);
 	bool HandleCreateConflict(CatalogTransaction transaction, CatalogType type, const Identifier &name,
 	                          CreateInfo &info);
 
@@ -99,6 +106,7 @@ private:
 	DuckLakeCatalogSet tables;
 	DuckLakeCatalogSet scalar_macros;
 	DuckLakeCatalogSet table_macros;
+	unordered_set<idx_t> incomplete_macros;
 	mutex default_function_lock;
 	identifier_map_t<unique_ptr<CatalogEntry>> default_function_map;
 };

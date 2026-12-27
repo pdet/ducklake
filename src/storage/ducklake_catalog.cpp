@@ -788,8 +788,8 @@ unique_ptr<CreateMacroInfo> CreateMacroInfoFromDucklake(ClientContext &context, 
 	return macro_info;
 }
 
-//! Keeps the implementations of DuckDB or installs an error placeholder
-static void KeepCallableImplementations(DuckLakeMacroInfo &macro) {
+//! Keeps the implementations of DuckDB or installs an error placeholder, returns whether one is left out
+static bool KeepCallableImplementations(DuckLakeMacroInfo &macro) {
 	vector<DuckLakeMacroImplementation> callable;
 	set<string> uncallable;
 	// scalar for a macro of types that DuckDB does not have, its schema is not empty
@@ -822,6 +822,7 @@ static void KeepCallableImplementations(DuckLakeMacroInfo &macro) {
 			failing.parameters.push_back(std::move(optional_param));
 		}
 	}
+	bool is_incomplete = callable.empty() || callable.size() < macro.implementations.size();
 	if (callable.empty()) {
 		auto message = StringUtil::Format("Macro %s has no implementation that DuckDB can call, the catalog has %s",
 		                                  SQLIdentifier::ToString(macro.macro_name.GetIdentifierName()),
@@ -837,6 +838,7 @@ static void KeepCallableImplementations(DuckLakeMacroInfo &macro) {
 		callable.push_back(std::move(failing));
 	}
 	macro.implementations = std::move(callable);
+	return is_incomplete;
 }
 
 static void SplitTags(const vector<DuckLakeTag> &tags, Value &comment,
@@ -1046,7 +1048,7 @@ DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLak
 		if (!schema) {
 			continue;
 		}
-		KeepCallableImplementations(macro);
+		bool is_incomplete = KeepCallableImplementations(macro);
 		auto &schema_entry = *schema;
 		// the loaded schema is cached for all connections, so the default values are cast on the metadata connection
 		auto create_macro = CreateMacroInfoFromDucklake(*transaction.GetConnection().context, macro, schema_entry.name);
@@ -1059,6 +1061,9 @@ DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLak
 			    make_uniq<DuckLakeTableMacroEntry>(*this, schema_entry, *create_macro, macro.macro_id);
 		}
 		AssignStableOid(*macro_catalog_entry, macro.macro_id.index);
+		if (is_incomplete) {
+			schema_entry.SetIncomplete(*macro_catalog_entry);
+		}
 		schema_set->AddEntry(schema_entry, macro.macro_id, std::move(macro_catalog_entry));
 	}
 

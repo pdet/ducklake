@@ -167,7 +167,8 @@ vector<ParsedChange> ParseChangesList(const string &changes_made) {
 
 } // namespace
 
-bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, bool inlined_rows, string &entry) {
+bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, bool inlined_rows, bool revert_kinds,
+                                                    string &entry) {
 	// an entry ends at an unquoted comma, its kind is compared by name since a newer build can have written others
 	idx_t pos = 0;
 	while (pos < changes_made.size()) {
@@ -177,7 +178,15 @@ bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, 
 		    !StringUtil::StartsWith(entry, "delete_attempted_on_table:") &&
 		    !StringUtil::StartsWith(entry, "altered_table:") && !StringUtil::StartsWith(entry, "created_table:") &&
 		    !(inlined_rows &&
-		      (StringUtil::StartsWith(entry, "inlined_insert:") || StringUtil::StartsWith(entry, "inlined_delete:")))) {
+		      (StringUtil::StartsWith(entry, "inlined_insert:") || StringUtil::StartsWith(entry, "inlined_delete:"))) &&
+		    !(revert_kinds &&
+		      (StringUtil::StartsWith(entry, "created_view:") || StringUtil::StartsWith(entry, "altered_view:") ||
+		       StringUtil::StartsWith(entry, "dropped_view:") || StringUtil::StartsWith(entry, "created_schema:") ||
+		       StringUtil::StartsWith(entry, "dropped_schema:") ||
+		       StringUtil::StartsWith(entry, "created_scalar_macro:") ||
+		       StringUtil::StartsWith(entry, "created_table_macro:") ||
+		       StringUtil::StartsWith(entry, "dropped_scalar_macro:") ||
+		       StringUtil::StartsWith(entry, "dropped_table_macro:")))) {
 			return true;
 		}
 		pos++;
