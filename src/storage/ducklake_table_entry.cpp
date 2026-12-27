@@ -602,12 +602,6 @@ static DuckLakePartitionField GetPartitionField(const DuckLakeCatalog &ducklake_
 	return field;
 }
 
-//! Whether a partition or sort spec has the requested fields, no spec being the same as no fields
-template <class SPEC>
-static bool FieldsMatch(optional_ptr<SPEC> current, const SPEC &requested) {
-	return current ? current->fields == requested.fields : requested.fields.empty();
-}
-
 unique_ptr<DuckLakePartition>
 DuckLakeTableEntry::BuildPartitionData(ClientContext &context, DuckLakeTransaction &transaction,
                                        const ColumnList &columns, DuckLakeFieldData &field_data,

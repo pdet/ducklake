@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_revert_alter_rows.test
-# description: a revert of a commit that changed rows and altered tables undoes the rows first, then the ALTERs
+# description: a revert of a commit that changed rows and altered tables undoes both
 # group: [branches]
 
 require ducklake
@@ -20,7 +20,7 @@ CREATE TABLE lake.t (i INTEGER NOT NULL, v VARCHAR)
 statement ok
 INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c')
 
-# snapshot 3 renames a column between rows that it writes, updates and deletes, it takes NULLs in the other one
+# snapshot 3 renames a column between rows that it writes, updates and deletes, sets both keys on it and lets i be NULL
 statement ok
 BEGIN
 
@@ -29,6 +29,12 @@ INSERT INTO lake.t VALUES (4, 'd')
 
 statement ok
 ALTER TABLE lake.t RENAME COLUMN v TO w
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (w)
+
+statement ok
+ALTER TABLE lake.t SET SORTED BY (w)
 
 statement ok
 ALTER TABLE lake.t ALTER i DROP NOT NULL
@@ -73,6 +79,19 @@ query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 5
 ----
 inserted_into_table:1,deleted_from_table:1,altered_table:1
+
+# the call ends both keys, its two files have the partition key of snapshot 3
+query II
+SELECT p.end_snapshot, s.end_snapshot FROM meta.ducklake_partition_visibility p, meta.ducklake_sort_visibility s
+----
+5	5
+
+query I
+SELECT f.partition_id = k.partition_id FROM meta.ducklake_partition_column k, meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE v.snapshot_id = 5 AND NOT v.is_delete
+----
+true
+true
 
 # a revert of that revert writes the NULLs of snapshot 3 again, ahead of the ALTER that takes them
 statement ok
@@ -146,7 +165,7 @@ CALL ducklake_revert('lake', 11)
 ----
 Cannot revert snapshot 11 of branch "main": it changed no rows
 
-# snapshot 12 fills an old column and two of three new ones and sets them NOT NULL, a column of another table as well
+# snapshot 12 fills an old column and two of three new ones and sets them NOT NULL, another table's behind a DELETE
 statement ok
 BEGIN
 
@@ -175,7 +194,7 @@ statement ok
 ALTER TABLE lake.t ALTER i SET NOT NULL
 
 statement ok
-UPDATE lake.n SET i = 7
+DELETE FROM lake.n
 
 statement ok
 ALTER TABLE lake.n ALTER i SET NOT NULL
@@ -186,7 +205,7 @@ COMMIT
 query TTIII rowsort
 CALL ducklake_revert('lake', 12)
 ----
-main	n	0	1	0
+main	n	1	0	0
 main	t	1	4	0
 
 query I

@@ -27,7 +27,7 @@ CREATE VIEW lake.s.v AS SELECT 1 AS i
 statement ok
 COMMIT
 
-# what else a schema holds is told by its name, main's text would ask for a DROP SCHEMA .. CASCADE
+# what else a schema holds is told by kind and name, main's text would ask for a DROP SCHEMA .. CASCADE
 foreach held table view macro table_macro schema
 
 statement ok
@@ -35,28 +35,28 @@ BEGIN
 
 onlyif held=table
 statement ok
-CREATE TABLE lake.s.later (i INTEGER)
+CREATE TABLE lake.s."{held}" (i INTEGER)
 
 onlyif held=view
 statement ok
-CREATE VIEW lake.s.later AS SELECT 1 AS i
+CREATE VIEW lake.s."{held}" AS SELECT 1 AS i
 
 onlyif held=macro
 statement ok
-CREATE MACRO lake.s.later() AS 1
+CREATE MACRO lake.s."{held}"() AS 1
 
 onlyif held=table_macro
 statement ok
-CREATE MACRO lake.s.later() AS TABLE SELECT 1 AS i
+CREATE MACRO lake.s."{held}"() AS TABLE SELECT 1 AS i
 
 onlyif held=schema
 statement ok
-CREATE SCHEMA lake.s.later
+CREATE SCHEMA lake.s."{held}"
 
 statement error
 CALL ducklake_revert('lake', 1)
 ----
-<REGEX>:.*it created schema "s", which holds (table|view|macro function|table macro function|schema) "later"\n.*
+<REGEX>:.*schema "s", which holds (table "table"|view "view"|macro function "macro"|table macro function "table_macro"|schema "schema")\n.*
 
 statement ok
 ROLLBACK
@@ -229,7 +229,56 @@ CALL ducklake_revert('lake', 19)
 ----
 <REGEX>:.*it exchanged table names, which a revert does not undo yet\n.*
 
-# snapshots 20 to 23 create a view in a schema, replace it twice and drop it, the third view differs from the first in
+# snapshot 20 copies a view with its comment, another comment or one on either column holds the call back
+statement ok
+CREATE VIEW memory.w AS SELECT 1 AS i, 2 AS j
+
+statement ok
+COMMENT ON VIEW memory.w IS 'came along'
+
+statement ok
+COPY FROM DATABASE memory TO lake
+
+statement ok
+COMMENT ON VIEW lake.w IS 'since'
+
+statement error
+CALL ducklake_revert('lake', 20)
+----
+view "w" was altered, replaced or dropped since
+
+statement ok
+COMMENT ON VIEW lake.w IS 'came along'
+
+statement ok
+COMMENT ON COLUMN lake.w.i IS 'since'
+
+statement ok
+COMMENT ON COLUMN lake.w.j IS 'since'
+
+statement ok
+COMMENT ON COLUMN lake.w.i IS NULL
+
+statement error
+CALL ducklake_revert('lake', 20)
+----
+view "w" was altered, replaced or dropped since
+
+statement ok
+COMMENT ON COLUMN lake.w.j IS NULL
+
+statement ok
+CALL ducklake_revert('lake', 20)
+
+statement ok
+CREATE TABLE lake.w (i INTEGER)
+
+statement error
+CALL ducklake_revert('lake', 20)
+----
+view "w" was altered, replaced or dropped since, another entry has its name
+
+# snapshots 29 to 32 create a view in a schema, replace it twice and drop it, the third view differs from the first in
 # the name of its column alone and from the second in the case of a letter of its query alone
 statement ok
 CREATE VIEW lake.q.w AS VALUES ('W')
@@ -240,7 +289,7 @@ CREATE OR REPLACE VIEW lake.q.w(i) AS VALUES ('w')
 statement ok
 CREATE OR REPLACE VIEW lake.q.w(i) AS VALUES ('W')
 
-foreach snapshot 20 21
+foreach snapshot 29 30
 
 statement error
 CALL ducklake_revert('lake', {snapshot})
@@ -262,7 +311,7 @@ statement ok
 CREATE {kind} lake.q.w AS SELECT 4 AS i
 
 statement error
-CALL ducklake_revert('lake', 23)
+CALL ducklake_revert('lake', 32)
 ----
 <REGEX>:.*(Table|View) with name "w" already exists!.*
 
@@ -278,7 +327,7 @@ statement ok
 DROP SCHEMA lake.q
 
 statement error
-CALL ducklake_revert('lake', 23)
+CALL ducklake_revert('lake', 32)
 ----
 Schema with name q does not exist!
 
@@ -287,7 +336,7 @@ ROLLBACK
 
 # the view that comes back counts as the one that the commit ahead of it left
 statement ok
-CALL ducklake_revert('lake', 23)
+CALL ducklake_revert('lake', 32)
 
 query T
 SELECT i FROM lake.q.w
@@ -295,14 +344,14 @@ SELECT i FROM lake.q.w
 W
 
 statement ok
-CALL ducklake_revert('lake', 22)
+CALL ducklake_revert('lake', 31)
 
 query T
 SELECT i FROM lake.q.w
 ----
 w
 
-# snapshots 26 and 27 comment on it, a comment with another text is another comment
+# snapshots 35 and 36 comment on it, a comment with another text is another comment
 statement ok
 COMMENT ON VIEW lake.q.w IS 'first'
 
@@ -310,7 +359,7 @@ statement ok
 COMMENT ON VIEW lake.q.w IS 'second'
 
 statement error
-CALL ducklake_revert('lake', 26)
+CALL ducklake_revert('lake', 35)
 ----
 view "w" was altered, replaced or dropped since
 

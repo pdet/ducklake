@@ -101,15 +101,6 @@ it changed the type or a field name of column "s" of table "t", which a revert d
 
 endloop
 
-foreach snapshot 7 8 9
-
-statement error
-CALL ducklake_revert('lake', {snapshot})
-----
-table "t" was altered since, undo that first or alter the table by a statement
-
-endloop
-
 # snapshot 14 renames a column, a later ALTER of the table holds its revert back until a statement takes it back
 statement ok
 CREATE TABLE lake.r (i INTEGER, v VARCHAR DEFAULT {'k': now()}::VARCHAR)

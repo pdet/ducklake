@@ -49,6 +49,11 @@ COMMIT
 ----
 attempting to drop schema with name "s" - but another transaction has created an entry in this schema
 
+statement error con1
+CALL ducklake_revert('lake', 2)
+----
+it created schema "s", which holds view "later"
+
 # a DROP VIEW of a transaction without a revert lands over the comment
 statement ok con1
 BEGIN
