@@ -189,7 +189,7 @@ CREATE MACRO lake.m() AS 1
 statement error
 CALL ducklake_revert('lake', 26)
 ----
-it holds the change created_scalar_macro:"main"."m", only inserts, updates and deletes of rows, changes of views, created
+it holds the change created_scalar_macro:"main"."m", only inserts, updates and deletes of rows, changes of views,
 
 # the list is set by hand to name a view as a table
 statement ok

@@ -1243,7 +1243,7 @@ static void RefuseReadCommitted(ClientContext &context, DuckLakeCatalog &catalog
                                 const char *operation) {
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	if (transaction.GetMetadataManager().MetadataCatalogIsReadCommitted()) {
-		// a file listing of the commit is several statements there, each reads the rows of its own moment
+		// the read of the commit is several statements there, each reads the rows of its own moment
 		throw NotImplementedException("A DuckLake whose metadata catalog reads at READ COMMITTED does not support "
 		                              "%s yet: attach it with a METADATA_CATALOG of its own and no "
 		                              "META_ISOLATION_LEVEL to %s",
