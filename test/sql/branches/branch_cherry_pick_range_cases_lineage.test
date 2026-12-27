@@ -117,7 +117,7 @@ DELETE FROM kid.t WHERE i = 3
 statement error
 CALL ducklake_cherry_pick('old', 'kid', 7, end_snapshot => 11)
 ----
-<REGEX>:.*snapshot 7 of branch "kid".*created_branch:"old", only inserts, updates and deletes of rows are picked, and renamed columns, NOT NULL, defaults and comments of tables\n
+<REGEX>:.*snapshot 7 of branch "kid".*created_branch:"old", only inserts, updates and deletes of rows.*
 
 # the range above it crosses the fork of kid, two commits of main and two of kid are one snapshot of old
 query TTIII

@@ -160,7 +160,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 5)
 ----
-<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 5 of branch "dev": it holds the change altered_view:1, only inserts, updates and deletes of rows are picked, and renamed columns, NOT NULL, defaults and comments of tables\n
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 5 of branch "dev": it holds the change altered_view:1, only inserts, updates and deletes of rows.*
 
 statement ok
 CALL disable_logging()

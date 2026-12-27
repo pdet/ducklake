@@ -111,11 +111,6 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_at (METADATA_CATALOG 'meta', BRAN
 
 # a commit that holds another kind than rows and the ALTERs of a table is refused, the text names the entry of its list
 statement error
-CALL ducklake_cherry_pick('lake', 'dev', 12)
-----
-it holds the change created_table:"main"."x", only inserts, updates and deletes of rows are picked
-
-statement error
 CALL ducklake_cherry_pick('lake', 'dev', 13)
 ----
 it holds the change created_view:"main"."v", only inserts, updates and deletes of rows are picked
@@ -123,7 +118,7 @@ it holds the change created_view:"main"."v", only inserts, updates and deletes o
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 14)
 ----
-it holds the change created_scalar_macro:"main"."m", only inserts, updates and deletes of rows are picked
+<REGEX>:.*created_scalar_macro:"main"."m", only inserts, updates and deletes of rows are picked, and ALTERs of tables\n
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 15)
@@ -160,11 +155,15 @@ CALL ducklake_cherry_pick('lake', 'dev', 21)
 ----
 it holds the change dropped_table_macro:9, only inserts, updates and deletes of rows are picked
 
-# the list names an ALTER by hand, the table is the same ahead of it and behind it
+# the lists name a new table and an ALTER by hand, the tables are the same ahead of each commit and behind it
+foreach snapshot 12 22
+
 statement error
-CALL ducklake_cherry_pick('lake', 'dev', 22)
+CALL ducklake_cherry_pick('lake', 'dev', {snapshot})
 ----
 it changed no rows
+
+endloop
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 23)
@@ -941,9 +940,9 @@ SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT count(*) FROM lake.gon
 
 # a refusal for the kind of the commit is an invalid input error and ends the transaction with its insert and its pick
 statement error
-CALL ducklake_cherry_pick('lake', 'dev', 12)
+CALL ducklake_cherry_pick('lake', 'dev', 18)
 ----
-Invalid Input Error: Cannot cherry pick snapshot 12 of branch "dev": it holds the change created_table:"main"."x"
+Invalid Input Error: Cannot cherry pick snapshot 18 of branch "dev": it holds the change dropped_table:1
 
 statement error
 SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT count(*) FROM lake.gone)

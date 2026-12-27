@@ -173,7 +173,7 @@ WHERE database_name = 'lake' AND column_name = 'i'
 ----
 by dev	8
 
-# not taken either, 8 of dev adds a field to a column, 9 renames that field, 11 renames a column of the sort key
+# not taken either, 8 of dev adds a field to a column and 9 renames that field
 statement ok
 ALTER TABLE dev.u ADD COLUMN s STRUCT(a INTEGER)
 
@@ -197,30 +197,29 @@ of branch "dev": it added a field of column "s" of table "u", which a cherry pic
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 9)
 ----
-of branch "dev": it changed the type or a field name of column "s" of table "u", which a cherry pick does not take yet
+of branch "dev": it renamed a field of column "s" of table "u", which a cherry pick does not take yet
 
-statement error
-CALL ducklake_cherry_pick('lake', 'dev', 11)
-----
-of branch "dev": it changed the partition key, the sort key or the name of a column in the sort key of table "u", which a cherry pick does not take yet
-
-# 12 renames the table in case alone, another writer can list that as an ALTER, the list is set by hand
+# 11 renames the column of the sort key and 12 the table, in case alone, which another writer can list as an ALTER
 statement ok
 ALTER TABLE dev.u RENAME TO "U"
 
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:3' WHERE snapshot_id = 12
 
-statement error
-CALL ducklake_cherry_pick('lake', 'dev', 12)
-----
-<REGEX>:.*of branch "dev": it renamed table "u", which a cherry pick does not take yet\n
+# main lacks the column of 7, so none of the later ALTERs of the table lands
+foreach commit 11 12
 
-# a range tells the rename of the range, also where a commit ahead of it changed the sort key
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', {commit})
+----
+the columns, keys or comments of table "u" on the attached branch are not those it had before that snapshot
+
+endloop
+
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 11, end_snapshot => 12)
 ----
-<REGEX>:.*snapshot 11 of.*: its range to snapshot 12 renamed table "u", which a cherry pick does not take yet\n
+the columns, keys or comments of table "u" on the attached branch are not those it had before that snapshot
 
 # 13 and 14 of dev create a view and comment on it, another writer can list a view or an unknown id as a table
 statement ok
@@ -230,13 +229,17 @@ statement ok
 COMMENT ON VIEW dev.v IS 'by dev'
 
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = replace(changes_made, 'altered_view', 'altered_table')
-WHERE snapshot_id = 14
+UPDATE meta.ducklake_snapshot_changes SET changes_made = replace(changes_made, '_view', '_table')
+WHERE snapshot_id IN (13, 14)
+
+foreach commit 13 14
 
 statement error
-CALL ducklake_cherry_pick('lake', 'dev', 14)
+CALL ducklake_cherry_pick('lake', 'dev', {commit})
 ----
 of branch "dev": it changed no rows
+
+endloop
 
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:99' WHERE snapshot_id = 14
@@ -270,15 +273,12 @@ CALL ducklake_cherry_pick('lake', 'dev', 8)
 ----
 <REGEX>:.*column "s" of table "u", which a cherry pick does not take yet\n
 
-# snapshot 4 of another branch sorts a table, 5 creates one and 6 renames one, each of the two beside a row
+# snapshot 4 of another branch creates a table beside a row
 statement ok
 CALL ducklake_create_branch('lake', 'rel', version => 3)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rel (METADATA_CATALOG 'meta', BRANCH 'rel', DATA_INLINING_ROW_LIMIT 0)
-
-statement ok
-ALTER TABLE rel.t SET SORTED BY (a)
 
 statement ok
 BEGIN
@@ -292,52 +292,15 @@ CREATE TABLE rel.n (i INTEGER)
 statement ok
 COMMIT
 
-statement ok
-BEGIN
-
-statement ok
-INSERT INTO rel.w VALUES (2)
-
-statement ok
-ALTER TABLE rel.w RENAME TO w_new
-
-statement ok
-COMMIT
-
-foreach snapshot 5 6
-
 statement error
-CALL ducklake_cherry_pick('lake', 'rel', {snapshot})
+CALL ducklake_cherry_pick('lake', 'rel', 4)
 ----
-<REGEX>:.*it holds the change created_table:"main"."(n|w_new)", only inserts, updates and deletes of rows are picked, .*
-
-endloop
+of branch "rel": it created table "n", which a cherry pick does not take yet
 
 query I
 SELECT count(*) FROM lake.w
 ----
 0
-
-# 7 of rel gives the name of the sort column to another one and sorts by that name
-statement ok
-BEGIN
-
-statement ok
-ALTER TABLE rel.t RENAME COLUMN a TO c
-
-statement ok
-ALTER TABLE rel.t RENAME COLUMN b TO a
-
-statement ok
-ALTER TABLE rel.t SET SORTED BY (a)
-
-statement ok
-COMMIT
-
-statement error
-CALL ducklake_cherry_pick('lake', 'rel', 7)
-----
-of branch "rel": it gave another column the name of column "a" of table "t", which a cherry pick does not take yet
 
 statement ok
 DETACH rel

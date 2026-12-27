@@ -154,11 +154,17 @@ SELECT rowid, id, part, s FROM dev.p ORDER BY id
 0	1	1	a
 2	20	9	z
 
-# main partitioned t at snapshot 9, a key is not taken yet
-statement error
+# dev takes the key that main set at snapshot 9
+statement ok
+BEGIN
+
+query TTIII
 CALL ducklake_cherry_pick('dev', 'main', 9)
 ----
-snapshot 9 of branch "main": it changed the partition key, the sort key or the name of a column in the sort key of table "t", which a cherry pick does not take yet
+main	t	0	0	0
+
+statement ok
+ROLLBACK
 
 # dev wrote a file per pick through its own writer, no name map, t without a partition and p under the one it holds
 query IIIT

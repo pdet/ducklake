@@ -519,7 +519,7 @@ Invalid Input Error: Cannot cherry pick snapshot 12 of branch "dev": it holds th
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 11, end_snapshot => 13)
 ----
-<REGEX>:.*snapshot 12 of branch "dev".*merge_adjacent:1, only inserts, updates and deletes of rows are picked, and renamed columns, NOT NULL, defaults and comments of tables\n
+<REGEX>:.*snapshot 12 of branch "dev".*merge_adjacent:1, only inserts, updates and deletes of rows.*
 
 # so does the commit of an expiry, of two such commits the first of the range is named
 statement error

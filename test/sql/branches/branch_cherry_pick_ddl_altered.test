@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_ddl_altered.test
-# description: a cherry pick refuses columns, types and keys of a branch, its rows land while main has the same columns
+# description: a cherry pick refuses a column of a branch and what comes behind one, rows land beside the same columns
 # group: [branches]
 
 require ducklake
@@ -120,7 +120,7 @@ COMMIT
 
 include test/template/branch_write_invariants.test_template
 
-# main takes no new or dropped column and no other type
+# main takes no new or dropped column and behind them no other type
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', 6)
 ----
@@ -134,24 +134,15 @@ snapshot 8 of branch "dev": it dropped column "k" of table "t", which a cherry p
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', 12)
 ----
-snapshot 12 of branch "dev": it changed the type or a field name of column "jj" of table "t", which a cherry pick does not
+snapshot 12 of branch "dev": the columns, keys or comments of table "t" on the attached branch are not those it had
 
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', 14)
 ----
 snapshot 14 of branch "dev": it added column "b" of table "t", which a cherry pick does not take yet
 
-foreach snapshot 18 19
-
-statement error
-CALL ducklake_cherry_pick('dl', 'dev', {snapshot})
-----
-of branch "dev": it changed the partition key, the sort key or the name of a column in the sort key of table "n", which a cherry pick does not take yet
-
-endloop
-
-# main lacks the default of snapshot 15 and the keys, so no later ALTER of the table lands
-foreach snapshot 17 20 21 25
+# main lacks the default of snapshot 15, so no later ALTER of the table lands, 18 and 19 set its keys and 23 renames it
+foreach snapshot 17 18 19 20 21 23 25
 
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', {snapshot})
@@ -159,11 +150,6 @@ CALL ducklake_cherry_pick('dl', 'dev', {snapshot})
 of branch "dev": the columns, keys or comments of table "n" on the attached branch are not those it had before that snapshot
 
 endloop
-
-statement error
-CALL ducklake_cherry_pick('dl', 'dev', 23)
-----
-Cannot cherry pick snapshot 23 of branch "dev": it holds the change created_table:"main"."nn", only inserts, updates and deletes of rows are picked
 
 # the rows that dev wrote and deleted behind a new column, another name or another type do not land
 foreach snapshot 7 11 13

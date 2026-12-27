@@ -96,13 +96,13 @@ endloop
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 5, end_snapshot => 11)
 ----
-<REGEX>:.*snapshot 7 of branch "main".*merge_adjacent:1, only inserts, updates and deletes of rows are picked, and renamed columns, NOT NULL, defaults and comments of tables\n
+<REGEX>:.*snapshot 7 of branch "main".*merge_adjacent:1, only inserts, updates and deletes of rows.*
 
 # a range that starts above the merge is refused by the rewrite
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 8, end_snapshot => 11)
 ----
-<REGEX>:.*snapshot 10 of branch "main".*rewrite_delete:1, only inserts, updates and deletes of rows are picked, and renamed columns, NOT NULL, defaults and comments of tables\n
+<REGEX>:.*snapshot 10 of branch "main".*rewrite_delete:1, only inserts, updates and deletes of rows.*
 
 query IT
 SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((rowid, i, v) ORDER BY rowid) FROM tgt.t)
@@ -248,12 +248,12 @@ endloop
 statement error
 CALL ducklake_cherry_pick('onto_dev', 'dev', 3, end_snapshot => 10)
 ----
-<REGEX>:.*snapshot 7 of branch "dev".*merge_adjacent:1, only inserts, updates and deletes of rows are picked, and renamed columns, NOT NULL, defaults and comments of tables\n
+<REGEX>:.*snapshot 7 of branch "dev".*merge_adjacent:1, only inserts, updates and deletes of rows.*
 
 statement error
 CALL ducklake_cherry_pick('onto_dev', 'dev', 8, end_snapshot => 10)
 ----
-<REGEX>:.*snapshot 8 of branch "dev".*rewrite_delete:1, only inserts, updates and deletes of rows are picked, and renamed columns, NOT NULL, defaults and comments of tables\n
+<REGEX>:.*snapshot 8 of branch "dev".*rewrite_delete:1, only inserts, updates and deletes of rows.*
 
 # the range above the maintenance lands as it lands from twin
 query TTIII

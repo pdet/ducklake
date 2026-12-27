@@ -192,7 +192,7 @@ main	t	1	0	0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 9, end_snapshot => 11)
 ----
-<REGEX>:Invalid Input Error: .*snapshot 11 .*merge_adjacent:1, only inserts, updates and deletes of rows are picked, and renamed columns, NOT NULL, defaults and comments of tables\n
+<REGEX>:Invalid Input Error: .*snapshot 11 .*merge_adjacent:1, only inserts, updates and deletes of rows.*
 
 statement error
 SELECT 42

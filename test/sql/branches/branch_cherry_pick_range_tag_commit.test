@@ -82,7 +82,7 @@ SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 4, end_snapshot => 5)
 ----
-<REGEX>:.*snapshot 4 of branch "dev".*created_tag:"r1", only inserts, updates and deletes of rows are picked, and renamed columns, NOT NULL, defaults and comments of tables\n
+<REGEX>:.*snapshot 4 of branch "dev".*created_tag:"r1", only inserts, updates and deletes of rows.*
 
 # nothing landed, main holds its head, its rows and its four snapshots
 query I
@@ -106,7 +106,7 @@ SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6)
 ----
-<REGEX>:.*snapshot 6 of branch "dev".*created_tag:"mixed", only inserts, updates and deletes of rows are picked, and renamed columns, NOT NULL, defaults and comments of tables\n
+<REGEX>:.*snapshot 6 of branch "dev".*created_tag:"mixed", only inserts, updates and deletes of rows.*
 
 # main is as ahead of the first call, its head, its rows and its four snapshots
 query I
