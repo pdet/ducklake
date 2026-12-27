@@ -1,5 +1,5 @@
 # name: test/sql/migration/postgres_concurrent_migration.test
-# description: concurrent attaches that migrate the same Postgres catalog all succeed
+# description: concurrent attaches migrate the same Postgres catalog and refuse a wrong copy of an older client
 # group: [migration]
 
 require ducklake
@@ -59,3 +59,37 @@ WHERE key = ''version'' AND value <> ''0.1''')
 
 statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA concurrent_migration CASCADE')
+
+# an event trigger plays the older client that copies the snapshots of a branch to main behind the renames of an attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/copied_snapshots', DUCKLAKE_VERSION '1.1')
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION older_client() RETURNS event_trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF to_regclass(''ducklake_delete_file_ranges'') IS NOT NULL AND to_regclass(''ducklake_branch'') IS NULL THEN
+        CREATE TABLE ducklake_branch AS SELECT 1 AS branch_id, ''dev'' AS branch_name, 0 AS parent_id,
+            0 AS parent_branch_snapshot;
+        ALTER TABLE ducklake_snapshot_changes_old ADD COLUMN branch_id BIGINT DEFAULT 1;
+        ALTER TABLE ducklake_snapshot_old ADD COLUMN branch_id BIGINT DEFAULT 0;
+        ALTER TABLE ducklake_snapshot_old RENAME TO ducklake_snapshot;
+    END IF;
+END $$')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE EVENT TRIGGER older_client ON ddl_command_end WHEN TAG IN (''ALTER TABLE'')
+    EXECUTE FUNCTION older_client()')
+
+statement ok
+SET ducklake_max_retry_count = 0
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (AUTOMATIC_MIGRATION TRUE)
+----
+an older client copied the snapshots of a branch to main
+
+statement ok
+CALL postgres_execute('pg', 'DROP FUNCTION older_client() CASCADE')

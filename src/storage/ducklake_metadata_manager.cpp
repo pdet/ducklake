@@ -2404,6 +2404,7 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 		ExecuteMigration(rename_query, false, from_version, "2.0-dev1");
 		transaction.ReleaseMetadataTransaction();
 		layout = ProbeV2_0Layout();
+		VerifyV2_0BranchSnapshots();
 		// a writer of the previous layout may have inlined rows before the renames fenced it
 		VerifyV2_0InlinedStep(layout, from_version);
 	}
