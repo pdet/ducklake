@@ -34,7 +34,6 @@
 
 namespace duckdb {
 class ColumnList;
-class Deserializer;
 class DuckLakeCatalogSet;
 class DuckLakeSchemaEntry;
 class DuckLakeTableEntry;
@@ -49,6 +48,7 @@ struct CreateTableInfo;
 struct AlterInfo;
 class DuckLakeViewEntry;
 class MacroCatalogEntry;
+class Deserializer;
 class Serializer;
 
 struct SnapshotAndStats;

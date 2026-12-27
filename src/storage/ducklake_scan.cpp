@@ -22,7 +22,6 @@
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/qualified_name.hpp"
-#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 
 namespace duckdb {
@@ -319,63 +318,6 @@ bool DuckLakeFunctionInfo::CanUseGlobalStats() {
 	auto active_transaction = GetTransaction();
 	return snapshot.snapshot_id == active_transaction->GetSnapshot().snapshot_id &&
 	       !active_transaction->GetCatalog().CatalogSnapshot() && !active_transaction->GetCatalog().OnBranch();
-}
-
-void ColumnFilterInfo::Serialize(Serializer &serializer) const {
-	auto filter = table_filter->expr->Copy();
-	// equal filters have equal bytes wherever they stand in the query
-	ExpressionIterator::EnumerateExpression(filter, [](Expression &child) {
-		child.SetAlias(Identifier());
-		child.SetQueryLocation(QueryLocation());
-	});
-	serializer.WriteProperty(100, "column_field_index", column_field_index);
-	serializer.WriteProperty(101, "column_type", column_type);
-	serializer.WriteProperty(102, "filter", filter);
-}
-
-unique_ptr<ColumnFilterInfo> ColumnFilterInfo::Deserialize(Deserializer &deserializer) {
-	auto column_field_index = deserializer.ReadProperty<idx_t>(100, "column_field_index");
-	auto column_type = deserializer.ReadProperty<LogicalType>(101, "column_type");
-	auto filter = deserializer.ReadProperty<unique_ptr<Expression>>(102, "filter");
-	return make_uniq<ColumnFilterInfo>(column_field_index, std::move(column_type),
-	                                   make_uniq<ExpressionFilter>(std::move(filter)));
-}
-
-void DuckLakeFilterNode::Serialize(Serializer &serializer) const {
-	serializer.WriteProperty(100, "type", static_cast<uint8_t>(type));
-	serializer.WritePropertyWithDefault(101, "column_filter", column_filter);
-	serializer.WritePropertyWithDefault(102, "children", children);
-}
-
-unique_ptr<DuckLakeFilterNode> DuckLakeFilterNode::Deserialize(Deserializer &deserializer) {
-	auto type = static_cast<DuckLakeFilterNodeType>(deserializer.ReadProperty<uint8_t>(100, "type"));
-	auto result = make_uniq<DuckLakeFilterNode>(type);
-	deserializer.ReadPropertyWithDefault(101, "column_filter", result->column_filter);
-	deserializer.ReadPropertyWithDefault(102, "children", result->children);
-	return result;
-}
-
-void FilterPushdownInfo::Serialize(Serializer &serializer) const {
-	map<idx_t, optional_ptr<const ColumnFilterInfo>> ordered_filters;
-	for (auto &entry : column_filters) {
-		ordered_filters.emplace(entry.first, entry.second);
-	}
-	serializer.WriteProperty(100, "column_filters", ordered_filters);
-	serializer.WriteList(101, "filter_trees", filter_trees.size(),
-	                     [&](Serializer::List &list, idx_t i) { list.WriteElement(filter_trees[i].root); });
-}
-
-unique_ptr<FilterPushdownInfo> FilterPushdownInfo::Deserialize(Deserializer &deserializer) {
-	auto result = make_uniq<FilterPushdownInfo>();
-	for (auto &entry : deserializer.ReadProperty<map<idx_t, unique_ptr<ColumnFilterInfo>>>(100, "column_filters")) {
-		result->column_filters.emplace(entry.first, std::move(*entry.second));
-	}
-	deserializer.ReadList(101, "filter_trees", [&](Deserializer::List &list, idx_t i) {
-		DuckLakeFilterTree tree;
-		tree.root = list.ReadElement<unique_ptr<DuckLakeFilterNode>>();
-		result->filter_trees.push_back(std::move(tree));
-	});
-	return result;
 }
 
 void DuckLakeScanSerialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data,
