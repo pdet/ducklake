@@ -331,7 +331,7 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('tg
 statement error
 CALL ducklake_cherry_pick('tgt', 'src', 10, end_snapshot => 11)
 ----
-<REGEX>:.*10 of branch "src": (the attached branch holds it already by snapshot 12|snapshot 12 of the attached branch inserted its rows already and was expired)\n
+<REGEX>:.*10 of branch "src": the attached branch (holds it already by snapshot 12|may hold it already by snapshot 12, which was expired)\n
 
 statement ok
 COMMIT
