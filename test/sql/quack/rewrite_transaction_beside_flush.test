@@ -1,0 +1,72 @@
+# name: test/sql/quack/rewrite_transaction_beside_flush.test
+# description: A transaction that rewrites or removes a data file commits behind a flush of another client
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+foreach table rewritten removed
+
+statement ok
+CREATE TABLE lake.{table} (i INTEGER)
+
+# one of 20 rows stays in the file, one of 8 inlined rows
+statement ok
+INSERT INTO lake.{table} FROM range(20)
+
+statement ok
+DELETE FROM lake.{table} WHERE i < 19
+
+statement ok
+INSERT INTO lake.{table} FROM range(100, 108)
+
+statement ok
+DELETE FROM lake.{table} WHERE i > 100
+
+endloop
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rewrite_data_files('lake', 'rewritten', delete_threshold => 0)
+
+statement ok con2
+CALL ducklake_flush_inlined_data('lake', table_name => 'rewritten')
+
+statement ok con1
+COMMIT
+
+query I
+SELECT i FROM lake.rewritten ORDER BY i
+----
+19
+100
+
+statement ok con1
+SET VARIABLE path = (SELECT data_file FROM ducklake_list_files('lake', 'removed'))
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_remove_data_files('lake', 'removed', [getvariable('path')])
+
+statement ok con2
+CALL ducklake_flush_inlined_data('lake', table_name => 'removed')
+
+statement ok con1
+COMMIT
+
+query I
+SELECT i FROM lake.removed
+----
+100
