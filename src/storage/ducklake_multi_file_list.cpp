@@ -714,6 +714,12 @@ shared_ptr<DuckLakeInlinedData> DuckLakeMultiFileList::RefreshLocalData(ClientCo
 		auto transaction = read_info.GetTransaction();
 		transaction_local_files = transaction->GetTransactionLocalFiles(read_info.table_id);
 		transaction_local_data = transaction->GetTransactionLocalInlinedData(context, read_info.table_id);
+		// a file that was written after the list and that this transaction deletes from is in a new list alone
+		auto new_files = transaction->GetFilesDeletedFrom(read_info.table_id, read_info.snapshot.next_file_id);
+		for (auto &entry : files) {
+			new_files.erase(entry.file_id);
+		}
+		read_file_list = read_file_list && new_files.empty();
 		if (read_file_list) {
 			// the committed files that the optimizer listed stay, both scans of a LIMIT read the same ones
 			files.erase(std::remove_if(files.begin(), files.end(),
@@ -832,17 +838,6 @@ void DuckLakeMultiFileList::KeepPlannedFiles(DuckLakeTransaction &transaction) c
 	}
 	// the new list lacks a planned file that was merged or that the filters rule out, and does not tell which
 	bool keep_all = NumericCast<idx_t>(new_files - files.begin()) < planned_ids.size();
-	for (auto entry = new_files; keep_all && entry != files.end(); entry++) {
-		DuckLakeFileData delete_file;
-		optional_idx begin_snapshot;
-		set<idx_t> deleted_rows;
-		transaction.GetLocalInlinedFileDeletesForFile(read_info.table_id, entry->file_id.index, deleted_rows);
-		if (!deleted_rows.empty() ||
-		    transaction.GetLocalDeleteForFile(read_info.table_id, entry->file.path, delete_file, begin_snapshot)) {
-			// a WITH member of the statement deleted rows of the merged file
-			return;
-		}
-	}
 	files.erase(keep_all ? files.begin() : new_files, files.end());
 	for (auto &entry : planned_files) {
 		if (entry.data_type == DuckLakeDataType::INLINED_DATA || (keep_all && entry.file_id.IsValid())) {

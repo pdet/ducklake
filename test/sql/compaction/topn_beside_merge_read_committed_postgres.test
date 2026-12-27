@@ -42,7 +42,7 @@ concurrentloop threadid 0 2
 
 onlyif threadid=0
 query III
-WITH waits AS (INSERT INTO lake.gate SELECT wait_for('rows moved'))
+WITH waits AS (DELETE FROM lake.gate WHERE (SELECT wait_for('rows moved')))
 SELECT * FROM lake.t WHERE v < 104 ORDER BY i DESC LIMIT 2
 ----
 103	103	w103

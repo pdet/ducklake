@@ -16,19 +16,26 @@ CREATE MACRO wait_for(event) AS (
     )
     SELECT CASE WHEN bool_or(happened) THEN true ELSE error('never ' || event) END FROM wait)
 
-statement ok
-CREATE TABLE lake.gate (is_open BOOLEAN)
-
 foreach maintenance flush_inlined_data merge_adjacent_files
 
 statement ok
 CREATE OR REPLACE TABLE lake.t (i INTEGER, v INTEGER, w VARCHAR)
 
-# two files, and ten rows that are inlined where the attach allows it
-foreach first,last 0,40 40,90 90,100
+# three files, and ten rows that are inlined where the attach allows it
+foreach first,last -20,0 0,40 40,90 90,100
 
 statement ok
 INSERT INTO lake.t SELECT range, range, 'w' || range FROM range({first}, {last})
+
+endloop
+
+statement ok
+CREATE OR REPLACE TABLE lake.gate (i INTEGER)
+
+loop i 0 2
+
+statement ok
+INSERT INTO lake.gate SELECT range FROM range(20)
 
 endloop
 
@@ -41,7 +48,7 @@ statement ok
 ALTER TABLE lake.t SET PARTITIONED BY (x)
 
 statement ok
-INSERT INTO lake.t SELECT range, 50, 'w', NULL FROM range(30, 50)
+INSERT INTO lake.t SELECT range, 50 + range, 'w', NULL FROM range(30, 50)
 
 # the scans of the statement start behind its WITH clause, which waits for the other connection
 concurrentloop threadid 0 2
@@ -54,18 +61,19 @@ onlyif threadid=0
 statement ok
 INSERT INTO lake.t VALUES (1000, 97, 'own', 1)
 
+# one of the files goes whole, as the merged one of lake.gate does
 onlyif threadid=0
 statement ok
-DELETE FROM lake.t WHERE i IN (5, 96)
+DELETE FROM lake.t WHERE i IN (5, 96) OR v < 0
 
 onlyif threadid=0
 query IIII
-WITH waits AS (INSERT INTO lake.gate SELECT wait_for('{maintenance} done'))
+WITH waits AS (DELETE FROM lake.gate WHERE (SELECT wait_for('{maintenance} done')))
 SELECT count(*), sum(v), min(v), sum(length(w)) FROM (SELECT * FROM lake.t ORDER BY v DESC LIMIT 20)
 UNION ALL
 SELECT count(*), sum(v), min(v), sum(length(w)) FROM (SELECT * FROM lake.t WHERE v < 98 ORDER BY i LIMIT 20)
 ----
-20	1791	80	60
+20	1891	90	40
 20	205	0	51
 
 onlyif threadid=0
@@ -94,31 +102,94 @@ endloop
 
 endloop
 
-# a WITH member that starts behind the merge deletes from the merged file, so the scans read that file
+# only a scan on Quack reads each row that another connection flushes once
 statement ok
-CREATE TABLE lake.m (i INTEGER, v INTEGER, w VARCHAR)
-
-foreach first,last 0,40 40,80
+SET VARIABLE inlined_rows = (SELECT CASE catalog_type WHEN 'quack' THEN 10 ELSE 0 END FROM ducklake_settings('lake'))
 
 statement ok
-INSERT INTO lake.m SELECT range, range, 'w' || range FROM range({first}, {last})
+CALL lake.set_option('data_inlining_row_limit', getvariable('inlined_rows'))
+
+# a WITH member deletes a row from the file that the flush or the merge wrote, the version before keeps it
+foreach maintenance,deleted,below,rows,before flush_inlined_data,96,98,97_95_94,97_96_95 merge_adjacent_files,60,62,61_59_58,61_60_59
+
+statement ok
+CREATE OR REPLACE TABLE lake.m (i INTEGER, v INTEGER, w VARCHAR)
+
+foreach first,last 0,40 40,80 90,100
+
+statement ok
+INSERT INTO lake.m SELECT range, range, range FROM range({first}, {last})
 
 endloop
 
 concurrentloop threadid 0 2
 
 onlyif threadid=0
-query III
-WITH gone AS (DELETE FROM lake.m WHERE i = 60 AND (SELECT wait_for('files merged')))
-SELECT * FROM lake.m WHERE v < 62 ORDER BY i DESC LIMIT 3
+statement ok
+SET VARIABLE before = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+
+onlyif threadid=0
+query I
+WITH gone AS (DELETE FROM lake.m WHERE i = {deleted} AND (SELECT wait_for('{maintenance} beside a delete')))
+SELECT string_agg(w, '_' ORDER BY i DESC) = '{rows}'
+FROM (SELECT * FROM lake.m WHERE v < {below} ORDER BY v DESC LIMIT 3)
+UNION ALL
+SELECT string_agg(w, '_' ORDER BY i DESC) = '{before}'
+FROM (SELECT * FROM lake.m AT (VERSION => getvariable('before')) WHERE v < {below} ORDER BY v DESC LIMIT 3)
 ----
-61	61	w61
-59	59	w59
-58	58	w58
+true
+true
 
 onlyif threadid=1
 query I
-SELECT wait_for('waits for files merged')
+SELECT wait_for('waits for {maintenance} beside a delete')
+----
+true
+
+onlyif threadid=1
+statement ok
+CALL ducklake_{maintenance}('lake')
+
+onlyif threadid=1
+statement ok
+SELECT write_log('{maintenance} beside a delete')
+
+endloop
+
+endloop
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 0)
+
+# the WITH clause deletes one merged file whole or half of each, both scans of the top n read what is left
+foreach deleted,rows g=1,68_66_64 i>=40,39_38_37
+
+statement ok
+CREATE OR REPLACE TABLE lake.p (g INTEGER, i INTEGER, v INTEGER, w VARCHAR)
+
+statement ok
+ALTER TABLE lake.p SET PARTITIONED BY (g)
+
+foreach first,last 0,40 40,80
+
+statement ok
+INSERT INTO lake.p SELECT range % 2, range, range, range FROM range({first}, {last})
+
+endloop
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query I
+WITH gone AS (DELETE FROM lake.p WHERE {deleted} AND (SELECT wait_for('merged ahead of {deleted}')))
+SELECT string_agg(w, '_' ORDER BY i DESC) = '{rows}'
+FROM (SELECT * FROM lake.p WHERE v < 70 ORDER BY v DESC LIMIT 3)
+----
+true
+
+onlyif threadid=1
+query I
+SELECT wait_for('waits for merged ahead of {deleted}')
 ----
 true
 
@@ -128,6 +199,8 @@ CALL ducklake_merge_adjacent_files('lake')
 
 onlyif threadid=1
 statement ok
-SELECT write_log('files merged')
+SELECT write_log('merged ahead of {deleted}')
+
+endloop
 
 endloop

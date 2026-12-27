@@ -710,6 +710,27 @@ void LocalTableChanges::GetLocalInlinedFileDeletesForFile(TableIndex table_id, i
 	result.insert(file_entry->second.begin(), file_entry->second.end());
 }
 
+set<DataFileIndex> LocalTableChanges::GetFilesDeletedFrom(TableIndex table_id, idx_t first_file_id) const {
+	lock_guard<mutex> guard(lock);
+	set<DataFileIndex> result;
+	auto table_changes = Find(table_id);
+	if (!table_changes) {
+		return result;
+	}
+	ForEachDeleteFile(*table_changes, [&](const DuckLakeDeleteFile &file) {
+		if (file.data_file_id.IsValid() && file.data_file_id.index >= first_file_id) {
+			result.insert(file.data_file_id);
+		}
+	});
+	if (table_changes->new_inlined_file_deletes) {
+		auto &file_deletes = table_changes->new_inlined_file_deletes->file_deletes;
+		for (auto entry = file_deletes.lower_bound(first_file_id); entry != file_deletes.end(); entry++) {
+			result.insert(DataFileIndex(entry->first));
+		}
+	}
+	return result;
+}
+
 void LocalTableChanges::TransactionLocalDelete(ClientContext &context, TableIndex table_id,
                                                const string &data_file_path, DuckLakeDeleteFile delete_file) {
 	lock_guard<mutex> guard(lock);
@@ -3709,6 +3730,16 @@ void DuckLakeTransaction::GetLocalInlinedFileDeletesForFile(TableIndex table_id,
 	state->local_changes.GetLocalInlinedFileDeletesForFile(table_id, file_id, result);
 }
 
+set<DataFileIndex> DuckLakeTransaction::GetFilesDeletedFrom(TableIndex table_id, idx_t first_file_id) const {
+	auto result = state->local_changes.GetFilesDeletedFrom(table_id, first_file_id);
+	auto dropped = state->dropped_file_stats.find(table_id);
+	if (dropped != state->dropped_file_stats.end()) {
+		auto &file_ids = dropped->second.file_ids;
+		result.insert(file_ids.lower_bound(DataFileIndex(first_file_id)), file_ids.end());
+	}
+	return result;
+}
+
 void DuckLakeTransaction::TransactionLocalDelete(ClientContext &context, TableIndex table_id,
                                                  const string &data_file_path, DuckLakeDeleteFile delete_file) {
 	state->local_changes.TransactionLocalDelete(context, table_id, data_file_path, std::move(delete_file));
@@ -3821,6 +3852,7 @@ void DuckLakeTransaction::DropFile(TableIndex table_id, DataFileIndex data_file_
 	auto &stats = state->dropped_file_stats[table_id];
 	stats.row_count += row_count;
 	stats.file_size_bytes += file_size_bytes;
+	stats.file_ids.insert(data_file_id);
 }
 
 void DuckLakeTransaction::MarkDeleteAttempted(TableIndex table_id) {

@@ -78,6 +78,7 @@ struct FlushedInlinedTableInfo {
 struct DroppedDataFileStats {
 	idx_t row_count = 0;
 	idx_t file_size_bytes = 0;
+	set<DataFileIndex> file_ids;
 };
 
 //! The result of dropping a transaction-local data file of a table
@@ -179,6 +180,7 @@ public:
 	bool HasLocalInlinedFileDeletes(TableIndex table_id) const;
 
 	void GetLocalInlinedFileDeletesForFile(TableIndex table_id, idx_t file_id, set<idx_t> &result) const;
+	set<DataFileIndex> GetFilesDeletedFrom(TableIndex table_id, idx_t first_file_id) const;
 
 	void TransactionLocalDelete(ClientContext &context, TableIndex table_id, const string &data_file_path,
 	                            DuckLakeDeleteFile delete_file);
@@ -481,6 +483,8 @@ public:
 
 	bool HasLocalInlinedFileDeletes(TableIndex table_id) const;
 	void GetLocalInlinedFileDeletesForFile(TableIndex table_id, idx_t file_id, set<idx_t> &result) const;
+	//! The committed files at or above first_file_id with local deletes or drops
+	set<DataFileIndex> GetFilesDeletedFrom(TableIndex table_id, idx_t first_file_id) const;
 
 	bool HasDroppedFiles() const;
 	const map<DataFileIndex, string> &GetDroppedFiles() const;

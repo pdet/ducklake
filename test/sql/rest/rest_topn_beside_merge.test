@@ -9,7 +9,7 @@ ATTACH 'ducklake:rest:{rest_server}' AS lake
 
 include test/template/topn_beside_merge.test_template
 
-# with one thread and no read-ahead a scan opens a file only when it is done with the one before
+# with one thread that does not read ahead a scan opens a file only when it is done with the one before
 statement ok
 SET threads = 1
 
