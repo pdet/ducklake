@@ -700,9 +700,7 @@ void LocalTableChanges::GetLocalInlinedFileDeletesForFile(TableIndex table_id, i
 	lock_guard<mutex> guard(lock);
 	auto table_changes = Find(table_id);
 	if (!table_changes || !table_changes->new_inlined_file_deletes) {
-		// LCOV_EXCL_START
 		return;
-		// LCOV_EXCL_STOP
 	}
 	auto &file_deletes = table_changes->new_inlined_file_deletes->file_deletes;
 	auto file_entry = file_deletes.find(file_id);

@@ -85,7 +85,7 @@ private:
 	ReadCommittedFiles(DuckLakeTransaction &transaction,
 	                   identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows) const;
 	//! Keep to the files and inlined rows that the optimizer listed when the new list names other files
-	void KeepPlannedFiles(DuckLakeMetadataManager &metadata_manager) const;
+	void KeepPlannedFiles(DuckLakeTransaction &transaction) const;
 	//! Read the files of the insertions or deletions between the snapshots of the scan
 	void GetTableChanges() const;
 	//! The columns that the scan reads, null if they are not known

@@ -15,24 +15,38 @@ require-env DUCKLAKE_CONNECTION
 test-env DATA_PATH {TEST_DIR}
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 5)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS opens (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+# this attach reads at the level of the one that opened the metadata catalog
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
 include test/template/topn_beside_merge.test_template
 
-# the scans read the inlined rows behind their lists, so rows that a flush moves are read from its file
+# a flush moves the inlined rows before the scans read them, so they stand in the new files only
 statement ok
-INSERT INTO lake.t SELECT range, range, 'w' || range, NULL FROM range(100, 105)
+CALL lake.set_option('data_inlining_row_limit', 5)
+
+statement ok
+CREATE OR REPLACE TABLE lake.t (i INTEGER, v INTEGER, w VARCHAR)
+
+foreach first,last 0,40 100,105
+
+statement ok
+INSERT INTO lake.t SELECT range, range, 'w' || range FROM range({first}, {last})
+
+endloop
 
 concurrentloop threadid 0 2
 
 onlyif threadid=0
-query IIII
+query III
 WITH waits AS (INSERT INTO lake.gate SELECT wait_for('rows moved'))
 SELECT * FROM lake.t WHERE v < 104 ORDER BY i DESC LIMIT 2
 ----
-103	103	w103	NULL
-102	102	w102	NULL
+103	103	w103
+102	102	w102
 
 onlyif threadid=1
 query I
@@ -43,6 +57,10 @@ true
 onlyif threadid=1
 statement ok
 CALL ducklake_flush_inlined_data('lake')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_merge_adjacent_files('lake')
 
 onlyif threadid=1
 statement ok

@@ -36,6 +36,13 @@ endloop
 statement ok
 ALTER TABLE lake.t ADD COLUMN x INTEGER
 
+# the merge leaves the file of the partitions as it is
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (x)
+
+statement ok
+INSERT INTO lake.t SELECT range, 50, 'w', NULL FROM range(30, 50)
+
 # the scans of the statement start behind its WITH clause, which waits for the other connection
 concurrentloop threadid 0 2
 
@@ -84,5 +91,43 @@ statement ok
 SELECT write_log('{maintenance} done')
 
 endloop
+
+endloop
+
+# a WITH member that starts behind the merge deletes from the merged file, so the scans read that file
+statement ok
+CREATE TABLE lake.m (i INTEGER, v INTEGER, w VARCHAR)
+
+foreach first,last 0,40 40,80
+
+statement ok
+INSERT INTO lake.m SELECT range, range, 'w' || range FROM range({first}, {last})
+
+endloop
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query III
+WITH gone AS (DELETE FROM lake.m WHERE i = 60 AND (SELECT wait_for('files merged')))
+SELECT * FROM lake.m WHERE v < 62 ORDER BY i DESC LIMIT 3
+----
+61	61	w61
+59	59	w59
+58	58	w58
+
+onlyif threadid=1
+query I
+SELECT wait_for('waits for files merged')
+----
+true
+
+onlyif threadid=1
+statement ok
+CALL ducklake_merge_adjacent_files('lake')
+
+onlyif threadid=1
+statement ok
+SELECT write_log('files merged')
 
 endloop

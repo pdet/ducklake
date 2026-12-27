@@ -804,9 +804,17 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 	                           read_info.table.name);
 }
 
-void DuckLakeMultiFileList::KeepPlannedFiles(DuckLakeMetadataManager &metadata_manager) const {
-	if (!planned_list || !metadata_manager.ShowsConcurrentCommits()) {
+void DuckLakeMultiFileList::KeepPlannedFiles(DuckLakeTransaction &transaction) const {
+	auto &metadata_manager = transaction.GetMetadataManager();
+	// at READ COMMITTED the inlined rows are read after the list, those that a flush moved are in the new files only
+	if (!planned_list ||
+	    (!metadata_manager.CommitsEachStatement() &&
+	     (!planned_list->inlined_data_tables.empty() || !metadata_manager.MetadataCatalogIsReadCommitted()))) {
 		return;
+	}
+	if (read_info.include_local_changes) {
+		// the planned list lacks the files that this transaction dropped
+		ApplyLocalFileChanges(transaction, read_info.table_id, files);
 	}
 	auto &planned_files = planned_list->GetFiles();
 	unordered_set<idx_t> planned_ids;
@@ -822,15 +830,22 @@ void DuckLakeMultiFileList::KeepPlannedFiles(DuckLakeMetadataManager &metadata_m
 	if (NumericCast<idx_t>(files.end() - new_files) == inlined_data_tables.size()) {
 		return;
 	}
-	// a merge takes planned files out of the new list, which then does not tell which of them the filters rule out
-	bool merged = NumericCast<idx_t>(new_files - files.begin()) < planned_ids.size();
-	if (!merged && !metadata_manager.CommitsEachStatement()) {
-		// a flush moved the inlined rows that are read after the list to its new file
-		return;
+	// the new list lacks a planned file that was merged or that the filters rule out, and does not tell which
+	bool keep_all = NumericCast<idx_t>(new_files - files.begin()) < planned_ids.size();
+	for (auto entry = new_files; keep_all && entry != files.end(); entry++) {
+		DuckLakeFileData delete_file;
+		optional_idx begin_snapshot;
+		set<idx_t> deleted_rows;
+		transaction.GetLocalInlinedFileDeletesForFile(read_info.table_id, entry->file_id.index, deleted_rows);
+		if (!deleted_rows.empty() ||
+		    transaction.GetLocalDeleteForFile(read_info.table_id, entry->file.path, delete_file, begin_snapshot)) {
+			// a WITH member of the statement deleted rows of the merged file
+			return;
+		}
 	}
-	files.erase(merged ? files.begin() : new_files, files.end());
+	files.erase(keep_all ? files.begin() : new_files, files.end());
 	for (auto &entry : planned_files) {
-		if (entry.data_type == DuckLakeDataType::INLINED_DATA || (merged && entry.file_id.IsValid())) {
+		if (entry.data_type == DuckLakeDataType::INLINED_DATA || (keep_all && entry.file_id.IsValid())) {
 			files.push_back(entry);
 		}
 	}
@@ -859,7 +874,7 @@ void DuckLakeMultiFileList::GetFilesForTable() const {
 		}
 		files.push_back(std::move(file_entry));
 	}
-	KeepPlannedFiles(transaction.GetMetadataManager());
+	KeepPlannedFiles(transaction);
 	AddLocalEntries(transaction);
 }
 
