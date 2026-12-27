@@ -34,8 +34,13 @@ statement ok
 INSERT INTO other.t VALUES (2, 20)
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'head_read_committed',
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'head_read_committed', METADATA_CATALOG 'meta',
     META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10)
+
+# this attach reads at the level of the one that opened the metadata catalog
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shared (METADATA_SCHEMA 'head_read_committed', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 CALL postgres_execute('pg', 'DO $b$
@@ -49,23 +54,25 @@ BEGIN
     END LOOP;
 END $b$')
 
+foreach attach dl shared
+
 # the attach knows the head that the catalog keeps, and has loaded no table yet
 statement ok
-FROM ducklake_current_snapshot('dl')
+FROM ducklake_current_snapshot('{attach}')
 
 # the transaction reads the metadata, but not the head
 statement ok con1
 BEGIN
 
 statement ok con1
-FROM ducklake_branches('dl')
+FROM ducklake_branches('{attach}')
 
 # the catalog loses this flush, the attach loads the table without the inlined data table that it drops
 statement ok
 CALL ducklake_flush_inlined_data('other')
 
 query II
-FROM dl.t ORDER BY i
+FROM {attach}.t ORDER BY i
 ----
 1	7
 2	20
@@ -84,10 +91,12 @@ BEGIN
 END $p$')
 
 query II con1
-FROM dl.t ORDER BY i
+FROM {attach}.t ORDER BY i
 ----
 1	7
 2	20
 
 statement ok con1
 COMMIT
+
+endloop

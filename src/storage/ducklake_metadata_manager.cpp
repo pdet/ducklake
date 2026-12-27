@@ -9604,7 +9604,7 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 	head.read_time.begin = catalog.BeginStateRead();
 	auto result = Query(GetLatestSnapshotQuery(catalog.AttachedChain(), known_head));
 	head.read_time.end = catalog.EndStateRead();
-	if (!ShowsConcurrentCommits()) {
+	if (!CommitsEachStatement() && !MetadataCatalogIsReadCommitted()) {
 		// every query of the metadata transaction reads the state of its first one
 		head.read_time = transaction.StateReadTime();
 	}
