@@ -73,6 +73,10 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS plain_dev (METADATA_CATALOG 'meta_dev
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
 
+# an attach that names a level reads at the one of the metadata catalog that it shares
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS named (METADATA_CATALOG 'meta_dev', META_ISOLATION_LEVEL 'READ COMMITTED')
+
 statement ok
 BEGIN
 
@@ -85,7 +89,7 @@ DELETE FROM plain_dev.t WHERE i >= 300 AND i < 315
 statement ok
 COMMIT
 
-foreach one,other lake,plain plain,lake shared,plain plain,shared dev,plain_dev plain_dev,dev
+foreach one,other lake,plain plain,lake shared,plain plain,shared named,plain plain,named dev,plain_dev plain_dev,dev
 
 loop snapshot 1 10
 
