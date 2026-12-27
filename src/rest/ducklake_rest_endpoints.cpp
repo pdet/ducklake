@@ -715,14 +715,10 @@ static timestamp_tz_t GetHeadTime(DuckLakeRESTRequest &request, const DuckLakeBr
 	if (metadata_manager.IsRemote()) {
 		return merge.head_time;
 	}
-	DuckLakeSnapshotFilter filter;
-	filter.has_snapshot_ids = true;
-	filter.snapshot_ids.push_back(merge.head);
 	// a branch without a snapshot of its own ends at the snapshot it continues from
 	bool continues = merge.head == merge.branch.parent_branch_snapshot.GetIndex();
-	filter.branch_id = continues ? merge.branch.parent_id : merge.source.OwnerOf(merge.head);
-	auto snapshots = metadata_manager.GetAllSnapshots(filter);
-	return snapshots.empty() ? timestamp_tz_t(0) : snapshots[0].time;
+	auto branch_id = continues ? merge.branch.parent_id.GetIndex() : merge.source.OwnerOf(merge.head);
+	return metadata_manager.GetSnapshotTime(branch_id, merge.head);
 }
 
 RESTPlanBranchMergeResponse DuckLakeRESTEndpoints::PlanBranchMerge(DuckLakeRESTRequest &request,
