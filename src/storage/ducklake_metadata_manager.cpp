@@ -9283,9 +9283,9 @@ bool DuckLakeMetadataManager::SharedWithV1_0() const {
 }
 
 void DuckLakeMetadataManager::GuardCommitBatch(string &, string &verify_newest_snapshot) const {
-	auto version = GuardedCounterSql("value = '1.0'", 0,
+	auto version = GuardedCounterSql("MAX(value) = '1.0'", 0,
 	                                 "'The catalog was migrated by another connection from version 1.0 to ' || "
-	                                 "value || ', reattach to pick up the new version'");
+	                                 "MAX(value) || ', reattach to pick up the new version'");
 	// an expiry of DuckLake 1.0 frees the id of a snapshot, so taking the next id does not make it the newest
 	auto newest = GuardedCounterSql("(SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot "
 	                                "WHERE snapshot_id >= {SNAPSHOT_ID}) = {SNAPSHOT_ID}",
