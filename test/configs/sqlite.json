@@ -396,6 +396,7 @@
         "test/sql/branches/branch_write_stats_retried_drops.test",
         "test/sql/branches/branch_write_stats_retry.test",
         "test/sql/retry/retry_main_beside_branch_delete_files.test",
+        "test/sql/transaction/commit_after_same_delete.test",
         "test/sql/transaction/commit_into_expired_table.test",
         "test/sql/branches/branch_write_two_branches.test",
         "test/sql/branches/branch_write_main_maintenance_frame.test",

@@ -1,0 +1,47 @@
+# name: test/sql/transaction/commit_after_same_delete.test
+# description: A commit that deletes the rows of a data file that another connection deleted answers with a conflict
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/commit_after_same_delete')
+
+statement ok
+CREATE TABLE lake.orders AS SELECT range AS id FROM range(20)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.orders
+----
+20
+
+statement ok con2
+DELETE FROM lake.orders
+
+# the attach keeps the statistics that this read loads
+query I con2
+SELECT count(*) FROM lake.orders
+----
+0
+
+statement ok con1
+DELETE FROM lake.orders
+
+statement error con1
+COMMIT
+----
+but another transaction has deleted from it
+
+query I con2
+SELECT count(*) FROM lake.orders
+----
+0
