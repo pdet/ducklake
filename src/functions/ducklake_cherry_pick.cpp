@@ -1273,10 +1273,9 @@ static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTr
 		auto name = from.ParentSchema().GetQualifiedName(from.name);
 		auto to = tables_to->GetEntryById(entry.first);
 		if (!to && !commit.revert) {
-			// an expiry of another connection can take the table of a pick between the two reads
 			DuckLakeTransaction::ThrowCannotCherryPick(
-			    commit,
-			    StringUtil::Format("table %d does not exist at it or the snapshot before it", entry.first.index));
+			    commit, StringUtil::Format("%s dropped table %s, which a cherry pick does not take yet",
+			                               CommitText(commit), from.name));
 		}
 		if (!to) {
 			// a created table has no ALTER and waits for no other, so a renamed one takes its name behind the drop

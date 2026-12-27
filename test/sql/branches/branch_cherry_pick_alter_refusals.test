@@ -262,9 +262,9 @@ statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:3' WHERE snapshot_id = 15
 
 statement error
-CALL ducklake_cherry_pick('lake', 'dev', 15)
+CALL ducklake_cherry_pick('lake', 'dev', 14, end_snapshot => 15)
 ----
-of branch "dev": table 3 does not exist at it or the snapshot before it
+of branch "dev": its range to snapshot 15 dropped table "U", which a cherry pick does not take yet
 
 # a refusal gives the name the table had at the snapshot, also where main calls another table so
 statement ok

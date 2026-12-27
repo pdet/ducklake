@@ -233,6 +233,26 @@ CALL ducklake_cherry_pick('rel', 'dev', 12)
 ----
 of branch "dev": the attached branch does not hold view "u" as it was before that snapshot, another entry has its name
 
+# 13 of dev sets another tag of a view alone as another writer can, the revert of its pick takes it away again
+statement ok
+COMMENT ON VIEW dev.t IS 'carol'
+
+statement ok
+UPDATE meta.ducklake_tag SET key = 'owner' WHERE value = 'carol'
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 13)
+----
+main	t	0	0	0
+
+query T
+SELECT tags FROM duckdb_views() WHERE database_name = 'lake' AND view_name = 't'
+----
+{owner=carol}
+
+statement ok
+CALL ducklake_revert('lake', 6)
+
 # the revert of the range gives back each view, also its other tags
 query TTIII rowsort
 CALL ducklake_revert('lake', 4)
@@ -264,6 +284,6 @@ statement ok con1
 SET max_execution_time = 200
 
 statement error con1
-CALL ducklake_cherry_pick('lake', 'dev', 14)
+CALL ducklake_cherry_pick('lake', 'dev', 15)
 ----
 INTERRUPT Error: Query exceeded maximum execution time
