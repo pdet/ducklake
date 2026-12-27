@@ -408,7 +408,7 @@ bool CanBindView(const CatalogEntry &entry, const AlterInfo &info) {
 	return SetsTableOptions(info);
 }
 
-//! Applies an alter to the table or view (T) that it names, returns false if there is none
+//! Applies an alter to the table or view (T) that it names, returns false if the name belongs to another type
 template <class T>
 bool TryAlterAs(DuckLakeSchemaEntry &schema, CatalogTransaction catalog_transaction, AlterInfo &info) {
 	auto &context = catalog_transaction.GetContext();
@@ -454,7 +454,7 @@ bool TryAlterAs(DuckLakeSchemaEntry &schema, CatalogTransaction catalog_transact
 	return true;
 }
 
-//! Applies an alter to the table or view (T) that it names, throws the message if there is none
+//! Applies an alter to the table or view (T) that it names, throws the message if the name belongs to another type
 template <class T>
 void AlterAs(DuckLakeSchemaEntry &schema, CatalogTransaction catalog_transaction, AlterInfo &info,
              const char *wrong_type_message) {

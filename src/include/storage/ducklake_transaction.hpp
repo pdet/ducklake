@@ -382,7 +382,7 @@ public:
 	//! LockChanges to change the rows of a table, the running statements of other connections note the change
 	unique_lock<std::recursive_mutex> LockChanges(ClientContext &context, TableIndex table_id,
 	                                              bool replaces_rows = false);
-	//! Held around each use of the entries of the transaction, taken behind LockChanges
+	//! Held around each use of the entries of the transaction, never taken ahead of LockChanges
 	unique_lock<std::recursive_mutex> LockEntries() const {
 		return unique_lock<std::recursive_mutex>(entries_lock);
 	}
