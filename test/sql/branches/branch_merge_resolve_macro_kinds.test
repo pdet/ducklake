@@ -257,6 +257,28 @@ SELECT dl.counted(), dl.summed()
 ----
 20	10
 
+# two table macros with one name conflict where the two sides have no other name in common
+statement ok
+CALL ducklake_create_branch('dl', 'rows_only')
+
+statement ok
+CREATE MACRO dl.both_made() AS TABLE SELECT 1 AS y
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rows_only (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'rows_only')
+
+statement ok
+CREATE MACRO rows_only.both_made() AS TABLE SELECT 2 AS y
+
+statement ok
+DETACH rows_only
+
+statement error
+CALL ducklake_merge_branch('dl', 'rows_only')
+----
+attempting to create table "both_made" in schema "main" - but this table_macro has been created by another transaction already
+
 include test/template/branch_write_invariants.test_template
 
 statement ok
