@@ -678,9 +678,11 @@ FROM step_statements('range refused behind its read')
 3	commits	as 3 of the call of a range
 4	first names	as 4 of the call of a range
 5	copies	SELECT c.branch_id, c.snapshot_id, COALESCE(c.changes_made, ''), m.old_branch_id, m.old_snapshot_id FROM "meta"."main".ducklake_snapshot_changes c LEFT JOIN "meta"."main".ducklake_snapshot_remap m ON m.branch_id = c.branch_id AND m.new_snapshot_id = c.snapshot_id WHERE c.branch_id = 0 AND c.snapshot_id <= 9 AND ((c.branch_id = 1 AND c.snapshot_id = 4) OR (m.old_branch_id = 1 AND m.old_snapshot_id = 4) OR c.changes_made LIKE '%:1.4%' OR (c.branch_id = 1 AND c.snapshot_id = 5) OR (m.old_branch_id = 1 AND m.old_snapshot_id = 5) OR c.changes_made LIKE '%:1.5%');
-6	columns	as 7 of the call of an insert
-7	snapshot rows	as 2 of the commit of a range
-8	branch rows	as 2 of the call on main
+6	commit	\nSELECT c.changes_made, c.author, c.commit_message, c.commit_extra_info,\n       s.snapshot_id, s.schema_version, s.next_catalog_id, s.next_file_id\nFROM "meta"."main".ducklake_snapshot_changes c\nLEFT JOIN "meta"."main".ducklake_snapshot s ON s.branch_id = c.branch_id AND s.snapshot_id = c.snapshot_id\nWHERE c.branch_id = 0 AND c.snapshot_id = 6;
+7	commit	\nSELECT c.changes_made, c.author, c.commit_message, c.commit_extra_info,\n       s.snapshot_id, s.schema_version, s.next_catalog_id, s.next_file_id\nFROM "meta"."main".ducklake_snapshot_changes c\nLEFT JOIN "meta"."main".ducklake_snapshot s ON s.branch_id = c.branch_id AND s.snapshot_id = c.snapshot_id\nWHERE c.branch_id = 0 AND c.snapshot_id = 8;
+8	columns	as 7 of the call of an insert
+9	snapshot rows	as 2 of the commit of a range
+10	branch rows	as 2 of the call on main
 
 statement ok
 DETACH lake
