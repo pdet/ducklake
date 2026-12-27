@@ -2544,9 +2544,9 @@ void DuckLakeMetadataManager::VerifyV2_0RowCompanions(const V2_0RowCompanions &r
 	}
 }
 
-bool DuckLakeMetadataManager::TableHasRows(const string &table) {
-	auto probe =
-	    Query(StringUtil::Format("SELECT COUNT(*) FROM (SELECT 1 FROM {METADATA_CATALOG}.%s LIMIT 1) t", table));
+bool DuckLakeMetadataManager::TableHasRows(const string &table, const string &filter) {
+	auto probe = Query(
+	    StringUtil::Format("SELECT COUNT(*) FROM (SELECT 1 FROM {METADATA_CATALOG}.%s%s LIMIT 1) t", table, filter));
 	probe->ThrowIfError("Failed to probe the rows of " + table + " in DuckLake: ");
 	for (auto &row : *probe) {
 		return row.GetValue<int64_t>(0) > 0;
@@ -3024,10 +3024,11 @@ void DuckLakeMetadataManager::VerifyV2_0BranchSnapshots() {
 		return;
 	}
 	// a branch that committed always keeps its newest snapshot
-	if (TableHasRows(StringUtil::Format(R"(ducklake_snapshot_changes_old
+	auto filter = StringUtil::Format(R"(
 WHERE branch_id IN (SELECT branch_id FROM {METADATA_CATALOG}.ducklake_branch)
   AND branch_id NOT IN (SELECT branch_id FROM {METADATA_CATALOG}.%s))",
-	                                    table))) {
+	                                 table);
+	if (TableHasRows("ducklake_snapshot_changes_old", filter)) {
 		throw InvalidInputException("Cannot migrate this DuckLake catalog: an older client copied the snapshots of a "
 		                            "branch to main. Restore a backup of the catalog from before that and attach again "
 		                            "with the migration");

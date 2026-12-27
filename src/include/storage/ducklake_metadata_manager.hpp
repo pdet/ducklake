@@ -1219,7 +1219,7 @@ public:
 		bool has_table = false;
 		bool has_branch_column = false;
 		bool has_rebuild = false;
-		//! Whether the old table is a rebuilt one, which the rename of a late client took away
+		//! Whether the old table is a rebuilt one that a late client renamed
 		bool old_has_branch_column = false;
 		bool has_old = false;
 	};
@@ -1265,8 +1265,8 @@ public:
 	V2_0RowCompanions ProbeV2_0RowCompanions();
 	//! Refuses a kind whose end column and companion are both gone while its table holds rows
 	void VerifyV2_0RowCompanions(const V2_0RowCompanions &rows);
-	//! Whether a metadata table holds a row
-	bool TableHasRows(const string &table);
+	//! Whether a metadata table holds a row that passes the filter
+	bool TableHasRows(const string &table, const string &filter = string());
 	//! Renames the filled companion of a kind into place, the last statement of the step for the kind
 	virtual string RowCompanionRenameSql(const string &kind) const;
 	//! Adds the birth branch and the companion of every converted kind and turns its end column into end rows
