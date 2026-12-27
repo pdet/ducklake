@@ -209,18 +209,17 @@ endloop
 statement ok
 COMMIT
 
-# a scan that starts behind a DROP COLUMN of another connection reads the rows that it was planned with
+# a scan that starts behind an UPDATE and a column change of another connection is refused
+foreach change add drop retype
+
 statement ok
 CREATE OR REPLACE TEMP SEQUENCE steps
 
 statement ok
-CREATE TABLE lake.narrowed (i INTEGER, j INTEGER)
+CREATE OR REPLACE TABLE lake.altered AS SELECT i::INTEGER AS i, 10 AS j FROM range(5) t(i)
 
 statement ok
 BEGIN
-
-statement ok
-INSERT INTO lake.narrowed SELECT i, 10 * i FROM range(5) t(i)
 
 statement ok
 SET VARIABLE txid = [share_transaction()]
@@ -233,10 +232,10 @@ statement ok
 JOIN TRANSACTION '{txid}'
 
 onlyif threadid=0
-query II
-SELECT count(DISTINCT rowid), sum(j) FROM lake.narrowed WHERE i >= (SELECT min(i) FROM range(1) t(i) WHERE turn(3))
+statement error
+SELECT sum(j) FROM lake.altered WHERE i >= (SELECT min(i) FROM range(1) t(i) WHERE turn(3))
 ----
-5	100
+The table was altered concurrently by a connection sharing the transaction
 
 onlyif threadid=1
 statement ok
@@ -244,26 +243,52 @@ SELECT turn(2)
 
 onlyif threadid=1
 statement ok
-ALTER TABLE lake.narrowed DROP COLUMN j
+UPDATE lake.altered SET j = j WHERE i = 3
+
+onlyif change=add&&threadid=1
+statement ok
+ALTER TABLE lake.altered ADD COLUMN k INTEGER
+
+onlyif change=drop&&threadid=1
+statement ok
+ALTER TABLE lake.altered DROP COLUMN j
+
+onlyif change=retype&&threadid=1
+statement ok
+ALTER TABLE lake.altered ALTER COLUMN j SET DATA TYPE BIGINT
 
 onlyif threadid=1
 statement ok
 SELECT nextval('steps')
 
+onlyif threadid=1
 statement ok
 COMMIT
+
+onlyif threadid=0
+statement ok
+ROLLBACK
 
 endloop
 
 endloop
 
 statement ok
-COMMIT
+ROLLBACK
+
+query II
+SELECT count(*), sum(j) FROM lake.altered
+----
+5	50
+
+endloop
 
 # a DELETE that is planned while another connection drops a column takes no row by the values of the next column
 statement ok
 CREATE TABLE lake.narrows (c0 INT, c1 INT, c2 INT, c3 INT, c4 INT, c5 INT, c6 INT, c7 INT, c8 INT, c9 INT, j INT, k INT)
 WITH (data_inlining_row_limit = 100000)
+
+loop round 0 3
 
 statement ok
 BEGIN
@@ -287,8 +312,10 @@ SET current_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDAT
 loop n 0 10
 
 onlyif threadid=0
-statement ok
+statement maybe
 ALTER TABLE lake.narrows DROP COLUMN c{n}
+----
+transaction is aborted
 
 loop repeat 0 5
 
@@ -296,7 +323,7 @@ onlyif threadid>0
 statement maybe
 DELETE FROM lake.narrows WHERE j = 2
 ----
-altered concurrently
+<REGEX>:.*(altered concurrently|transaction is aborted).*
 
 endloop
 
@@ -309,13 +336,16 @@ endloop
 
 endloop
 
-query III
-SELECT count(*), sum(j), sum(k) FROM lake.narrows
+# a DELETE that was planned ahead of the change and starts behind it ends the transaction
+statement maybe
+SELECT CASE WHEN (count(*), sum(j), sum(k)) = (100000, 100000, 200000) THEN 1 ELSE error('wrong rows') END FROM lake.narrows
 ----
-100000	100000	200000
+transaction is aborted
 
 statement ok
 ROLLBACK
+
+endloop
 
 # the optimizer copies the scan of a query that is read twice, a column that is dropped before the copy refuses it
 statement ok

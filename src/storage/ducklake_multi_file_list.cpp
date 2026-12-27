@@ -866,14 +866,13 @@ void DuckLakeMultiFileList::ReloadLocalChanges(ClientContext &context) const {
 		statement.reads_two_states = true;
 	}
 	statement.read_tables.insert(read_info.table_id);
-	lock_guard<mutex> l(file_lock);
-	auto current_files = transaction->GetTransactionLocalFiles(read_info.table_id);
-	auto current_data = transaction->GetTransactionLocalInlinedData(context, read_info.table_id);
-	// rows of another layout do not fit the plan, which keeps the ones it was made with then
-	if (transaction->GetLayoutChanges(read_info.table_id) == read_info.table.GetLayoutChanges()) {
-		transaction_local_files = std::move(current_files);
-		transaction_local_data = std::move(current_data);
+	if (transaction->GetLayoutChanges(read_info.table_id) != read_info.table.GetLayoutChanges()) {
+		// the rows of another layout do not fit the plan
+		throw TransactionException("The table was altered concurrently by a connection sharing the transaction");
 	}
+	lock_guard<mutex> l(file_lock);
+	transaction_local_files = transaction->GetTransactionLocalFiles(read_info.table_id);
+	transaction_local_data = transaction->GetTransactionLocalInlinedData(context, read_info.table_id);
 	files.clear();
 	read_file_list = false;
 	// a recursive CTE starts a scan again while readers of the last round can still use the files
