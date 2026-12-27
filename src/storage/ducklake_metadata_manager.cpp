@@ -3017,21 +3017,23 @@ void DuckLakeMetadataManager::VerifyV2_0InlinedStep(const V2_0Layout &layout, co
 }
 
 void DuckLakeMetadataManager::VerifyV2_0BranchSnapshots() {
-	if (!HasMetadataColumn("ducklake_snapshot", "branch_id") ||
-	    !HasMetadataColumn("ducklake_snapshot_changes_old", "branch_id")) {
+	// the rename of a late client takes a copied table away as well
+	string table = HasMetadataColumn("ducklake_snapshot", "branch_id") ? "ducklake_snapshot" : "ducklake_snapshot_old";
+	if (!HasMetadataColumn(table, "branch_id") || !HasMetadataColumn("ducklake_snapshot_changes_old", "branch_id")) {
 		return;
 	}
 	// a branch that committed always keeps its newest snapshot
-	auto probe = Query(R"(SELECT COUNT(*) FROM {METADATA_CATALOG}.ducklake_snapshot_changes_old
+	auto probe = Query(StringUtil::Format(R"(SELECT COUNT(*) FROM {METADATA_CATALOG}.ducklake_snapshot_changes_old
 WHERE branch_id IN (SELECT branch_id FROM {METADATA_CATALOG}.ducklake_branch)
-  AND branch_id NOT IN (SELECT branch_id FROM {METADATA_CATALOG}.ducklake_snapshot);)");
+  AND branch_id NOT IN (SELECT branch_id FROM {METADATA_CATALOG}.%s);)",
+	                                      table));
 	probe->ThrowIfError("Failed to probe the snapshots of the branches of DuckLake: ");
 	for (auto &row : *probe) {
 		if (row.GetValue<int64_t>(0) > 0) {
 			throw InvalidInputException("Cannot migrate this DuckLake catalog: an older client copied the snapshots of "
 			                            "a branch to main. Restore a backup of the catalog, or set their branch_id in "
-			                            "ducklake_snapshot as in ducklake_snapshot_changes_old and attach again with "
-			                            "the migration");
+			                            "%s as in ducklake_snapshot_changes_old and attach again with the migration",
+			                            table);
 		}
 	}
 }
