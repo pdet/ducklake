@@ -351,6 +351,9 @@ an older client copied the snapshots of a branch to main
 
 # the rename of one more late client takes that copy away
 statement ok
+DETACH DATABASE IF EXISTS meta
+
+statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS meta
 
 statement ok
