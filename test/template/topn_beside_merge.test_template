@@ -110,7 +110,8 @@ statement ok
 CALL lake.set_option('data_inlining_row_limit', getvariable('inlined_rows'))
 
 # a WITH member deletes a row from the file that the flush or the merge wrote, the version before keeps it
-foreach maintenance,deleted,below,rows,before flush_inlined_data,96,98,97_95_94,97_96_95 merge_adjacent_files,60,62,61_59_58,61_60_59
+# an inlined delete commits beside a merge, but not beside a flush
+foreach maintenance,deleted,below,rows,before,end flush_inlined_data,96,98,97_95_94,97_96_95,ROLLBACK merge_adjacent_files,60,62,61_59_58,61_60_59,COMMIT
 
 statement ok
 CREATE OR REPLACE TABLE lake.m (i INTEGER, v INTEGER, w VARCHAR)
@@ -129,6 +130,10 @@ statement ok
 SET VARIABLE before = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
 
 onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
 query I
 WITH gone AS (DELETE FROM lake.m WHERE i = {deleted} AND (SELECT wait_for('{maintenance} beside a delete')))
 SELECT string_agg(w, '_' ORDER BY i DESC) = '{rows}'
@@ -139,6 +144,10 @@ FROM (SELECT * FROM lake.m AT (VERSION => getvariable('before')) WHERE v < {belo
 ----
 true
 true
+
+onlyif threadid=0
+statement ok
+{end}
 
 onlyif threadid=1
 query I
