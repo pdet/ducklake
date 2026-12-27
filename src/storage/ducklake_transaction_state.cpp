@@ -595,10 +595,16 @@ void DuckLakeTransactionState::CheckPickedSnapshotsExist(const DuckLakeCommitCon
 	vector<string> stretches;
 	for (auto &commit : picked_commits) {
 		AddPickedSnapshots(commit, targets, stretches);
+		targets.insert(targets.end(), commit.compared_snapshots.begin(), commit.compared_snapshots.end());
 	}
 	auto existing = ExistingSnapshots(context.conflict_query_executor, targets, stretches);
 	for (auto &commit : picked_commits) {
 		CheckPickedSnapshotRows(commit, existing);
+		for (auto &snapshot : commit.compared_snapshots) {
+			if (existing.find(snapshot) == existing.end()) {
+				ThrowPickConflict(commit, "removed a snapshot that it was compared with");
+			}
+		}
 	}
 }
 

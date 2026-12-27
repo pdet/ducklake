@@ -917,6 +917,8 @@ struct DuckLakePickedCommit {
 	optional_idx previous_branch_id;
 	//! Whether the call found the snapshot rows of the commit, of its range and of the snapshot before it
 	bool snapshots_found = false;
+	//! The branch and the id of each snapshot before a delete that the call was compared with on Quack
+	set<pair<idx_t, idx_t>> compared_snapshots;
 	//! The change list, author, message and extra info of the commit
 	string changes_made;
 	DuckLakeSnapshotCommit commit_info;

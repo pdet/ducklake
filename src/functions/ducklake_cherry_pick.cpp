@@ -845,8 +845,9 @@ static unique_ptr<LogicalOperator> FirstRow(Binder &binder, unique_ptr<LogicalOp
 	return std::move(result);
 }
 
-//! Reads the snapshot of a commit, returns whether scans of its chain find every row it inserted or removed in a table
-static bool ReadPickedSnapshot(DuckLakeTransaction &transaction, DuckLakePickedCommit &commit, TableIndex table_id) {
+//! Reads the snapshot of a commit for a call, returns whether its scans find each row it wrote or removed in a table
+static bool ReadPickedSnapshot(DuckLakeTransaction &transaction, DuckLakePickedCommit &call,
+                               DuckLakePickedCommit &commit, TableIndex table_id) {
 	auto &metadata_manager = transaction.GetMetadataManager();
 	bool found = metadata_manager.ReadPickedCommit(commit) && !commit.snapshot_expired;
 	if (commit.revert) {
@@ -855,6 +856,10 @@ static bool ReadPickedSnapshot(DuckLakeTransaction &transaction, DuckLakePickedC
 		previous.snapshot.snapshot_id--;
 		previous.snapshot.branch_id = commit.chain.OwnerOf(previous.snapshot.snapshot_id);
 		found &= metadata_manager.ReadPickedCommit(previous) && !previous.snapshot_expired;
+		if (found && metadata_manager.CommitsEachStatement()) {
+			// another transaction can expire it before the scans list their files
+			call.compared_snapshots.emplace(previous.snapshot.branch_id, previous.snapshot.snapshot_id);
+		}
 	}
 	// the scans of another chain do not find what was deleted inline
 	auto changes = SnapshotChangeInformation::ParseChangesMade(commit.changes_made);
@@ -907,13 +912,13 @@ static void PlanRestoredNames(ClientContext &context, Binder &binder, DuckLakeTr
 	vector<DuckLakeRevertedSnapshot> reverted_snapshots;
 	reverted_snapshots.swap(inserts->reverted);
 	for (auto &reverted : reverted_snapshots) {
-		bool finds_deletes = ReadPickedSnapshot(transaction, reverted.commit, table.GetTableId());
+		bool finds_deletes = ReadPickedSnapshot(transaction, *commit, reverted.commit, table.GetTableId());
 		for (auto &deleted : reverted.inserts) {
 			PlanRestoredNames(context, binder, transaction, commit, table, deleted, steps);
 			auto deleted_commit = deleted->commit;
 			deleted_commit.chain = reverted.commit.chain;
 			unique_ptr<LogicalOperator> rows;
-			if (finds_deletes && ReadPickedSnapshot(transaction, deleted_commit, table.GetTableId())) {
+			if (finds_deletes && ReadPickedSnapshot(transaction, *commit, deleted_commit, table.GetTableId())) {
 				rows = FilterRowIds(context, binder, JoinType::SEMI,
 				                    ScanInsertedRows(context, binder, transaction, reverted.commit, table),
 				                    ScanSnapshotInserts(context, binder, transaction, deleted_commit, table));
@@ -1111,7 +1116,8 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		auto &table = entry.get();
 		auto &inserts = copies[table.GetTableId()];
 		for (auto &copy : inserts.held) {
-			copy->finds_rows = !copy->local && ReadPickedSnapshot(transaction, copy->commit, table.GetTableId());
+			copy->finds_rows =
+			    !copy->local && ReadPickedSnapshot(transaction, *commit, copy->commit, table.GetTableId());
 			if (!copy->finds_rows) {
 				// a refusal without a way on is told ahead of one whose way on leads to it
 				PlanCopyCheck(context, binder, transaction, commit, table, inserts.called, copy, false, steps);
