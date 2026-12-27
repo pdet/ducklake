@@ -1176,6 +1176,22 @@ static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTr
 						open_table->SetPartitionData(nullptr);
 					}
 				}
+				if (change_type) {
+					// a sort key can bind for the old type alone, so the rows are written in the order they come
+					open_table->SetSortData(nullptr);
+					auto &to = tables_to->GetEntryById(table.GetTableId())->Cast<DuckLakeTableEntry>();
+					for (auto &field : open_table->GetChangedFields().new_fields) {
+						auto field_id = field.column_info.id;
+						// an initial default that came by way of another type can differ from one that is cast once
+						if (!Value::NotDistinctFrom(open_table->GetFieldId(field_id)->GetColumnData().initial_default,
+						                            to.GetFieldId(field_id)->GetColumnData().initial_default)) {
+							DuckLakeTransaction::ThrowCannotCherryPick(
+							    commit, StringUtil::Format("%s changed the type of column %s of table %s by way of "
+							                               "another one, which a cherry pick does not take yet",
+							                               CommitText(commit), alter->GetColumnName(), from.name));
+						}
+					}
+				}
 			}
 			auto partitioned_by = dynamic_cast<SetPartitionedByInfo *>(alter.get());
 			auto sorted_by = dynamic_cast<SetSortedByInfo *>(alter.get());

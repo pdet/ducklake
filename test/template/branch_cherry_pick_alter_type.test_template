@@ -10,15 +10,15 @@ statement ok
 INSERT INTO lake.t VALUES (1, 10, {'p': {'x': 1}, 'y': 'a'}, [1]), (2, 20, NULL, [2, NULL]),
     (3, 30, {'p': {'x': 3}, 'y': 'c'}, NULL)
 
-statement ok
-CREATE TABLE lake.b (k UINTEGER, v INTEGER)
-
 # the hash of a bucket is another one for the type that k takes
 statement ok
-ALTER TABLE lake.b SET PARTITIONED BY (bucket(4, k))
+CREATE TABLE lake.b (k UINTEGER, v INTEGER, r STRUCT(x INTEGER)) PARTITIONED BY (bucket(4, k))
 
 statement ok
-INSERT INTO lake.b SELECT range, range FROM range(8)
+INSERT INTO lake.b SELECT range, range, {'x': range} FROM range(8)
+
+statement ok
+ALTER TABLE lake.b ADD COLUMN r.f INTEGER DEFAULT 16777217
 
 statement ok
 DETACH lake
@@ -86,7 +86,7 @@ statement ok
 ALTER TABLE dev.b ALTER k TYPE BIGINT
 
 statement ok
-INSERT INTO dev.b VALUES (-9000000000, 8), (3, 9)
+INSERT INTO dev.b (k, v) VALUES (-9000000000, 8), (3, 9)
 
 statement ok
 COMMIT
@@ -136,7 +136,7 @@ statement ok
 BEGIN
 
 statement ok
-INSERT INTO lake.b VALUES (8, 10)
+INSERT INTO lake.b (k, v) VALUES (8, 10)
 
 query TTIII rowsort
 CALL ducklake_cherry_pick('lake', 'dev', 8)
@@ -182,6 +182,7 @@ a	BIGINT
 i	INTEGER
 k	BIGINT
 l	BIGINT[]
+r	STRUCT(x INTEGER, f INTEGER)
 s	STRUCT(p STRUCT(x BIGINT), y VARCHAR)
 v	INTEGER
 
@@ -196,7 +197,7 @@ endloop
 
 # a typed row lands behind the picks as behind the typed ALTERs
 statement ok
-INSERT INTO {name}.b VALUES (9000000000, 10)
+INSERT INTO {name}.b (k, v) VALUES (9000000000, 10)
 
 query I
 SELECT v FROM {name}.b WHERE k = 9000000000
@@ -210,3 +211,27 @@ query TI
 SELECT any_value(typeof(a)), count(*) FROM lake.t AT (VERSION => 5)
 ----
 INTEGER	3
+
+# the snapshots 13 to 15 of main widen the field that has a default
+foreach type BIGINT FLOAT DOUBLE
+
+statement ok
+ALTER TABLE lake.b ALTER r TYPE STRUCT(x INTEGER, f {type})
+
+endloop
+
+# by way of FLOAT the default is another DOUBLE than at once, by way of BIGINT it is the same FLOAT
+statement error
+CALL ducklake_cherry_pick('rel', 'main', 13, end_snapshot => 15)
+----
+its range to snapshot 15 changed the type of column "r" of table "b" by way of another one, which a cherry pick does not take yet
+
+query TTIII
+CALL ducklake_cherry_pick('rel', 'main', 13, end_snapshot => 14)
+----
+main	b	0	0	0
+
+query R
+SELECT max(r.f) FROM rel.b
+----
+16777216.0
