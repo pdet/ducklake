@@ -1,5 +1,5 @@
 # name: test/sql/quack/rest_read_beside_flush.test
-# description: on Quack a REST client reads every row of a table that another attach flushes while the server reads it
+# description: on Quack a flush or a drop of the branch between two reads of a REST server loses no row silently
 # group: [quack]
 
 require ducklake
@@ -69,6 +69,10 @@ CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_dev (METADATA_CATALOG 'dev_meta', BRANCH 'dev')
+
+# dev has a row of its own in appended
+statement ok
+INSERT INTO dl_dev.appended VALUES (5)
 
 statement ok
 SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl', files_per_page := 1,
@@ -188,6 +192,65 @@ statement ok
 INSERT INTO answers SELECT 'inlined reads', count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE catalog = 'dl_dev' AND contains(query, 'ducklake_inlined_data_visibility')
 
+# a request for the head of dev lists the branches once, one that reads the catalog or a fixed snapshot behind it twice
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_fixed (METADATA_CATALOG 'fixed_meta', BRANCH 'dev',
+    SNAPSHOT_VERSION {head})
+
+statement ok
+FROM ducklake_rest_serve('dl_fixed', port := regexp_extract('{rest_uri}', ':([0-9]+)/', 1)::UBIGINT)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+foreach request dl_dev/snapshots/latest dl_dev/snapshots/latest?include_catalog=true dl_fixed/snapshots/latest
+
+statement ok
+FROM ducklake_rest_request('{rest_uri}', 'GET', '/v1/{request}', '')
+
+endloop
+
+# each request of a client lists them once as well
+statement ok
+FROM branched_answer
+
+statement ok
+INSERT INTO answers SELECT 'branch lists', count(*)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, '.ducklake_branch')
+
+# dev is dropped while a request that read its head has not read the files yet
+statement ok
+FROM on_server(arm_read(1))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+INSERT INTO answers SELECT 'dropped', COALESCE(response->>'$.error.message',
+    json_array_length(response->'$.files')::VARCHAR)
+FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl_dev/tables/7/scan', '{}')
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'dev')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+FROM on_server(hold_reads('ducklake_data_file'))
+
 # every read of the files shows another file at the snapshot of the first one
 statement ok
 FROM on_server('BEGIN;
@@ -213,9 +276,11 @@ SELECT request, answer FROM answers ORDER BY request
 ----
 altered	[1, 1, 0]
 appended	[1, 2, 3, 4]
+branch lists	8
 branched	[1, 2, 3, 4]
 conflict	Transaction conflict - the inlined data of table "published" kept moving to files while it was read
 deleted	[1, 2, 3, 4]
+dropped	The branch "dev" that DuckLake "dl_dev" is attached at was dropped
 failed	Failed to get extended data file list from DuckLake: Table with name ducklake_data_file does not exist!
 inlined reads	1
 inserted	[1, 2, 3, 4]

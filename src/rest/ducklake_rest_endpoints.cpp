@@ -218,6 +218,7 @@ RESTSnapshotData DuckLakeRESTEndpoints::GetLatestSnapshot(DuckLakeRESTRequest &r
 	RESTSnapshotData result;
 	result.snapshot = request.transaction->GetSnapshot();
 	AddSnapshotData(request, parameters, result);
+	request.read_head_alone = !result.catalog && !request.catalog->CatalogSnapshot();
 	return result;
 }
 

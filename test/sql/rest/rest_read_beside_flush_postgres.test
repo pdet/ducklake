@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_read_beside_flush_postgres.test
-# description: at READ COMMITTED a REST client reads every row of a table that is flushed while the server reads it
+# description: at READ COMMITTED a flush or a branch reset between two reads of a REST server loses no row silently
 # group: [rest]
 
 require ducklake
@@ -281,6 +281,63 @@ CALL postgres_execute('pg', 'SELECT nextval(''{schema}.releases'')')
 
 endloop
 
+# next has a second file in the first table, it is reset while a request that read its head has not read the files yet
+statement ok
+CALL ducklake_create_branch('dl', 'next')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS writer (METADATA_SCHEMA '{schema}', METADATA_CATALOG 'writer_meta',
+    BRANCH 'next')
+
+statement ok
+INSERT INTO writer.scanned VALUES (5)
+
+statement ok
+SET VARIABLE next_head = (SELECT max(snapshot_id) FROM ducklake_snapshots('writer'))
+
+set variable next_head <variable:next_head>
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_next (METADATA_SCHEMA '{schema}', METADATA_CATALOG 'next_meta',
+    META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'next')
+
+statement ok
+FROM ducklake_rest_serve('dl_next', port := regexp_extract('{rest_uri}', ':([0-9]+)/', 1)::UBIGINT)
+
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''{schema}.scans'', 1, false)')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+INSERT INTO answers SELECT 'reset', COALESCE(response->>'$.error.message',
+    json_array_length(response->'$.insertions')::VARCHAR)
+FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl_next/tables/1/changes',
+    '{"changes": "insertions", "start_snapshot_id": 0, "snapshot_id": {next_head}}')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $w$ BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT last_value >= 4 FROM {schema}.holds) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''no scan waited'';
+END $w$')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('other', 'next', version => {head})
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT nextval(''{schema}.releases'')')
+
+endloop
+
 query TT
 SELECT request, answer FROM answers ORDER BY request
 ----
@@ -288,6 +345,7 @@ altered	[1, 1]
 branched	[1, 2, 3, 4]
 deleted	[1, 2, 3, 4]
 inserted	[1, 2, 3, 4]
+reset	The branch "next" that DuckLake "dl_next" is attached at was reset: detach and attach it again
 scanned	[1, 2, 3, 4]
 shared	[1, 2, 3, 4]
 trimmed	[1, 2, 3, 4]
@@ -361,7 +419,7 @@ endloop
 statement ok
 SELECT * FROM ducklake_rest_stop(regexp_extract('{rest_uri}', '^(.*://[^/]+)', 1))
 
-foreach catalog dl dl_dev other
+foreach catalog dl dl_dev dl_next writer other
 
 statement ok
 DETACH {catalog}

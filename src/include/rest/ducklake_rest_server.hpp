@@ -117,6 +117,8 @@ public:
 	Connection connection;
 	DuckLakeCatalog *catalog;
 	DuckLakeTransaction *transaction;
+	//! Whether the request read nothing of its branch behind the head
+	bool read_head_alone = false;
 	//! The content type of the response, set by the endpoint if it is not JSON
 	string content_type = "application/json";
 	//! Whether the request published its changes: a failed commit only runs again if it published nothing

@@ -404,6 +404,11 @@ void DuckLakeRESTServer::RunRequest(const ServedCatalog &served, const DuckLakeR
 	DuckLakeRESTRequest request(*served.db, served.catalog_name, context);
 	try {
 		response = endpoint(request);
+		if (request.connection.HasActiveTransaction() && request.transaction->HasLatestSnapshot() &&
+		    !request.read_head_alone) {
+			// once the branch is gone the reads behind the head show its parent at the fork
+			request.transaction->VerifyAttachedBranchRow();
+		}
 		// a request at a branch that read no head checks its branch as the head read does
 		if (request.connection.HasActiveTransaction() && request.catalog->OnBranch() &&
 		    !request.transaction->HasLatestSnapshot()) {

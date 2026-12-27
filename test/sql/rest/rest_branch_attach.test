@@ -387,17 +387,23 @@ SELECT list(i ORDER BY i) FROM dev.t
 ----
 [42]
 
+# a request by hand reads the head first
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/1/scan', '{}')
+----
+200
+
 statement ok rest_db:rest_server_con
 CALL disable_logging()
 
 statement ok
 COMMIT
 
-# the server lists the branches once, the check of the request, the client asks for no listing of its own
+# the server lists the branches once a request, the client asks for no listing of its own
 query I rest_db:rest_server_con
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_branch;%'
 ----
-1
+2
 
 statement ok rest_db:rest_server_con
 CALL ducklake_rebase_branch('rest_lake', 'dev')
