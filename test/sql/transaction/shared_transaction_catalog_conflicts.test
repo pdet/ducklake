@@ -19,8 +19,9 @@ statement ok
 CREATE TEMP SEQUENCE steps
 
 statement ok
-CREATE TEMP MACRO turn(step) AS CASE WHEN nextval('steps') > 0 THEN list_reduce(range(3000), lambda a, b:
-    CASE WHEN currval('steps') >= step THEN 1 WHEN sleep_ms(10) IS NULL THEN 0 END) = 1 END
+CREATE TEMP MACRO turn(step) AS CASE WHEN nextval('steps') > 0 THEN CASE WHEN list_reduce(range(3000), lambda a, b:
+    CASE WHEN currval('steps') >= step THEN 1 WHEN sleep_ms(10) IS NULL THEN 0 END) = 1 THEN true
+    ELSE error('the other connection did not reach the step') END END
 
 # a table is dropped while another connection fills or reads it, its rows and its files go with it
 foreach scene create replace replaced insert select
