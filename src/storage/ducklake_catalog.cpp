@@ -2087,7 +2087,7 @@ void DuckLakeCatalog::SetMetadataDatabase(AttachedDatabase &metadata_database, b
 	lock_guard<mutex> guard(attached_catalogs->lock);
 	named_database = db_manager.GetDatabase(MetadataDatabaseName());
 	if (named_database.get() != &metadata_database) {
-		// another attach has replaced it already
+		// the name no longer refers to this database
 		return;
 	}
 	for (auto &entry : attached_catalogs->catalogs) {
