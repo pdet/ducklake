@@ -105,6 +105,7 @@ public:
 	idx_t GetNextColumnId(TableIndex table_id) override;
 	vector<DuckLakeInlinedTableInfo> GetInlinedDataTables(const DuckLakeTableEntry &table,
 	                                                      DuckLakeSnapshot snapshot) override;
+	bool InlinedRowsFlushedAfterSnapshot(TableIndex table_id, DuckLakeSnapshot snapshot) override;
 
 	void OnCreateSchema(DuckLakeSchemaEntry &schema) override;
 	void OnCreateTable(DuckLakeSchemaEntry &schema, const CreateTableInfo &info,

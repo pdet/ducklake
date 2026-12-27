@@ -1,0 +1,12 @@
+# name: test/sql/rest/rest_own_changes_of_moved_rows.test
+# description: Over REST a read fails when another connection moved the rows that the transaction deleted
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/own_changes_of_moved_rows.test_template
+
+include test/template/rest_teardown.test_template

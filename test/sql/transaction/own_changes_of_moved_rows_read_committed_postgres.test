@@ -1,0 +1,23 @@
+# name: test/sql/transaction/own_changes_of_moved_rows_read_committed_postgres.test
+# description: On Postgres at READ COMMITTED a read fails when another connection moved the rows the transaction changed
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/own_changes_of_moved_rows.test_template
+
+include test/template/own_flush_of_moved_rows.test_template

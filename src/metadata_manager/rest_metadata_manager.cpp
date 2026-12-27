@@ -638,6 +638,13 @@ vector<DuckLakeInlinedTableInfo> RESTMetadataManager::GetInlinedDataTables(const
 	return {std::move(inlined_table)};
 }
 
+bool RESTMetadataManager::InlinedRowsFlushedAfterSnapshot(TableIndex table_id, DuckLakeSnapshot snapshot) {
+	// the server returns the inlined rows of the snapshot that no flush has moved
+	RESTInlinedRowsKey key {RESTInlinedRowsKind::SCAN, 0, snapshot.snapshot_id, table_id.index};
+	auto inlined_data = FetchInlinedRows(key, snapshot, snapshot)->rows;
+	return !inlined_data || inlined_data->rows.rows.rows->Count() == 0;
+}
+
 vector<DuckLakeSnapshotInfo> RESTMetadataManager::GetAllSnapshots(const DuckLakeSnapshotFilter &filter) {
 	// the chain restriction of the filter stays unsent, the server applies the lineage of its catalog
 	RESTListSnapshotsRequest request;

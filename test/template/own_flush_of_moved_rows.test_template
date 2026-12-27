@@ -1,0 +1,43 @@
+# Reads of a transaction that flushed a table or deleted from a file behind the flush of another connection
+
+statement ok
+CREATE TABLE dl.flushed (i INTEGER)
+
+statement ok
+INSERT INTO dl.flushed VALUES (1), (2)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_flush_inlined_data('dl', table_name => 'flushed')
+
+statement ok con2
+CALL ducklake_flush_inlined_data('dl', table_name => 'flushed')
+
+statement error con1
+SELECT count(*) FROM dl.flushed
+----
+another transaction has flushed it
+
+statement ok con1
+ROLLBACK
+
+# the flush leaves the file with the deleted rows as it is
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dl.kept WHERE p = 0
+
+statement ok con2
+CALL ducklake_flush_inlined_data('dl', table_name => 'kept')
+
+query II con1
+SELECT p, count(*) FROM dl.kept GROUP BY p ORDER BY p
+----
+1	40
+2	1
+
+statement ok con1
+COMMIT

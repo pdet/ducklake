@@ -9672,6 +9672,22 @@ WHERE snapshot_id > %llu AND snapshot_id <= %llu%s;)",
 	return read_count == snapshot_count;
 }
 
+bool DuckLakeMetadataManager::InlinedRowsFlushedAfterSnapshot(TableIndex table_id, DuckLakeSnapshot snapshot) {
+	auto result = Query(snapshot, StringUtil::Format(R"(
+SELECT changes_made
+FROM {METADATA_CATALOG}.ducklake_snapshot_changes
+WHERE snapshot_id > {SNAPSHOT_ID}%s;)",
+	                                                 AttachedSnapshotFilter()));
+	result->ThrowIfError("Failed to read the snapshot changes of DuckLake: ");
+	for (auto &row : *result) {
+		auto changes = SnapshotChangeInformation::ParseChangesMade(row.IsNull(0) ? string() : row.GetValue<string>(0));
+		if (changes.tables_flushed_inlined.count(table_id) > 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void DuckLakeMetadataManager::CheckSnapshotAfterExpiredGap(const DuckLakeSnapshot &snapshot, const Value &timestamp,
                                                            idx_t newest_snapshot_id,
                                                            const set<idx_t> &expired_in_transaction) {

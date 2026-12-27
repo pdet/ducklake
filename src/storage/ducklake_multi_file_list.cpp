@@ -3,7 +3,9 @@
 #include "storage/ducklake_multi_file_list.hpp"
 #include "storage/ducklake_multi_file_reader.hpp"
 #include "storage/ducklake_inlined_data_reader.hpp"
+#include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
+#include "storage/ducklake_transaction_state.hpp"
 
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/local_file_system.hpp"
@@ -672,6 +674,46 @@ vector<DuckLakeFileListExtendedEntry> DuckLakeMultiFileList::GetFilesExtended() 
 	return result;
 }
 
+void DuckLakeMultiFileList::VerifyLocalChanges(DuckLakeTransaction &transaction) const {
+	auto branch_id = transaction.GetCatalog().AttachedBranchId();
+	// a file with rows of the snapshot that was written after it comes from a flush or a merge
+	bool rows_moved = std::any_of(files.begin(), files.end(), [&](const DuckLakeFileListEntry &entry) {
+		return entry.file_id.IsValid() && entry.snapshot_branch_id == branch_id &&
+		       entry.file_id.index >= read_info.snapshot.next_file_id;
+	});
+	if (!rows_moved) {
+		return;
+	}
+	auto &metadata_manager = transaction.GetMetadataManager();
+	auto table_id = read_info.table_id;
+	auto missing_files = transaction.GetFilesDeletedFrom(table_id);
+	auto remove_listed = [&](const vector<DuckLakeFileListEntry> &listed_files) {
+		for (auto &entry : listed_files) {
+			missing_files.erase(entry.file_id);
+		}
+	};
+	remove_listed(files);
+	if (!missing_files.empty() && filter_info) {
+		// the filters can leave out a file that no merge removed
+		remove_listed(metadata_manager.GetFilesForTable(read_info.table, read_info.snapshot, nullptr,
+		                                                read_info.include_local_changes, GetProjection()));
+	}
+	if (!missing_files.empty()) {
+		DuckLakeTransactionState::ThrowIndexConflict(missing_files.begin()->index, "delete from file", "compacted it");
+	}
+	bool deletes_inlined_rows = transaction.HasInlinedDeletes(table_id);
+	bool flushes_inlined_rows = std::any_of(transaction_local_files.begin(), transaction_local_files.end(),
+	                                        [](const DuckLakeDataFile &file) { return file.begin_snapshot.IsValid(); });
+	if ((!deletes_inlined_rows && !flushes_inlined_rows) ||
+	    !metadata_manager.InlinedRowsFlushedAfterSnapshot(table_id, read_info.snapshot)) {
+		return;
+	}
+	if (deletes_inlined_rows) {
+		DuckLakeTransactionState::ThrowIndexConflict(table_id.index, "delete from table", "flushed the inlined data");
+	}
+	DuckLakeTransactionState::ThrowIndexConflict(table_id.index, "flush inline data", "flushed it");
+}
+
 void DuckLakeMultiFileList::ApplyLocalChanges(DuckLakeTransaction &transaction) const {
 	ApplyLocalFileChanges(transaction, read_info.table_id, files);
 	if (transaction.HasLocalInlinedFileDeletes(read_info.table_id)) {
@@ -773,6 +815,7 @@ void DuckLakeMultiFileList::GetFilesForTable() const {
 		files = ReadCommittedFiles(transaction, inlined_rows);
 	}
 	if (read_info.include_local_changes) {
+		VerifyLocalChanges(transaction);
 		ApplyLocalChanges(transaction);
 	}
 	idx_t transaction_row_start = DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START;

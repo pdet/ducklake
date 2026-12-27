@@ -1,0 +1,20 @@
+# name: test/sql/quack/own_changes_of_moved_rows.test
+# description: On a Quack catalog a read fails when another connection moved the rows that the transaction changed
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/own_changes_of_moved_rows.test_template
+
+include test/template/own_flush_of_moved_rows.test_template

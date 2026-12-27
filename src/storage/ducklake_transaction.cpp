@@ -579,6 +579,12 @@ optional_ptr<DuckLakeInlinedDataDeletes> LocalTableChanges::GetInlinedDeletes(Ta
 	return delete_entry->second.get();
 }
 
+bool LocalTableChanges::HasInlinedDeletes(TableIndex table_id) const {
+	lock_guard<mutex> guard(lock);
+	auto table_changes = Find(table_id);
+	return table_changes && !table_changes->new_inlined_data_deletes.empty();
+}
+
 void LocalTableChanges::AddNewInlinedFileDeletes(TableIndex table_id, idx_t file_id, set<idx_t> new_deletes) {
 	if (new_deletes.empty()) {
 		// LCOV_EXCL_START
@@ -710,6 +716,26 @@ void LocalTableChanges::GetLocalInlinedFileDeletesForFile(TableIndex table_id, i
 		return;
 	}
 	result.insert(file_entry->second.begin(), file_entry->second.end());
+}
+
+set<DataFileIndex> LocalTableChanges::GetFilesDeletedFrom(TableIndex table_id) const {
+	lock_guard<mutex> guard(lock);
+	set<DataFileIndex> result;
+	auto table_changes = Find(table_id);
+	if (!table_changes) {
+		return result;
+	}
+	for (auto &entry : table_changes->new_delete_files) {
+		for (auto &file : entry.second) {
+			result.insert(file.data_file_id);
+		}
+	}
+	if (table_changes->new_inlined_file_deletes) {
+		for (auto &entry : table_changes->new_inlined_file_deletes->file_deletes) {
+			result.insert(DataFileIndex(entry.first));
+		}
+	}
+	return result;
 }
 
 void LocalTableChanges::TransactionLocalDelete(ClientContext &context, TableIndex table_id,
@@ -3650,6 +3676,10 @@ optional_ptr<DuckLakeInlinedDataDeletes> DuckLakeTransaction::GetInlinedDeletes(
 	return state->local_changes.GetInlinedDeletes(table_id, table_name);
 }
 
+bool DuckLakeTransaction::HasInlinedDeletes(TableIndex table_id) const {
+	return state->local_changes.HasInlinedDeletes(table_id);
+}
+
 void DuckLakeTransaction::AddNewInlinedFileDeletes(TableIndex table_id, idx_t file_id, set<idx_t> new_deletes) {
 	state->local_changes.AddNewInlinedFileDeletes(table_id, file_id, std::move(new_deletes));
 }
@@ -3698,6 +3728,15 @@ bool DuckLakeTransaction::HasLocalInlinedFileDeletes(TableIndex table_id) const 
 void DuckLakeTransaction::GetLocalInlinedFileDeletesForFile(TableIndex table_id, idx_t file_id,
                                                             set<idx_t> &result) const {
 	state->local_changes.GetLocalInlinedFileDeletesForFile(table_id, file_id, result);
+}
+
+set<DataFileIndex> DuckLakeTransaction::GetFilesDeletedFrom(TableIndex table_id) const {
+	auto result = state->local_changes.GetFilesDeletedFrom(table_id);
+	auto dropped = state->dropped_file_stats.find(table_id);
+	if (dropped != state->dropped_file_stats.end()) {
+		result.insert(dropped->second.file_ids.begin(), dropped->second.file_ids.end());
+	}
+	return result;
 }
 
 void DuckLakeTransaction::TransactionLocalDelete(ClientContext &context, TableIndex table_id,
@@ -3812,6 +3851,7 @@ void DuckLakeTransaction::DropFile(TableIndex table_id, DataFileIndex data_file_
 	auto &stats = state->dropped_file_stats[table_id];
 	stats.row_count += row_count;
 	stats.file_size_bytes += file_size_bytes;
+	stats.file_ids.insert(data_file_id);
 }
 
 void DuckLakeTransaction::MarkDeleteAttempted(TableIndex table_id) {

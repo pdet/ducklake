@@ -75,6 +75,8 @@ private:
 	                   identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows) const;
 	//! Read the files of the insertions or deletions between the snapshots of the scan
 	void GetTableChanges() const;
+	//! Fails as the commit does when a flush or a merge moved rows that the transaction deleted or flushed
+	void VerifyLocalChanges(DuckLakeTransaction &transaction) const;
 	//! The columns that the scan reads, null if they are not known
 	optional_ptr<const vector<DuckLakeProjectedColumn>> GetProjection() const {
 		return has_projection ? &projection : nullptr;

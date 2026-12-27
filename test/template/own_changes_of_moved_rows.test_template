@@ -1,0 +1,113 @@
+# Reads of a transaction behind a flush or a merge that moved the rows it changed to a new file
+
+statement ok
+CREATE TABLE dl.inlined (i INTEGER)
+
+statement ok
+INSERT INTO dl.inlined SELECT range FROM range(5)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dl.inlined WHERE i < 2
+
+statement ok con2
+CALL ducklake_flush_inlined_data('dl', table_name => 'inlined')
+
+statement error con1
+SELECT count(*) FROM dl.inlined
+----
+another transaction has flushed the inlined data
+
+statement ok con1
+ROLLBACK
+
+# the delete is inlined, writes a delete file or drops the data file
+foreach rows 2 12 20
+
+statement ok
+CREATE TABLE dl.files_{rows} (i INTEGER)
+
+statement ok
+INSERT INTO dl.files_{rows} SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.files_{rows} SELECT range + 20 FROM range(20)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dl.files_{rows} WHERE i < {rows}
+
+statement ok con2
+CALL ducklake_merge_adjacent_files('dl', 'files_{rows}')
+
+statement error con1
+SELECT count(*) FROM dl.files_{rows}
+----
+another transaction has compacted it
+
+statement ok con1
+ROLLBACK
+
+endloop
+
+# the changed rows of a table stay in place when its other files are merged
+statement ok
+CREATE TABLE dl.kept (p INTEGER, i INTEGER)
+
+statement ok
+ALTER TABLE dl.kept SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO dl.kept SELECT 0, range FROM range(20)
+
+statement ok
+INSERT INTO dl.kept SELECT 1, range FROM range(20)
+
+statement ok
+INSERT INTO dl.kept SELECT 1, range FROM range(20)
+
+statement ok
+INSERT INTO dl.kept VALUES (2, 0), (2, 1)
+
+statement ok
+INSERT INTO dl.inlined VALUES (5)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dl.kept WHERE p <> 1 AND i = 0
+
+statement ok con1
+TRUNCATE dl.files_20
+
+statement ok con2
+CALL ducklake_flush_inlined_data('dl', table_name => 'inlined')
+
+statement ok con2
+CALL ducklake_merge_adjacent_files('dl', 'kept')
+
+# the filter leaves out the file that the transaction deleted from
+query I con1
+SELECT count(*) FROM dl.kept WHERE p = 1
+----
+40
+
+query II con1
+SELECT p, count(*) FROM dl.kept GROUP BY p ORDER BY p
+----
+0	19
+1	40
+2	1
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM dl.kept
+----
+60

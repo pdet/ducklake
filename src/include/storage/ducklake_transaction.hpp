@@ -78,6 +78,7 @@ struct FlushedInlinedTableInfo {
 struct DroppedDataFileStats {
 	idx_t row_count = 0;
 	idx_t file_size_bytes = 0;
+	set<DataFileIndex> file_ids;
 };
 
 //! The result of dropping a transaction-local data file of a table
@@ -163,6 +164,7 @@ public:
 	//! Records what the files written before the fields were added read for them
 	void AddFieldsToLocalFiles(TableIndex table_id, const DuckLakeTableEntry &table, const set<FieldIndex> &fields);
 	optional_ptr<DuckLakeInlinedDataDeletes> GetInlinedDeletes(TableIndex table_id, const Identifier &table_name) const;
+	bool HasInlinedDeletes(TableIndex table_id) const;
 	void AddNewInlinedFileDeletes(TableIndex table_id, idx_t file_id, set<idx_t> new_deletes);
 	//! Returns false without adding it when one of its source files is already compacted
 	bool AddCompaction(TableIndex table_id, DuckLakeCompactionEntry entry);
@@ -179,6 +181,7 @@ public:
 	bool HasLocalInlinedFileDeletes(TableIndex table_id) const;
 
 	void GetLocalInlinedFileDeletesForFile(TableIndex table_id, idx_t file_id, set<idx_t> &result) const;
+	set<DataFileIndex> GetFilesDeletedFrom(TableIndex table_id) const;
 
 	void TransactionLocalDelete(ClientContext &context, TableIndex table_id, const string &data_file_path,
 	                            DuckLakeDeleteFile delete_file);
@@ -326,6 +329,8 @@ public:
 	void RemoveColumnFromLocalInlinedData(ClientContext &context, TableIndex table_id,
 	                                      LogicalIndex removed_column_index, const DuckLakeFieldId &field_id);
 	optional_ptr<DuckLakeInlinedDataDeletes> GetInlinedDeletes(TableIndex table_id, const Identifier &table_name) const;
+	//! Whether the transaction deletes inlined rows of the table
+	bool HasInlinedDeletes(TableIndex table_id) const;
 
 	//! Add inlined file deletions (deletions from parquet files stored in metadata)
 	void AddNewInlinedFileDeletes(TableIndex table_id, idx_t file_id, set<idx_t> new_deletes);
@@ -478,6 +483,8 @@ public:
 
 	bool HasLocalInlinedFileDeletes(TableIndex table_id) const;
 	void GetLocalInlinedFileDeletesForFile(TableIndex table_id, idx_t file_id, set<idx_t> &result) const;
+	//! The committed files of the table that the transaction deletes rows from or drops
+	set<DataFileIndex> GetFilesDeletedFrom(TableIndex table_id) const;
 
 	bool HasDroppedFiles() const;
 	const map<DataFileIndex, string> &GetDroppedFiles() const;
