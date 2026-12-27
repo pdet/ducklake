@@ -228,4 +228,43 @@ SELECT DISTINCT macro_id FROM meta.ducklake_macro_impl ORDER BY macro_id
 21
 22
 
+# a macro that the branch dropped and a new table of main calls, its answer is the only one of the merge
+statement ok
+CREATE MACRO shown.asked(x) AS x || ' of fork'
+
+statement ok
+CALL ducklake_create_branch('shown', 'lone')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lone (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'lone', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DROP MACRO lone.asked
+
+statement ok
+DETACH lone
+
+statement ok
+CREATE TABLE shown.calling (i INTEGER, y VARCHAR DEFAULT shown.asked('text'))
+
+query ITTT
+SELECT table_id, branch_change, main_change, answers FROM ducklake_merge_conflicts('shown', 'lone')
+----
+25	dropped_scalar_macro	created_table	[main, prefer_main]
+
+query TTT
+SELECT changes, conflict, resolved FROM ducklake_merge_branch('shown', 'lone',
+    resolve_tables => MAP {25: 'prefer_main'})
+----
+{}	NULL	{prefer_main=[25]}
+
+statement ok
+INSERT INTO shown.calling (i) VALUES (1)
+
+query IT
+SELECT i, y FROM shown.calling
+----
+1	text of fork
+
 include test/template/branch_write_invariants.test_template

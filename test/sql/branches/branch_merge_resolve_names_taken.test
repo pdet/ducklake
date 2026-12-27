@@ -191,6 +191,7 @@ CREATE VIEW dl.{name} AS SELECT 'main' AS side
 
 endloop
 
+# the names that the views 6 and 12 had for a while in one commit are no conflict, no snapshot of the branch shows them
 query ITTTTT
 SELECT table_id, table_name, branch_change, main_change, answers, tables_in_same_snapshots
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
@@ -198,13 +199,11 @@ FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
 3	agreed	created_view	created_view	[main, both]	[]
 3	agreed	created_view	created_view	[main, prefer_main, prefer_branch]	[]
 5	of_dev	created_view	created_view	[main, prefer_main]	[]
-6	back_on_main	created_view	created_view	[main, both]	[]
 6	back_on_main	created_view	created_view	[main, prefer_main, prefer_branch]	[]
 7	keeper	created_view	created_view	[main, prefer_main, prefer_branch]	[8]
 9	passer_on_main	created_view	created_view	[main, prefer_main, prefer_branch]	[14, 17]
 10	dropped	dropped_view	altered_view	[main, prefer_branch]	[15, 16, 19]
 10	dropped	dropped_view	created_view	[main, prefer_branch]	[15, 16, 19]
-12	two	created_view	created_view	[main, both]	[11]
 13	passer_too_on_main	created_view	created_view	[main, prefer_main, prefer_branch]	[18]
 15	link	created_view	created_view	[main]	[16, 19]
 20	again	created_view	created_view	[main, prefer_main, prefer_branch]	[]
@@ -212,17 +211,17 @@ FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
 # the entries that took its name take main, which gives the view 10 no answer that the list has not
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {3: 'prefer_branch', 5: 'prefer_main',
-    6: 'prefer_branch', 7: 'prefer_main', 9: 'prefer_main', 10: 'prefer_main', 11: 'main', 12: 'main',
-    13: 'prefer_branch', 15: 'main', 16: 'main', 19: 'main', 20: 'prefer_branch'})
+    6: 'prefer_branch', 7: 'prefer_main', 9: 'prefer_main', 10: 'prefer_main', 13: 'prefer_branch',
+    15: 'main', 16: 'main', 19: 'main', 20: 'prefer_branch'})
 ----
 Cannot merge branch "dev", view 10 cannot take prefer_main: snapshot 29 of the branch gave its name to view 15, and snapshot 30 of the branch gave its name to view 16, and snapshot 31 of the branch gave its name to table 19
 
-# the changes of the snapshot 27 are read from its list below
+# the changes of the snapshot 27 are read from its list below, those of the snapshot 35 name one view twice
 query IITTT
-SELECT source_snapshot, snapshot, CASE WHEN source_snapshot <> 27 THEN changes END, conflict, resolved
+SELECT source_snapshot, snapshot, CASE WHEN source_snapshot NOT IN (27, 35) THEN changes END, conflict, resolved
 FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {3: 'prefer_branch', 5: 'prefer_main',
-    6: 'prefer_branch', 7: 'prefer_main', 9: 'prefer_main', 10: 'prefer_branch', 11: 'main', 12: 'main',
-    13: 'prefer_branch', 15: 'main', 16: 'main', 19: 'main', 20: 'prefer_branch'})
+    6: 'prefer_branch', 7: 'prefer_main', 9: 'prefer_main', 10: 'prefer_branch', 13: 'prefer_branch',
+    15: 'main', 16: 'main', 19: 'main', 20: 'prefer_branch'})
 ----
 19	29	{views_created=[main.agreed]}	NULL	{prefer_branch=[3]}
 20	30	{}	NULL	{prefer_main=[5]}
@@ -240,13 +239,13 @@ FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {3: 'prefer_branch
 32	42	{views_created=[main.again], views_dropped=[22]}	NULL	{prefer_branch=[20]}
 33	43	{views_created=[main.away]}	NULL	{prefer_branch=[20]}
 34	44	{views_created=[main.again]}	NULL	{prefer_branch=[20]}
-35	45	{}	NULL	{main=[11, 12]}
+35	45	NULL	NULL	{}
 
 query TTT
 SELECT schema_name, view_name, comment FROM duckdb_views() WHERE database_name = 'dl' AND NOT internal
 ORDER BY ALL ASC
 ----
-first	one	NULL
+first	one_on_dev	NULL
 main	again	NULL
 main	agreed	NULL
 main	back_on_dev	NULL
@@ -260,7 +259,7 @@ main	passer_on_main	NULL
 main	rival	NULL
 main	wanted	NULL
 second	taken	NULL
-second	two	NULL
+second	two_on_dev	NULL
 
 query T
 SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY table_name ASC
@@ -303,8 +302,10 @@ view	9	0	passer	9	0	23
 view	9	0	passer_on_main	23	NULL	NULL
 view	10	0	dropped	10	0	25
 view	10	0	dropped	25	0	38
-view	11	0	one	11	NULL	NULL
-view	12	0	two	12	NULL	NULL
+view	11	0	one	11	0	45
+view	11	0	one_on_dev	45	NULL	NULL
+view	12	0	two	12	0	45
+view	12	0	two_on_dev	45	NULL	NULL
 view	13	0	passed_too_on_dev	37	NULL	NULL
 view	13	0	passer_too	13	0	24
 view	13	0	passer_too_on_main	24	0	37

@@ -313,9 +313,6 @@ constexpr TableRule DROP_TABLE_MACRO_RULE {nullptr, "drop macro", "dropped it al
 //! The rules for a schema a merged snapshot created, both sides can share it
 constexpr TableRule SCHEMA_CREATED_RULE {nullptr, "create schema", "created a schema with this name already",
                                          "created_schema", true};
-//! The same for a schema whose row an expiry removed, another entry of its commit stands for it
-constexpr TableRule SCHEMA_NAMED_RULE {nullptr, "create schema", "created a schema with this name already",
-                                       "created_schema", false};
 constexpr TableRule PARENT_DROPPED_RULE {nullptr, "create schema", "dropped one of its parent schemas",
                                          "dropped_schema", false};
 
@@ -1670,7 +1667,7 @@ struct MergeSideSnapshot {
 	//! The change list as the catalog holds it
 	string changes_made;
 	SnapshotChangeInformation changes;
-	//! The names it gave to what it created or renamed, read for a list and for a merge with answers
+	//! The names it gave to what it created or renamed, read where a merge asks which entries have them
 	map<TableIndex, DuckLakeMergedEntryName> names;
 	//! The tables in which a column lost its NULL values and those whose inlined rows were ended
 	set<TableIndex> tables_set_not_null;
@@ -1885,30 +1882,64 @@ DuckLakeMergeConflictUnit ConflictUnit(CatalogType type) {
 	}
 }
 
-//! The entry a snapshot gave a name, for a name without a row the first one of its schema and type, its type or all
-TableIndex FindNamedEntry(const MergeSideSnapshot &snapshot, const set<TableIndex> &entries, CatalogType type,
-                          const string &schema_key, const Identifier &name) {
-	TableIndex first_in_schema;
-	TableIndex first_of_type;
+//! The entry of a kind that a row of a snapshot names so, unset where the commit gave the name up or the row expired
+TableIndex FindNamedEntry(const MergeSideSnapshot &snapshot, CatalogType type, const string &schema_key,
+                          const Identifier &name) {
 	for (auto &named : snapshot.names) {
-		if (named.second.type != type) {
-			continue;
+		if (named.second.type == type && named.second.name == name &&
+		    StringUtil::CIEquals(named.second.schema_key, schema_key)) {
+			return named.first;
 		}
-		if (StringUtil::CIEquals(named.second.schema_key, schema_key)) {
-			if (named.second.name == name) {
-				return named.first;
-			}
-			first_in_schema = first_in_schema.IsValid() ? first_in_schema : named.first;
-		}
-		first_of_type = first_of_type.IsValid() ? first_of_type : named.first;
 	}
-	if (first_in_schema.IsValid()) {
-		return first_in_schema;
-	}
-	return first_of_type.IsValid() || entries.empty() ? first_of_type : *entries.begin();
+	return TableIndex();
 }
 
-//! The names of a change list that a snapshot of a merged branch gave to some of its views and macros
+//! Whether the created entries of a change list hold one with the schema and the name of another
+bool HoldsEntry(const case_insensitive_map_t<identifier_map_t<string>> &created, const DuckLakeMergedEntryName &name) {
+	auto schema = created.find(name.schema_key);
+	return schema != created.end() && schema->second.find(name.name) != schema->second.end();
+}
+
+//! Whether the lists of a merged branch hold a name that main gave since the fork, or any beside a schema it dropped
+bool NamesMeet(const vector<MergeSideSnapshot> &own, const vector<MergeSideSnapshot> &others) {
+	auto kinds = {&SnapshotChangeInformation::created_tables, &SnapshotChangeInformation::created_scalar_macros,
+	              &SnapshotChangeInformation::created_table_macros};
+	bool drops_schemas = false;
+	case_insensitive_set_t given_schemas;
+	case_insensitive_map_t<identifier_set_t> given_names;
+	for (auto &other : others) {
+		auto &changes = other.changes;
+		drops_schemas = drops_schemas || !changes.dropped_schemas.empty();
+		given_schemas.insert(changes.created_schemas.begin(), changes.created_schemas.end());
+		for (auto created : kinds) {
+			for (auto &schema : changes.*created) {
+				for (auto &entry : schema.second) {
+					given_names[schema.first].insert(entry.first);
+				}
+			}
+		}
+	}
+	for (auto &snapshot : own) {
+		for (auto &created_schema : snapshot.changes.created_schemas) {
+			if (drops_schemas || given_schemas.find(created_schema) != given_schemas.end()) {
+				return true;
+			}
+		}
+		for (auto created : kinds) {
+			for (auto &schema : snapshot.changes.*created) {
+				auto &names = given_names[schema.first];
+				for (auto &entry : schema.second) {
+					if (drops_schemas || names.find(entry.first) != names.end()) {
+						return true;
+					}
+				}
+			}
+		}
+	}
+	return false;
+}
+
+//! The names in the list of a snapshot that pass a test of the view or the macro with the name, of none by an unset id
 SnapshotChangeInformation NamedDefinitions(const MergeSideSnapshot &snapshot,
                                            const std::function<bool(TableIndex)> &is_named) {
 	SnapshotChangeInformation result;
@@ -1916,12 +1947,9 @@ SnapshotChangeInformation NamedDefinitions(const MergeSideSnapshot &snapshot,
 	                     &SnapshotChangeInformation::created_table_macros}) {
 		for (auto &schema : snapshot.changes.*created) {
 			for (auto &entry : schema.second) {
-				auto type = CreatedType(entry.second);
-				if (type == CatalogType::TABLE_ENTRY) {
-					continue;
-				}
-				auto entry_id = FindNamedEntry(snapshot, {}, type, schema.first, entry.first);
-				if (entry_id.IsValid() && is_named(entry_id)) {
+				// a table can have a name that a view had before in the snapshot, the list then holds both
+				auto type = CreatedType(entry.second == "table" ? "view" : entry.second);
+				if (is_named(FindNamedEntry(snapshot, type, schema.first, entry.first))) {
 					(result.*created)[schema.first].insert(entry);
 				}
 			}
@@ -2589,11 +2617,12 @@ struct MergedDefinition {
 	//! The version rows of it that main shows, each with whether main wrote it since the fork, and the name they give
 	map<DuckLakeDefinitionRow, bool> main_rows;
 	DuckLakeMergedEntryName main_name;
-	//! What the branch wrote of it with the snapshots that did, and the names among that
+	//! What the branch wrote of it with the snapshots that did
 	map<DuckLakeDefinitionPart, set<idx_t>> own_parts;
-	vector<pair<idx_t, DuckLakeMergedEntryName>> own_names;
 	//! The snapshots of the branch that made a name or a comment another, a new name writes the comments again
 	map<DuckLakeDefinitionPart, set<idx_t>> own_changes;
+	//! The new names among these changes
+	vector<pair<idx_t, DuckLakeMergedEntryName>> own_names;
 	//! The names and comments that main has another than the fork
 	set<DuckLakeDefinitionPart> main_changes;
 	//! The snapshot of the branch that dropped it
@@ -2648,12 +2677,6 @@ public:
 			for (auto &entry_id : DroppedEntries(snapshot.changes)) {
 				definitions[entry_id].dropped_at = snapshot.snapshot_id;
 			}
-			for (auto &named : snapshot.names) {
-				auto &name = named.second;
-				auto &entries = given_names[NameSpaceType(name.type)][name.schema_key][name.name];
-				entries.emplace_back(snapshot.snapshot_id, named.first);
-				definitions[named.first].own_names.emplace_back(snapshot.snapshot_id, name);
-			}
 		}
 		for (auto &snapshot : others) {
 			AddEntries(snapshot);
@@ -2685,6 +2708,14 @@ public:
 			version.begin_snapshot = row.GetValue<idx_t>(7);
 			auto &definition = definitions[part.entry_id];
 			auto value = row.GetBaseValue(3);
+			bool names_entry = !row.IsNull(2);
+			DuckLakeMergedEntryName name;
+			if (names_entry) {
+				auto schema_key = schema_keys.find(SchemaIndex(row.GetValue<idx_t>(2)));
+				name.type = definition.type;
+				name.schema_key = schema_key == schema_keys.end() ? string() : schema_key->second;
+				name.name = row.GetValue<Identifier>(3);
+			}
 			bool on_fork = row.GetValue<int32_t>(8) != 0;
 			if (on_fork) {
 				definition.on_fork = true;
@@ -2696,17 +2727,20 @@ public:
 				auto &own_value = own_values[part];
 				if (!Value::NotDistinctFrom(value, own_value)) {
 					definition.own_changes[part].insert(version.begin_snapshot);
+					if (names_entry) {
+						// a commit that renamed a view there and back gave it no new name
+						auto &entries = given_names[NameSpaceType(name.type)][name.schema_key][name.name];
+						entries.emplace_back(version.begin_snapshot, part.entry_id);
+						definition.own_names.emplace_back(version.begin_snapshot, name);
+					}
 				}
 				own_value = value;
 			}
 			if (row.GetValue<int32_t>(9) == 0) {
 				continue;
 			}
-			if (!row.IsNull(2)) {
-				auto schema_key = schema_keys.find(SchemaIndex(row.GetValue<idx_t>(2)));
-				definition.main_name.type = definition.type;
-				definition.main_name.schema_key = schema_key == schema_keys.end() ? string() : schema_key->second;
-				definition.main_name.name = row.GetValue<Identifier>(3);
+			if (names_entry) {
+				definition.main_name = std::move(name);
 			}
 			if (!Value::NotDistinctFrom(value, fork_values[part])) {
 				definition.main_changes.insert(part);
@@ -2900,18 +2934,13 @@ public:
 		auto leaves_out_name = [&](TableIndex entry_id) {
 			return left_out.LeavesOut(LeftOutDefinitions::NamePart(entry_id), snapshot.snapshot_id);
 		};
-		auto result = NamedDefinitions(snapshot, leaves_out_name);
-		for (auto &schema : snapshot.changes.created_tables) {
-			// a table can have a name that a view had ahead of it in the snapshot, the list then holds both
-			auto view_id = FindNamedEntry(snapshot, {}, CatalogType::VIEW_ENTRY, schema.first, Identifier());
-			if (view_id.IsValid() && leaves_out_name(view_id)) {
-				for (auto &entry : schema.second) {
-					if (entry.second == "table") {
-						result.created_tables[schema.first].insert(entry);
-					}
-				}
-			}
-		}
+		using NamedEntry = pair<const TableIndex, DuckLakeMergedEntryName>;
+		bool leaves_out_names = std::any_of(snapshot.names.begin(), snapshot.names.end(),
+		                                    [&](const NamedEntry &named) { return leaves_out_name(named.first); });
+		// a view can have had a name that no entry has ahead of its last one, it goes with any other name
+		auto result = NamedDefinitions(snapshot, [&](TableIndex entry_id) {
+			return entry_id.IsValid() ? leaves_out_name(entry_id) : leaves_out_names;
+		});
 		for (auto &view_id : snapshot.changes.altered_views) {
 			if (left_out.LeavesOut(view_id) || LeavesOutComments(view_id, snapshot.snapshot_id, left_out)) {
 				result.altered_views.insert(view_id);
@@ -3268,8 +3297,8 @@ bool FindCreatedEntryConflict(const string &entry_type, const string &schema_key
 }
 
 //! The rules for the schemas a merged snapshot dropped or created that hold beside what others did, in the order a
-//! commit checks them, each at one of the entries of the snapshot
-vector<TableConflict> CollectSchemaConflicts(const MergeSideSnapshot &snapshot, const set<TableIndex> &entries,
+//! commit checks them
+vector<TableConflict> CollectSchemaConflicts(const MergeSideSnapshot &snapshot,
                                              const SnapshotChangeInformation &other_changes,
                                              const map<SchemaIndex, string> &schema_keys,
                                              const case_insensitive_map_t<SchemaIndex> &other_dropped_schemas,
@@ -3316,13 +3345,13 @@ vector<TableConflict> CollectSchemaConflicts(const MergeSideSnapshot &snapshot, 
 		other_dropped_keys.insert(entry.first);
 	}
 	for (auto &created_schema : changes.created_schemas) {
-		auto entry_id = FindNamedEntry(snapshot, entries, CatalogType::SCHEMA_ENTRY, created_schema, Identifier());
+		auto entry_id = FindNamedEntry(snapshot, CatalogType::SCHEMA_ENTRY, created_schema, Identifier());
+		if (!entry_id.IsValid()) {
+			// no snapshot of the branch shows a schema without a row
+			continue;
+		}
 		if (other_changes.created_schemas.find(created_schema) != other_changes.created_schemas.end()) {
-			// another entry of the commit stands for a schema whose row is gone, it cannot take both
-			auto named = snapshot.names.find(entry_id);
-			bool found =
-			    named != snapshot.names.end() && StringUtil::CIEquals(named->second.schema_key, created_schema);
-			auto &rule = found ? SCHEMA_CREATED_RULE : SCHEMA_NAMED_RULE;
+			auto &rule = SCHEMA_CREATED_RULE;
 			add_conflict(entry_id, rule, 6, "created_schema",
 			             NameConflictText(created_schema, rule.action, rule.conflict_action));
 		}
@@ -3341,7 +3370,7 @@ void CheckMergedSchemaConflicts(const MergeSideSnapshot &snapshot, const Snapsho
                                 const map<SchemaIndex, string> &schema_keys,
                                 const case_insensitive_map_t<SchemaIndex> &other_dropped_schemas) {
 	auto &changes = snapshot.changes;
-	auto schema_conflicts = CollectSchemaConflicts(snapshot, {}, other_changes, schema_keys, other_dropped_schemas, 0);
+	auto schema_conflicts = CollectSchemaConflicts(snapshot, other_changes, schema_keys, other_dropped_schemas, 0);
 	if (!schema_conflicts.empty()) {
 		throw TransactionException("Transaction conflict - %s", schema_conflicts.front().Text());
 	}
@@ -3350,9 +3379,12 @@ void CheckMergedSchemaConflicts(const MergeSideSnapshot &snapshot, const Snapsho
 	                         const char *macro_type) {
 		for (auto &schema_entry : created) {
 			for (auto &created_entry : schema_entry.second) {
+				auto &type = created_entry.second;
 				CreatedEntryConflict conflict;
-				if (FindCreatedEntryConflict(macro_type ? macro_type : created_entry.second, schema_entry.first,
-				                             created_entry.first, other_dropped_schemas, other_created, conflict)) {
+				// a name that no row of the snapshot has conflicts with nothing
+				if (FindCreatedEntryConflict(macro_type ? macro_type : type, schema_entry.first, created_entry.first,
+				                             other_dropped_schemas, other_created, conflict) &&
+				    FindNamedEntry(snapshot, CreatedType(type), schema_entry.first, created_entry.first).IsValid()) {
 					throw TransactionException("Transaction conflict - %s", conflict.text);
 				}
 			}
@@ -3872,6 +3904,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	auto side_snapshot = [&](idx_t branch_id, idx_t snapshot_id) -> MergeSideSnapshot & {
 		return *FindSideSnapshot(source.Contains(branch_id, snapshot_id) ? own : others, snapshot_id);
 	};
+	// a merge without a list or answers reads the names only where the change lists of both sides can meet in one
+	bool read_names = collect || NamesMeet(own, others);
 	auto read_version_rows = [&](const string &kind, const char *content,
 	                             set<TableIndex> SnapshotChangeInformation::*renamed) {
 		auto rows = read(DuckLakeMetadataManager::MergedVersionRowsQuery(kind, source, target, fork), content);
@@ -3881,7 +3915,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			auto branch_id = row.GetValue<idx_t>(2);
 			auto &side = side_snapshot(branch_id, snapshot_id);
 			(side.changes.*renamed).insert(entry_id);
-			if (collect) {
+			if (read_names) {
 				// a change list names these entries by their names, an answer names them by their ids
 				auto &named = side.names[entry_id];
 				named.type = CreatedType(kind);
@@ -3895,7 +3929,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	bool macros_made = std::any_of(own.begin(), own.end(), [](const MergeSideSnapshot &snapshot) {
 		return !snapshot.changes.created_scalar_macros.empty() || !snapshot.changes.created_table_macros.empty();
 	});
-	if (collect && macros_made) {
+	if (read_names && macros_made) {
 		auto macro_rows =
 		    read(DuckLakeMetadataManager::MergedMacrosQuery(source, target, fork), "the macros of both branches");
 		for (auto &row : *macro_rows) {
@@ -3948,8 +3982,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		}
 		own_deleted_tables.insert(changes.tables_deleted_from.begin(), changes.tables_deleted_from.end());
 		own_deleted_tables.insert(changes.tables_deleted_inlined.begin(), changes.tables_deleted_inlined.end());
+		schemas_made = schemas_made || (read_names && !changes.created_schemas.empty());
 		if (collect) {
-			schemas_made = schemas_made || !changes.created_schemas.empty();
 			for (auto &schema_id : changes.dropped_schemas) {
 				passed_schemas.emplace(schema_id, snapshot.snapshot_id);
 			}
@@ -4471,15 +4505,21 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	}
 	for (auto side : {&own, &others}) {
 		for (auto &snapshot : *side) {
+			auto &changes = snapshot.changes;
 			for (auto &named : snapshot.names) {
 				auto &name = named.second;
 				name.schema_key = schema_keys[name.schema_id];
-				if (NameSpaceType(name.type) != CatalogType::TABLE_ENTRY) {
+				if (ConflictUnit(name.type) == DuckLakeMergeConflictUnit::MACRO) {
+					// another client can have changed the kind since, a name listed with one kind keeps that one
+					bool scalar = name.type == CatalogType::MACRO_ENTRY;
+					if (!HoldsEntry(scalar ? changes.created_scalar_macros : changes.created_table_macros, name)) {
+						name.type = scalar ? CatalogType::TABLE_MACRO_ENTRY : CatalogType::MACRO_ENTRY;
+					}
 					continue;
 				}
 				// a snapshot can give a table a name that a view had before in it, or the other way round
-				auto created = snapshot.changes.created_tables.find(name.schema_key);
-				if (created != snapshot.changes.created_tables.end() && created->second.count(name.name) > 0) {
+				auto created = changes.created_tables.find(name.schema_key);
+				if (created != changes.created_tables.end() && created->second.count(name.name) > 0) {
 					created->second[name.name] = GetCatalogType(name.type);
 				}
 			}
@@ -4604,8 +4644,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	};
 	MergedEntryChanges entry_changes;
 	// every rule that holds for an entry the snapshot changed, those with a text of their own behind the others
-	auto collect_table_conflicts = [&](const MergeSideSnapshot &snapshot, const set<TableIndex> &entries,
-	                                   const TransactionChangeInformation &changes, const MergeSideSnapshot &other) {
+	auto collect_table_conflicts = [&](const MergeSideSnapshot &snapshot, const TransactionChangeInformation &changes,
+	                                   const MergeSideSnapshot &other) {
 		idx_t rule_order = 0;
 		auto found =
 		    CollectTableConflicts(changes, snapshot.tables_deleted_inlined_rows, snapshot.changes.renamed_tables,
@@ -4621,9 +4661,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 					                              other_dropped_schemas, other_created, conflict)) {
 						continue;
 					}
-					auto entry_id = FindNamedEntry(snapshot, entries, type, schema.first, entry.first);
+					auto entry_id = FindNamedEntry(snapshot, type, schema.first, entry.first);
 					if (!entry_id.IsValid()) {
-						// the row of the name is gone and the snapshot changed nothing else, no entry stands for it
 						continue;
 					}
 					bool schema_dropped = conflict.other_type.empty();
@@ -4664,12 +4703,9 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				}
 			}
 		}
-		for (auto &conflict : CollectSchemaConflicts(snapshot, entries, other.changes, schema_keys,
-		                                             other_dropped_schemas, rule_order + 3)) {
-			if (conflict.table_id.IsValid()) {
-				conflict.unit = entry_changes.Unit(conflict.table_id);
-				found.push_back(std::move(conflict));
-			}
+		for (auto &conflict :
+		     CollectSchemaConflicts(snapshot, other.changes, schema_keys, other_dropped_schemas, rule_order + 3)) {
+			found.push_back(std::move(conflict));
 		}
 		return found;
 	};
@@ -4779,7 +4815,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		for (const MergeSideSnapshot &other : distinct_others) {
 			if (collect) {
 				// commits of main come oldest first, so a rule is kept with the first commit that shows it
-				table_conflicts = collect_table_conflicts(snapshot, entries, changes, other);
+				table_conflicts = collect_table_conflicts(snapshot, changes, other);
 				for (const auto &found : table_conflicts) {
 					if (answered) {
 						conflict_entries.insert(found.table_id);

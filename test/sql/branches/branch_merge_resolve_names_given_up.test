@@ -116,6 +116,70 @@ SELECT column_name FROM duckdb_columns() WHERE database_name = 'dl' AND table_na
 ----
 j
 
+# a view that one commit renamed there and back got no new name: with both, which prefer_branch means here as well, it
+# follows the rename of main, and the view that main gave its old name keeps that
+foreach answer,first,second both,10,11 prefer_branch,12,13
+
+foreach name there_and_back renamed
+
+statement ok
+CREATE VIEW dl.{name}_{answer} AS SELECT '{name}' AS side
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'of_{answer}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'of_{answer}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER VIEW dev.there_and_back_{answer} RENAME TO passing
+
+statement ok
+ALTER VIEW dev.passing RENAME TO there_and_back_{answer}
+
+statement ok
+COMMIT
+
+statement ok
+ALTER VIEW dev.renamed_{answer} RENAME TO {answer}_by_dev
+
+statement ok
+DETACH dev
+
+statement ok
+ALTER VIEW dl.there_and_back_{answer} RENAME TO {answer}_by_main
+
+statement ok
+ALTER VIEW dl.renamed_{answer} RENAME TO there_and_back_{answer}
+
+query TTT
+SELECT table_name = '{answer}_by_main', rule LIKE '%has been created by%', answers
+FROM ducklake_merge_conflicts('dl', 'of_{answer}') ORDER BY ALL ASC
+----
+false	false	[main, prefer_main, prefer_branch]
+true	false	[main, both]
+true	true	[main, both]
+
+query TT
+SELECT changes, map_keys(resolved) = ['{answer}'] FROM ducklake_merge_branch('dl', 'of_{answer}', resolve_tables =>
+    MAP {{first}: '{answer}', {second}: 'prefer_main'})
+----
+{}	true
+{}	false
+
+query TT
+SELECT (FROM dl.{answer}_by_main), (FROM dl.there_and_back_{answer})
+----
+there_and_back	renamed
+
+endloop
+
 include test/template/branch_catalog_row_ends.test_template
 
 query TIITI
@@ -126,5 +190,13 @@ view	3	0	dropped_by_main	NULL
 view	6	0	renamed_by_dev	NULL
 view	7	0	dropped_by_main	6
 view	8	0	dropped_by_dev	NULL
+view	10	0	both_by_main	NULL
+view	10	0	there_and_back_both	18
+view	11	0	renamed_both	19
+view	11	0	there_and_back_both	NULL
+view	12	0	prefer_branch_by_main	NULL
+view	12	0	there_and_back_prefer_branch	26
+view	13	0	renamed_prefer_branch	27
+view	13	0	there_and_back_prefer_branch	NULL
 
 include test/template/branch_write_invariants.test_template

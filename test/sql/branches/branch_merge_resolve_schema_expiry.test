@@ -141,32 +141,7 @@ SELECT side FROM dl.shared.t
 ----
 dev
 
-# the name that the change list of the branch still holds stands at the table of its commit, which can take main alone
-query TITTTTT
-SELECT unit, table_id, table_name, branch_change, main_change, answers, rule
-FROM ducklake_merge_conflicts('dl', 'beside')
-----
-table	5	beside_beside	created_schema	created_schema	[main]	attempting to create schema with name "of_beside" - but another transaction has created a schema with this name already
-
-statement error
-CALL ducklake_merge_branch('dl', 'beside', resolve_tables => MAP {5: 'both'})
-----
-Cannot merge branch "beside" yet, table 5 cannot take both: snapshot 7 of main created a schema with this name already
-
-query IITTT
-SELECT source_snapshot, snapshot, map_keys(changes), conflict, resolved
-FROM ducklake_merge_branch('dl', 'beside', resolve_tables => MAP {5: 'main'}, dry_run => true)
-----
-2	17	[]	NULL	{main=[5]}
-3	18	[schemas_dropped]	NULL	{}
-4	19	[schemas_created]	NULL	{}
-5	20	[schemas_dropped]	NULL	{}
-6	21	[schemas_created]	NULL	{}
-7	22	[schemas_dropped]	NULL	{}
-8	23	[tables_created]	NULL	{}
-9	24	[snapshots_expired]	NULL	{}
-
-# the other schema of a commit stands for one too, the name of a commit that has no entry any more has no answer
+# the lists of the other branch still hold the names of its dropped schemas, no snapshot of it shows them
 foreach name alone gone_one
 
 statement ok
@@ -174,23 +149,35 @@ CREATE SCHEMA dl.{name}
 
 endloop
 
-query TTTT
-SELECT unit, schema_name, answers, rule FROM ducklake_merge_conflicts('dl', 'beside')
-----
-table	main	[main]	attempting to create schema with name "of_beside" - but another transaction has created a schema with this name already
-other	NULL	[]	attempting to create schema with name "alone" - but another transaction has created a schema with this name already
-schema	still_there	[main]	attempting to create schema with name "gone_one" - but another transaction has created a schema with this name already
-
-# a reset to the fork is the way out
-statement ok
-CALL ducklake_reset_branch('dl', 'beside', version => 1)
-
 query I
 SELECT count(*) FROM ducklake_merge_conflicts('dl', 'beside')
 ----
 0
 
-# the schema that a commit drops stands for a name too, a change list holds its id alone
+query IITT
+SELECT source_snapshot, snapshot, CASE WHEN source_snapshot <> 6 THEN changes END, conflict
+FROM ducklake_merge_branch('dl', 'beside')
+----
+2	19	{schemas_created=[of_beside], tables_created=[main.beside_beside]}	NULL
+3	20	{schemas_dropped=[4]}	NULL
+4	21	{schemas_created=[alone]}	NULL
+5	22	{schemas_dropped=[6]}	NULL
+6	23	NULL	NULL
+7	24	{schemas_dropped=[7]}	NULL
+8	25	{tables_created=[main.later_beside]}	NULL
+9	26	{snapshots_expired=[2, 3, 4, 6]}	NULL
+
+query T
+SELECT schema_name FROM duckdb_schemas() WHERE database_name = 'dl' ORDER BY ALL ASC
+----
+alone
+gone_one
+main
+of_beside
+shared
+still_there
+
+# the same holds for a commit that also drops a schema, its drop lands
 statement ok
 CREATE SCHEMA dl.old_two
 
@@ -217,7 +204,7 @@ statement ok
 DROP SCHEMA by_id.once_there
 
 statement ok
-CALL ducklake_expire_snapshots('by_id', versions => [21])
+CALL ducklake_expire_snapshots('by_id', versions => [29])
 
 statement ok
 DETACH by_id
@@ -225,18 +212,22 @@ DETACH by_id
 statement ok
 CREATE SCHEMA dl.once_there
 
-query TITTT
-SELECT unit, table_id, schema_name, branch_change, answers FROM ducklake_merge_conflicts('dl', 'by_id')
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'by_id')
 ----
-schema	17	old_two	created_schema	[main]
+0
 
-query TTT
-SELECT changes, conflict, resolved
-FROM ducklake_merge_branch('dl', 'by_id', resolve_tables => MAP {17: 'main'})
+query TT
+SELECT map_keys(changes), conflict FROM ducklake_merge_branch('dl', 'by_id')
 ----
-{}	NULL	{main=[17]}
-{schemas_dropped=[18]}	NULL	{}
-{snapshots_expired=[21]}	NULL	{}
+[schemas_created, schemas_dropped]	NULL
+[schemas_dropped]	NULL
+[snapshots_expired]	NULL
+
+query T
+SELECT schema_name FROM duckdb_schemas() WHERE database_name = 'dl' AND schema_name IN ('old_two', 'once_there')
+----
+once_there
 
 include test/template/branch_write_invariants.test_template
 

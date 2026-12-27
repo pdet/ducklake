@@ -175,6 +175,88 @@ SELECT i, dl.scalar_first(), dl.called(), (SELECT y FROM dl.rows_first()) FROM d
 ----
 1	1	1	1
 
+# another writer puts a table implementation in front of a scalar macro, one of a branch and one of main, each still
+# meets the scalar macro that the other side made with its name
+foreach name counted summed
+
+statement ok
+CALL ducklake_create_branch('dl', '{name}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}')
+
+endloop
+
+statement ok
+CREATE MACRO counted.counted() AS 1
+
+statement ok
+CREATE MACRO summed.summed() AS 10
+
+statement ok
+CREATE MACRO dl.counted() AS 20
+
+statement ok
+CREATE MACRO dl.summed() AS 2
+
+query IT
+SELECT macro_id, macro_name FROM meta.ducklake_macro WHERE macro_id > 19 ORDER BY macro_id ASC
+----
+20	counted
+21	summed
+22	counted
+23	summed
+
+statement ok
+INSERT INTO meta.ducklake_macro_impl VALUES (20, -1, 'duckdb', 'SELECT 10 AS y', 'table'),
+    (23, -1, 'duckdb', 'SELECT 20 AS y', 'table')
+
+foreach name counted summed
+
+statement ok
+DETACH {name}
+
+statement error
+CALL ducklake_merge_branch('dl', '{name}')
+----
+<REGEX>:.*this scalar_macro has been created by another transaction already.*
+
+endloop
+
+query TITTT
+SELECT unit, table_id, branch_change, main_change, answers FROM ducklake_merge_conflicts('dl', 'counted')
+----
+macro	20	created_scalar_macro	created_scalar_macro	[main, prefer_main, prefer_branch]
+
+query TITTT
+SELECT unit, table_id, branch_change, main_change, answers FROM ducklake_merge_conflicts('dl', 'summed')
+----
+macro	21	created_scalar_macro	created_scalar_macro	[main, prefer_main, prefer_branch]
+
+query TT
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'counted', resolve_tables => MAP {20: 'prefer_main'})
+----
+{}	{prefer_main=[20]}
+
+query TT
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'summed', resolve_tables => MAP {21: 'prefer_branch'})
+----
+{scalar_macros_created=[main.summed], scalar_macros_dropped=[23]}	{prefer_branch=[21]}
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 4
+----
+merged_branch:"summed",resolved_prefer_branch:21
+created_scalar_macro:"main"."summed",dropped_scalar_macro:23
+merged_branch:"counted",resolved_prefer_main:20
+NULL
+
+query II
+SELECT dl.counted(), dl.summed()
+----
+20	10
+
 include test/template/branch_write_invariants.test_template
 
 statement ok

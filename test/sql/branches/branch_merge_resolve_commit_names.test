@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_resolve_commit_names.test
-# description: a merge lists the conflict of a name the branch gave at an entry of the commit that gave it
+# description: a merge lists the conflict of a name at the entry that has it, a name that no row holds has none
 # group: [branches]
 
 require ducklake
@@ -116,6 +116,22 @@ CREATE MACRO rows_only.s.k(x) AS TABLE SELECT x + 100 AS y
 statement ok
 CALL ducklake_expire_snapshots('rows_only', versions => [7, 8])
 
+# a macro can have the name of a view of its commit
+statement ok
+BEGIN
+
+statement ok
+CREATE VIEW rows_only."a ""b"".ö" AS SELECT 2 AS i
+
+statement ok
+CREATE MACRO rows_only."a ""b"".ö"() AS 2
+
+statement ok
+CREATE MACRO rows_only.s.apart() AS 2
+
+statement ok
+COMMIT
+
 foreach name dev rows_only
 
 statement ok
@@ -146,6 +162,7 @@ statement ok
 SET VARIABLE named_macros = (SELECT list(macro_id) FROM meta.ducklake_macro
     WHERE branch_id = 1 AND (schema_id = 0) = list_contains(getvariable('scalar_macros'), macro_id))
 
+# no snapshot of the branch shows the names passed and gone, which main gave too
 query TTTTTII
 SELECT unit, schema_name, table_name, branch_change, answers, list_contains(getvariable('named_macros'), table_id),
     len(tables_in_same_snapshots)
@@ -153,8 +170,6 @@ FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
 ----
 macro	main	k	created_scalar_macro	[main, prefer_main, prefer_branch]	1	3
 macro	s	k	created_table_macro	[main, prefer_main, prefer_branch]	1	3
-table	main	u	created_view	[main]	0	0
-view	main	v	created_view	[main, both]	0	1
 view	main	w	created_view	[main, both]	0	0
 
 statement ok
@@ -162,16 +177,16 @@ SET VARIABLE answers = (SELECT map_from_entries(list((entry_id, 'main'))) FROM
     (SELECT DISTINCT unnest(list_append(tables_in_same_snapshots, table_id)) AS entry_id
     FROM ducklake_merge_conflicts('dl', 'dev')))
 
-# the name that no row holds any more stays in the list of its snapshot
+# the commits that gave them land whole and keep them in their lists, the snapshot 7 holds two names of one view
 query IITTI
-SELECT source_snapshot, snapshot, changes, conflict, len(resolved['main'])
+SELECT source_snapshot, snapshot, CASE WHEN source_snapshot <> 7 THEN changes END, conflict, len(resolved['main'])
 FROM ducklake_merge_branch('dl', 'dev', resolve_tables => getvariable('answers'))
 ----
 6	13	{}	NULL	4
-7	14	{}	NULL	2
-8	15	{}	NULL	1
+7	14	NULL	NULL	NULL
+8	15	{tables_created=[main.beside], views_created=[main.gone]}	NULL	NULL
 9	16	{views_dropped=[10]}	NULL	NULL
-10	17	{}	NULL	1
+10	17	{tables_altered=[3]}	NULL	NULL
 11	18	{views_created=[main.first_name]}	NULL	NULL
 12	19	{}	NULL	1
 13	20	{snapshots_expired=[8, 9, 11]}	NULL	NULL
@@ -190,18 +205,26 @@ SELECT dl.main.k(1), (SELECT y FROM dl.s.k(1))
 query TT
 SELECT table_name, table_type FROM information_schema.tables WHERE table_catalog = 'dl' ORDER BY ALL ASC
 ----
+beside	BASE TABLE
 gone	VIEW
+kept	VIEW
 passed	VIEW
-t	BASE TABLE
-u	BASE TABLE
-v	VIEW
+renamed	BASE TABLE
 w	VIEW
+
+# a name is found among the rows however the list of changes writes it
+statement ok
+CREATE VIEW dl."A ""B"".ö" AS SELECT 3 AS i
+
+statement ok
+CREATE MACRO dl.s.apart() AS 3
 
 query TTTTT
 SELECT unit, table_name, branch_change, rule, answers FROM ducklake_merge_conflicts('dl', 'rows_only') ORDER BY ALL ASC
 ----
+macro	apart	created_scalar_macro	attempting to create scalar "apart" in schema "s" - but this scalar_macro has been created by another transaction already	[main, prefer_main, prefer_branch]
 macro	k	created_table_macro	attempting to create table "k" in schema "s" - but this table_macro has been created by another transaction already	[main, prefer_main, prefer_branch]
-other	NULL	NULL	attempting to create view "gone" in schema "main" - but this view has been created by another transaction already	[]
+view	a "b".ö	created_view	attempting to create view "a ""b"".ö" in schema "main" - but this view has been created by another transaction already	[main, prefer_main, prefer_branch]
 
 include test/template/branch_write_invariants.test_template
 
