@@ -311,6 +311,37 @@ FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl/tables/1/scan', '{"page
 ----
 200	1
 
+# another DuckLake takes the name of the metadata catalog while an attempt runs that fails
+statement ok
+DETACH dl_shared
+
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query I
+SELECT response->>'$.error.message'
+FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl/tables/1/scan', '{}')
+----
+DuckLake "dl" was detached or attached again while this request ran: run the transaction again
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+ATTACH OR REPLACE 'ducklake:{DATA_PATH}/{BASE_TEST_NAME}_other.db' AS dl (METADATA_SCHEMA '{schema}',
+    METADATA_CATALOG 'dl_meta')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
 foreach catalog lake lake_dev lake_shared
 
 statement ok
@@ -321,7 +352,7 @@ endloop
 statement ok
 SELECT * FROM ducklake_rest_stop(regexp_extract('{rest_uri}', '^(.*://[^/]+)', 1))
 
-foreach catalog dl_shared dl dl_dev other
+foreach catalog dl dl_dev other
 
 statement ok
 DETACH {catalog}

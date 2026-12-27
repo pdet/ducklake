@@ -647,6 +647,7 @@ static void ReadBesideFlushes(DuckLakeRESTRequest &request, DuckLakeTableEntry &
 	} else {
 		next_file_id = transaction.GetSnapshot().next_file_id;
 	}
+	auto metadata_oid = transaction.GetMetadataCatalog().GetOid();
 	for (idx_t attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
 		try {
 			read();
@@ -659,6 +660,14 @@ static void ReadBesideFlushes(DuckLakeRESTRequest &request, DuckLakeTableEntry &
 			}
 			// a flush can drop an inlined table that is still listed, a new transaction lists the tables again
 			transaction.ReleaseMetadataTransaction();
+			auto metadata_catalog =
+			    Catalog::GetCatalogEntry(*transaction.GetConnection().context, request.catalog->MetadataDatabaseName());
+			if (!metadata_catalog || metadata_catalog->GetOid() != metadata_oid) {
+				// the name of the metadata catalog can belong to another DuckLake now
+				throw InvalidInputException(
+				    "DuckLake \"%s\" was detached or attached again while this request ran: run the transaction again",
+				    request.catalog->GetName().GetIdentifierName());
+			}
 			if (transaction.HasLatestSnapshot()) {
 				// a request that read no head checks its branch at its end
 				transaction.SetSnapshot(*metadata_manager.GetSnapshot());
