@@ -62,6 +62,10 @@ COMMENT ON TABLE dev.t IS 'by dev'
 statement ok
 COMMENT ON COLUMN dev.t.cents IS 'in cents'
 
+# a commit is picked by what it changed, the list of snapshot 9 is set by hand to name another table
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:99' WHERE snapshot_id = 9
+
 # main takes them in order as its snapshots 5 to 11, rel takes each from main
 foreach picked,taken,updated 3,5,0 4,6,1 5,7,0 6,8,0 7,9,0 8,10,0 9,11,0
 

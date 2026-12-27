@@ -653,11 +653,14 @@ SELECT waited()
 ----
 snapshot rows 1
 
-# snapshot 2 created t2, a call for it alone is refused by that change
+# the list of snapshot 2 is set by hand to a view, a call for it alone is refused by that change
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'created_view:"main"."t2"' WHERE snapshot_id = 2
+
 statement error
 CALL ducklake_revert('lake', 2)
 ----
-<REGEX>:.*revert snapshot 2 of branch "main": it holds the change created_table:"main"\."t2", only inserts.*reverted.*
+revert snapshot 2 of branch "main": it holds the change created_view:"main"."t2", only inserts
 
 # the read of the two snapshot rows of a call for snapshot 2 waits, the row of snapshot 1 goes by hand
 set variable held ducklake_snapshot

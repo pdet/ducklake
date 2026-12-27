@@ -705,7 +705,7 @@ string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnaps
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::QueryInOneStatement(DuckLakeSnapshot snapshot, string &query) {
-	if (!ShowsConcurrentCommits()) {
+	if (!MetadataCatalogIsReadCommitted()) {
 		return DuckLakeMetadataManager::QueryInOneStatement(snapshot, query);
 	}
 	// the scanner reads each table with a statement of its own, the server reads all of them in one

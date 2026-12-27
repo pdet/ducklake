@@ -78,6 +78,25 @@ ALTER TABLE dev.t RENAME COLUMN cents TO amount
 statement ok
 COMMIT
 
+# snapshot 8 of dev inlines a row on either side of the renames that give a column the name of another one
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (5, 50)
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN i TO id
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN amount TO i
+
+statement ok
+INSERT INTO dev.t VALUES (6, 60)
+
+statement ok
+COMMIT
+
 foreach snapshot 5 6
 
 query TTIII
@@ -92,21 +111,28 @@ CALL ducklake_cherry_pick('rel', 'dev', 7)
 ----
 main	t	0	1	0
 
-# a range reads the inlined data tables of its three commits, each under the names it was made with
 query TTIII
-CALL ducklake_cherry_pick('whole', 'dev', 5, end_snapshot => 7)
+CALL ducklake_cherry_pick('rel', 'dev', 8)
 ----
-main	t	2	1	0
+main	t	2	0	0
+
+# a range reads the inlined data tables of its four commits, each under the names it was made with
+query TTIII
+CALL ducklake_cherry_pick('whole', 'dev', 5, end_snapshot => 8)
+----
+main	t	4	1	0
 
 foreach name rel whole
 
 query II
-SELECT i, amount FROM {name}.t ORDER BY i
+SELECT id, i FROM {name}.t ORDER BY id
 ----
 1	11
 2	20
 3	30
 4	40
+5	50
+6	60
 
 endloop
 

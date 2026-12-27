@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_revert_alter_rows.test
-# description: a revert of a commit that changed rows and altered tables undoes the rows first, then the ALTERs
+# description: a revert of a commit that changed rows and altered tables undoes both
 # group: [branches]
 
 require ducklake
@@ -20,7 +20,7 @@ CREATE TABLE lake.t (i INTEGER NOT NULL, v VARCHAR)
 statement ok
 INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c')
 
-# snapshot 3 renames a column between rows that it writes, updates and deletes, it takes NULLs in the other one
+# snapshot 3 renames a column between rows that it writes, updates and deletes, sets both keys on it and lets i be NULL
 statement ok
 BEGIN
 
@@ -29,6 +29,12 @@ INSERT INTO lake.t VALUES (4, 'd')
 
 statement ok
 ALTER TABLE lake.t RENAME COLUMN v TO w
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (w)
+
+statement ok
+ALTER TABLE lake.t SET SORTED BY (w)
 
 statement ok
 ALTER TABLE lake.t ALTER i DROP NOT NULL
@@ -74,11 +80,39 @@ SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 5
 ----
 inserted_into_table:1,deleted_from_table:1,altered_table:1
 
+# the call ends both keys, its two files have the partition key of snapshot 3
+query II
+SELECT p.end_snapshot, s.end_snapshot FROM meta.ducklake_partition_visibility p, meta.ducklake_sort_visibility s
+----
+5	5
+
+query I
+SELECT f.partition_id = k.partition_id FROM meta.ducklake_partition_column k, meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE v.snapshot_id = 5 AND NOT v.is_delete
+----
+true
+true
+
 # a revert of that revert writes the NULLs of snapshot 3 again, ahead of the ALTER that takes them
-statement error
+statement ok
+BEGIN
+
+query TTIII
 CALL ducklake_revert('lake', 5)
 ----
-Constraint Error: NOT NULL constraint failed: t.i
+main	t	2	1	1
+
+query IT
+SELECT i, w FROM lake.t ORDER BY w
+----
+NULL	B
+3	c
+4	d
+NULL	e
+5	later
+
+statement ok
+ROLLBACK
 
 # a NULL of a later commit holds back the revert of snapshot 6, which sets the NOT NULL again
 statement ok
@@ -94,7 +128,7 @@ Catalog Error: Cannot SET NOT NULL on column "i" - the column has NULL values
 
 # snapshot 9 comments on one table and writes a row to another one beside an ALTER that leaves that one as it was
 statement ok
-CREATE TABLE lake.n (i INTEGER)
+CREATE TABLE lake.n AS SELECT NULL::INTEGER AS i
 
 statement ok
 BEGIN
@@ -120,7 +154,7 @@ main	t	0	0	0
 query IT
 SELECT (SELECT count(*) FROM lake.n), (SELECT comment FROM duckdb_tables() WHERE table_name = 't')
 ----
-0	NULL
+1	NULL
 
 # alone such an ALTER is nothing to undo
 statement ok
@@ -130,6 +164,98 @@ statement error
 CALL ducklake_revert('lake', 11)
 ----
 Cannot revert snapshot 11 of branch "main": it changed no rows
+
+# snapshot 12 fills an old column and two of three new ones and sets them NOT NULL, another table's behind a DELETE
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN w INTEGER
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN s STRUCT(x INTEGER)
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN y INTEGER
+
+statement ok
+UPDATE lake.t SET i = coalesce(i, 0), w = 1, s = {'x': 1}
+
+statement ok
+DELETE FROM lake.t WHERE v = 'a'
+
+statement ok
+ALTER TABLE lake.t ALTER w SET NOT NULL
+
+statement ok
+ALTER TABLE lake.t ALTER s SET NOT NULL
+
+statement ok
+ALTER TABLE lake.t ALTER i SET NOT NULL
+
+statement ok
+DELETE FROM lake.n
+
+statement ok
+ALTER TABLE lake.n ALTER i SET NOT NULL
+
+statement ok
+COMMIT
+
+query TTIII rowsort
+CALL ducklake_revert('lake', 12)
+----
+main	n	1	0	0
+main	t	1	4	0
+
+query I
+FROM lake.n
+----
+NULL
+
+statement ok
+INSERT INTO lake.t VALUES (NULL, 'g')
+
+query IT
+SELECT * FROM lake.t WHERE i IS NULL ORDER BY v
+----
+NULL	f
+NULL	g
+
+query IT
+SELECT * FROM lake.t WHERE i IS NOT NULL ORDER BY v
+----
+1	a
+2	b
+3	c
+5	later
+
+# a NULL under a NOT NULL that the commit did not set, made by hand, is not written again
+statement ok
+UPDATE meta.ducklake_column SET nulls_allowed = false WHERE table_id = 1 AND column_name = 'i'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET i = 6, v = 'F' WHERE v = 'f'
+
+statement ok
+ALTER TABLE lake.t ALTER v SET NOT NULL
+
+statement ok
+COMMIT
+
+statement error
+CALL ducklake_revert('lake', 15)
+----
+Constraint Error: NOT NULL constraint failed: t.i
 
 statement ok
 DETACH lake

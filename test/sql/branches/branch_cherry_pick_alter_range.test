@@ -64,6 +64,21 @@ INSERT INTO dev.t VALUES (5, 50, 6)
 statement ok
 ALTER TABLE dev.t DROP COLUMN w
 
+# a NULL of main holds back the NOT NULL of the range, the text names the column as main does
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (6, NULL)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 7)
+----
+Catalog Error: Cannot SET NOT NULL on column "total" - the column has NULL values
+
+statement ok
+ROLLBACK
+
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 7)
 ----

@@ -468,6 +468,11 @@ void DuckLakeTransactionState::CheckForConflicts(const TransactionChangeInformat
 		}
 	}
 	CheckChangeConflicts(changes, other_changes, checks);
+	if (std::any_of(picked_commits.begin(), picked_commits.end(),
+	                [](const DuckLakePickedCommit &commit) { return commit.revert && commit.runs_alters; })) {
+		// a revert drops a table as its commit left it
+		ConflictCheck(changes.dropped_tables, "drop table", {{other_changes.altered_tables, "altered it"}});
+	}
 }
 
 // the filter of a catalog before 2.0 alone lists the tagged snapshots, and tags need a 2.0 catalog

@@ -1,0 +1,109 @@
+# name: test/sql/branches/branch_revert_created.test
+# description: a revert drops the tables and the columns of its commit with what that commit wrote into them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b')
+
+# snapshot 3 adds a column whose default the rows ahead of it read, the later row holds no value there
+statement ok
+ALTER TABLE lake.t ADD COLUMN w INTEGER DEFAULT 7
+
+statement ok
+INSERT INTO lake.t VALUES (4, 'd', NULL)
+
+query TTIII
+CALL ducklake_revert('lake', 3)
+----
+main	t	0	0	0
+
+query IT
+SELECT * FROM lake.t ORDER BY i
+----
+1	a
+2	b
+4	d
+
+# snapshot 6 hands the names of a table and of a column on to new ones, fills both, adds a column and an empty table
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN v TO v_old
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN v INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN w INTEGER
+
+statement ok
+UPDATE lake.t SET v = 1 WHERE i = 1
+
+statement ok
+INSERT INTO lake.t VALUES (5, 'e', 5, NULL), (6, 'f', 6, 6)
+
+statement ok
+DELETE FROM lake.t WHERE i IN (2, 6)
+
+statement ok
+ALTER TABLE lake.t RENAME TO t_old
+
+statement ok
+CREATE TABLE lake.t AS SELECT i FROM range(4) r(i)
+
+statement ok
+DELETE FROM lake.t WHERE i = 3
+
+statement ok
+CREATE TABLE lake.e (i INTEGER)
+
+statement ok
+COMMIT
+
+# a rewrite dates rows of the commit in both tables by its own snapshot
+statement ok
+CALL ducklake_rewrite_data_files('lake', delete_threshold => 0)
+
+query I
+SELECT DISTINCT snapshot_id FROM lake.t UNION SELECT snapshot_id FROM lake.t_old WHERE i = 5
+----
+7
+
+query TTIII rowsort
+CALL ducklake_revert('lake', 6)
+----
+main	e	0	0	0
+main	t	0	0	3
+main	t_old	1	1	1
+
+query IT
+SELECT * FROM lake.t ORDER BY i
+----
+1	a
+2	b
+4	d
+
+query TT
+SELECT table_name, list(column_name ORDER BY column_index) FROM duckdb_columns() WHERE database_name = 'lake'
+GROUP BY table_name
+----
+t	[i, v]
+
+statement ok
+DETACH lake

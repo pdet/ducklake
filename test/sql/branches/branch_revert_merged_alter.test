@@ -158,6 +158,54 @@ SELECT change_type, i, w FROM ducklake_table_changes('lake', 'main', 't', 12, 12
 ----
 delete	11	y
 
+# snapshot 16 of another branch inserts a row and hands the name of the table on, main has it as its snapshot 17
+statement ok
+CREATE TABLE lake.t_next (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('lake', 'swap')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS swap (METADATA_CATALOG 'meta', BRANCH 'swap', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO swap.t VALUES (20, 'z')
+
+statement ok
+ALTER TABLE swap.t RENAME TO t_old
+
+statement ok
+ALTER TABLE swap.t_next RENAME TO t
+
+statement ok
+COMMIT
+
+statement ok
+DETACH swap
+
+statement ok
+CALL ducklake_merge_branch('lake', 'swap')
+
+query TTIII rowsort
+CALL ducklake_revert('lake', 17)
+----
+main	t	0	0	0
+main	t_old	0	0	1
+
+query T
+SELECT list(table_name ORDER BY table_id) FROM ducklake_table_info('lake')
+----
+[t, t_next]
+
+query IT
+SELECT * FROM lake.t ORDER BY i
+----
+1	a
+2	b
+
 include test/template/branch_write_invariants.test_template
 
 statement ok

@@ -1,0 +1,244 @@
+# name: test/sql/branches/branch_cherry_pick_alter_reused_names.test
+# description: a cherry pick gives columns names that others had in the order that frees each name, a revert undoes that
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the columns of t as a reader sees them, each name with its NOT NULL, default and comment
+statement ok
+CREATE MACRO shape(lake_name) AS (SELECT string_agg(column_name || CASE WHEN is_nullable THEN '' ELSE '!' END ||
+    coalesce('=' || column_default, '') || coalesce('#' || comment, ''), '|' ORDER BY column_index)
+    FROM duckdb_columns() WHERE database_name = lake_name AND table_name = 't')
+
+# two branches continue from snapshot 2
+statement ok
+CREATE TABLE lake.t (a INTEGER NOT NULL, b INTEGER, c INTEGER DEFAULT 5)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 2, 3), (7, 8, 9)
+
+foreach name dev rel
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# snapshot 3 of dev hands the names of three columns on beside two rows and their other properties
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (4, 5, 6)
+
+statement ok
+UPDATE dev.t SET b = 20 WHERE a = 1
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN a TO d
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN c TO A
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN b TO c
+
+statement ok
+ALTER TABLE dev.t ALTER d DROP NOT NULL
+
+statement ok
+ALTER TABLE dev.t ALTER a DROP DEFAULT
+
+statement ok
+ALTER TABLE dev.t ALTER c SET DEFAULT 7
+
+statement ok
+COMMENT ON COLUMN dev.t.c IS 'the second column'
+
+statement ok
+COMMIT
+
+# each of the snapshots 4 to 6 of dev changes rows and gives a column the name that the one before it freed
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (10, 11, 12)
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN a TO x
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET c = 200 WHERE d = 1
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN c TO a
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE d = 7
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN d TO c
+
+statement ok
+INSERT INTO dev.t VALUES (13, 14, 15)
+
+statement ok
+COMMIT
+
+# the snapshots 7 to 9 exchange two names, one rename each
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN c TO y
+
+statement ok
+INSERT INTO dev.t VALUES (16, 17, 18)
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN a TO c
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN y TO a
+
+# snapshot 5 of main is the pick of snapshot 3 of dev, rel picks it from there
+foreach target,source,snapshot lake,dev,3 rel,main,5
+
+query TTIII
+CALL ducklake_cherry_pick('{target}', '{source}', {snapshot})
+----
+main	t	1	1	0
+
+query T
+SELECT shape('{target}')
+----
+d|c=7#the second column|A
+
+query III
+SELECT * FROM {target}.t ORDER BY ALL
+----
+1	20	3
+4	5	6
+7	8	9
+
+endloop
+
+# main takes the pick back and picks the commit again, then both in one transaction
+query TTIII
+CALL ducklake_revert('lake', 5)
+----
+main	t	0	1	1
+
+query T
+SELECT shape('lake')
+----
+a!|b|c=5
+
+query III
+SELECT * FROM lake.t ORDER BY ALL
+----
+1	2	3
+7	8	9
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	1	1	0
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_revert('lake', 7)
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+
+statement ok
+COMMIT
+
+query T
+SELECT shape('lake')
+----
+d|c=7#the second column|A
+
+# a range gives the names of its last commit in the order that frees each, both tables stood as dev left them
+foreach name lake rel
+
+query TTIII
+CALL ducklake_cherry_pick('{name}', 'dev', 4, end_snapshot => 6)
+----
+main	t	2	1	1
+
+query T
+SELECT shape('{name}')
+----
+c|a=7#the second column|x
+
+query III
+SELECT * FROM {name}.t ORDER BY ALL
+----
+1	200	3
+4	5	6
+10	11	12
+13	14	15
+
+endloop
+
+# a range whose commits exchange two names is refused, one by one they land
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 7, end_snapshot => 9)
+----
+of branch "dev": its range to snapshot 9 exchanged column names of table "t", which a cherry pick does not take yet
+
+foreach snapshot 7 8 9
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', {snapshot})
+
+endloop
+
+query III
+SELECT a, c, x FROM lake.t ORDER BY ALL
+----
+1	200	3
+4	5	6
+10	11	12
+13	14	15
+16	17	18
+
+foreach name rel dev lake
+
+statement ok
+DETACH {name}
+
+endloop

@@ -596,12 +596,6 @@ static DuckLakePartitionField GetPartitionField(const DuckLakeCatalog &ducklake_
 	return field;
 }
 
-//! Whether a partition or sort spec has the requested fields, no spec being the same as no fields
-template <class SPEC>
-static bool FieldsMatch(optional_ptr<SPEC> current, const SPEC &requested) {
-	return current ? current->fields == requested.fields : requested.fields.empty();
-}
-
 bool DuckLakeTableEntry::HasSameKeys(const DuckLakeTableEntry &other) const {
 	return FieldsMatch<const DuckLakePartition>(GetPartitionData(),
 	                                            other.partition_data ? *other.partition_data : DuckLakePartition()) &&
@@ -779,20 +773,24 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	if (!result->sort_data) {
 		return std::move(result);
 	}
+	result->sort_data->RenameColumn(field_id.Name(), info.new_name);
+	return std::move(result);
+}
+
+void DuckLakeSort::RenameColumn(const Identifier &old_name, const Identifier &new_name) {
 	// the sort expressions refer to the column by its name
-	for (auto &sort_field : result->sort_data->fields) {
+	for (auto &sort_field : fields) {
 		auto parsed = Parser::GetBuiltinParser().ParseExpressionList(sort_field.expression);
 		if (!parsed.empty()) {
 			ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(
 			    *parsed[0], [&](ColumnRefExpression &colref) {
-				    if (!colref.IsQualified() && colref.GetColumnName() == field_id.Name()) {
-					    colref.ColumnNamesMutable().back() = info.new_name;
+				    if (!colref.IsQualified() && colref.GetColumnName() == old_name) {
+					    colref.ColumnNamesMutable().back() = new_name;
 				    }
 			    });
 			sort_field.expression = parsed[0]->ToString();
 		}
 	}
-	return std::move(result);
 }
 
 idx_t DuckLakeTableEntry::GetNextColumnId(DuckLakeTransaction &transaction) {

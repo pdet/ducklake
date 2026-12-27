@@ -22,9 +22,15 @@ CREATE OR REPLACE TABLE lake.t (i INTEGER NOT NULL, v VARCHAR)
 statement ok
 INSERT INTO lake.t VALUES (1, 'a'), (2, 'b')
 
-# one commit renames a column between two rows it inlines, takes a NULL in the other one and deletes a row
+# one commit sets both keys, renames a column between two rows it inlines, takes a NULL in the other and deletes a row
 statement ok
 BEGIN
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (i)
+
+statement ok
+ALTER TABLE lake.t SET SORTED BY (v)
 
 statement ok
 INSERT INTO lake.t VALUES (3, 'c')
@@ -77,6 +83,24 @@ SELECT column_name, is_nullable FROM duckdb_columns() WHERE database_name = 'lak
 ----
 i	false
 v	true
+
+# the revert of that revert inlines the NULL again, a flush takes it
+statement ok
+SET VARIABLE reverted = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot)
+
+query TTIII
+CALL ducklake_revert('lake', getvariable('reverted'))
+----
+main	t	2	0	1
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+query IT
+SELECT i, w FROM lake.t WHERE i IS NULL OR w = 'c' ORDER BY w
+----
+3	c
+NULL	d
 
 endloop
 

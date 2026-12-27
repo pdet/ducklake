@@ -167,6 +167,7 @@
         "test/sql/transaction/postgres_failed_rollback_releases_transaction.test",
         "test/sql/metadata/postgres_attach_cache_clear.test",
         "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",
+        "test/sql/table_changes/postgres_table_changes_read_committed.test",
         "test/sql/table_changes/postgres_table_deletions_during_deletion_flush_read_committed.test",
         "test/sql/table_changes/postgres_table_deletions_read_committed.test",
         "test/sql/compaction/postgres_compaction_beside_alter_read_committed.test",
@@ -713,6 +714,12 @@
       "reason": "A call of a Quack client reads the expiry of its moment and is refused, test/sql/quack/branch_revert.test covers the catalog",
       "paths": [
         "test/sql/branches/branch_revert_expiry_ahead_of_call.test"
+      ]
+    },
+    {
+      "reason": "A call of a Quack client reads the flush of its moment and names the last writer of the row",
+      "paths": [
+        "test/sql/branches/branch_revert_created_concurrent_flush.test"
       ]
     },
     {

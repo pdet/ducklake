@@ -43,7 +43,7 @@ ALTER TABLE lake.t SET SORTED BY (k)
 statement ok
 ALTER TABLE lake.t RENAME COLUMN k TO l
 
-# snapshot 10 changes the case of a field name and 11 gives a column the name of another one, both beside a comment
+# snapshot 10 changes the case of a field name and 11 exchanges the names of two columns, both beside a comment
 statement ok
 BEGIN
 
@@ -72,12 +72,15 @@ statement ok
 ALTER TABLE lake.c RENAME COLUMN b TO a
 
 statement ok
+ALTER TABLE lake.c RENAME COLUMN old TO b
+
+statement ok
 COMMIT
 
 statement error
 CALL ducklake_revert('lake', 3)
 ----
-<REGEX>:.*it added column "a" of table "t", which a revert does not undo yet\n.*
+<REGEX>:.*table "t" was altered since, undo that first\n.*
 
 statement error
 CALL ducklake_revert('lake', 4)
@@ -87,7 +90,7 @@ CALL ducklake_revert('lake', 4)
 statement error
 CALL ducklake_revert('lake', 5)
 ----
-<REGEX>:.*it dropped a field of column "s" of table "t".* AT \(VERSION => 4\) write it again.*
+it dropped a field of column "s" of table "t", which a revert does not undo, ADD COLUMN and an UPDATE from table "t" AT
 
 foreach snapshot 6 10
 
@@ -95,15 +98,6 @@ statement error
 CALL ducklake_revert('lake', {snapshot})
 ----
 it changed the type or a field name of column "s" of table "t", which a revert does not undo, ALTER TABLE .. RENAME
-
-endloop
-
-foreach snapshot 7 8 9
-
-statement error
-CALL ducklake_revert('lake', {snapshot})
-----
-<REGEX>:.*it changed the partition key, the sort key or the name of a column in the sort key of table "t".* TABLE does.*
 
 endloop
 
@@ -171,15 +165,6 @@ CALL ducklake_revert('lake', 14)
 ----
 main	r	0	0	0
 
-# snapshot 22 renamed the table, another writer can list that as an ALTER, the list is set by hand
-statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:6' WHERE snapshot_id = 22
-
-statement error
-CALL ducklake_revert('lake', 22)
-----
-it renamed table "r", which a revert does not undo yet, ALTER TABLE .. RENAME TO does
-
 # snapshot 24 drops the table, which has no ALTER to undo any more
 statement ok
 DROP TABLE lake.r
@@ -204,7 +189,7 @@ COMMENT ON VIEW lake.w IS 'a view'
 statement error
 CALL ducklake_revert('lake', 26)
 ----
-it holds the change altered_view:12, only inserts, updates and deletes of rows, renamed columns, NOT NULL, defaults and
+it holds the change altered_view:12, only inserts, updates and deletes of rows, created tables, added columns, renames
 
 # the list is set by hand to name the view as a table
 statement ok
@@ -213,20 +198,21 @@ UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:12' WHER
 statement error
 CALL ducklake_revert('lake', 26)
 ----
-Invalid Input Error: Cannot revert snapshot 26 of branch "main": table 12 does not exist at it or the snapshot before it
+Invalid Input Error: Cannot revert snapshot 26 of branch "main": it changed no rows
 
 # and a table that the snapshot created or dropped
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:6' WHERE snapshot_id IN (12, 24)
 
-foreach snapshot 12 24
+statement error
+CALL ducklake_revert('lake', 12)
+----
+": table 6 does not exist on the attached branch
 
 statement error
-CALL ducklake_revert('lake', {snapshot})
+CALL ducklake_revert('lake', 24)
 ----
-": table 6 does not exist at it or the snapshot before it
-
-endloop
+": it changed no rows
 
 # snapshot 27 alters the other table of snapshot 11, the exchanged names are told ahead of it
 statement ok
@@ -235,7 +221,75 @@ COMMENT ON TABLE lake.t IS 'later'
 statement error
 CALL ducklake_revert('lake', 11)
 ----
-another column the name of column "a" of table "c", which a revert does not undo yet, ALTER TABLE .. RENAME COLUMN does
+<REGEX>:.*it exchanged column names of table "c", .* yet, ALTER TABLE .. RENAME COLUMN does by way of a third name\n.*
+
+# snapshot 28 gives the name of the sort column to another one and sorts by that name, beside a change of case
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN i TO I
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN l TO k
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN a TO l
+
+statement ok
+ALTER TABLE lake.t SET SORTED BY (l)
+
+statement ok
+COMMIT
+
+query TTIII
+CALL ducklake_revert('lake', 28)
+----
+main	t	0	0	0
+
+query T
+SELECT expression FROM meta.ducklake_sort_expression WHERE table_id = 1 ORDER BY sort_id DESC LIMIT 1
+----
+l
+
+# snapshot 30 hands the name of a table on to one that loses a column, the text names it as it was called before
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.c RENAME TO c_old
+
+statement ok
+ALTER TABLE lake.t RENAME TO c
+
+statement ok
+ALTER TABLE lake.c DROP COLUMN s
+
+statement ok
+COMMIT
+
+statement error
+CALL ducklake_revert('lake', 30)
+----
+<REGEX>:.*it dropped column "s" of table "c", .* from table "t" AT \(VERSION => 29\) write it again\n.*
+
+# snapshot 31 changes a type beside a column it adds, no statement is named, the next one to type would be a DROP COLUMN
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.c ADD COLUMN n INTEGER
+
+statement ok
+ALTER TABLE lake.c ALTER l TYPE BIGINT
+
+statement ok
+COMMIT
+
+statement error
+CALL ducklake_revert('lake', 31)
+----
+<REGEX>:.*it changed the type or a field name of column "l" of table "c", which a revert does not undo\n.*
 
 statement ok
 DETACH lake

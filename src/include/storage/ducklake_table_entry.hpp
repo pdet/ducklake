@@ -44,6 +44,12 @@ struct ColumnChangeInfo {
 //! Returns the first GEOMETRY or VARIANT field at or below this one, whose bounds cannot be skipped
 optional_ptr<const DuckLakeFieldId> FindStatsUnsupportedField(const DuckLakeFieldId &field_id);
 
+//! Whether a partition or sort spec has the requested fields, no spec being the same as no fields
+template <class SPEC>
+bool FieldsMatch(optional_ptr<SPEC> current, const SPEC &requested) {
+	return current ? current->fields == requested.fields : requested.fields.empty();
+}
+
 class DuckLakeTableEntry : public TableCatalogEntry {
 public:
 	DuckLakeTableEntry(Catalog &catalog, SchemaCatalogEntry &schema, CreateTableInfo &info, TableIndex table_id,

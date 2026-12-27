@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_alter_concurrent.test
-# description: a cherry pick of an ALTER meets another ALTER of the table and a drop of the picked branch
+# description: a cherry pick of an ALTER meets a table altered, created or dropped beside it and a drop of its branch
 # group: [branches]
 
 require ducklake
@@ -44,6 +44,43 @@ attempting to alter table with index "1" - but another transaction has altered i
 
 statement ok
 COMMENT ON TABLE lake.t IS NULL
+
+# another connection created a table behind the call, the revert of the pick leaves it
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_cherry_pick('lake', 'dev', 2)
+
+statement ok con2
+CREATE TABLE lake.d (i INTEGER)
+
+statement ok con1
+COMMIT
+
+query TTIII
+CALL ducklake_revert('lake', 6)
+----
+main	t	0	0	0
+
+# a DROP TABLE typed beside the call lands over the comment of another connection, as without the call
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_cherry_pick('lake', 'dev', 2)
+
+statement ok con1
+DROP TABLE lake.d
+
+statement ok con2
+COMMENT ON TABLE lake.d IS 'since'
+
+statement ok con1
+COMMIT
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN j TO i
 
 # another connection dropped the branch the picked commit stands on
 statement ok con1
