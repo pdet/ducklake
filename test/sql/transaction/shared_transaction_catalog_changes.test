@@ -373,6 +373,17 @@ WHERE option_name = 'data_inlining_row_limit' AND scope = 'TABLE' ORDER BY ALL
 main.created_with_option	7
 main.unbound_views	7
 
+# a transaction of one connection looks for the table ahead of the options
+statement error
+CREATE TABLE lake.unbound_views (i INTEGER) WITH (data_inlining_row_limit = error('the option is evaluated'))
+----
+Table with name "unbound_views" already exists!
+
+statement error
+ALTER TABLE lake.flushes_lake SET (data_inlining_row_limit = error('the option is evaluated'))
+----
+Cannot use ALTER TABLE on entry "flushes_lake" - it is not a table
+
 # a table is changed and dropped behind its flush or while the flush runs, the version before keeps its rows
 foreach scene flushed flush
 

@@ -122,14 +122,15 @@ DuckLakeSchemaEntry::CreateTableExtended(CatalogTransaction transaction, BoundCr
                                          map<string, string> prebuilt_table_options, vector<Value> initial_defaults) {
 	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
 	auto &base_info = info.Base();
-	case_insensitive_map_t<unique_ptr<ParsedExpression>> table_options;
-	if (prebuilt_table_options.empty() && !base_info.options.empty()) {
-		// an option can bind a view whose query flushes another DuckLake, no change lock is held then
+	case_insensitive_map_t<unique_ptr<ParsedExpression>> option_values;
+	if (transaction.GetContext().transaction.IsInSharedTransaction() && prebuilt_table_options.empty() &&
+	    !base_info.options.empty()) {
+		// an option can bind a view whose query flushes another DuckLake, so it is evaluated ahead of the locks
 		if (base_info.on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT &&
 		    !HandleCreateConflict(transaction, CatalogType::TABLE_ENTRY, base_info.GetTableName(), base_info)) {
 			return nullptr;
 		}
-		table_options = DuckLakeTableEntry::EvaluateTableOptions(transaction.GetContext(), base_info.options);
+		option_values = DuckLakeTableEntry::EvaluateTableOptions(transaction.GetContext(), base_info.options);
 	}
 	auto change_guard = duck_transaction.LockChanges(transaction.GetContext());
 	// a lookup finds the replaced or the new entry
@@ -164,9 +165,10 @@ DuckLakeSchemaEntry::CreateTableExtended(CatalogTransaction transaction, BoundCr
 	}
 	if (!prebuilt_table_options.empty()) {
 		table_entry->SetTableOptions(std::move(prebuilt_table_options));
-	} else if (!table_options.empty()) {
+	} else if (!base_info.options.empty()) {
+		auto &options = option_values.empty() ? base_info.options : option_values;
 		table_entry->SetTableOptions(DuckLakeTableEntry::ParseTableOptions(
-		    transaction.GetContext(), catalog.Cast<DuckLakeCatalog>(), table_options, table_entry->GetColumns(),
+		    transaction.GetContext(), catalog.Cast<DuckLakeCatalog>(), options, table_entry->GetColumns(),
 		    table_entry->GetFieldData(), table_entry->GetPartitionData().get(), base_info.GetTableName()));
 	}
 	DuckLakeUtil::ValidateNoInlinedSystemColumns(catalog.Cast<DuckLakeCatalog>(), transaction.GetContext(), schema_id,
@@ -403,9 +405,9 @@ bool NeedsBinding(optional_ptr<CatalogEntry> entry, const AlterInfo &info) {
 	       !entry->Cast<DuckLakeViewEntry>().GetColumnInfo();
 }
 
-//! The alter with the values of its table options, whose expressions can bind a view
+//! In a shared transaction the alter with the values of its table options, whose expressions can bind a view
 unique_ptr<AlterInfo> EvaluateTableOptions(ClientContext &context, const AlterInfo &info) {
-	if (info.type != AlterType::ALTER_TABLE ||
+	if (!context.transaction.IsInSharedTransaction() || info.type != AlterType::ALTER_TABLE ||
 	    info.Cast<AlterTableInfo>().alter_table_type != AlterTableType::SET_TABLE_OPTIONS) {
 		return nullptr;
 	}
