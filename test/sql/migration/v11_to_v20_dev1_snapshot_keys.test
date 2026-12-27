@@ -327,9 +327,69 @@ FROM meta.ducklake_snapshot JOIN meta.ducklake_snapshot_changes USING (snapshot_
 
 endloop
 
-# an older client that stopped behind its copy of the snapshots gave the commit of the branch to main
+# main and the branch each expire a snapshot that has the id of one the other keeps, the view names one that main keeps
 statement ok
-UPDATE meta.ducklake_snapshot SET branch_id = 0 WHERE branch_id = 1
+INSERT INTO dev.t VALUES (47, 4)
+
+statement ok
+INSERT INTO dev.t VALUES (48, 5)
+
+statement ok
+CALL ducklake_expire_snapshots('dev', versions => [7])
+
+statement ok
+CREATE VIEW dl."v,expired_snapshot:10" AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [9])
+
+# an older client that stopped behind its copy of the snapshots gave those of the branch to main
+foreach copied ducklake_snapshot ducklake_snapshot_old
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 0
+
+statement ok
+ALTER TABLE meta.ducklake_snapshot_changes RENAME TO ducklake_snapshot_changes_old
+
+# the rename of one more late client takes that copy away
+onlyif copied=ducklake_snapshot_old
+statement ok
+ALTER TABLE meta.ducklake_snapshot RENAME TO ducklake_snapshot_old
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev')
+
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot GROUP BY ALL ORDER BY ALL
+----
+0	[0, 1, 2, 3, 4, 5, 7, 10, 11]
+1	[6, 8, 9]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[42, 43, 44, 46, 47, 48]
+
+endloop
+
+# without the record of an expiry a snapshot may be one of main or of the branch, then the migration changes nothing
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = NULL WHERE changes_made = 'expired_snapshot:7'
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 0
 
 statement ok
 ALTER TABLE meta.ducklake_snapshot_changes RENAME TO ducklake_snapshot_changes_old
@@ -349,21 +409,13 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 ----
 an older client copied the snapshots of a branch to main
 
-# the rename of one more late client takes that copy away
 statement ok
 DETACH DATABASE IF EXISTS meta
 
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS meta
 
-statement ok
-ALTER TABLE meta.ducklake_snapshot RENAME TO ducklake_snapshot_old
-
-statement ok
-DETACH meta
-
-statement error
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    AUTOMATIC_MIGRATION TRUE)
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0
 ----
-an older client copied the snapshots of a branch to main
+0

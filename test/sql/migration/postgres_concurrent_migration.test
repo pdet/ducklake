@@ -1,5 +1,5 @@
 # name: test/sql/migration/postgres_concurrent_migration.test
-# description: concurrent attaches migrate the same Postgres catalog and refuse a wrong copy of an older client
+# description: concurrent attaches migrate the same Postgres catalog and repair the wrong copy of an older client
 # group: [migration]
 
 require ducklake
@@ -64,6 +64,13 @@ CALL postgres_execute('pg', 'DROP SCHEMA concurrent_migration CASCADE')
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/copied_snapshots', DUCKLAKE_VERSION '1.1')
 
+foreach schema s1 s2
+
+statement ok
+CREATE SCHEMA dl.{schema}
+
+endloop
+
 statement ok
 DETACH dl
 
@@ -72,8 +79,11 @@ CALL postgres_execute('pg', 'CREATE FUNCTION older_client() RETURNS event_trigge
 BEGIN
     IF to_regclass(''ducklake_delete_file_ranges'') IS NOT NULL AND to_regclass(''ducklake_branch'') IS NULL THEN
         CREATE TABLE ducklake_branch AS SELECT 1 AS branch_id, ''dev'' AS branch_name, 0 AS parent_id,
-            0 AS parent_branch_snapshot;
-        ALTER TABLE ducklake_snapshot_changes_old ADD COLUMN branch_id BIGINT DEFAULT 1;
+            0 AS parent_branch_snapshot UNION ALL SELECT 0, ''main'', NULL, NULL;
+        ALTER TABLE ducklake_snapshot_changes_old ADD COLUMN branch_id BIGINT DEFAULT 0,
+            DROP CONSTRAINT ducklake_snapshot_changes_pkey;
+        INSERT INTO ducklake_snapshot_changes_old (snapshot_id, branch_id) VALUES (1, 1);
+        UPDATE ducklake_snapshot_changes_old SET changes_made = ''expired_snapshot:1'' WHERE snapshot_id = 2;
         ALTER TABLE ducklake_snapshot_old ADD COLUMN branch_id BIGINT DEFAULT 0;
         ALTER TABLE ducklake_snapshot_old RENAME TO ducklake_snapshot;
     END IF;
@@ -86,10 +96,16 @@ CALL postgres_execute('pg', 'CREATE EVENT TRIGGER older_client ON ddl_command_en
 statement ok
 SET ducklake_max_retry_count = 0
 
-statement error
+statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (AUTOMATIC_MIGRATION TRUE)
+
+# main expired its snapshot 1, the one that is left is the commit of the branch
+query II
+SELECT * FROM postgres_query('pg', 'SELECT snapshot_id, branch_id FROM ducklake_snapshot ORDER BY snapshot_id')
 ----
-an older client copied the snapshots of a branch to main
+0	0
+1	1
+2	0
 
 statement ok
 CALL postgres_execute('pg', 'DROP FUNCTION older_client() CASCADE')

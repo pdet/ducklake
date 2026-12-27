@@ -2396,7 +2396,7 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	// the renames of the first batch commit before the copies, so the copies see every commit a rename waited for
 	string from_version = from_dev1 ? "2.0-dev1" : "1.1";
 	auto layout = ProbeV2_0Layout();
-	VerifyV2_0BranchSnapshots();
+	RestoreV2_0BranchSnapshots(from_version);
 	VerifyV2_0RowCompanions(layout.rows);
 	VerifyV2_0InlinedStep(layout, from_version);
 	auto rename_query = V2_0SnapshotRenameSql(layout.additions) + V2_0FileRenameSql(layout.ranges);
@@ -2404,7 +2404,7 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 		ExecuteMigration(rename_query, false, from_version, "2.0-dev1");
 		transaction.ReleaseMetadataTransaction();
 		layout = ProbeV2_0Layout();
-		VerifyV2_0BranchSnapshots();
+		RestoreV2_0BranchSnapshots(from_version);
 		// a writer of the previous layout may have inlined rows before the renames fenced it
 		VerifyV2_0InlinedStep(layout, from_version);
 	}
@@ -3017,7 +3017,7 @@ void DuckLakeMetadataManager::VerifyV2_0InlinedStep(const V2_0Layout &layout, co
 	}
 }
 
-void DuckLakeMetadataManager::VerifyV2_0BranchSnapshots() {
+void DuckLakeMetadataManager::RestoreV2_0BranchSnapshots(const string &from_version) {
 	// the rename of a late client takes a copied table away as well
 	string table = HasMetadataColumn("ducklake_snapshot", "branch_id") ? "ducklake_snapshot" : "ducklake_snapshot_old";
 	if (!HasMetadataColumn(table, "branch_id") || !HasMetadataColumn("ducklake_snapshot_changes_old", "branch_id")) {
@@ -3028,11 +3028,28 @@ void DuckLakeMetadataManager::VerifyV2_0BranchSnapshots() {
 WHERE branch_id IN (SELECT branch_id FROM {METADATA_CATALOG}.ducklake_branch)
   AND branch_id NOT IN (SELECT branch_id FROM {METADATA_CATALOG}.%s))",
 	                                 table);
-	if (TableHasRows("ducklake_snapshot_changes_old", filter)) {
+	if (!TableHasRows("ducklake_snapshot_changes_old", filter)) {
+		return;
+	}
+	// an expiry keeps the changes of a snapshot and lists its id on that branch, a quoted name is skipped as a whole
+	string owners = R"((
+SELECT snapshot_id, MIN(branch_id) AS branch_id
+FROM (
+    SELECT snapshot_id, branch_id FROM {METADATA_CATALOG}.ducklake_snapshot_changes_old
+    WHERE branch_id IN (SELECT branch_id FROM {METADATA_CATALOG}.ducklake_branch)
+    EXCEPT
+    SELECT CAST(UNNEST(regexp_extract_all(changes_made, '"[^"]*"|expired_snapshot:([0-9]+)', 1)) AS BIGINT), branch_id
+    FROM {METADATA_CATALOG}.ducklake_snapshot_changes_old)
+GROUP BY snapshot_id HAVING COUNT(*) = 1) o)";
+	if (TableHasRows(table, " WHERE snapshot_id NOT IN (SELECT snapshot_id FROM " + owners + ")")) {
 		throw InvalidInputException("Cannot migrate this DuckLake catalog: an older client copied the snapshots of a "
 		                            "branch to main. Restore a backup of the catalog from before that and attach again "
 		                            "with the migration");
 	}
+	ExecuteMigration(StringUtil::Format("UPDATE {METADATA_CATALOG}.%s AS s SET branch_id = o.branch_id FROM %s "
+	                                    "WHERE o.snapshot_id = s.snapshot_id AND o.branch_id <> s.branch_id;",
+	                                    table, owners),
+	                 false, from_version, "2.0-dev1");
 }
 
 //! Takes a snapshot table without its branch key away by name, the first batch of its rebuild
