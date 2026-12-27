@@ -5197,7 +5197,6 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		bool commit_sent = false;
 		// the cast of a guarded counter fails in the commit batch and nowhere else
 		bool batch_failed = false;
-		bool checked_conflicts = false;
 		auto attempt_changes = transaction_changes;
 		auto attempt_dropped_file_stats = dropped_file_stats;
 		try {
@@ -5211,7 +5210,6 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				// a retry, a commit of catalog-wide names, a pick or one from a client's older snapshot checks first
 				commit_stats_snapshot = CheckForConflicts(attempt_changes, context);
 				stats = &commit_stats_snapshot.stats;
-				checked_conflicts = true;
 			} else {
 				commit_stats_snapshot.snapshot = context.get_snapshot();
 			}
@@ -5393,8 +5391,8 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			}
 			// We perform one initial attempt plus up to max_retry_count retries.
 			bool finished_retrying = retries >= retry_config.max_retry_count;
-			// an attempt that did not check for conflicts can fail on what another commit dropped
-			bool may_hide_conflict = can_retry && !checked_conflicts && !retryable && !publication_unknown &&
+			// an attempt can fail on what another commit dropped, with an error that does not name the conflict
+			bool may_hide_conflict = can_retry && !merge_refused && !retryable && !publication_unknown &&
 			                         (error.Type() == ExceptionType::INTERNAL || !IsSevereError(error));
 			if (((retry_on_error && finished_retrying) || may_hide_conflict) &&
 			    FindConflictWithOtherCommits(transaction_changes, context, error)) {

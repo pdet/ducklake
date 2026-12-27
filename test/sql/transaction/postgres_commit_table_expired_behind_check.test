@@ -1,0 +1,115 @@
+# name: test/sql/transaction/postgres_commit_table_expired_behind_check.test
+# description: a commit whose table another connection drops and expires behind its conflict check answers with a conflict
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+include test/template/gate_wait.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS commit_table_expired_behind_check CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'commit_table_expired_behind_check', META_ISOLATION_LEVEL 'READ COMMITTED')
+
+# t is snapshot 1
+statement ok
+CREATE TABLE dl.t (k INTEGER)
+
+set variable schema commit_table_expired_behind_check
+
+set variable gated ducklake_branch
+
+include test/template/branch_read_gate.test_template
+
+# the commit of a new branch checks for conflicts in its first attempt and reads the branches behind that
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+INSERT INTO dl.t VALUES (42)
+
+onlyif threadid=0
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 0)
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_called_1.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_1.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=0
+statement error
+COMMIT
+----
+<REGEX>:.*Transaction conflict - attempting to insert into table with index "1" - but another transaction has dropped it.*
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_called_1.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_1.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+DROP TABLE dl.t
+
+onlyif threadid=1
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dl', versions => [1])
+----
+1
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# the process goes on
+query I
+SELECT count(*) FROM (SHOW TABLES FROM dl)
+----
+0
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA commit_table_expired_behind_check CASCADE')
