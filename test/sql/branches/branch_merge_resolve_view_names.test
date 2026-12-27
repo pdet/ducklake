@@ -114,7 +114,7 @@ query TITTTTI
 SELECT unit, table_id, schema_name, table_name, answers, tables_in_same_snapshots, left_out_snapshots
 FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-view	3	main	by_table	[main, prefer_branch]	[11]	2
+view	3	main	by_table	[main, prefer_main, prefer_branch]	[11]	2
 view	4	main	by_view	[main, both]	[12]	2
 view	5	main	beside	[main, prefer_main, prefer_branch]	[9, 10, 13]	1
 view	6	main	with_schema	[main, prefer_main, prefer_branch]	[14]	1

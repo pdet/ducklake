@@ -97,7 +97,7 @@ SELECT DISTINCT table_id, table_name, answers, tables_in_same_snapshots, left_ou
     left_out_delete_files FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
 ----
 1	old	[main, both]	[]	11	4	0
-4	new	[main]	[]	11	4	0
+4	new	[main, prefer_main, prefer_branch]	[]	11	4	0
 
 # the rows a merge moves or a drop of the branch deletes, by the table that holds them
 statement ok

@@ -1,0 +1,344 @@
+# What a merge with a side for a table does at its commit when main dropped, renamed or made tables since the call
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 5
+foreach name again grown gone_too named older
+
+statement ok
+CREATE TABLE dl.{name} AS SELECT 'fork' AS side
+
+endloop
+
+foreach branch one two three four five six seven
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+statement ok
+INSERT INTO one.again VALUES ('branch')
+
+statement ok
+DROP TABLE two.grown
+
+statement ok
+DROP TABLE three.gone_too
+
+statement ok
+ALTER TABLE four.named RENAME TO named_by_branch
+
+# the tables of the branches take the ids 6 to 8, those of main the ids 9 to 11
+foreach branch,name five,made six,made_too seven,made_late
+
+statement ok
+CREATE TABLE {branch}.{name} AS SELECT 'branch' AS side
+
+endloop
+
+foreach branch one two three four five six seven
+
+statement ok
+DETACH {branch}
+
+endloop
+
+statement ok
+DROP TABLE dl.again
+
+foreach name grown gone_too
+
+statement ok
+ALTER TABLE dl.{name} ADD COLUMN by_main INTEGER
+
+endloop
+
+statement ok
+ALTER TABLE dl.named RENAME TO named_by_main
+
+foreach name made made_too made_late
+
+statement ok
+CREATE TABLE dl.{name} AS SELECT 'main' AS side
+
+endloop
+
+# main makes another table with the name of the one that it dropped, which keeps the row of the branch out
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'one', resolve_tables => MAP {1: 'prefer_main'})
+----
+6	20	{}	NULL	{prefer_main=[1]}
+
+statement ok con2
+CREATE TABLE dl.again AS SELECT 'main again' AS side
+
+statement ok con1
+COMMIT
+
+query T
+FROM dl.again
+----
+main again
+
+# the drop of the branch ends what main wrote to the table since the call
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'two', resolve_tables => MAP {2: 'prefer_branch'})
+----
+6	23	{tables_dropped=[2]}	NULL	{prefer_branch=[2]}
+
+statement ok con2
+ALTER TABLE dl.grown ADD COLUMN since_the_call INTEGER
+
+statement ok con2
+INSERT INTO dl.grown VALUES ('main again', 1, 2)
+
+statement ok con1
+COMMIT
+
+# main drops its table too, both drops count once
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'three', resolve_tables => MAP {3: 'prefer_main'})
+----
+6	27	{}	NULL	{prefer_main=[3]}
+
+statement ok con2
+DROP TABLE dl.gone_too
+
+statement ok con1
+COMMIT
+
+# main gives its table one more name, which ends with the merge as the one before it
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'four', resolve_tables => MAP {4: 'prefer_branch'})
+----
+6	30	{tables_created=[main.named_by_branch]}	NULL	{prefer_branch=[4]}
+
+statement ok con2
+ALTER TABLE dl.named_by_main RENAME TO named_again
+
+statement ok con1
+COMMIT
+
+# the table that the commit drops is the one that main has under the name by then
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'five', resolve_tables => MAP {6: 'prefer_branch'})
+----
+6	33	{tables_created=[main.made], tables_dropped=[9], tables_inserted_into=[6]}	NULL	{prefer_branch=[6]}
+
+statement ok con2
+CREATE OR REPLACE TABLE dl.made AS SELECT 'main again' AS side
+
+statement ok con1
+COMMIT
+
+query T
+FROM dl.made
+----
+branch
+
+# main gives the name up, so the branch drops nothing
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'six', resolve_tables => MAP {7: 'prefer_branch'})
+----
+6	36	{tables_created=[main.made_too], tables_dropped=[10], tables_inserted_into=[7]}	NULL	{prefer_branch=[7]}
+
+statement ok con2
+DROP TABLE dl.made_too
+
+statement ok con1
+COMMIT
+
+query T
+FROM dl.made_too
+----
+branch
+
+# main gives the name to a table from before the fork, which a name of the branch does not drop
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'seven', resolve_tables => MAP {8: 'prefer_branch'})
+----
+6	39	{tables_created=[main.made_late], tables_dropped=[11], tables_inserted_into=[8]}	NULL	{prefer_branch=[8]}
+
+statement ok con2
+BEGIN
+
+statement ok con2
+DROP TABLE dl.made_late
+
+statement ok con2
+ALTER TABLE dl.older RENAME TO made_late
+
+statement ok con2
+COMMIT
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "seven" with answers - but table 8 cannot take prefer_branch any more: main gave its name to table 5, which no answer drops. Run the dry run again, in a new transaction
+
+query IT
+SELECT snapshot_id, changes FROM dl.snapshots() WHERE snapshot_id > 22 ORDER BY snapshot_id
+----
+23	{tables_altered=[2]}
+24	{tables_inserted_into=[2]}
+25	{tables_dropped=[2]}
+26	{branches_merged=[two], tables_resolved_prefer_branch=[2]}
+27	{tables_dropped=[3]}
+28	{}
+29	{branches_merged=[three], tables_resolved_prefer_main=[3]}
+30	{tables_created=[main.named_again]}
+31	{tables_created=[main.named_by_branch]}
+32	{branches_merged=[four], tables_resolved_prefer_branch=[4]}
+33	{tables_created=[main.made], tables_dropped=[9], tables_inserted_into=[13]}
+34	{tables_created=[main.made], tables_dropped=[13], tables_inserted_into=[6]}
+35	{branches_merged=[five], tables_resolved_prefer_branch=[6]}
+36	{tables_dropped=[10]}
+37	{tables_created=[main.made_too], tables_inserted_into=[7]}
+38	{branches_merged=[six], tables_resolved_prefer_branch=[7]}
+39	{tables_created=[main.made_late], tables_dropped=[11]}
+
+include test/template/branch_table_row_ends.test_template
+
+query TIITITI
+SELECT kind, id, branch_id, name, begin_snapshot, ended_by, end_snapshot FROM table_row_ends
+WHERE branch_id = 0 ORDER BY ALL ASC
+----
+column	1	0	side	1	0	13
+column	2	0	by_main	14	0	25
+column	2	0	side	2	0	25
+column	2	0	since_the_call	23	0	25
+column	3	0	by_main	15	0	27
+column	3	0	side	3	0	27
+column	4	0	side	4	NULL	NULL
+column	5	0	side	5	NULL	NULL
+column	6	0	side	34	NULL	NULL
+column	7	0	side	37	NULL	NULL
+column	9	0	side	17	0	33
+column	10	0	side	18	0	36
+column	11	0	side	19	0	39
+column	12	0	side	20	NULL	NULL
+column	13	0	side	33	0	34
+table	1	0	again	1	0	13
+table	2	0	grown	2	0	25
+table	3	0	gone_too	3	0	27
+table	4	0	named	4	0	16
+table	4	0	named_again	30	0	31
+table	4	0	named_by_branch	31	NULL	NULL
+table	4	0	named_by_main	16	0	30
+table	5	0	made_late	39	NULL	NULL
+table	5	0	older	5	0	39
+table	6	0	made	34	NULL	NULL
+table	7	0	made_too	37	NULL	NULL
+table	9	0	made	17	0	33
+table	10	0	made_too	18	0	36
+table	11	0	made_late	19	0	39
+table	12	0	again	20	NULL	NULL
+table	13	0	made	33	0	34
+
+# main drops both tables that it keeps by the call: the row of the branch goes with the first one, and the new table that
+# needed an answer for its name lands
+foreach name moved swapped
+
+statement ok
+CREATE TABLE dl.{name} AS SELECT 'fork' AS side
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'eight')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS eight (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'eight', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO eight.moved VALUES ('branch')
+
+statement ok
+ALTER TABLE eight.moved RENAME TO moved_by_branch
+
+statement ok
+CREATE OR REPLACE TABLE eight.swapped AS SELECT 'branch' AS side
+
+statement ok
+DETACH eight
+
+statement ok
+ALTER TABLE dl.moved RENAME TO moved_by_main
+
+statement ok
+COMMENT ON TABLE dl.swapped IS 'main'
+
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'eight',
+    resolve_tables => MAP {14: 'prefer_main', 15: 'prefer_main', 16: 'prefer_main'})
+----
+42	45	{tables_inserted_into=[14]}	NULL	{prefer_main=[14]}
+43	46	{}	NULL	{prefer_main=[14]}
+44	47	{}	NULL	{prefer_main=[15, 16]}
+
+foreach name moved_by_main swapped
+
+statement ok con2
+DROP TABLE dl.{name}
+
+endloop
+
+statement ok con1
+COMMIT
+
+query T
+FROM dl.swapped
+----
+branch
+
+query IT
+SELECT snapshot_id, changes FROM dl.snapshots() WHERE snapshot_id > 45 ORDER BY snapshot_id
+----
+46	{tables_dropped=[15]}
+47	{}
+48	{}
+49	{tables_created=[main.swapped], tables_inserted_into=[16]}
+50	{branches_merged=[eight], tables_resolved_prefer_main=[14, 15, 16]}
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

@@ -1,0 +1,173 @@
+# name: test/sql/branches/branch_merge_resolve_tables_refused.test
+# description: tables that cannot take a side for a table of the fork, a drop, an emptied file or a schema of one commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 5
+foreach name renamed of_fork gone kept emptied
+
+statement ok
+CREATE TABLE dl.{name} AS SELECT i FROM range(4) t(i)
+
+endloop
+
+statement ok
+DELETE FROM dl.emptied WHERE i = 0
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE dev.renamed RENAME TO taken
+
+statement ok
+ALTER TABLE dev.gone ALTER COLUMN i SET NOT NULL
+
+# one commit gives the name of a table main comments to one whose rows main rewrites and deletes
+statement ok
+BEGIN
+
+statement ok
+DROP TABLE dev.kept
+
+statement ok
+DELETE FROM dev.emptied WHERE i = 1
+
+statement ok
+ALTER TABLE dev.emptied RENAME TO kept
+
+statement ok
+COMMIT
+
+# each side makes a schema and a table in it in one commit
+foreach side dev dl
+
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA {side}.made
+
+statement ok
+CREATE TABLE {side}.made.t AS SELECT '{side}' AS side
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+DETACH dev
+
+statement ok
+ALTER TABLE dl.of_fork RENAME TO taken
+
+statement ok
+INSERT INTO dl.gone VALUES (NULL)
+
+statement ok
+DROP TABLE dl.gone
+
+statement ok
+COMMENT ON TABLE dl.kept IS 'main'
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'emptied', delete_threshold => 0)
+
+statement ok
+DELETE FROM dl.emptied
+
+query ITTTTTT
+SELECT table_id, table_name, data_file_id, branch_change, main_change, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	renamed	NULL	created_table	created_table	[main, prefer_main]	[]
+3	gone	NULL	altered_table	dropped_table	[main, prefer_main]	[]
+3	gone	NULL	altered_table	inserted_into_table	[main, prefer_main]	[]
+4	kept	NULL	dropped_table	altered_table	[main, prefer_branch]	[5]
+5	emptied	4	NULL	NULL	[main]	[4]
+6	NULL	NULL	created_schema	created_schema	[main, both]	[7]
+7	t	NULL	created_table	created_table	[main, prefer_main, prefer_branch]	[6]
+
+# no answer drops a table of the fork that has the name
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 3: 'main', 4: 'main', 5: 'main',
+    6: 'both', 7: 'prefer_main'})
+----
+Cannot merge branch "dev" yet, table 1 cannot take both: snapshot 9 of main created a table with its name
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_branch', 3: 'main', 4: 'main', 5: 'main',
+    6: 'both', 7: 'prefer_main'})
+----
+Cannot merge branch "dev" yet, table 1 cannot take prefer_branch: main gave its name to table 2, which no answer drops
+
+# of two changes of main the refusal names the drop
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_main', 3: 'both', 4: 'main', 5: 'main',
+    6: 'both', 7: 'prefer_main'})
+----
+Cannot merge branch "dev", table 3 cannot take both: snapshot 11 of main dropped it
+
+# the file main emptied takes main alone, and so does the table whose name went in the same commit
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_main', 3: 'prefer_main', 4: 'prefer_main',
+    5: 'main', 6: 'both', 7: 'prefer_main'})
+----
+Cannot merge branch "dev", table 5 cannot take main alone: snapshot 9 of the branch also changed table 4, which has no answer 'main'
+
+# a schema needs an answer of its own beside the one of its table
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_main', 3: 'prefer_main', 4: 'main',
+    5: 'main', 7: 'prefer_main'})
+----
+Transaction conflict - attempting to merge branch "dev" - but its snapshot 10 meets snapshot 8 of main - attempting to create schema with name "made" - but another transaction has created a schema with this name already
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'prefer_main', 3: 'prefer_main', 4: 'main', 5: 'main', 6: 'both', 7: 'prefer_main'})
+----
+7	15	{}	NULL	{prefer_main=[1]}
+8	16	{}	NULL	{prefer_main=[3]}
+9	17	{}	NULL	{main=[4, 5]}
+10	18	{}	NULL	{both=[6], prefer_main=[7]}
+
+query TT
+SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY ALL ASC
+----
+made	t
+main	emptied
+main	kept
+main	renamed
+main	taken
+
+query TI
+SELECT name, count(side) FROM (SELECT 'renamed' AS name, i::VARCHAR AS side FROM dl.renamed
+    UNION ALL SELECT 'taken', i::VARCHAR FROM dl.taken UNION ALL SELECT 'kept', i::VARCHAR FROM dl.kept
+    UNION ALL SELECT 'emptied', i::VARCHAR FROM dl.emptied UNION ALL SELECT 'made by ' || side, side FROM dl.made.t)
+GROUP BY name ORDER BY name
+----
+kept	4
+made by dl	1
+renamed	4
+taken	4
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

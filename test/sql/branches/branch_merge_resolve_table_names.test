@@ -113,10 +113,10 @@ query ITTTTT
 SELECT DISTINCT table_id, table_name, branch_change, answers, tables_in_same_snapshots, left_out_snapshots
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
 ----
-1	again	dropped_table	[main]	[9, 10]	4
+1	again	dropped_table	[main, prefer_main, prefer_branch]	[9, 10]	4
 3	two	created_table	[main, both]	[2, 8]	4
 5	there_back	created_table	[main, both]	[]	2
-6	moved_main	dropped_table	[main]	[]	1
+6	moved_main	dropped_table	[main, prefer_main, prefer_branch]	[]	1
 
 # main for a table alone would give its name to two tables, in any order of the names
 statement error
@@ -193,7 +193,7 @@ kept
 row of dev
 
 # a view that got the name goes with the table that takes main and stays beside one that takes both
-foreach branch,view,answers renamed,12,2 dropped,13,1
+foreach branch,view,answers renamed,12,2 dropped,13,3
 
 query ITTT
 SELECT table_id, table_name, len(answers) = {answers}, tables_in_same_snapshots = [{view}]

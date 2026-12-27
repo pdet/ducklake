@@ -340,11 +340,16 @@ string SnapshotChangeInformation::WithoutEntries(const string &changes_made, con
 	});
 }
 
-//! Whether a map of created entries holds the entry a change names
-static bool HoldsCreatedEntry(const case_insensitive_map_t<identifier_map_t<string>> &created, const string &value) {
+//! Whether a map of created entries holds the entry a change names, one of the given type or of none
+static bool HoldsCreatedEntry(const case_insensitive_map_t<identifier_map_t<string>> &created, const string &value,
+                              const string &type) {
 	auto entry = DuckLakeUtil::ParseCatalogEntry(value);
 	auto schema = created.find(entry.SchemaKey());
-	return schema != created.end() && schema->second.find(entry.name) != schema->second.end();
+	if (schema == created.end()) {
+		return false;
+	}
+	auto held = schema->second.find(entry.name);
+	return held != schema->second.end() && (held->second.empty() || held->second == type);
 }
 
 string SnapshotChangeInformation::WithoutDefinitions(const string &changes_made,
@@ -352,12 +357,14 @@ string SnapshotChangeInformation::WithoutDefinitions(const string &changes_made,
 	return FilterChanges(changes_made, [&](const ParsedChange &change) {
 		auto &value = change.change_value;
 		switch (change.change_type) {
+		case ChangeType::CREATED_TABLE:
+			return HoldsCreatedEntry(left_out.created_tables, value, "table");
 		case ChangeType::CREATED_VIEW:
-			return HoldsCreatedEntry(left_out.created_tables, value);
+			return HoldsCreatedEntry(left_out.created_tables, value, "view");
 		case ChangeType::CREATED_SCALAR_MACRO:
-			return HoldsCreatedEntry(left_out.created_scalar_macros, value);
+			return HoldsCreatedEntry(left_out.created_scalar_macros, value, "scalar_macro");
 		case ChangeType::CREATED_TABLE_MACRO:
-			return HoldsCreatedEntry(left_out.created_table_macros, value);
+			return HoldsCreatedEntry(left_out.created_table_macros, value, "table_macro");
 		case ChangeType::ALTERED_VIEW:
 			return left_out.altered_views.count(TableIndex(StringUtil::ToUnsigned(value))) > 0;
 		case ChangeType::DROPPED_VIEW:

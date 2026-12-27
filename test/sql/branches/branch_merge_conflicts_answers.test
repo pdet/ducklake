@@ -168,7 +168,7 @@ ORDER BY snapshot_id
 # every rule a branch attach can meet takes main, and each table stands alone in its snapshots; both is an answer
 # of every rule but a drop where main holds nothing since the fork on a data file the branch deleted from, or inlined
 # deletions beside the delete file of the branch: the branch deleted from no file of ins and att, main wrote a delete
-# file on data file 1 of del and deleted inlined from data file 3 of inl
+# file on data file 1 of del and deleted inlined from data file 3 of inl; prefer_main leaves out a table main dropped
 query TIITTTIITTIII
 SELECT unit, table_id, data_file_id, branch_change, main_change, regexp_extract(rule, 'has (.*)', 1), main_snapshot,
     snapshots, answers, tables_in_same_snapshots, left_out_snapshots, left_out_data_files, left_out_delete_files
@@ -177,12 +177,12 @@ FROM ducklake_merge_conflicts('dl', 'dev')
 table	1	NULL	inserted_into_table	deleted_from_table	deleted from it	21	1	[main, both]	[]	1	1	0
 table	1	NULL	inserted_into_table	inlined_delete	deleted inlined data from it	26	1	[main, both]	[]	1	1	0
 table	1	NULL	inserted_into_table	altered_table	altered it	30	1	[main, both]	[]	1	1	0
-table	1	NULL	inserted_into_table	dropped_table	dropped it	31	1	[main]	[]	1	1	0
-table	2	NULL	deleted_from_table	inserted_into_table	inserted into it	22	1	[main]	[]	1	0	1
-data file	2	1	NULL	NULL	deleted from it	23	1	[main]	[]	1	0	1
-table	2	NULL	deleted_from_table	inlined_insert	inserted into it	27	1	[main]	[]	1	0	1
-table	2	NULL	deleted_from_table	altered_table	altered it	32	1	[main]	[]	1	0	1
-table	2	NULL	deleted_from_table	dropped_table	dropped it	33	1	[main]	[]	1	0	1
+table	1	NULL	inserted_into_table	dropped_table	dropped it	31	1	[main, prefer_main]	[]	1	1	0
+table	2	NULL	deleted_from_table	inserted_into_table	inserted into it	22	1	[main, prefer_main]	[]	1	0	1
+data file	2	1	NULL	NULL	deleted from it	23	1	[main, prefer_main]	[]	1	0	1
+table	2	NULL	deleted_from_table	inlined_insert	inserted into it	27	1	[main, prefer_main]	[]	1	0	1
+table	2	NULL	deleted_from_table	altered_table	altered it	32	1	[main, prefer_main]	[]	1	0	1
+table	2	NULL	deleted_from_table	dropped_table	dropped it	33	1	[main, prefer_main]	[]	1	0	1
 table	3	NULL	delete_attempted_on_table	inserted_into_table	inserted into it	24	1	[main, both]	[]	1	1	0
 table	3	NULL	delete_attempted_on_table	inlined_insert	inserted into it	28	1	[main, both]	[]	1	1	0
 data file	4	3	NULL	NULL	deleted from it	29	1	[main, both]	[]	1	0	1
@@ -360,17 +360,19 @@ GROUP BY ALL
 
 endloop
 
-# main leaves out what the branch did to a table itself with its rows: lists written by hand
-foreach change altered_table dropped_table
+# main leaves out what the branch did to a table itself with its rows, so does the side that main's drop leaves: lists
+# written by hand
+foreach change,side altered_table,prefer_main dropped_table,both
 
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:2,{change}:2'
 WHERE branch_id = 1 AND snapshot_id = 21
 
-query TI
-SELECT answers, count(*) FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 2 GROUP BY answers
+query IT
+SELECT count(*), answers = ['main', '{side}'] FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 2
+GROUP BY ALL
 ----
-[main]	7
+7	true
 
 endloop
 
@@ -418,7 +420,7 @@ SELECT main_change, answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE tab
 ----
 altered_table	[main, both]
 deleted_from_table	[main, both]
-dropped_table	[main]
+dropped_table	[main, prefer_main]
 inlined_delete	[main, both]
 
 foreach change altered_view:77 dropped_view:77 dropped_scalar_macro:77 dropped_table_macro:77 dropped_schema:77

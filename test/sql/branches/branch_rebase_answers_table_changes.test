@@ -77,9 +77,9 @@ FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id, rule
 1	0	attempting to alter table with index "1" - but another transaction has altered it	[main, both]
 1	0	attempting to insert into table with index "1" - but another transaction has altered it	[main, both]
 2	0	attempting to rename table with index "2" - but another transaction has altered it	[main, both]
-3	0	attempting to drop table with index "3" - but another transaction has altered it	[main]
-4	1	attempting to drop table with index "4" - but another transaction has altered it	[main]
-6	0	attempting to create table "created" in schema "main" - but this table has been created by another transaction already	[main]
+3	0	attempting to drop table with index "3" - but another transaction has altered it	[main, prefer_main, prefer_branch]
+4	1	attempting to drop table with index "4" - but another transaction has altered it	[main, prefer_main, prefer_branch]
+6	0	attempting to create table "created" in schema "main" - but this table has been created by another transaction already	[main, prefer_main, prefer_branch]
 
 statement error
 CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'main', 6: 'main'})

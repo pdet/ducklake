@@ -1,0 +1,128 @@
+# name: test/sql/branches/branch_rebase_resolve_table_sides.test
+# description: a rebase gives a table that one side dropped, or that both renamed or made, to one side
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+set variable row_limit 0
+
+include test/template/branch_table_sides.test_template
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_rebase_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'prefer_main', 2: 'prefer_main', 3: 'prefer_main', 4: 'prefer_main', 5: 'prefer_branch', 6: 'both',
+         7: 'prefer_main', 8: 'prefer_branch', 9: 'both', 10: 'both', 12: 'prefer_main', 13: 'prefer_branch',
+         14: 'prefer_main', 15: 'prefer_branch'})
+----
+12	35	{tables_inserted_into=[7, 8, 11]}	NULL	{prefer_main=[1, 7], prefer_branch=[8]}
+13	36	{}	NULL	{prefer_main=[2]}
+14	37	{}	NULL	{prefer_main=[3]}
+15	38	{}	NULL	{prefer_main=[7]}
+16	39	{tables_created=[main.name_dev_by_dev]}	NULL	{prefer_branch=[8]}
+17	40	{tables_dropped=[5], tables_inserted_into=[11]}	NULL	{both=[6], prefer_main=[4], prefer_branch=[5]}
+18	41	{}	NULL	{both=[9], prefer_main=[12]}
+19	42	{tables_created=[main.new_dev], tables_dropped=[21], tables_inserted_into=[13]}	NULL	{both=[10], prefer_branch=[13]}
+20	43	{}	NULL	{prefer_main=[14]}
+21	44	{tables_created=[main.made_dev], tables_dropped=[23], tables_inserted_into=[15]}	NULL	{prefer_branch=[15]}
+
+statement ok
+SET VARIABLE dev_catalog = CASE WHEN '{DUCKLAKE_CONNECTION}' LIKE 'quack:%' THEN 'meta_dev' ELSE 'meta' END
+
+set variable dev_catalog <variable:dev_catalog>
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS moved (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{dev_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# main holds its tables as before, the branch those of the answers
+query TT
+SELECT database_name, list(table_name ORDER BY table_name) FROM duckdb_tables()
+WHERE database_name IN ('dl', 'moved') GROUP BY database_name ORDER BY database_name
+----
+dl	[drop_dev, drop_main, free, made_dev, made_main, name_dev_by_main, name_main_by_main, new_dev, new_main]
+moved	[drop_main, free, made_dev, made_main, name_dev_by_dev, name_main_by_main, new_dev, new_main]
+
+query TT
+SELECT name, list(side ORDER BY side) FROM (SELECT 'free' AS name, side FROM moved.free
+    UNION ALL SELECT 'drop_main', side FROM moved.drop_main
+    UNION ALL SELECT 'name_main_by_main', side FROM moved.name_main_by_main
+    UNION ALL SELECT 'name_dev_by_dev', side FROM moved.name_dev_by_dev
+    UNION ALL SELECT 'new_main', side FROM moved.new_main UNION ALL SELECT 'new_dev', side FROM moved.new_dev
+    UNION ALL SELECT 'made_main', side FROM moved.made_main UNION ALL SELECT 'made_dev', side FROM moved.made_dev)
+GROUP BY name ORDER BY name
+----
+drop_main	[fork, main]
+free	[dev, dev again, fork]
+made_dev	[dev]
+made_main	[main]
+name_dev_by_dev	[dev, fork]
+name_main_by_main	[dev, fork]
+new_dev	[dev]
+new_main	[main]
+
+include test/template/branch_table_row_ends.test_template
+
+# the branch ends the rows of main that it drops or renames
+query TTIII
+SELECT kind, name, branch_id, begin_snapshot, end_snapshot FROM table_row_ends WHERE ended_by <> 0 ORDER BY ALL ASC
+----
+column	by_main	0	23	40
+column	side	0	5	40
+column	side	0	32	42
+column	side	0	34	44
+comment	main	0	26	40
+comment on column	main	0	27	40
+partition key	NULL	0	24	40
+sort key	NULL	0	25	40
+table	drop_dev	0	5	40
+table	made_dev	0	34	44
+table	name_dev_by_main	0	30	39
+table	new_dev	0	32	42
+
+statement ok
+DETACH moved
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+35	36	{tables_inserted_into=[7, 8, 11]}	NULL
+36	37	{}	NULL
+37	38	{}	NULL
+38	39	{}	NULL
+39	40	{tables_created=[main.name_dev_by_dev]}	NULL
+40	41	{tables_dropped=[5], tables_inserted_into=[11]}	NULL
+41	42	{}	NULL
+42	43	{tables_created=[main.new_dev], tables_dropped=[21], tables_inserted_into=[13]}	NULL
+43	44	{}	NULL
+44	45	{tables_created=[main.made_dev], tables_dropped=[23], tables_inserted_into=[15]}	NULL
+
+query TT
+SELECT name, list(side ORDER BY side) FROM (SELECT 'free' AS name, side FROM dl.free
+    UNION ALL SELECT 'drop_main', side FROM dl.drop_main
+    UNION ALL SELECT 'name_main_by_main', side FROM dl.name_main_by_main
+    UNION ALL SELECT 'name_dev_by_dev', side FROM dl.name_dev_by_dev
+    UNION ALL SELECT 'new_main', side FROM dl.new_main UNION ALL SELECT 'new_dev', side FROM dl.new_dev
+    UNION ALL SELECT 'made_main', side FROM dl.made_main UNION ALL SELECT 'made_dev', side FROM dl.made_dev)
+GROUP BY name ORDER BY name
+----
+drop_main	[fork, main]
+free	[dev, dev again, fork]
+made_dev	[dev]
+made_main	[main]
+name_dev_by_dev	[dev, fork]
+name_main_by_main	[dev, fork]
+new_dev	[dev]
+new_main	[main]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH dl

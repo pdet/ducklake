@@ -120,7 +120,7 @@ CREATE VIEW dl.free AS SELECT 'main' AS side
 statement error con1
 COMMIT
 ----
-attempting to merge branch "three" with answers - but view 3 cannot take prefer_main any more: snapshot 10 of the branch gave its name to table 8. Run the dry run again, in a new transaction
+attempting to merge branch "three" with answers - but view 3 cannot take prefer_main any more: snapshot 10 of the branch gave its name to table 8, which has no answer 'prefer_main'. Run the dry run again, in a new transaction
 
 # main drops its view, so nothing of the branch is left to land
 statement ok con1

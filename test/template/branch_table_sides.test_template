@@ -1,0 +1,116 @@
+# The branch "dev" and main change the same tables of "dl" in each way, attaches of both inline up to {row_limit} rows
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT {row_limit})
+
+# the tables take the ids 1 to 11, main never changes the table free with the id 11
+foreach name rows_gone column_gone name_gone drop_main drop_dev twice name_main name_dev new_main new_dev free
+
+statement ok
+CREATE TABLE dl.{name} AS SELECT 'fork' AS side
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT {row_limit})
+
+statement ok
+BEGIN
+
+foreach name rows_gone name_main name_dev free
+
+statement ok
+INSERT INTO dev.{name} VALUES ('dev')
+
+endloop
+
+statement ok
+DELETE FROM dev.rows_gone WHERE side = 'fork'
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dev.column_gone ADD COLUMN by_dev INTEGER DEFAULT 1
+
+foreach name name_gone name_main name_dev
+
+statement ok
+ALTER TABLE dev.{name} RENAME TO {name}_by_dev
+
+endloop
+
+statement ok
+BEGIN
+
+foreach name drop_main drop_dev twice
+
+statement ok
+DROP TABLE dev.{name}
+
+endloop
+
+statement ok
+INSERT INTO dev.free VALUES ('dev again')
+
+statement ok
+COMMIT
+
+# the new tables of the branch take the ids 12 to 15, those of main 20 to 23
+foreach name new_main new_dev made_main made_dev
+
+statement ok
+CREATE OR REPLACE TABLE dev.{name} AS SELECT 'dev' AS side
+
+endloop
+
+statement ok
+DETACH dev
+
+foreach name rows_gone column_gone name_gone twice
+
+statement ok
+DROP TABLE dl.{name}
+
+endloop
+
+foreach name drop_main drop_dev
+
+statement ok
+ALTER TABLE dl.{name} ADD COLUMN by_main INTEGER DEFAULT 2
+
+statement ok
+ALTER TABLE dl.{name} SET PARTITIONED BY (by_main)
+
+statement ok
+ALTER TABLE dl.{name} SET SORTED BY (side)
+
+statement ok
+COMMENT ON TABLE dl.{name} IS 'main'
+
+statement ok
+COMMENT ON COLUMN dl.{name}.side IS 'main'
+
+statement ok
+INSERT INTO dl.{name} VALUES ('main', 3)
+
+endloop
+
+foreach name name_main name_dev
+
+statement ok
+ALTER TABLE dl.{name} RENAME TO {name}_by_main
+
+endloop
+
+foreach name new_main new_dev made_main made_dev
+
+statement ok
+CREATE OR REPLACE TABLE dl.{name} AS SELECT 'main' AS side
+
+endloop

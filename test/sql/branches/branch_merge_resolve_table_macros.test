@@ -1,0 +1,213 @@
+# name: test/sql/branches/branch_merge_resolve_table_macros.test
+# description: a side for tables whose defaults call a macro that main or the branch dropped
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the macros take the ids 1 to 4, the tables 5 to 8
+foreach name of_main of_branch of_both of_later
+
+statement ok
+CREATE MACRO dl.{name}(x) AS x || ' of fork'
+
+endloop
+
+foreach name of_branch of_both of_later
+
+statement ok
+CREATE TABLE dl.calls_{name} (i INTEGER, s VARCHAR DEFAULT main.{name}('default'))
+
+endloop
+
+statement ok
+CREATE TABLE dl.free (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the new table of the branch takes the id 9
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dev.calls_of_main (i INTEGER, s VARCHAR DEFAULT main.of_main('default'))
+
+statement ok
+INSERT INTO dev.free VALUES (1)
+
+statement ok
+COMMIT
+
+foreach name of_branch of_both
+
+statement ok
+BEGIN
+
+statement ok
+DROP TABLE dev.calls_{name}
+
+statement ok
+DROP MACRO dev.{name}
+
+statement ok
+INSERT INTO dev.free VALUES (2)
+
+statement ok
+COMMIT
+
+endloop
+
+# the branch alters the last table ahead of its drop
+statement ok
+ALTER TABLE dev.calls_of_later ADD COLUMN by_dev INTEGER
+
+statement ok
+DROP TABLE dev.calls_of_later
+
+statement ok
+DROP MACRO dev.of_later
+
+statement ok
+DETACH dev
+
+statement ok
+DROP MACRO dl.of_main
+
+foreach name of_branch of_both of_later
+
+statement ok
+ALTER TABLE dl.calls_{name} ADD COLUMN by_main INTEGER
+
+endloop
+
+query ITTTTT
+SELECT table_id, table_name, branch_change, main_change, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+2	of_branch	dropped_scalar_macro	altered_table	[main, prefer_main]	[3, 5, 6, 8, 9]
+3	of_both	dropped_scalar_macro	altered_table	[main, prefer_main]	[2, 5, 6, 8, 9]
+5	calls_of_branch	dropped_table	altered_table	[main, prefer_main, prefer_branch]	[2, 3, 6, 8, 9]
+6	calls_of_both	dropped_table	altered_table	[main, prefer_main, prefer_branch]	[2, 3, 5, 8, 9]
+7	calls_of_later	altered_table	altered_table	[main, both]	[4]
+7	calls_of_later	dropped_table	altered_table	[main, prefer_branch]	[4]
+9	calls_of_main	created_table	dropped_scalar_macro	[main, prefer_main]	[2, 3, 5, 6, 8]
+
+# the table 7 needs the macro that the branch dropped, the table 9 the one that main dropped
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {2: 'prefer_main', 3: 'prefer_main', 5: 'prefer_main',
+    6: 'prefer_branch', 7: 'prefer_main', 9: 'prefer_main'})
+----
+Cannot merge branch "dev", table 7 cannot take prefer_main: snapshot 14 of the branch dropped a macro it calls on main, macro 4
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {2: 'prefer_main', 3: 'prefer_main', 5: 'prefer_main',
+    6: 'prefer_branch', 7: 'prefer_branch', 9: 'prefer_branch'})
+----
+Cannot merge branch "dev" yet, table 9 cannot take prefer_branch: snapshot 10 of main dropped a macro it calls
+
+# main keeps the table 5 with its macro, the drop of 6 leaves the macro that main's table called
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {2: 'prefer_main', 3: 'prefer_main', 5: 'prefer_main', 6: 'prefer_branch', 7: 'prefer_branch',
+         9: 'prefer_main'})
+----
+9	14	{tables_inserted_into=[8]}	NULL	{prefer_main=[9]}
+10	15	{tables_inserted_into=[8]}	NULL	{prefer_main=[2, 5]}
+11	16	{tables_dropped=[6], tables_inserted_into=[8]}	NULL	{prefer_main=[3], prefer_branch=[6]}
+12	17	{tables_altered=[7]}	NULL	{prefer_branch=[7]}
+13	18	{tables_dropped=[7]}	NULL	{prefer_branch=[7]}
+14	19	{scalar_macros_dropped=[4]}	NULL	{}
+
+query TT
+SELECT (SELECT list(table_name ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'dl'),
+    (SELECT list(function_name ORDER BY function_name) FROM duckdb_functions() WHERE database_name = 'dl')
+----
+[calls_of_branch, free]	[of_both, of_branch]
+
+statement ok
+INSERT INTO dl.calls_of_branch (i) VALUES (1)
+
+query ITT
+SELECT i, s, by_main FROM dl.calls_of_branch
+----
+1	default of fork	NULL
+
+query I
+SELECT i FROM dl.free ORDER BY i
+----
+1
+2
+2
+
+include test/template/branch_write_invariants.test_template
+
+# main calls the macro 10 in a new table, the branch dropped it and the one that took its name
+statement ok
+CREATE MACRO dl.renewed(x) AS x || ' of fork'
+
+statement ok
+CALL ducklake_create_branch('dl', 'renew')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS renew (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'renew', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DROP MACRO renew.renewed
+
+statement ok
+CREATE MACRO renew.renewed(x) AS x || ' of dev'
+
+statement ok
+DROP MACRO renew.renewed
+
+statement ok
+DETACH renew
+
+statement ok
+CREATE TABLE dl.calls_renewed (i INTEGER, s VARCHAR DEFAULT main.renewed('default'))
+
+query ITTTTT
+SELECT table_id, table_name, branch_change, main_change, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', 'renew') ORDER BY ALL ASC
+----
+10	renewed	dropped_scalar_macro	created_table	[main, prefer_main]	[11]
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'renew',
+    resolve_tables => MAP {10: 'prefer_main'})
+----
+23	25	{}	NULL	{prefer_main=[10]}
+24	26	{}	NULL	{prefer_main=[11]}
+25	27	{}	NULL	{prefer_main=[11]}
+
+statement ok
+INSERT INTO dl.calls_renewed (i) VALUES (1)
+
+query IT
+SELECT i, s FROM dl.calls_renewed
+----
+1	default of fork
+
+# no row of the second macro is left
+query ITI
+SELECT macro_id, macro_name, branch_id FROM meta.ducklake_macro WHERE macro_name = 'renewed' ORDER BY ALL ASC
+----
+10	renewed	0
+
+statement ok
+DETACH dl

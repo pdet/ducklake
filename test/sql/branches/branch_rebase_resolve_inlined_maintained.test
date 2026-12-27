@@ -77,7 +77,7 @@ SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'with_both
 ----
 1	[main, both]
 2	[main, both]
-3	[main]
+3	[main, prefer_main]
 
 statement ok
 CALL ducklake_rebase_branch('dl', 'with_both', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'main'})

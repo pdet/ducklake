@@ -79,7 +79,7 @@ SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'dev') ORD
 ----
 1	[main, prefer_main, prefer_branch]
 2	[main, prefer_main, prefer_branch]
-4	[main]
+4	[main, prefer_main, prefer_branch]
 
 query II
 SELECT count(*), count(conflict) FROM ducklake_merge_branch('dl', 'dev',

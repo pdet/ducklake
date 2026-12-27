@@ -178,17 +178,17 @@ SELECT len(tables_in_same_snapshots), schema_name, table_name, rule, branch_chan
 FROM ducklake_merge_conflicts('dl', 'dev')
 ORDER BY first_source_snapshot, rule
 ----
-0	main	of_main	attempting to drop table with index "4" - but another transaction has renamed it	dropped_table	created_table	[main]
+0	main	of_main	attempting to drop table with index "4" - but another transaction has renamed it	dropped_table	created_table	[main, prefer_main, prefer_branch]
 0	main	filled	attempting to set not null on table with index "5" - but another transaction has inserted into it	altered_table	inlined_insert	[main]
 0	main	counted	attempting to set not null on table with index "6" - but another transaction has inserted into it	altered_table	inserted_into_table	[main]
 0	main	counted	attempting to delete from table with index "6" - but another transaction has inserted into it	deleted_from_table	inserted_into_table	[main, both]
-0	main	given	attempting to rename table with index "9" - but another transaction has renamed it	created_table	created_table	[main]
-2	up.up	beside	attempting to create table "beside" in schema "up"."up" - but this table has been created by another transaction already	created_table	created_table	[main]
-2	up.up	same	attempting to create table "same" in schema "up"."up" - but this table has been created by another transaction already	created_table	created_table	[main]
-0	up.gone	inside	attempting to create table "inside" in schema "up"."gone" with index "3" - but another transaction has dropped this schema	created_table	dropped_schema	[main]
-0	main	Cased	attempting to create table "Cased" in schema "main" - but this table has been created by another transaction already	created_table	created_table	[main]
-0	main	shown_last	attempting to create table "shown" in schema "main" - but this table has been created by another transaction already	created_table	created_table	[main]
-0	main	shown_last	attempting to create table "shown" in schema "main" - but this view has been created by another transaction already	created_table	created_view	[main]
+0	main	given	attempting to rename table with index "9" - but another transaction has renamed it	created_table	created_table	[main, prefer_main, prefer_branch]
+2	up.up	beside	attempting to create table "beside" in schema "up"."up" - but this table has been created by another transaction already	created_table	created_table	[main, prefer_main, prefer_branch]
+2	up.up	same	attempting to create table "same" in schema "up"."up" - but this table has been created by another transaction already	created_table	created_table	[main, prefer_main, prefer_branch]
+0	up.gone	inside	attempting to create table "inside" in schema "up"."gone" with index "3" - but another transaction has dropped this schema	created_table	dropped_schema	[main, prefer_main]
+0	main	Cased	attempting to create table "Cased" in schema "main" - but this table has been created by another transaction already	created_table	created_table	[main, prefer_main, prefer_branch]
+0	main	shown_last	attempting to create table "shown" in schema "main" - but this table has been created by another transaction already	created_table	created_table	[main, prefer_main]
+0	main	shown_last	attempting to create table "shown" in schema "main" - but this view has been created by another transaction already	created_table	created_view	[main, prefer_main]
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {5: 'both'})
@@ -256,8 +256,8 @@ CALL ducklake_expire_snapshots('dl', versions => [16])
 query TTTT
 SELECT unit, table_name, rule, answers FROM ducklake_merge_conflicts('dl', 'expired') ORDER BY table_name, rule
 ----
-table	of_expired	attempting to rename table with index "8" - but another transaction has dropped it	[main]
-table	of_expired	attempting to rename table with index "8" - but another transaction has renamed it	[main]
+table	of_expired	attempting to rename table with index "8" - but another transaction has dropped it	[main, prefer_main]
+table	of_expired	attempting to rename table with index "8" - but another transaction has renamed it	[main, both]
 
 include test/template/branch_write_invariants.test_template
 

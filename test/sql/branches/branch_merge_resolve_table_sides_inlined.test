@@ -1,0 +1,117 @@
+# name: test/sql/branches/branch_merge_resolve_table_sides_inlined.test
+# description: the tables that a merge gives to one side hold inlined rows, those of a table left out go with it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+set variable row_limit 10
+
+include test/template/branch_table_sides.test_template
+
+# main keeps rows_gone, column_gone and name_gone dropped, the rest of their commits lands
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'prefer_main', 2: 'prefer_main', 3: 'prefer_main', 4: 'prefer_main', 5: 'prefer_branch', 6: 'both',
+         7: 'prefer_main', 8: 'prefer_branch', 9: 'both', 10: 'both', 12: 'prefer_main', 13: 'prefer_branch',
+         14: 'prefer_main', 15: 'prefer_branch'})
+----
+12	35	{inlined_insert=[7, 8, 11]}	NULL	{prefer_main=[1, 7], prefer_branch=[8]}
+13	36	{}	NULL	{prefer_main=[2]}
+14	37	{}	NULL	{prefer_main=[3]}
+15	38	{}	NULL	{prefer_main=[7]}
+16	39	{tables_created=[main.name_dev_by_dev]}	NULL	{prefer_branch=[8]}
+17	40	{tables_dropped=[5], inlined_insert=[11]}	NULL	{both=[6], prefer_main=[4], prefer_branch=[5]}
+18	41	{}	NULL	{both=[9], prefer_main=[12]}
+19	42	{tables_created=[main.new_dev], tables_dropped=[21], inlined_insert=[13]}	NULL	{both=[10], prefer_branch=[13]}
+20	43	{}	NULL	{prefer_main=[14]}
+21	44	{tables_created=[main.made_dev], tables_dropped=[23], inlined_insert=[15]}	NULL	{prefer_branch=[15]}
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shown (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the rows that the branch wrote to a table that both sides renamed land with either name
+query TT
+SELECT name, list(side ORDER BY side) FROM (SELECT 'free' AS name, side FROM shown.free
+    UNION ALL SELECT 'drop_main', side FROM shown.drop_main
+    UNION ALL SELECT 'name_main_by_main', side FROM shown.name_main_by_main
+    UNION ALL SELECT 'name_dev_by_dev', side FROM shown.name_dev_by_dev
+    UNION ALL SELECT 'new_main', side FROM shown.new_main UNION ALL SELECT 'new_dev', side FROM shown.new_dev
+    UNION ALL SELECT 'made_main', side FROM shown.made_main UNION ALL SELECT 'made_dev', side FROM shown.made_dev)
+GROUP BY name ORDER BY name
+----
+drop_main	[fork, main]
+free	[dev, dev again, fork]
+made_dev	[dev]
+made_main	[main]
+name_dev_by_dev	[dev, fork]
+name_main_by_main	[dev, fork]
+new_dev	[dev]
+new_main	[main]
+
+include test/template/branch_table_row_ends.test_template
+
+query I
+SELECT count(*) FROM table_row_ends WHERE branch_id <> 0 OR ended_by <> 0
+----
+0
+
+# no inlined data table of the branch and of the new tables left out is there, a flush writes the rows the tables show
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 OR table_id IN (12, 14)
+----
+0
+
+query TT
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('shown') ORDER BY table_name
+----
+drop_main	2
+free	3
+made_dev	1
+made_main	1
+name_dev_by_dev	2
+name_main_by_main	2
+new_dev	1
+new_main	1
+
+query TT
+SELECT name, list(side ORDER BY side) FROM (SELECT 'free' AS name, side FROM shown.free
+    UNION ALL SELECT 'drop_main', side FROM shown.drop_main
+    UNION ALL SELECT 'name_main_by_main', side FROM shown.name_main_by_main
+    UNION ALL SELECT 'name_dev_by_dev', side FROM shown.name_dev_by_dev)
+GROUP BY name ORDER BY name
+----
+drop_main	[fork, main]
+free	[dev, dev again, fork]
+name_dev_by_dev	[dev, fork]
+name_main_by_main	[dev, fork]
+
+include test/template/branch_write_invariants.test_template
+
+# the files that the tables left out held are scheduled, a cleanup leaves the files that the tables of main read
+include test/template/branch_stored_files.test_template
+
+statement ok
+CALL ducklake_expire_snapshots('shown', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('shown', cleanup_all => true)
+
+include test/template/branch_stored_files.test_template
+
+query II
+SELECT count(*), count(DISTINCT table_id) FROM meta.ducklake_data_file
+----
+11	8
+
+statement ok
+DETACH shown

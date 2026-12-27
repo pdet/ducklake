@@ -1,0 +1,178 @@
+# name: test/sql/branches/branch_merge_resolve_table_sides_maintained.test
+# description: a table left out goes from the flush, the rewrite and the merge of files that it shares with other tables
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the tables take the ids 1 to 4
+foreach name gone kept dropped stays
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the first six commits of the branch change the four tables alike, the first one inlines its rows
+statement ok
+BEGIN
+
+foreach name gone kept dropped stays
+
+statement ok
+INSERT INTO dev.{name} VALUES (1)
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+BEGIN
+
+foreach name gone kept dropped stays
+
+statement ok
+INSERT INTO dev.{name} SELECT range FROM range(20, 40)
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+foreach name gone kept dropped stays
+
+statement ok
+DELETE FROM dev.{name} WHERE i BETWEEN 20 AND 34
+
+endloop
+
+statement ok
+COMMIT
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
+----
+4	4
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dev')
+----
+8	4
+
+statement ok
+BEGIN
+
+foreach name kept dropped
+
+statement ok
+DROP TABLE dev.{name}
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dev
+
+statement ok
+DROP TABLE dl.gone
+
+foreach name kept dropped
+
+statement ok
+ALTER TABLE dl.{name} ADD COLUMN by_main INTEGER
+
+endloop
+
+query ITTTTT
+SELECT table_id, table_name, branch_change, main_change, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	gone	deleted_from_table	dropped_table	[main, prefer_main]	[2, 3, 4]
+1	gone	inline_flush	dropped_table	[main, prefer_main]	[2, 3, 4]
+1	gone	inlined_insert	dropped_table	[main, prefer_main]	[2, 3, 4]
+1	gone	inserted_into_table	dropped_table	[main, prefer_main]	[2, 3, 4]
+1	gone	merge_adjacent	dropped_table	[main, prefer_main]	[2, 3, 4]
+1	gone	rewrite_delete	dropped_table	[main, prefer_main]	[2, 3, 4]
+2	kept	deleted_from_table	altered_table	[main, both]	[1, 3, 4]
+2	kept	dropped_table	altered_table	[main, prefer_main, prefer_branch]	[1, 3, 4]
+2	kept	inlined_insert	altered_table	[main, both]	[1, 3, 4]
+2	kept	inserted_into_table	altered_table	[main, both]	[1, 3, 4]
+3	dropped	deleted_from_table	altered_table	[main, both]	[1, 2, 4]
+3	dropped	dropped_table	altered_table	[main, prefer_main, prefer_branch]	[1, 2, 4]
+3	dropped	inlined_insert	altered_table	[main, both]	[1, 2, 4]
+3	dropped	inserted_into_table	altered_table	[main, both]	[1, 2, 4]
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_main', 3: 'prefer_branch'})
+----
+5	9	{inlined_insert=[3, 4]}	NULL	{prefer_main=[1, 2], prefer_branch=[3]}
+6	10	{flushed_inlined=[3, 4]}	NULL	{prefer_main=[1, 2], prefer_branch=[3]}
+7	11	{tables_inserted_into=[3, 4]}	NULL	{prefer_main=[1, 2], prefer_branch=[3]}
+8	12	{tables_deleted_from=[3, 4]}	NULL	{prefer_main=[1, 2], prefer_branch=[3]}
+9	13	{rewrite_delete=[3, 4]}	NULL	{prefer_main=[1, 2], prefer_branch=[3]}
+10	14	{merge_adjacent=[3, 4]}	NULL	{prefer_main=[1, 2], prefer_branch=[3]}
+11	15	{tables_dropped=[3]}	NULL	{prefer_main=[2], prefer_branch=[3]}
+
+query II
+SELECT count(*), sum(i) FROM dl.stays
+----
+6	186
+
+query TT
+SELECT table_name, list(column_name ORDER BY column_index) FROM duckdb_columns() WHERE database_name = 'dl'
+GROUP BY table_name ORDER BY table_name
+----
+kept	[i, by_main]
+stays	[i]
+
+query I
+SELECT count(*) FROM dl.kept
+----
+0
+
+query III
+SELECT table_id, count(*), sum(record_count) FROM meta.ducklake_data_file GROUP BY table_id ORDER BY table_id
+----
+3	2	26
+4	2	26
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+statement ok
+DETACH dl

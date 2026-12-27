@@ -77,13 +77,13 @@ FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
 ----
 1	first	dropped_view	altered_view	[main, prefer_main, prefer_branch]	[2, 3, 6]
 2	second	created_view	altered_view	[main, both]	[3, 6]
-5	held	dropped_view	altered_view	[main, prefer_branch]	[7]
+5	held	dropped_view	altered_view	[main, prefer_main, prefer_branch]	[7]
 
-# a table of the branch keeps its name, so main's view of that name cannot stay
+# a table of the branch has the name of the view 5, so main can keep that view only without the table
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_main', 5: 'prefer_main'})
 ----
-Cannot merge branch "dev", view 5 cannot take prefer_main: snapshot 11 of the branch gave its name to table 7
+Cannot merge branch "dev", view 5 cannot take prefer_main: snapshot 11 of the branch gave its name to table 7, which has no answer 'prefer_main'
 
 # both keeps the new name of the view 2, so the view 1 cannot keep it
 statement error

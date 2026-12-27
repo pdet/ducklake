@@ -88,9 +88,9 @@ query ITTI
 SELECT table_id, branch_change, answers, left_out_snapshots FROM ducklake_merge_conflicts('dl', 'dev')
 ----
 1	altered_table	[main, both]	3
-4	created_table	[main]	2
+4	created_table	[main, prefer_main, prefer_branch]	2
 1	inserted_into_table	[main, both]	3
-2	dropped_table	[main]	1
+2	dropped_table	[main, prefer_main, prefer_branch]	1
 
 query IITTT
 SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev',

@@ -1,0 +1,104 @@
+# The branch "dev" drops tables of "dl" behind other changes of theirs, main changes the same tables
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 6
+foreach name replaced deleted strict twice kept taker
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 1), (2, 2)
+
+endloop
+
+statement ok
+ALTER TABLE dl.replaced SET PARTITIONED BY (j)
+
+statement ok
+ALTER TABLE dl.replaced SET SORTED BY (j)
+
+statement ok
+COMMENT ON TABLE dl.replaced IS 'fork'
+
+statement ok
+COMMENT ON COLUMN dl.replaced.i IS 'fork'
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DROP TABLE dev.replaced
+
+statement ok
+DELETE FROM dev.deleted WHERE i = 1
+
+statement ok
+DROP TABLE dev.deleted
+
+statement ok
+ALTER TABLE dev.strict ALTER COLUMN i SET NOT NULL
+
+foreach name strict twice
+
+statement ok
+ALTER TABLE dev.{name} RENAME TO {name}_by_dev
+
+statement ok
+DROP TABLE dev.{name}_by_dev
+
+endloop
+
+# taker has the name of kept until it is dropped as well
+statement ok
+DROP TABLE dev.kept
+
+statement ok
+ALTER TABLE dev.taker RENAME TO kept
+
+statement ok
+DROP TABLE dev.kept
+
+statement ok
+DETACH dev
+
+# main gives the first table other keys, other comments, another default and another name
+statement ok
+ALTER TABLE dl.replaced SET PARTITIONED BY (i)
+
+statement ok
+ALTER TABLE dl.replaced SET SORTED BY (i)
+
+statement ok
+COMMENT ON TABLE dl.replaced IS 'main'
+
+statement ok
+COMMENT ON COLUMN dl.replaced.i IS 'main'
+
+statement ok
+ALTER TABLE dl.replaced ALTER COLUMN i SET DEFAULT 5
+
+statement ok
+ALTER TABLE dl.replaced RENAME TO replaced_by_main
+
+statement ok
+DELETE FROM dl.deleted WHERE i = 1
+
+statement ok
+INSERT INTO dl.strict VALUES (NULL, 3)
+
+statement ok
+CREATE TABLE dl.strict_by_dev (i INTEGER)
+
+statement ok
+DROP TABLE dl.twice
+
+statement ok
+COMMENT ON TABLE dl.kept IS 'main'

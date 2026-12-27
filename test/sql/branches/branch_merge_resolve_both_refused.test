@@ -158,7 +158,7 @@ query TIITT
 SELECT unit, table_id, data_file_id, main_change, answers FROM ducklake_merge_conflicts('dl', 'dev')
 ORDER BY table_id, unit DESC, main_change
 ----
-table	1	NULL	dropped_table	[main]
+table	1	NULL	dropped_table	[main, prefer_main]
 table	2	NULL	altered_table	[main, both]
 table	3	NULL	inserted_into_table	[main, both]
 data file	3	2	NULL	[main, both]

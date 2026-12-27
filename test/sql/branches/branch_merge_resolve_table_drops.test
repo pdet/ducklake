@@ -1,0 +1,159 @@
+# name: test/sql/branches/branch_merge_resolve_table_drops.test
+# description: a side for a table that the branch dropped behind a rename, a delete or a constraint of its own
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_table_drops.test_template
+
+query ITITTT
+SELECT table_id, table_name, data_file_id, branch_change, main_change, answers
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	replaced_by_main	NULL	dropped_table	altered_table	[main, prefer_main, prefer_branch]
+1	replaced_by_main	NULL	dropped_table	created_table	[main, prefer_main, prefer_branch]
+2	deleted	1	NULL	NULL	[main, both]
+3	strict	NULL	altered_table	inserted_into_table	[main, prefer_main]
+3	strict	NULL	created_table	created_table	[main, prefer_main]
+4	twice	NULL	created_table	dropped_table	[main, both]
+4	twice	NULL	dropped_table	dropped_table	[main, both]
+5	kept	NULL	dropped_table	altered_table	[main, prefer_main, prefer_branch]
+
+# what main changed goes with the drop of the first table, the drop of the second one meets no change of its table
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'prefer_branch', 2: 'prefer_main', 3: 'prefer_main', 4: 'both', 5: 'prefer_main', 6: 'prefer_main'})
+----
+17	29	{tables_dropped=[1]}	NULL	{prefer_branch=[1]}
+18	30	{tables_deleted_from=[2]}	NULL	{prefer_main=[2]}
+19	31	{tables_dropped=[2]}	NULL	{prefer_main=[2]}
+20	32	{}	NULL	{prefer_main=[3]}
+21	33	{}	NULL	{prefer_main=[3]}
+22	34	{}	NULL	{prefer_main=[3]}
+23	35	{}	NULL	{both=[4]}
+24	36	{}	NULL	{both=[4]}
+25	37	{}	NULL	{prefer_main=[5]}
+26	38	{}	NULL	{prefer_main=[6]}
+27	39	{tables_dropped=[6]}	NULL	{prefer_main=[6]}
+
+query TT
+SELECT table_name, comment FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY table_name
+----
+kept	main
+strict	NULL
+strict_by_dev	NULL
+
+query TT
+SELECT name, list(i ORDER BY i) FROM (SELECT 'strict' AS name, i FROM dl.strict
+    UNION ALL SELECT 'kept', i FROM dl.kept UNION ALL SELECT 'strict_by_dev', i FROM dl.strict_by_dev)
+GROUP BY name ORDER BY name
+----
+kept	[1, 2]
+strict	[1, 2, NULL]
+
+include test/template/branch_table_row_ends.test_template
+
+query TIIIII
+SELECT kind, id, branch_id, begin_snapshot, ended_by, end_snapshot FROM table_row_ends WHERE id IN (1, 5, 6)
+ORDER BY ALL ASC
+----
+column	1	0	1	0	22
+column	1	0	1	0	29
+column	1	0	22	0	29
+column	5	0	9	NULL	NULL
+column	5	0	9	NULL	NULL
+column	6	0	11	0	39
+column	6	0	11	0	39
+comment	1	0	15	0	20
+comment	1	0	20	0	29
+comment	5	0	28	NULL	NULL
+comment on column	1	0	16	0	21
+comment on column	1	0	21	0	29
+partition key	1	0	13	0	18
+partition key	1	0	18	0	29
+sort key	1	0	14	0	19
+sort key	1	0	19	0	29
+table	1	0	1	0	23
+table	1	0	23	0	29
+table	5	0	9	NULL	NULL
+table	6	0	11	0	39
+
+include test/template/branch_write_invariants.test_template
+
+# the snapshot of main ahead of the drops still shows the first table as main had it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS before_drop (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 28)
+
+query TTT
+SELECT t.table_name, t.comment, c.comment FROM duckdb_tables() t JOIN duckdb_columns() c
+    ON c.database_name = t.database_name AND c.table_name = t.table_name
+WHERE t.database_name = 'before_drop' AND t.table_name LIKE 'replaced%' AND c.column_name = 'i'
+----
+replaced_by_main	main	main
+
+statement ok
+DETACH before_drop
+
+# what the branch did to a table in commits ahead of the drop lands as it was, the drop ends it where it lands
+statement ok
+CREATE TABLE dl.changed (i INTEGER DEFAULT 1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'ahead')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ahead (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'ahead', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE ahead.changed RENAME TO moved
+
+statement ok
+ALTER TABLE ahead.moved ALTER COLUMN i SET DEFAULT 2
+
+statement ok
+DROP TABLE ahead.moved
+
+statement ok
+DETACH ahead
+
+statement ok
+COMMENT ON TABLE dl.changed IS 'main'
+
+query ITTTT
+SELECT table_id, table_name, branch_change, main_change, answers
+FROM ducklake_merge_conflicts('dl', 'ahead') ORDER BY ALL ASC
+----
+12	changed	altered_table	altered_table	[main, both]
+12	changed	created_table	altered_table	[main, both]
+12	changed	dropped_table	altered_table	[main, prefer_main, prefer_branch]
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'ahead',
+    resolve_tables => MAP {12: 'prefer_branch'})
+----
+42	44	{tables_created=[main.moved]}	NULL	{prefer_branch=[12]}
+43	45	{tables_altered=[12]}	NULL	{prefer_branch=[12]}
+44	46	{tables_dropped=[12]}	NULL	{prefer_branch=[12]}
+
+include test/template/branch_table_row_ends.test_template
+
+query TTIIIII
+SELECT kind, name, id, branch_id, begin_snapshot, ended_by, end_snapshot FROM table_row_ends WHERE id = 12
+ORDER BY ALL ASC
+----
+column	i	12	0	41	0	45
+column	i	12	0	45	0	46
+comment	main	12	0	43	0	46
+table	changed	12	0	41	0	44
+table	moved	12	0	44	0	46
+
+statement ok
+DETACH dl

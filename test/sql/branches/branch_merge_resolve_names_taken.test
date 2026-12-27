@@ -202,19 +202,19 @@ FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
 6	back_on_main	created_view	created_view	[main, prefer_main, prefer_branch]	[]
 7	keeper	created_view	created_view	[main, prefer_main, prefer_branch]	[8]
 9	passer_on_main	created_view	created_view	[main, prefer_main, prefer_branch]	[14, 17]
-10	dropped	dropped_view	altered_view	[main, prefer_branch]	[15, 16, 19]
-10	dropped	dropped_view	created_view	[main, prefer_branch]	[15, 16, 19]
+10	dropped	dropped_view	altered_view	[main, prefer_main, prefer_branch]	[15, 16, 19]
+10	dropped	dropped_view	created_view	[main, prefer_main, prefer_branch]	[15, 16, 19]
 13	passer_too_on_main	created_view	created_view	[main, prefer_main, prefer_branch]	[18]
-15	link	created_view	created_view	[main]	[16, 19]
+15	link	created_view	created_view	[main, prefer_main]	[16, 19]
 20	again	created_view	created_view	[main, prefer_main, prefer_branch]	[]
 
-# the entries that took its name take main, which gives the view 10 no answer that the list has not
+# the view 16 goes along without an answer of its own, the table behind it does not
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {3: 'prefer_branch', 5: 'prefer_main',
     6: 'prefer_branch', 7: 'prefer_main', 9: 'prefer_main', 10: 'prefer_main', 13: 'prefer_branch',
-    15: 'main', 16: 'main', 19: 'main', 20: 'prefer_branch'})
+    15: 'prefer_main', 20: 'prefer_branch'})
 ----
-Cannot merge branch "dev", view 10 cannot take prefer_main: snapshot 29 of the branch gave its name to view 15, and snapshot 30 of the branch gave its name to view 16, and snapshot 31 of the branch gave its name to table 19
+Cannot merge branch "dev", view 10 cannot take prefer_main: snapshot 29 of the branch gave its name to view 15, and snapshot 30 of the branch gave its name to view 16, and snapshot 31 of the branch gave its name to table 19, which has no answer 'prefer_main'
 
 # the changes of the snapshot 27 are read from its list below, those of the snapshot 35 name one view twice
 query IITTT

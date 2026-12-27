@@ -109,16 +109,31 @@ query TITTTTTT
 SELECT unit, table_id, schema_name, table_name, branch_change, main_change, answers, tables_in_same_snapshots
 FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-table	7	apart	t	dropped_table	altered_table	[main]	[1]
-table	9	outer_one.inner_one	t	dropped_table	altered_table	[main]	[2, 3]
-table	13	both_again	early	created_table	dropped_schema	[main]	[6]
+table	7	apart	t	dropped_table	altered_table	[main, prefer_branch]	[1]
+table	9	outer_one.inner_one	t	dropped_table	altered_table	[main, prefer_branch]	[2, 3]
+table	13	both_again	early	created_table	dropped_schema	[main, prefer_main]	[6]
 schema	4	made_again	NULL	dropped_schema	created_table	[main]	[10, 14, 15]
-table	11	gone_there	t	dropped_table	dropped_table	[main]	[5]
+table	11	gone_there	t	dropped_table	dropped_table	[main, both]	[5]
 schema	5	gone_there	NULL	dropped_schema	dropped_schema	[main]	[11]
 schema	6	both_again	NULL	dropped_schema	dropped_schema	[main]	[13]
 schema	6	both_again	NULL	dropped_schema	created_schema	[main]	[13]
 schema	6	both_again	NULL	dropped_schema	created_table	[main]	[13]
 schema	18	both_again	NULL	created_schema	created_schema	[main, both]	[19]
+
+# the tables that the branch dropped go where it keeps its drop, and the schemas above them go with no answer
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {7: 'prefer_branch', 9: 'prefer_branch', 4: 'main', 10: 'main', 14: 'main', 15: 'main',
+    5: 'main', 11: 'main', 6: 'main', 13: 'main', 18: 'both'}) WHERE source_snapshot < 21
+----
+13	21	{tables_dropped=[7]}	NULL	{prefer_branch=[7]}
+14	22	{tables_dropped=[8]}	NULL	{}
+15	23	{views_dropped=[12]}	NULL	{}
+16	24	{schemas_dropped=[1]}	NULL	{}
+17	25	{tables_dropped=[9]}	NULL	{prefer_branch=[9]}
+18	26	{schemas_dropped=[3]}	NULL	{}
+19	27	{schemas_dropped=[2]}	NULL	{}
+20	28	{}	NULL	{main=[13]}
 
 # the view and the other table of the schema are gone behind the merge, their commits land
 statement error

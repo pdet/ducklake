@@ -142,7 +142,8 @@ struct SnapshotChangeInformation {
 	//! and without the creations of the given schemas, by their paths
 	static string WithoutEntries(const string &changes_made, const set<TableIndex> &entries, bool names_left_out,
 	                             const case_insensitive_set_t &created_schemas);
-	//! The change list without the given changes to views and macros
+	//! The change list without the given names of tables and changes to views and macros, a name without a type is that
+	//! of a table and of a view
 	static string WithoutDefinitions(const string &changes_made, const SnapshotChangeInformation &left_out);
 };
 

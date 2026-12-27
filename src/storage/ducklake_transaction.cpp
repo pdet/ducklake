@@ -2960,6 +2960,7 @@ DuckLakeTransaction::ReplayCommittedBranch(ClientContext &context, const vector<
 		call.answers = answers;
 		// a commit of the branch behind the call holds changes that no answer of the call saw
 		call.head = merge.head;
+		call.macro_calls = merge.macro_calls;
 	}
 	replayed_branches.push_back(committed);
 	return merge;

@@ -93,7 +93,7 @@ endloop
 query ITTTT
 SELECT table_id, table_name, branch_change, main_change, answers FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-7	stays_dev	dropped_table	altered_table	[main]
+7	stays_dev	dropped_table	altered_table	[main, prefer_main, prefer_branch]
 1	lands	inserted_into_table	deleted_from_table	[main, both]
 2	stays	inserted_into_table	deleted_from_table	[main, both]
 3	strict	altered_table	inserted_into_table	[main]

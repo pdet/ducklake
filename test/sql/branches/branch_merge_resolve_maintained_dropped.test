@@ -79,18 +79,18 @@ DROP TABLE dl.b
 statement ok
 DROP TABLE dl.c
 
-# each call of the branch meets the drop of its table as the rows do, and takes main
+# each call of the branch meets the drop of its table as the rows do
 query TITTIT
 SELECT unit, table_id, branch_change, main_change, first_source_snapshot, answers::VARCHAR
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id, first_source_snapshot, branch_change
 ----
-table	1	inlined_insert	dropped_table	5	[main]
-table	1	inline_flush	dropped_table	7	[main]
-table	2	inserted_into_table	dropped_table	8	[main]
-table	2	deleted_from_table	dropped_table	9	[main]
-table	2	rewrite_delete	dropped_table	10	[main]
-table	3	inserted_into_table	dropped_table	11	[main]
-table	3	merge_adjacent	dropped_table	13	[main]
+table	1	inlined_insert	dropped_table	5	[main, prefer_main]
+table	1	inline_flush	dropped_table	7	[main, prefer_main]
+table	2	inserted_into_table	dropped_table	8	[main, prefer_main]
+table	2	deleted_from_table	dropped_table	9	[main, prefer_main]
+table	2	rewrite_delete	dropped_table	10	[main, prefer_main]
+table	3	inserted_into_table	dropped_table	11	[main, prefer_main]
+table	3	merge_adjacent	dropped_table	13	[main, prefer_main]
 
 query ITT
 SELECT source_snapshot, changes::VARCHAR, resolved::VARCHAR

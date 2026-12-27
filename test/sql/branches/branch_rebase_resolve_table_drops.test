@@ -1,0 +1,84 @@
+# name: test/sql/branches/branch_rebase_resolve_table_drops.test
+# description: a rebase gives tables to one side that the branch dropped behind other changes, then the branch merges
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_table_drops.test_template
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_rebase_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'prefer_branch', 2: 'prefer_main', 3: 'prefer_main', 4: 'both', 5: 'prefer_main', 6: 'prefer_main'})
+----
+17	29	{tables_dropped=[1]}	NULL	{prefer_branch=[1]}
+18	30	{tables_deleted_from=[2]}	NULL	{prefer_main=[2]}
+19	31	{tables_dropped=[2]}	NULL	{prefer_main=[2]}
+20	32	{}	NULL	{prefer_main=[3]}
+21	33	{}	NULL	{prefer_main=[3]}
+22	34	{}	NULL	{prefer_main=[3]}
+23	35	{}	NULL	{both=[4]}
+24	36	{}	NULL	{both=[4]}
+25	37	{}	NULL	{prefer_main=[5]}
+26	38	{}	NULL	{prefer_main=[6]}
+27	39	{tables_dropped=[6]}	NULL	{prefer_main=[6]}
+
+include test/template/branch_table_row_ends.test_template
+
+# the branch ends every row that main has of the first table and the second table as the fork has it
+query TIIII
+SELECT kind, id, branch_id, begin_snapshot, end_snapshot FROM table_row_ends WHERE ended_by <> 0 ORDER BY ALL ASC
+----
+column	1	0	1	29
+column	1	0	22	29
+column	2	0	3	31
+column	2	0	3	31
+column	6	0	11	39
+column	6	0	11	39
+comment	1	0	20	29
+comment on column	1	0	21	29
+partition key	1	0	18	29
+sort key	1	0	19	29
+table	1	0	23	29
+table	2	0	3	31
+table	6	0	11	39
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+29	30	{tables_dropped=[1]}	NULL
+30	31	{tables_deleted_from=[2]}	NULL
+31	32	{tables_dropped=[2]}	NULL
+32	33	{}	NULL
+33	34	{}	NULL
+34	35	{}	NULL
+35	36	{}	NULL
+36	37	{}	NULL
+37	38	{}	NULL
+38	39	{}	NULL
+39	40	{tables_dropped=[6]}	NULL
+
+query TT
+SELECT table_name, comment FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY table_name
+----
+kept	main
+strict	NULL
+strict_by_dev	NULL
+
+query TT
+SELECT name, list(i ORDER BY i) FROM (SELECT 'strict' AS name, i FROM dl.strict
+    UNION ALL SELECT 'kept', i FROM dl.kept UNION ALL SELECT 'strict_by_dev', i FROM dl.strict_by_dev)
+GROUP BY name ORDER BY name
+----
+kept	[1, 2]
+strict	[1, 2, NULL]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

@@ -2374,8 +2374,8 @@ FROM {METADATA_CATALOG}.%s r %s WHERE r.%s IN (%s))",
 	return StringUtil::Join(selects, "\nUNION ALL") + ";";
 }
 
-string DuckLakeMetadataManager::DefinitionRowsQuery(const set<TableIndex> &views, const set<TableIndex> &macros,
-                                                    const DuckLakeBranchChain &source,
+string DuckLakeMetadataManager::DefinitionRowsQuery(const set<TableIndex> &tables, const set<TableIndex> &views,
+                                                    const set<TableIndex> &macros, const DuckLakeBranchChain &source,
                                                     const DuckLakeBranchChain &target, idx_t fork, idx_t head) {
 	// what a kind of version row holds: the schema and the name of an entry, or a comment with its column and its key
 	struct DefinitionKind {
@@ -2383,7 +2383,8 @@ string DuckLakeMetadataManager::DefinitionRowsQuery(const set<TableIndex> &views
 		const set<TableIndex> &entries;
 		const char *values;
 	};
-	const DefinitionKind kinds[] = {{"view", views, "r.schema_id, r.view_name, NULL, NULL"},
+	const DefinitionKind kinds[] = {{"table", tables, "r.schema_id, r.table_name, NULL, NULL"},
+	                                {"view", views, "r.schema_id, r.view_name, NULL, NULL"},
 	                                {"tag", views, "NULL, r.value, NULL, r.key"},
 	                                {"view_column_tag", views, "NULL, r.value, r.column_name, r.key"},
 	                                {"macro", macros, "r.schema_id, r.macro_name, NULL, NULL"}};
@@ -2817,6 +2818,26 @@ static string SQLStringOrNull(const string &str) {
 	return SQLString::ToString(str);
 }
 
+string DuckLakeMetadataManager::DeleteTableEndsSql(const string &ends, const set<TableIndex> &tables) {
+	auto ids = GenerateIDList(tables);
+	string result;
+	auto delete_ends = [&](const string &kind, const string &filter) {
+		result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s AND %s;\n",
+		                             RowVisibilityTableName(kind), ends, filter);
+	};
+	for (auto &kind : {"partition", "sort"}) {
+		// the end of a key names the key alone
+		delete_ends(kind,
+		            StringUtil::Format("%s_id IN (SELECT %s_id FROM {METADATA_CATALOG}.%s WHERE table_id IN (%s))",
+		                               kind, kind, RowTableName(kind), ids));
+	}
+	for (auto &kind : {"table", "column", "column_tag"}) {
+		delete_ends(kind, "table_id IN (" + ids + ")");
+	}
+	delete_ends("tag", "object_id IN (" + ids + ")");
+	return result;
+}
+
 string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &merge,
                                                   const DuckLakeInlinedTables &inlined_tables) {
 	auto source = merge.branch.branch_id;
@@ -2837,6 +2858,16 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 			    StringUtil::Format("DELETE FROM {METADATA_CATALOG}.ducklake_file_visibility WHERE branch_id = %llu "
 			                       "AND snapshot_id = %llu AND is_delete = TRUE AND table_id IN (%s);\n",
 			                       source, snapshot.source_snapshot, table_ids);
+			auto dropped_again = merge.dropped_again.find(snapshot.source_snapshot);
+			if (dropped_again != merge.dropped_again.end()) {
+				// the rows of the table that main wrote or ended since the fork are not those the branch saw either
+				result += DeleteTableEndsSql(
+				    StringUtil::Format("branch_id = %llu AND end_snapshot = %llu", source, snapshot.source_snapshot),
+				    dropped_again->second);
+				DuckLakeSnapshot landed(snapshot.snapshot, 0, 0, 0);
+				landed.branch_id = merge.moved_to;
+				replayed_drops += FillSnapshotIds(landed, DropTables(dropped_again->second, false, true, true, chain));
+			}
 			replayed_drops += FileEndEvents(chain, "ducklake_file_visibility", "data_file_id", "table_id", table_ids,
 			                                to_string(snapshot.snapshot));
 		}
@@ -2920,25 +2951,21 @@ string DuckLakeMetadataManager::LeaveOutBranchTablesSql(const DuckLakeBranchMerg
 	if (merge.left_out_catalog_tables.empty()) {
 		return result;
 	}
+	// a row of main stays without the end
+	result += DeleteTableEndsSql(own, merge.left_out_catalog_tables);
 	auto table_ids = "table_id IN (" + GenerateIDList(merge.left_out_catalog_tables) + ")";
 	for (auto &key :
 	     {make_pair("partition", "ducklake_partition_column"), make_pair("sort", "ducklake_sort_expression")}) {
-		// the end of a key names the key alone, a row of main stays without the end
 		auto row_table = RowTableName(key.first);
 		auto key_id = string(key.first) + "_id";
-		auto keys = StringUtil::Format("%s IN (SELECT %s FROM {METADATA_CATALOG}.%s WHERE %s", key_id, key_id,
-		                               row_table, table_ids);
-		delete_rows(RowVisibilityTableName(key.first), own + " AND " + keys + ")");
-		delete_rows(key.second, keys + " AND " + own + ")");
+		delete_rows(key.second, StringUtil::Format("%s IN (SELECT %s FROM {METADATA_CATALOG}.%s WHERE %s AND %s)",
+		                                           key_id, key_id, row_table, table_ids, own));
 		delete_rows(row_table, own + " AND " + table_ids);
 	}
 	for (auto &kind : {"table", "column", "column_tag"}) {
-		delete_rows(RowVisibilityTableName(kind), own + " AND " + table_ids);
 		delete_rows(RowTableName(kind), own + " AND " + table_ids);
 	}
-	auto object_ids = "object_id IN (" + GenerateIDList(merge.left_out_catalog_tables) + ")";
-	delete_rows(RowVisibilityTableName("tag"), own + " AND " + object_ids);
-	delete_rows(RowTableName("tag"), own + " AND " + object_ids);
+	delete_rows(RowTableName("tag"), own + " AND object_id IN (" + GenerateIDList(merge.left_out_catalog_tables) + ")");
 	delete_rows("ducklake_schema_versions", own + " AND " + table_ids);
 	// the options and name mappings of a table hold no branch, they go where no branch besides the merged one has it
 	set<idx_t> merged_branches;

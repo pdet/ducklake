@@ -1245,10 +1245,11 @@ public:
 	static string MacrosQuery(const DuckLakeBranchChain &chain, idx_t snapshot_id);
 	//! The statement that reads the schemas a branch made, and those the target made above the fork, with their paths
 	static string MergedSchemasQuery(const DuckLakeBranchChain &rows, idx_t target, idx_t fork);
-	//! The version rows of views and macros, with which of the fork, the head of the target and the source have each
-	static string DefinitionRowsQuery(const set<TableIndex> &views, const set<TableIndex> &macros,
-	                                  const DuckLakeBranchChain &source, const DuckLakeBranchChain &target, idx_t fork,
-	                                  idx_t head);
+	//! The version rows that give tables, views and macros their names and views their comments, with which of the
+	//! fork, the head of the target and the source have each
+	static string DefinitionRowsQuery(const set<TableIndex> &tables, const set<TableIndex> &views,
+	                                  const set<TableIndex> &macros, const DuckLakeBranchChain &source,
+	                                  const DuckLakeBranchChain &target, idx_t fork, idx_t head);
 	//! The statement that reads the names and schemas the given tables or views have at a snapshot of the chain
 	static string EntryNamesQuery(const string &kind, const set<TableIndex> &entries, const DuckLakeBranchChain &chain,
 	                              idx_t snapshot_id);
@@ -1351,12 +1352,14 @@ public:
 	static string MoveBranchSnapshotsSql(const DuckLakeBranchMerge &merge);
 	//! The statements that give it the other rows of the merged branch, the changes rows as copies
 	static string MoveBranchRowsSql(const DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables);
+	//! The statements that delete the ends the filter selects from the version rows of the given tables
+	static string DeleteTableEndsSql(const string &ends, const set<TableIndex> &tables);
 	//! The statements that delete what a branch wrote for the tables a merge leaves out besides their files
 	static string LeaveOutBranchTablesSql(const DuckLakeBranchMerge &merge, const set<TableIndex> &tables,
 	                                      const DuckLakeInlinedTables &inlined_tables);
 	//! The statements that delete what a branch wrote for the views, macros and schemas a merge leaves out
 	static string LeaveOutBranchEntriesSql(const DuckLakeBranchMerge &merge);
-	//! The statements that give the names and comments both sides changed in views and macros to one side
+	//! The statements that give each name, and each comment of a view, that both sides changed to one side
 	static string ResolveDefinitionsSql(const DuckLakeBranchMerge &merge);
 	//! The statements that put what a branch made in its own schemas into those of the target
 	static string MergeBranchSchemasSql(const DuckLakeBranchMerge &merge);

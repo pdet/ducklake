@@ -688,6 +688,8 @@ struct DuckLakeMergeCall {
 	map<TableIndex, DuckLakeMergeAnswer> answers;
 	//! The newest snapshot of the branch the plan of the call read
 	idx_t head = 0;
+	//! The entries with a conflict about the call of a macro, which an attempt of the commit does not look for
+	set<TableIndex> macro_calls;
 };
 
 //! What a conflict of a merge is about
@@ -751,10 +753,10 @@ struct DuckLakeMergedEntryName {
 	Identifier name;
 };
 
-//! What one version row of a view or a macro holds: its name, its comment or the comment of a column
+//! What one version row of a table, a view or a macro holds: its name, or a comment of a view or of its columns
 struct DuckLakeDefinitionPart {
 	TableIndex entry_id;
-	//! The kind of the version row, "view", "macro", "tag" or "view_column_tag"
+	//! The kind of the version row, "table", "view", "macro", "tag" or "view_column_tag"
 	string kind;
 	//! The column and the key of a comment, empty for a name
 	string column_name;
@@ -766,7 +768,7 @@ struct DuckLakeDefinitionPart {
 	}
 };
 
-//! A version row of a view or a macro, named by the branch and the snapshot that wrote it
+//! A version row of a table, a view or a macro, named by the branch and the snapshot that wrote it
 struct DuckLakeDefinitionRow {
 	DuckLakeDefinitionPart part;
 	idx_t branch_id = 0;
@@ -810,6 +812,8 @@ struct DuckLakeBranchMerge {
 	vector<DuckLakeMergedRewrite> rewrites;
 	//! The answers of the call by id: the plan leaves out what takes main and matches the conflicts
 	map<TableIndex, DuckLakeMergeAnswer> answers;
+	//! The entries with a conflict about the call of a macro
+	set<TableIndex> macro_calls;
 	//! Whether a commit attempt plans the merge with the answers its call applied
 	bool commit_attempt = false;
 	//! Whether the plan keeps every conflict of the merge, not only the first of each snapshot
@@ -830,15 +834,17 @@ struct DuckLakeBranchMerge {
 	set<TableIndex> left_out_views;
 	set<TableIndex> left_out_macros;
 	set<TableIndex> left_out_schemas;
-	//! The names and comments left out of the views that stay, each up to a snapshot of the branch where one is set
+	//! The names and comments left out of the entries that stay, each up to a snapshot of the branch where one is set
 	map<DuckLakeDefinitionPart, optional_idx> left_out_parts;
-	//! The views and macros with an answer that are not left out whole, an end that both sides wrote counts once
+	//! The entries that stay with an answer for a version row, for a view or a macro an end of both sides counts once
 	set<TableIndex> kept_definitions;
-	//! The version rows of views and macros of the target that the branch ends, each with the snapshot of the branch
+	//! The version rows of the target that the branch ends, each with the snapshot of the branch
 	map<DuckLakeDefinitionRow, idx_t> ended_definitions;
+	//! The tables the branch drops as the target has them where the drop lands, by the snapshot of the branch
+	map<idx_t, set<TableIndex>> dropped_again;
 	//! The schemas the branch made that become one with a schema of the target, set by the plan
 	map<TableIndex, TableIndex> merged_schemas;
-	//! The tables that take main that the branch created, altered, renamed or dropped
+	//! The tables left out whole that the branch created, altered, renamed or dropped
 	set<TableIndex> left_out_catalog_tables;
 	//! The tables that take both in which both sides deleted one row of a data file inlined, the target keeps its date
 	set<TableIndex> shared_deletion_tables;
@@ -877,9 +883,9 @@ struct DuckLakeBranchMerge {
 		return answer != answers.end() && answer->second == given;
 	}
 
-	//! Whether a table takes main, which leaves out what the branch did to it
+	//! Whether the plan leaves out all the branch did to a table
 	bool LeavesOut(TableIndex table_id) const {
-		return HasAnswer(table_id, DuckLakeMergeAnswer::MAIN);
+		return left_out_tables.find(table_id) != left_out_tables.end();
 	}
 
 	//! The ids of the inlined rows of the branch in a table that an answer gives to the target, which do not move
@@ -899,7 +905,7 @@ struct DuckLakeBranchMerge {
 		return row_ids;
 	}
 
-	//! Whether the merge moves the rows of an inlined data table of the branch, a table that takes main keeps none
+	//! Whether the merge moves the rows of an inlined data table of the branch, a table left out whole keeps none
 	bool MovesInlinedRows(const DuckLakeMergedInlinedTable &table) const {
 		bool left_out = HasAnswer(table.table_id, DuckLakeMergeAnswer::PREFER_MAIN) &&
 		                std::any_of(rewrites.begin(), rewrites.end(), [&](const DuckLakeMergedRewrite &rewrite) {

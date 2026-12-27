@@ -78,7 +78,7 @@ FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
 2	of_dev	created_view	created_view	[main, prefer_main]	[]
 3	dropped_by_main	created_view	created_view	[main, both]	[]
 4	dropped_by_dev	created_view	created_view	[main, prefer_main]	[]
-5	passed	created_table	created_table	[main]	[1]
+5	passed	created_table	created_table	[main, prefer_main, prefer_branch]	[1]
 
 # no answer drops a view of main under a name the branch gave up
 statement error
@@ -180,6 +180,66 @@ there_and_back	renamed
 
 endloop
 
+# a view that both sides made and dropped again: with both it lands with its creation and its drop
+statement ok
+CREATE TABLE dl.renamed_twice (i INTEGER)
+
+statement ok
+CREATE VIEW dl.follower AS SELECT 'fork' AS side
+
+statement ok
+CALL ducklake_create_branch('dl', 'gone')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'gone', DATA_INLINING_ROW_LIMIT 0)
+
+foreach lake dev dl
+
+statement ok
+CREATE VIEW {lake}.gone AS SELECT '{lake}' AS side
+
+statement ok
+DROP VIEW {lake}.gone
+
+endloop
+
+# one commit passes the table 14 over a name that a view then has, which stays the only one with it in the list
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.renamed_twice RENAME TO followed
+
+statement ok
+ALTER TABLE dev.followed RENAME TO table_of_dev
+
+statement ok
+ALTER VIEW dev.follower RENAME TO followed
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dev
+
+statement ok
+ALTER TABLE dl.renamed_twice RENAME TO table_of_main
+
+query ITTT
+SELECT table_id, branch_change, main_change, answers FROM ducklake_merge_conflicts('dl', 'gone') ORDER BY ALL ASC
+----
+14	created_table	created_table	[main, prefer_main, prefer_branch]
+16	created_view	created_view	[main, both]
+
+query T
+SELECT changes FROM ducklake_merge_branch('dl', 'gone', resolve_tables =>
+    MAP {14: 'prefer_main', 16: 'both'})
+----
+{views_created=[main.gone]}
+{views_dropped=[16]}
+{views_created=[main.followed]}
+
 include test/template/branch_catalog_row_ends.test_template
 
 query TIITI
@@ -198,5 +258,9 @@ view	12	0	prefer_branch_by_main	NULL
 view	12	0	there_and_back_prefer_branch	26
 view	13	0	renamed_prefer_branch	27
 view	13	0	there_and_back_prefer_branch	NULL
+view	15	0	followed	NULL
+view	15	0	follower	39
+view	16	0	gone	38
+view	17	0	gone	35
 
 include test/template/branch_write_invariants.test_template

@@ -1,0 +1,373 @@
+# name: test/sql/branches/branch_merge_resolve_tables_named.test
+# description: a table that would lose its name to one that main keeps needs an answer of its own, a view goes along
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 5, the view the id 6
+foreach name replaced first second third to_view
+
+statement ok
+CREATE TABLE dl.{name} AS SELECT '{name}' AS side
+
+endloop
+
+statement ok
+CREATE VIEW dl.to_table AS SELECT 'to_table' AS side
+
+foreach branch keep take
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+# the new tables of the first branch take the ids 7, 8 and 10, its view the id 9, those of the second one 11 to 14
+statement ok
+CREATE OR REPLACE TABLE {branch}.replaced AS SELECT '{branch}' AS side
+
+statement ok
+DROP TABLE {branch}.first
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE {branch}.second RENAME TO first
+
+statement ok
+INSERT INTO {branch}.first VALUES ('{branch}')
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE {branch}.third RENAME TO second
+
+statement ok
+CREATE TABLE {branch}.third AS SELECT '{branch}' AS side
+
+statement ok
+DROP TABLE {branch}.to_view
+
+statement ok
+CREATE VIEW {branch}.to_view AS SELECT '{branch}' AS side
+
+statement ok
+DROP VIEW {branch}.to_table
+
+statement ok
+CREATE TABLE {branch}.to_table AS SELECT '{branch}' AS side
+
+statement ok
+DETACH {branch}
+
+endloop
+
+foreach name replaced first to_view
+
+statement ok
+COMMENT ON TABLE dl.{name} IS 'main'
+
+endloop
+
+statement ok
+COMMENT ON VIEW dl.to_table IS 'main'
+
+query ITTTTT
+SELECT table_id, table_name, branch_change, main_change, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', 'keep') ORDER BY ALL ASC
+----
+1	replaced	dropped_table	altered_table	[main, prefer_main, prefer_branch]	[7]
+2	first	dropped_table	altered_table	[main, prefer_main, prefer_branch]	[3, 4, 8]
+5	to_view	dropped_table	altered_table	[main, prefer_main, prefer_branch]	[9]
+6	to_table	dropped_view	altered_view	[main, prefer_main, prefer_branch]	[10]
+
+# the first of two refusals is told
+statement error
+CALL ducklake_merge_branch('dl', 'keep', resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_main',
+    5: 'prefer_branch', 6: 'prefer_branch'})
+----
+Cannot merge branch "keep", table 1 cannot take prefer_main: snapshot 7 of the branch gave its name to table 7, which has no answer 'prefer_main'
+
+# each refusal names the next table that has to go with the names of the tables 2 to 4
+statement error
+CALL ducklake_merge_branch('dl', 'keep', resolve_tables => MAP {1: 'prefer_branch', 2: 'prefer_main',
+    5: 'prefer_branch', 6: 'prefer_branch'})
+----
+Cannot merge branch "keep", table 2 cannot take prefer_main: snapshot 9 of the branch gave its name to table 3, which has no answer 'prefer_main'
+
+statement error
+CALL ducklake_merge_branch('dl', 'keep', resolve_tables => MAP {1: 'prefer_branch', 2: 'prefer_main', 3: 'prefer_main',
+    5: 'prefer_branch', 6: 'prefer_branch'})
+----
+Cannot merge branch "keep", table 2 cannot take prefer_main: snapshot 9 of the branch gave its name to table 3, and snapshot 10 of the branch gave its name to table 4, which has no answer 'prefer_main'
+
+statement error
+CALL ducklake_merge_branch('dl', 'keep', resolve_tables => MAP {1: 'prefer_branch', 2: 'prefer_main', 3: 'prefer_main',
+    4: 'prefer_main', 5: 'prefer_branch', 6: 'prefer_branch'})
+----
+Cannot merge branch "keep", table 2 cannot take prefer_main: snapshot 9 of the branch gave its name to table 3, and snapshot 10 of the branch gave its name to table 4, and snapshot 11 of the branch gave its name to table 8, which has no answer 'prefer_main'
+
+statement error
+CALL ducklake_merge_branch('dl', 'keep', resolve_tables => MAP {1: 'prefer_branch', 2: 'prefer_branch',
+    5: 'prefer_branch', 6: 'prefer_main'})
+----
+Cannot merge branch "keep", view 6 cannot take prefer_main: snapshot 15 of the branch gave its name to table 10, which has no answer 'prefer_main'
+
+# a view goes with the name without a key, one that it has must let the name go
+statement error
+CALL ducklake_merge_branch('dl', 'keep', resolve_tables => MAP {1: 'prefer_branch', 2: 'prefer_branch',
+    5: 'prefer_main', 6: 'prefer_branch', 9: 'prefer_branch'})
+----
+Cannot merge branch "keep", table 5 cannot take prefer_main: snapshot 13 of the branch gave its name to view 9, which has the answer 'prefer_branch'
+
+# a table that nothing takes a name from is no key
+statement error
+CALL ducklake_merge_branch('dl', 'keep', resolve_tables => MAP {1: 'prefer_branch', 2: 'prefer_branch',
+    3: 'prefer_main', 5: 'prefer_branch', 6: 'prefer_branch'})
+----
+Cannot merge branch "keep", resolve_tables names table 3, which has no conflict in this merge
+
+# the row of the table 3 lands under the name that main has for it
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'keep', resolve_tables =>
+    MAP {1: 'prefer_main', 7: 'prefer_main', 2: 'prefer_main', 3: 'prefer_main', 4: 'prefer_main', 8: 'prefer_main',
+         5: 'prefer_main', 6: 'prefer_main', 10: 'prefer_main'})
+----
+7	13	{}	NULL	{prefer_main=[1, 7]}
+8	14	{}	NULL	{prefer_main=[2]}
+9	15	{tables_inserted_into=[3]}	NULL	{prefer_main=[3]}
+10	16	{}	NULL	{prefer_main=[4]}
+11	17	{}	NULL	{prefer_main=[8]}
+12	18	{}	NULL	{prefer_main=[5]}
+13	19	{}	NULL	{prefer_main=[9]}
+14	20	{}	NULL	{prefer_main=[6]}
+15	21	{}	NULL	{prefer_main=[10]}
+
+query TT
+SELECT table_name, comment FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY table_name
+----
+first	main
+replaced	main
+second	NULL
+third	NULL
+to_view	main
+
+query TT
+SELECT view_name, comment FROM duckdb_views() WHERE database_name = 'dl' AND NOT internal ORDER BY view_name
+----
+to_table	main
+
+query TT
+SELECT name, list(side ORDER BY side) FROM (SELECT 'replaced' AS name, side FROM dl.replaced
+    UNION ALL SELECT 'first', side FROM dl.first UNION ALL SELECT 'second', side FROM dl.second
+    UNION ALL SELECT 'third', side FROM dl.third UNION ALL SELECT 'to_view', side FROM dl.to_view
+    UNION ALL SELECT 'to_table', side FROM dl.to_table) GROUP BY name ORDER BY name
+----
+first	[first]
+replaced	[replaced]
+second	[keep, second]
+third	[third]
+to_table	[to_table]
+to_view	[to_view]
+
+# with prefer_branch for each no other table needs an answer
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'take', resolve_tables =>
+    MAP {1: 'prefer_branch', 2: 'prefer_branch', 5: 'prefer_branch', 6: 'prefer_branch'})
+----
+7	23	{tables_created=[main.replaced], tables_dropped=[1], tables_inserted_into=[11]}	NULL	{prefer_branch=[1]}
+8	24	{tables_dropped=[2]}	NULL	{prefer_branch=[2]}
+9	25	{tables_created=['main."first"'], tables_inserted_into=[3]}	NULL	{}
+10	26	{tables_created=['main."second"']}	NULL	{}
+11	27	{tables_created=[main.third], tables_inserted_into=[12]}	NULL	{}
+12	28	{tables_dropped=[5]}	NULL	{prefer_branch=[5]}
+13	29	{views_created=[main.to_view]}	NULL	{}
+14	30	{views_dropped=[6]}	NULL	{prefer_branch=[6]}
+15	31	{tables_created=[main.to_table], tables_inserted_into=[14]}	NULL	{}
+
+query TT
+SELECT table_name, comment FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY table_name
+----
+first	NULL
+replaced	NULL
+second	NULL
+third	NULL
+to_table	NULL
+
+query TT
+SELECT view_name, comment FROM duckdb_views() WHERE database_name = 'dl' AND NOT internal ORDER BY view_name
+----
+to_view	NULL
+
+query TT
+SELECT name, list(side ORDER BY side) FROM (SELECT 'replaced' AS name, side FROM dl.replaced
+    UNION ALL SELECT 'first', side FROM dl.first UNION ALL SELECT 'second', side FROM dl.second
+    UNION ALL SELECT 'third', side FROM dl.third UNION ALL SELECT 'to_view', side FROM dl.to_view
+    UNION ALL SELECT 'to_table', side FROM dl.to_table) GROUP BY name ORDER BY name
+----
+first	[keep, second, take]
+replaced	[take]
+second	[third]
+third	[take]
+to_table	[take]
+to_view	[take]
+
+# the tables 15 to 18: a new constraint takes main alone, which gives the name back as well, but not where its commit
+# dropped the table that main keeps
+foreach name near far near_from far_from
+
+statement ok
+CREATE TABLE dl.{name} AS SELECT 1 AS i
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'strict')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS strict (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'strict', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DROP TABLE strict.near
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE strict.near_from ALTER COLUMN i SET NOT NULL
+
+statement ok
+ALTER TABLE strict.near_from RENAME TO near
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+DROP TABLE strict.far
+
+statement ok
+ALTER TABLE strict.far_from ALTER COLUMN i SET NOT NULL
+
+statement ok
+ALTER TABLE strict.far_from RENAME TO far
+
+statement ok
+COMMIT
+
+statement ok
+DETACH strict
+
+foreach name near far
+
+statement ok
+COMMENT ON TABLE dl.{name} IS 'main'
+
+statement ok
+INSERT INTO dl.{name}_from VALUES (NULL)
+
+endloop
+
+query ITTTTT
+SELECT table_id, table_name, branch_change, main_change, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', 'strict') ORDER BY ALL ASC
+----
+15	near	dropped_table	altered_table	[main, prefer_main, prefer_branch]	[17]
+16	far	dropped_table	altered_table	[main, prefer_branch]	[18]
+17	near_from	altered_table	inserted_into_table	[main]	[]
+18	far_from	altered_table	inserted_into_table	[main]	[16]
+
+statement error
+CALL ducklake_merge_branch('dl', 'strict', resolve_tables => MAP {15: 'prefer_main', 16: 'prefer_main', 17: 'main',
+    18: 'main'})
+----
+Cannot merge branch "strict", table 18 cannot take main alone: snapshot 39 of the branch also changed table 16, which has no answer 'main'
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'strict',
+    resolve_tables => MAP {15: 'prefer_main', 16: 'main', 17: 'main', 18: 'main'})
+----
+37	42	{}	NULL	{prefer_main=[15]}
+38	43	{}	NULL	{main=[17]}
+39	44	{}	NULL	{main=[16, 18]}
+
+query TT
+SELECT name, list(i ORDER BY i) FROM (SELECT 'near' AS name, i FROM dl.near UNION ALL SELECT 'far', i FROM dl.far
+    UNION ALL SELECT 'near_from', i FROM dl.near_from UNION ALL SELECT 'far_from', i FROM dl.far_from)
+GROUP BY name ORDER BY name
+----
+far	[1]
+far_from	[1, NULL]
+near	[1]
+near_from	[1, NULL]
+
+# a table and a view that both sides gave one name, that of main makes room whatever it is
+statement ok
+CALL ducklake_create_branch('dl', 'mixed')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS mixed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'mixed', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE mixed.view_on_main AS SELECT 'mixed' AS side
+
+statement ok
+CREATE VIEW mixed.table_on_main AS SELECT 'mixed' AS side
+
+statement ok
+DETACH mixed
+
+statement ok
+CREATE VIEW dl.view_on_main AS SELECT 'main' AS side
+
+statement ok
+CREATE TABLE dl.table_on_main AS SELECT 'main' AS side
+
+query TITTTT
+SELECT unit, table_id, table_name, branch_change, main_change, answers
+FROM ducklake_merge_conflicts('dl', 'mixed') ORDER BY ALL ASC
+----
+table	19	view_on_main	created_table	created_view	[main, prefer_main, prefer_branch]
+view	20	table_on_main	created_view	created_table	[main, prefer_main, prefer_branch]
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'mixed',
+    resolve_tables => MAP {19: 'prefer_branch', 20: 'prefer_branch'})
+----
+46	49	{tables_created=[main.view_on_main], tables_inserted_into=[19], views_dropped=[21]}	NULL	{prefer_branch=[19]}
+47	50	{views_created=[main.table_on_main], tables_dropped=[22]}	NULL	{prefer_branch=[20]}
+
+query T
+SELECT side FROM dl.view_on_main UNION ALL SELECT side FROM dl.table_on_main
+----
+mixed
+mixed
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_view_visibility WHERE branch_id = 0 AND view_id = 21),
+    (SELECT count(*) FROM meta.ducklake_table_visibility WHERE branch_id = 0 AND table_id = 22)
+----
+1	1
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl
