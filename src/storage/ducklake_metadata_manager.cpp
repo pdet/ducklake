@@ -9282,13 +9282,13 @@ bool DuckLakeMetadataManager::SharedWithV1_0() const {
 	return !catalog.SupportsV1_1Metadata() && !IsDuckDBMetadataType(catalog.MetadataType());
 }
 
-void DuckLakeMetadataManager::GuardCommitBatch(string &, string &verify_newest_snapshot) const {
+void DuckLakeMetadataManager::GuardCommitBatch(string &, string &verify_newest_snapshot, string &) const {
 	auto version = GuardedCounterSql("MAX(value) = '1.0'", 0,
 	                                 "'The catalog was migrated by another connection from version 1.0 to ' || "
 	                                 "MAX(value) || ', reattach to pick up the new version'");
 	// an expiry of DuckLake 1.0 frees the id of a snapshot, so taking the next id does not make it the newest
-	auto newest = GuardedCounterSql("(SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot "
-	                                "WHERE snapshot_id >= {SNAPSHOT_ID}) = {SNAPSHOT_ID}",
+	auto newest = GuardedCounterSql("NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot "
+	                                "WHERE snapshot_id > {SNAPSHOT_ID})",
 	                                0, CounterConflictText(ID_COUNTER_NAME));
 	verify_newest_snapshot =
 	    "SELECT " + version + ", " + newest + " FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = 'version';";
@@ -10402,6 +10402,11 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::QueryAtHead(string query) {
 	}
 	SubstituteCatalogPlaceholders(query);
 	return transaction.ExecuteRawAtHead(std::move(query));
+}
+
+unique_ptr<QueryResult> DuckLakeMetadataManager::ExecuteAtHead(DuckLakeSnapshot snapshot, string query) {
+	SubstituteTransactionPlaceholders(snapshot, query);
+	return QueryAtHead(std::move(query));
 }
 
 void DuckLakeMetadataManager::VerifyNoCommitBesideMigration() {

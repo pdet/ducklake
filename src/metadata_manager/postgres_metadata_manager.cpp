@@ -388,15 +388,21 @@ unique_ptr<QueryResult> PostgresMetadataManager::LockSnapshots(bool short_wait) 
 	return Execute(DuckLakeSnapshot(), lock);
 }
 
-void PostgresMetadataManager::GuardCommitBatch(string &begin_batch, string &verify_newest_snapshot) const {
-	DuckLakeMetadataManager::GuardCommitBatch(begin_batch, verify_newest_snapshot);
+void PostgresMetadataManager::GuardCommitBatch(string &begin_batch, string &verify_newest_snapshot,
+                                               string &verify_at_head) const {
+	DuckLakeMetadataManager::GuardCommitBatch(begin_batch, verify_newest_snapshot, verify_at_head);
+	if (transaction.CreatedCatalog()) {
+		// nobody else sees the catalog before this commit
+		return;
+	}
 	auto &attach_options = transaction.GetMetadataCatalog().GetAttached().GetAttachOptions();
 	auto isolation_level = DuckLakeUtil::FindAttachOption(attach_options, "isolation_level");
 	bool serializable = isolation_level && StringUtil::CIEquals(isolation_level->ToString(), "SERIALIZABLE");
 	if (transaction.WroteMetadata() || serializable) {
-		// a transaction that keeps its view finds an expiry of the snapshot that it read by a lock on it
-		verify_newest_snapshot += "SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot "
-		                          "WHERE snapshot_id = {SNAPSHOT_ID} - 1 FOR KEY SHARE NOWAIT;";
+		// whoever holds a lock that the other connection waits for can itself wait for this transaction
+		verify_at_head =
+		    "SET TRANSACTION ISOLATION LEVEL READ COMMITTED;SET LOCAL lock_timeout = 100;" + verify_newest_snapshot;
+		verify_newest_snapshot.clear();
 		return;
 	}
 	// a transaction that begins with the batch sees what others committed until it took the id
@@ -593,6 +599,13 @@ void PostgresMetadataManager::ClearCache() {
 	}
 	auto result = transaction.ExecuteRaw("CALL postgres_clear_cache();");
 	result->ThrowIfError("Failed to clear the PostgreSQL metadata cache: ");
+}
+
+unique_ptr<QueryResult> PostgresMetadataManager::ExecuteAtHead(DuckLakeSnapshot snapshot, string query) {
+	SubstituteTransactionPlaceholders(snapshot, query);
+	SubstituteCatalogPlaceholders(query, SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
+	return QueryAtHead(StringUtil::Format("CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, %s, prepare=FALSE)",
+	                                      SQLString(query)));
 }
 
 static string PostgresQuery(const string &remote_query) {

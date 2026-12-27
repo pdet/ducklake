@@ -332,7 +332,7 @@ public:
 	//! Whether DuckLake 1.0 can write the catalog too, it deletes the changes of the snapshots that it expires
 	bool SharedWithV1_0() const;
 	//! Fails the batch of a commit unless its snapshot is the newest one of a catalog that nobody migrated
-	virtual void GuardCommitBatch(string &begin_batch, string &verify_newest_snapshot) const;
+	virtual void GuardCommitBatch(string &begin_batch, string &verify_newest_snapshot, string &verify_at_head) const;
 	//! Keeps others from committing beside a migration from version 1.0
 	virtual void LockForMigration() {
 	}
@@ -534,6 +534,7 @@ public:
 	unique_ptr<QueryResult> Query(string &&query);
 	//! Reads at the head of the catalog rather than in the view of the transaction
 	unique_ptr<QueryResult> QueryAtHead(string query);
+	virtual unique_ptr<QueryResult> ExecuteAtHead(DuckLakeSnapshot snapshot, string query);
 
 protected:
 	void SubstituteCatalogPlaceholders(string &query) const;

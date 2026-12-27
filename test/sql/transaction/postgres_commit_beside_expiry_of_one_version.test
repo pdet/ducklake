@@ -1,0 +1,90 @@
+# name: test/sql/transaction/postgres_commit_beside_expiry_of_one_version.test
+# description: a commit to a Postgres 1.0 catalog conflicts when DuckLake 1.0 expired one commit made since it started
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+foreach kept serializable option
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS one_version_{kept} CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS older (DATA_PATH '{DATA_PATH}/expiry_of_one_version_{kept}',
+    METADATA_CATALOG 'meta_older', METADATA_SCHEMA 'one_version_{kept}', DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE older.t AS SELECT range::INTEGER AS i FROM range(50)
+
+statement ok
+CREATE TABLE older.other (i INTEGER)
+
+onlyif kept=serializable
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', METADATA_SCHEMA 'one_version_{kept}',
+    META_ISOLATION_LEVEL 'SERIALIZABLE')
+
+onlyif kept=option
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', METADATA_SCHEMA 'one_version_{kept}')
+
+statement ok con1
+BEGIN
+
+onlyif kept=option
+statement ok con1
+CALL dl.set_option('parquet_compression', 'zstd')
+
+statement ok con1
+DELETE FROM dl.t WHERE i < 10
+
+statement ok con2
+SET VARIABLE start = (SELECT max(snapshot_id) FROM ducklake_snapshots('older'))
+
+statement ok con2
+DELETE FROM older.t WHERE i < 20
+
+statement ok con2
+INSERT INTO older.other VALUES (2)
+
+# DuckLake 1.0 expires the version of the DELETE, the version that the open transaction read stays
+foreach table ducklake_snapshot_changes ducklake_snapshot
+
+statement ok con2
+DELETE FROM meta_older.one_version_{kept}.{table} WHERE snapshot_id = getvariable('start') + 1
+
+endloop
+
+statement error con1
+COMMIT
+----
+an older DuckLake expired snapshots since this transaction started
+
+query II
+SELECT count(*), min(i) FROM older.t
+----
+30	20
+
+statement ok
+DETACH dl
+
+statement ok
+DETACH older
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA one_version_{kept} CASCADE')
+
+endloop

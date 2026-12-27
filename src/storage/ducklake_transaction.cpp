@@ -1877,11 +1877,17 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	auto config_option_lock = ConfigOptionLockSql();
 	context.locks_config_options = !config_option_lock.empty();
 	bool option_lock_failed = false;
+	// another connection runs it behind the batch of a transaction that does not see what others committed
+	string verify_at_head;
 	context.execute_commit_batch = [&](DuckLakeSnapshot snapshot, string &query) {
 		option_lock_failed = false;
 		unique_ptr<QueryResult> result;
 		if (!query.empty()) {
 			result = metadata_manager->Execute(snapshot, query);
+			if (!result->HasError() && !verify_at_head.empty()) {
+				// the batch holds the next id, so nobody else commits behind this check
+				result = metadata_manager->ExecuteAtHead(snapshot, verify_at_head);
+			}
 		}
 		for (auto &insert : inlined_inserts) {
 			if (result->HasError()) {
@@ -2150,7 +2156,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.publishes_with_batch = metadata_manager->CommitsEachStatement();
 	context.catalog_version = ducklake_catalog.GetDuckLakeVersion();
 	if (metadata_manager->SharedWithV1_0()) {
-		metadata_manager->GuardCommitBatch(context.begin_batch, context.verify_newest_snapshot);
+		metadata_manager->GuardCommitBatch(context.begin_batch, context.verify_newest_snapshot, verify_at_head);
 	}
 	context.commit_chain = ducklake_catalog.AttachedChain();
 	if (ducklake_catalog.OnBranch()) {
