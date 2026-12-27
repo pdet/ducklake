@@ -1125,6 +1125,10 @@ void DuckLakeCatalog::LoadNameMaps(DuckLakeTransaction &transaction) {
 	optional_idx start_from;
 	{
 		lock_guard<mutex> guard(name_maps_lock);
+		if (!ReadsKeptCatalog(transaction)) {
+			// the transaction reads each name map that it needs by its id
+			return;
+		}
 		if (loaded_name_map_index.IsValid() && snapshot.next_file_id <= loaded_name_map_index.GetIndex()) {
 			// we have already loaded all name maps that could be relevant for this snapshot
 			return;

@@ -31,6 +31,12 @@ statement ok
 CALL ducklake_add_data_files('dl', 'mapped', '{TEST_DIR}/{BASE_TEST_NAME}_1.parquet')
 
 statement ok
+CREATE TABLE dl.read_before (i INTEGER, j INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'read_before', '{TEST_DIR}/{BASE_TEST_NAME}_1.parquet')
+
+statement ok
 CREATE TABLE dl.added (i INTEGER, j INTEGER)
 
 statement ok
@@ -52,6 +58,11 @@ query I con1
 SELECT count(*) FROM dl.altered
 ----
 1
+
+query II con1
+FROM dl.read_before
+----
+1	10
 
 # this commit brings a name map that the open transaction does not see
 statement ok
@@ -88,10 +99,27 @@ FROM dl.added
 ----
 3	30
 
+# it keeps the name map that it read before, and loads the one that it needs now
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II con1
+FROM dl.read_before
+----
+1	10
+
 query II con1
 FROM dl.mapped
 ----
 1	10
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'ducklake_column_mapping')
+----
+1
 
 query II con1
 FROM dl.altered

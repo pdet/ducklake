@@ -4209,6 +4209,11 @@ shared_ptr<const DuckLakeNameMap> DuckLakeTransaction::GetMappingById(MappingInd
 	if (!name_map) {
 		// search the catalog name maps
 		name_map = ducklake_catalog.TryGetMappingById(*this, mapping_id);
+		if (name_map) {
+			// the catalog can forget the map before the tasks that open the files look it up
+			lock_guard<mutex> guard(name_map_lock);
+			read_name_maps.name_maps.emplace(mapping_id, name_map);
+		}
 	}
 	if (!name_map && !ducklake_catalog.IsREST()) {
 		AddReadNameMaps(metadata_manager->GetColumnMappings(set<idx_t> {mapping_id.index}));
