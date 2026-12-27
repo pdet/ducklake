@@ -1,0 +1,157 @@
+# name: test/sql/branches/branch_merge_resolve_inlined_ddl.test
+# description: a merge with answers takes the inlined rows of tables the branch altered, created or dropped
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# main writes data files, its tables take the ids 1 to 3
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name of_branch of_main named
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, amount INTEGER)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 1), (2, 2)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+foreach name of_branch of_main named
+
+statement ok
+INSERT INTO dev.{name} VALUES (3, 3)
+
+statement ok
+ALTER TABLE dev.{name} ADD COLUMN note VARCHAR
+
+statement ok
+UPDATE dev.{name} SET amount = 10, note = 'dev' WHERE i = 1
+
+endloop
+
+foreach name shared gone kept
+
+statement ok
+CREATE TABLE dev.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dev.{name} VALUES (7)
+
+endloop
+
+statement ok
+DROP TABLE dev.gone
+
+statement ok
+DETACH dev
+
+foreach name of_branch of_main
+
+statement ok
+UPDATE dl.{name} SET amount = 20 WHERE i = 1
+
+endloop
+
+statement ok
+ALTER TABLE dl.named RENAME TO renamed
+
+statement ok
+CREATE TABLE dl.shared (j INTEGER)
+
+query IT
+SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	[main, prefer_main, prefer_branch]
+2	[main, prefer_main, prefer_branch]
+4	[main]
+
+query II
+SELECT count(*), count(conflict) FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'prefer_branch', 2: 'prefer_main', 4: 'main'})
+----
+16	0
+
+# rows from in front of an ALTER of the branch go to a table with the columns of main, the others keep their table
+query IIII
+SELECT table_id, schema_version, begin_snapshot, branch_id FROM meta.ducklake_inlined_data_tables ORDER BY ALL
+----
+1	1	12	0
+1	7	14	0
+2	2	12	0
+2	10	17	0
+3	4	12	0
+3	13	20	0
+5	18	24	0
+6	20	26	0
+
+query IIT
+SELECT i, amount, note FROM dl.of_branch ORDER BY i
+----
+1	10	dev
+2	2	NULL
+3	3	NULL
+
+query IIT
+SELECT i, amount, note FROM dl.of_main ORDER BY i
+----
+1	20	NULL
+2	2	NULL
+3	3	NULL
+
+query IIT
+SELECT i, amount, note FROM dl.renamed ORDER BY i
+----
+1	10	dev
+2	2	NULL
+3	3	NULL
+
+query II
+SELECT (SELECT list(i) FROM dl.kept), (SELECT count(*) FROM dl.shared)
+----
+[7]	0
+
+# the inlined data table of the table that took main went with the branch
+statement error
+SELECT count(*) FROM meta.ducklake_inlined_data_4_14_1
+----
+does not exist
+
+include test/template/branch_write_invariants.test_template
+
+query TTI
+SELECT schema_name, table_name, rows_flushed FROM ducklake_flush_inlined_data('dl') ORDER BY ALL
+----
+main	kept	1
+main	of_branch	2
+main	of_main	1
+main	renamed	2
+
+query IIT
+SELECT i, amount, note FROM dl.of_branch ORDER BY i
+----
+1	10	dev
+2	2	NULL
+3	3	NULL
+
+query IIT
+SELECT i, amount, note FROM dl.of_main ORDER BY i
+----
+1	20	NULL
+2	2	NULL
+3	3	NULL

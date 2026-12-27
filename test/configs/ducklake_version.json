@@ -891,6 +891,7 @@
         "test/sql/branches/branch_merge_resolve_macro_places.test",
         "test/sql/branches/branch_merge_resolve_macros.test",
         "test/sql/branches/branch_merge_resolve_main_inlined_kinds.test",
+        "test/sql/branches/branch_merge_resolve_inlined_ddl.test",
         "test/sql/branches/branch_merge_resolve_commit_schemas.test",
         "test/sql/branches/branch_merge_resolve_expired_names.test",
         "test/sql/branches/branch_merge_resolve_schema_again.test",
