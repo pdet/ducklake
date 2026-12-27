@@ -2081,7 +2081,15 @@ unique_lock<std::recursive_mutex> DuckLakeCatalog::LockMetadataAttach() {
 }
 
 void DuckLakeCatalog::SetMetadataDatabase(AttachedDatabase &metadata_database, bool attached_by_ducklake) {
+	auto &db_manager = DatabaseManager::Get(GetDatabase());
+	// released after the registry lock, the last reference closes the database
+	shared_ptr<AttachedDatabase> named_database;
 	lock_guard<mutex> guard(attached_catalogs->lock);
+	named_database = db_manager.GetDatabase(MetadataDatabaseName());
+	if (named_database.get() != &metadata_database) {
+		// another attach has replaced it already
+		return;
+	}
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
 		if (other.MetadataDatabaseName() == MetadataDatabaseName() && other.MetadataType() == MetadataType() &&
