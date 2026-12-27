@@ -140,6 +140,8 @@ private:
 	RESTSelectResponse SelectFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                               const FilterPushdownInfo *filter_info,
 	                               optional_ptr<const vector<DuckLakeProjectedColumn>> projection, bool extended);
+	template <class T>
+	T &AddCatalogRequest();
 	void AddDeletes(const TransactionChangeInformation &changes, vector<unique_ptr<RESTCommitRequest>> &requests);
 	void AddInserts(const TransactionChangeInformation &changes, vector<unique_ptr<RESTCommitRequest>> &requests);
 	RESTTableChangesResponse GetTableChanges(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,

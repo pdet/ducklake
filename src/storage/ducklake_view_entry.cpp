@@ -95,6 +95,7 @@ unique_ptr<DuckLakeViewEntry> DuckLakeViewEntry::CopyUnbound() const {
 }
 
 unique_ptr<CreateInfo> DuckLakeViewEntry::GetInfo() const {
+	lock_guard<mutex> l(lock);
 	auto info = ViewCatalogEntry::GetInfo();
 	auto &view_info = info->Cast<CreateViewInfo>();
 	if (!view_info.query) {
@@ -155,6 +156,8 @@ string DuckLakeViewEntry::GetQuerySQL() const {
 }
 
 void DuckLakeViewEntry::BindView(ClientContext &context, BindViewAction action) {
+	// a flush in the query takes the change lock, which comes before the lock of the binding
+	auto change_guard = DuckLakeTransaction::Get(context, catalog).LockChanges(context);
 	try {
 		ViewCatalogEntry::BindView(context, action);
 	} catch (const std::exception &ex) {

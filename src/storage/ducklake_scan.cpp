@@ -341,6 +341,7 @@ void DuckLakeScanSerialize(Serializer &serializer, const optional_ptr<const Func
 	                         func_info.table.ParentSchema().GetQualifiedName(func_info.table_name));
 	serializer.WritePropertyWithDefault<bool>(108, "include_local_changes", func_info.include_local_changes, true);
 	serializer.WritePropertyWithDefault<idx_t>(109, "layout_changes", func_info.table.GetLayoutChanges(), 0);
+	serializer.WriteProperty(110, "table_id", func_info.table_id.index);
 }
 
 unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, BoundTableFunction &function) {
@@ -366,6 +367,7 @@ unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, Bou
 	}
 	auto include_local_changes = deserializer.ReadPropertyWithExplicitDefault<bool>(108, "include_local_changes", true);
 	auto layout_changes = deserializer.ReadPropertyWithExplicitDefault<idx_t>(109, "layout_changes", 0);
+	auto table_id = deserializer.ReadPropertyWithExplicitDefault<idx_t>(110, "table_id", DConstants::INVALID_INDEX);
 
 	// If ducklake_scan was registered before parquet was loaded, it has no scan and we set it now
 	if (!function.function) {
@@ -383,7 +385,13 @@ unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, Bou
 		at_clause = make_uniq<BoundAtClause>("version", Value::UBIGINT(snapshot.snapshot_id));
 	}
 	EntryLookupInfo table_lookup(CatalogType::TABLE_ENTRY, qualified_name, at_clause.get(), QueryErrorContext());
-	auto &table_entry = Catalog::GetEntry(context, table_lookup).Cast<DuckLakeTableEntry>();
+	auto &entry = Catalog::GetEntry(context, table_lookup);
+	if (include_local_changes && context.transaction.IsInSharedTransaction() &&
+	    (entry.type != CatalogType::TABLE_ENTRY || entry.Cast<DuckLakeTableEntry>().GetTableId().index != table_id)) {
+		// another connection gave the name of the planned table to another entry
+		throw BinderException("The table was altered concurrently by a connection sharing the transaction");
+	}
+	auto &table_entry = entry.Cast<DuckLakeTableEntry>();
 
 	function.function_info = DuckLakeFunctionInfo::Create(table_entry, transaction, snapshot);
 	auto &func_info = function.function_info->Cast<DuckLakeFunctionInfo>();

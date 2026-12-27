@@ -190,9 +190,9 @@ public:
 	void SetDeleteCommitSnapshot(ClientContext &context, DuckLakeTransaction &transaction, idx_t commit_snapshot);
 	//! The transaction removes the files at its end unless AppendFiles takes them
 	void RetainFiles(const vector<DuckLakeDataFile> &files);
-	//! Removes the files that a shared transaction kept for the statements that could still read them
-	void CleanupRetainedFiles(DatabaseInstance &db);
-	//! How often the columns of the rows of a table changed, a drop of the table counts too
+	//! Removes what a shared transaction kept for its running statements, returns the dropped tables among it
+	set<TableIndex> CleanupRetainedFiles(DatabaseInstance &db);
+	//! How often the columns of the rows of a table changed
 	idx_t GetLayoutChanges(TableIndex table_id) const;
 	void AddLayoutChange(TableIndex table_id);
 
@@ -216,6 +216,8 @@ private:
 	vector<string> pending_files;
 	//! The files that a shared transaction removes at its end, dropped, replaced or of an unfinished statement
 	set<string> retained_files;
+	//! The dropped tables whose rows and files a shared transaction removes at its end
+	set<TableIndex> retained_tables;
 };
 
 //! The statement that a connection of a shared transaction runs, and what the others change beside it
@@ -375,10 +377,15 @@ public:
 	//! Record that a delete predicate was evaluated against a table, even if no rows matched
 	void MarkDeleteAttempted(TableIndex table_id);
 
-	//! Held where a statement takes the rows it reads and where it changes rows, taken before other locks
-	unique_lock<mutex> LockChanges(ClientContext &context);
+	//! Held where a statement takes the rows it reads, changes rows or changes the catalog, taken before other locks
+	unique_lock<std::recursive_mutex> LockChanges(ClientContext &context);
 	//! LockChanges to change the rows of a table, the running statements of other connections note the change
-	unique_lock<mutex> LockChanges(ClientContext &context, TableIndex table_id, bool replaces_rows = false);
+	unique_lock<std::recursive_mutex> LockChanges(ClientContext &context, TableIndex table_id,
+	                                              bool replaces_rows = false);
+	//! Held around each use of the entries of the transaction, taken behind LockChanges
+	unique_lock<std::recursive_mutex> LockEntries() const {
+		return unique_lock<std::recursive_mutex>(entries_lock);
+	}
 	//! Whether other connections used the transaction, also one that inherited it and left, used under LockChanges
 	bool WasShared() const {
 		return was_shared;
@@ -387,6 +394,8 @@ public:
 	DuckLakeRunningStatement &GetRunningStatement(ClientContext &context);
 	//! Fails a statement of a shared transaction whose scans read two states of the tables
 	void VerifyReads(ClientContext &context);
+	//! Fails a statement that was planned with other columns of the table, used under LockChanges
+	void VerifyColumns(const DuckLakeTableEntry &table) const;
 	//! The inlined tables that flushes of a shared transaction read, used under LockChanges
 	identifier_set_t &TablesReadByFlush() {
 		return tables_read_by_flush;
@@ -419,6 +428,8 @@ public:
 	//! Marks the inlined file deletions of the table flushed up to the snapshot, the commit deletes them
 	void MarkInlinedFileDeletionsFlushed(TableIndex table_id, idx_t flush_snapshot_id);
 	bool InlinedFileDeletionsFlushed(TableIndex table_id);
+	//! Forgets the flushes of a dropped table, whose inlined rows stay for the versions before
+	void ForgetDroppedTable(TableIndex table_id);
 
 	bool ChangesMade() const;
 	//! Whether the transaction holds writes, also the options, expiries, cleanups and flushes that write no snapshot
@@ -677,6 +688,9 @@ private:
 
 	void AlterEntryInternal(DuckLakeTableEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
 	void AlterEntryInternal(DuckLakeViewEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
+	void DropLocalEntry(map<SchemaIndex, unique_ptr<DuckLakeCatalogSet>> &local_entries, SchemaIndex schema_id,
+	                    const Identifier &name);
+	bool ChangedConfigOptions() const;
 	map<SchemaIndex, unique_ptr<DuckLakeCatalogSet>> &GetNewMacroMap(CatalogType type) const;
 	optional_ptr<map<SchemaIndex, unique_ptr<DuckLakeCatalogSet>>> GetLocalEntryMap(CatalogType type) const;
 
@@ -713,8 +727,11 @@ private:
 	mutex next_column_id_lock;
 	//! A statement drops files while scans and file listings check which files are dropped
 	mutable mutex dropped_files_lock;
-	//! The statements of the connections that share the transaction read and change its rows at the same time
-	mutex change_lock;
+	//! The statements of the connections that share the transaction read and change it at the same time
+	std::recursive_mutex change_lock;
+	mutable std::recursive_mutex entries_lock;
+	//! The entries that the transaction dropped, a running statement can still use them
+	vector<unique_ptr<CatalogEntry>> dropped_entries;
 	bool was_shared = false;
 	map<connection_t, DuckLakeRunningStatement> running_statements;
 	identifier_set_t tables_read_by_flush;
@@ -741,7 +758,7 @@ private:
 	unique_ptr<DuckLakeSnapshot> snapshot;
 	//! The snapshot written by the commit of this transaction
 	DuckLakeSnapshot committed_snapshot;
-	idx_t local_catalog_id;
+	atomic<idx_t> local_catalog_id;
 	//! Set when this transaction inlines into a table that does not yet have an inlined-data table
 	atomic<bool> requires_new_inlined_table {false};
 	//! Schema cache entries referenced by this transaction's catalog entries. These pins keep transaction-local

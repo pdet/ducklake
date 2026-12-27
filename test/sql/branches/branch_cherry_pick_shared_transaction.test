@@ -166,5 +166,42 @@ SELECT count(*), count(delete_file) FROM ducklake_list_files('lake', 't')
 ----
 1	1
 
+# a table that a shared transaction created and dropped is no change beside the merge of a branch
+statement ok
+CALL ducklake_create_branch('lake', 'next')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS next (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'next', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO next.t VALUES (5)
+
+statement ok
+DETACH next
+
+statement ok
+BEGIN
+
+statement ok
+SELECT share_transaction()
+
+statement ok
+CREATE TABLE lake.dropped AS SELECT 1 AS id
+
+statement ok
+DROP TABLE lake.dropped
+
+statement ok
+CALL ducklake_merge_branch('lake', 'next')
+
+statement ok
+COMMIT
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1, 2, 5]
+
 statement ok
 DETACH lake

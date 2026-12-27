@@ -331,7 +331,8 @@ TableFunction DuckLakeTableEntry::GetScanFunction(ClientContext &context, unique
 		// a scan lists the files of its transaction at its bind and the deletes at its start, a pick writes between
 		transaction.BindWithoutPick(context, "a scan of a table of the same DuckLake");
 	}
-	if (!lookup_info.GetAtClause() && transaction.IsRenamed(*this)) {
+	// another connection of a shared transaction can rename or drop the table that this statement found
+	if (!lookup_info.GetAtClause() && !context.transaction.IsInSharedTransaction() && transaction.IsRenamed(*this)) {
 		auto local_entry = transaction.GetTransactionLocalEntry(CatalogType::TABLE_ENTRY, GetSchemaId(), name);
 		if (!local_entry || local_entry->Cast<DuckLakeTableEntry>().GetTableId() != GetTableId()) {
 			throw BinderException("Table with name %s does not exist", name);
@@ -355,7 +356,7 @@ TableFunction DuckLakeTableEntry::GetScanFunctionById(ClientContext &context, un
 	auto function_info = DuckLakeFunctionInfo::Create(*this, transaction, snapshot);
 	function_info->include_local_changes = !lookup_info.GetAtClause();
 	function.function_info = std::move(function_info);
-	if (!lookup_info.GetAtClause() && transaction.IsDeleted(*this)) {
+	if (!lookup_info.GetAtClause() && !context.transaction.IsInSharedTransaction() && transaction.IsDeleted(*this)) {
 		throw BinderException("Table with name %s does not exist", name);
 	}
 
@@ -1493,10 +1494,13 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	auto options = ParseTableOptions(context, ducklake_catalog, info.table_options, GetColumns(), GetFieldData(),
 	                                 GetPartitionData().get(), name);
 	if (duckdb::IsTransactionLocal(GetTableId())) {
+		auto create_info = GetInfo();
+		auto &table_info = create_info->Cast<CreateTableInfo>();
+		auto result = make_uniq<DuckLakeTableEntry>(*this, table_info, LocalChangeType::SET_OPTIONS);
 		for (auto &entry : options) {
-			table_options[entry.first] = entry.second;
+			result->table_options[entry.first] = entry.second;
 		}
-		return nullptr;
+		return std::move(result);
 	}
 	for (auto &entry : options) {
 		DuckLakeConfigOption config_option;
@@ -1522,10 +1526,13 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 		options.push_back(std::move(option));
 	}
 	if (duckdb::IsTransactionLocal(GetTableId())) {
+		auto create_info = GetInfo();
+		auto &table_info = create_info->Cast<CreateTableInfo>();
+		auto result = make_uniq<DuckLakeTableEntry>(*this, table_info, LocalChangeType::SET_OPTIONS);
 		for (auto &option : options) {
-			table_options.erase(option);
+			result->table_options.erase(option);
 		}
-		return nullptr;
+		return std::move(result);
 	}
 	for (auto &option : options) {
 		DuckLakeConfigOption config_option;

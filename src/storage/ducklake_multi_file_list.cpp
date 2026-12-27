@@ -869,9 +869,9 @@ void DuckLakeMultiFileList::ReloadLocalChanges(ClientContext &context) const {
 	lock_guard<mutex> l(file_lock);
 	auto current_files = transaction->GetTransactionLocalFiles(read_info.table_id);
 	auto current_data = transaction->GetTransactionLocalInlinedData(context, read_info.table_id);
-	// rows of another layout do not fit the plan, a change can come until they are copied
-	if (transaction->GetLayoutChanges(read_info.table_id) != read_info.table.GetLayoutChanges()) {
-		throw TransactionException("The table was altered concurrently by a connection sharing the transaction");
+	if (current_data || !current_files.empty()) {
+		// the rows of the transaction can have another layout than the plan
+		transaction->VerifyColumns(read_info.table);
 	}
 	transaction_local_files = std::move(current_files);
 	transaction_local_data = std::move(current_data);

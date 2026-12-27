@@ -50,6 +50,8 @@ unique_ptr<GlobalTableFunctionState> DuckLakeOptionsInit(ClientContext &context,
 	auto &metadata_manager = transaction.GetMetadataManager();
 
 	auto result = make_uniq<DuckLakeRunOnceState>();
+	// a REST catalog reads the options that the transaction changed from its requests
+	auto change_guard = transaction.LockChanges(context);
 	auto metadata = metadata_manager.LoadDuckLake();
 
 	// Global options

@@ -1174,6 +1174,7 @@ static void DuckLakeAddDataFilesExecute(ClientContext &context, TableFunctionInp
 	auto files_to_add = processor.AddFiles(bind_data.paths);
 	auto change_guard = transaction.LockChanges(context, bind_data.table.GetTableId());
 	transaction.AppendFiles(bind_data.table.GetTableId(), std::move(files_to_add));
+	transaction.VerifyColumns(bind_data.table);
 }
 
 TableFunctionSet DuckLakeAddDataFilesFunction::GetFunctions() {

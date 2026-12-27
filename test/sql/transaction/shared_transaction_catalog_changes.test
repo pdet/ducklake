@@ -1,0 +1,326 @@
+# name: test/sql/transaction/shared_transaction_catalog_changes.test
+# description: The changes that the connections of one shared transaction make to the catalog all count
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DUCKLAKE_VERSION '1.1')
+
+statement ok
+BEGIN
+
+loop threadid 0 8
+
+loop r 0 20
+
+statement ok
+CREATE TABLE lake.old_{threadid}{r} (i INTEGER)
+
+statement ok
+CREATE TABLE lake.dropped_{threadid}{r} (i INTEGER)
+
+statement ok
+CREATE VIEW lake.old_view_{threadid}{r} AS SELECT 1 AS i
+
+endloop
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+SET VARIABLE txid = [share_transaction()]
+
+foreach txid <variable:txid>
+
+concurrentloop threadid 0 8
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+loop r 0 20
+
+statement ok
+CREATE TABLE lake.new_{threadid}{r} (i INTEGER)
+
+statement ok
+ALTER TABLE lake.new_{threadid}{r} ADD COLUMN k INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE lake.new_{threadid}{r} SET (write_deletion_vectors = true)
+
+statement ok
+CREATE TABLE IF NOT EXISTS lake.s.copy_{threadid}{r} AS SELECT 1 AS i
+
+statement ok
+CREATE OR REPLACE TABLE lake.s.copy_{threadid}{r} AS SELECT {threadid}{r} AS i
+
+statement ok
+CREATE VIEW lake.s.view_{threadid}{r} AS SELECT i FROM lake.s.copy_{threadid}{r}
+
+statement ok
+CREATE MACRO lake.s.scalar_{threadid}{r}(a) AS a + {r}
+
+statement ok
+CREATE MACRO lake.s.rows_{threadid}{r}(a) AS TABLE SELECT a + {r} AS i
+
+statement ok
+CREATE SCHEMA lake.s.nested_{threadid}{r}
+
+statement ok
+ALTER TABLE lake.old_{threadid}{r} RENAME TO renamed_{threadid}{r}
+
+statement ok
+COMMENT ON TABLE lake.renamed_{threadid}{r} IS 'comment'
+
+statement ok
+COMMENT ON COLUMN lake.renamed_{threadid}{r}.i IS 'comment'
+
+statement ok
+ALTER TABLE lake.renamed_{threadid}{r} SET PARTITIONED BY (i)
+
+statement ok
+ALTER TABLE lake.renamed_{threadid}{r} SET SORTED BY (i)
+
+statement ok
+CALL lake.set_option('target_file_size', '10MB', table_name => 'renamed_{threadid}{r}')
+
+statement ok
+COMMENT ON COLUMN lake.old_view_{threadid}{r}.i IS 'comment'
+
+statement ok
+ALTER VIEW lake.old_view_{threadid}{r} RENAME TO renamed_view_{threadid}{r}
+
+statement ok
+DROP TABLE lake.dropped_{threadid}{r}
+
+endloop
+
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+foreach state inside committed attached
+
+onlyif state=committed
+statement ok
+COMMIT
+
+onlyif state=attached
+statement ok
+DETACH lake
+
+onlyif state=attached
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DUCKLAKE_VERSION '1.1')
+
+query IIII
+SELECT split_part(table_name, '_', 1) AS kind, count(*), sum(column_count), count(comment)
+FROM duckdb_tables() WHERE database_name = 'lake' GROUP BY kind ORDER BY kind
+----
+copy	160	160	0
+new	160	320	0
+renamed	160	160	160
+
+query II
+SELECT split_part(view_name, '_', 1) AS kind, count(*) FROM duckdb_views() WHERE database_name = 'lake' GROUP BY kind ORDER BY kind
+----
+renamed	160
+view	160
+
+query II
+SELECT function_type, count(*) FROM duckdb_functions() WHERE database_name = 'lake' AND schema_name = 's' GROUP BY function_type ORDER BY function_type
+----
+macro	160
+table_macro	160
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'lake' AND schema_name LIKE 'nested%'
+----
+160
+
+query I
+SELECT count(*) FROM duckdb_columns() WHERE database_name = 'lake' AND comment = 'comment'
+----
+320
+
+query I
+SELECT count(*) FROM ducklake_options('lake') WHERE option_name = 'target_file_size'
+----
+160
+
+loop threadid 0 8
+
+query III
+SELECT i = {threadid}4, lake.s.scalar_{threadid}4(1), (SELECT i FROM lake.s.rows_{threadid}4(2)) FROM lake.s.view_{threadid}4
+----
+true	5	6
+
+endloop
+
+endloop
+
+# the keys and options of the tables
+foreach key partition sort
+
+query I
+SELECT count(DISTINCT table_id) FROM __ducklake_metadata_lake.ducklake_{key}_info
+----
+160
+
+endloop
+
+query I
+SELECT count(*) FROM ducklake_options('lake') WHERE option_name = 'write_deletion_vectors'
+----
+160
+
+query II
+SELECT entry.key, len(entry.value)
+FROM (SELECT unnest(map_entries(changes)) AS entry FROM (FROM ducklake_snapshots('lake') ORDER BY snapshot_id DESC LIMIT 1))
+WHERE NOT contains(entry.key, 'insert') ORDER BY ALL
+----
+scalar_macros_created	160
+schemas_created	161
+table_macros_created	160
+tables_altered	320
+tables_created	480
+tables_dropped	160
+views_altered	160
+views_created	320
+
+# a comment on a view over a flush and the binding of the view by another connection do not wait for each other
+statement ok
+CREATE VIEW lake.flushes AS SELECT rows_flushed
+FROM range(CASE WHEN sleep_ms(300) IS NULL THEN 1 ELSE 1 END), ducklake_flush_inlined_data('lake', table_name => 'new_00')
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.first (i INTEGER)
+
+statement ok
+SET VARIABLE txid = [share_transaction()]
+
+foreach txid <variable:txid>
+
+concurrentloop threadid 0 2
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+onlyif threadid=0
+statement ok
+COMMENT ON COLUMN lake.flushes.rows_flushed IS 'comment'
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(100)
+
+# the view is not bound anymore behind a change of the catalog
+onlyif threadid=1
+statement ok
+CREATE TABLE lake.second (i INTEGER)
+
+onlyif threadid=1
+statement ok
+FROM pragma_table_info('lake.flushes')
+
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+statement ok
+COMMIT
+
+query I
+SELECT comment FROM duckdb_columns() WHERE database_name = 'lake' AND table_name = 'flushes'
+----
+comment
+
+# a table is changed and dropped behind its flush or while the flush runs, the version before keeps its rows
+foreach scene flushed flush
+
+statement ok
+CREATE TABLE lake.t (i INTEGER) WITH (data_inlining_row_limit = 10)
+
+# the flush sorts by a key that takes a while
+statement ok
+ALTER TABLE lake.t SET SORTED BY (levenshtein(repeat('ab', 5000), repeat('ba', 5000 + i)) ASC)
+
+statement ok
+INSERT INTO lake.t SELECT i FROM range(5) t(i)
+
+statement ok
+BEGIN
+
+statement ok
+SET VARIABLE filled = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+
+onlyif scene=flushed
+statement ok
+CALL ducklake_flush_inlined_data('lake', schema_name => 'main')
+
+statement ok
+SET VARIABLE txid = [share_transaction()]
+
+foreach txid <variable:txid>
+
+concurrentloop threadid 0 2
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+onlyif scene=flush&&threadid=0
+statement ok
+CALL ducklake_flush_inlined_data('lake', schema_name => 'main')
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(100)
+
+onlyif threadid=1
+statement ok
+COMMENT ON TABLE lake.t IS 'comment'
+
+onlyif threadid=1
+statement ok
+DROP TABLE lake.t
+
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+statement ok
+COMMIT
+
+query I
+SELECT sum(i) FROM lake.t AT (VERSION => getvariable('filled'))
+----
+10
+
+endloop

@@ -3887,6 +3887,9 @@ void DuckLakeTransactionState::GetNewTableInfo(DuckLakeCommitState &commit_state
 			transaction_changes.altered_tables.insert(table_id);
 			break;
 		}
+		case LocalChangeType::SET_OPTIONS:
+			// written with the created table
+			break;
 		case LocalChangeType::SET_COMMENT: {
 			comment_remaining--;
 			if (comment_remaining > 0) {

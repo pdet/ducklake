@@ -463,6 +463,8 @@ optional_ptr<CatalogEntry> DuckLakeCatalog::CreateSchema(CatalogTransaction tran
 
 optional_ptr<CatalogEntry> DuckLakeCatalog::CreateSchemaExtended(CatalogTransaction transaction, CreateSchemaInfo &info,
                                                                  string schema_uuid, string schema_data_path) {
+	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
+	auto change_guard = duck_transaction.LockChanges(transaction.GetContext());
 	auto &schema_name = info.SchemaName();
 	optional_ptr<DuckLakeSchemaEntry> parent;
 	if (info.IsNested()) {
@@ -473,6 +475,9 @@ optional_ptr<CatalogEntry> DuckLakeCatalog::CreateSchemaExtended(CatalogTransact
 		              ->Cast<DuckLakeSchemaEntry>();
 	}
 	EntryLookupInfo lookup(CatalogType::SCHEMA_ENTRY, info.GetQualifiedName().Parent());
+	// the schemas are loaded before the entries are locked
+	GetSchemaForSnapshot(duck_transaction, duck_transaction.GetSnapshot());
+	auto entries_guard = duck_transaction.LockEntries();
 	if (LookupSchema(transaction, lookup, OnEntryNotFound::RETURN_NULL)) {
 		if (!info.ShouldReplaceOnConflict()) {
 			return nullptr;
@@ -482,7 +487,6 @@ optional_ptr<CatalogEntry> DuckLakeCatalog::CreateSchemaExtended(CatalogTransact
 		drop_info.SetQualifiedName(lookup.GetQualifiedName());
 		DropSchema(transaction.GetContext(), drop_info);
 	}
-	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
 	//! get a local table-id
 	auto schema_id = SchemaIndex(duck_transaction.GetLocalCatalogId());
 	if (schema_uuid.empty()) {
@@ -510,13 +514,15 @@ ErrorData DuckLakeCatalog::SupportsCreateTable(BoundCreateTableInfo &info) {
 void DuckLakeCatalog::DropSchema(ClientContext &context, DropInfo &info) {
 	EntryLookupInfo schema_lookup(CatalogType::SCHEMA_ENTRY, info.GetQualifiedName());
 	auto transaction = GetCatalogTransaction(context);
+	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
+	auto change_guard = duck_transaction.LockChanges(context);
 	auto schema = LookupSchema(transaction, schema_lookup, info.if_not_found);
 	if (!schema) {
 		return;
 	}
 	auto &ducklake_schema = schema->Cast<DuckLakeSchemaEntry>();
 	ducklake_schema.TryDropSchema(transaction, info.cascade);
-	transaction.transaction->Cast<DuckLakeTransaction>().DropEntry(context, *schema);
+	duck_transaction.DropEntry(context, *schema);
 }
 
 void DuckLakeCatalog::ScanSchemas(ClientContext &context, std::function<void(SchemaCatalogEntry &)> callback) {
@@ -528,6 +534,9 @@ void DuckLakeCatalog::ScanSchemas(ClientContext &context, std::function<void(Sch
 	}
 	auto transaction = GetCatalogTransaction(context);
 	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
+	auto snapshot = duck_transaction.GetSnapshot();
+	auto &schemas = GetSchemaForSnapshot(duck_transaction, snapshot);
+	auto entries_guard = duck_transaction.LockEntries();
 	auto set = duck_transaction.GetTransactionLocalSchemas();
 	if (set) {
 		for (auto &entry : set->GetEntries()) {
@@ -538,8 +547,6 @@ void DuckLakeCatalog::ScanSchemas(ClientContext &context, std::function<void(Sch
 			schema_entry.ScanSchemaTree(transaction, callback);
 		}
 	}
-	auto snapshot = duck_transaction.GetSnapshot();
-	auto &schemas = GetSchemaForSnapshot(duck_transaction, snapshot);
 	for (auto &schema : schemas.GetEntries()) {
 		auto &schema_entry = schema.second->Cast<DuckLakeSchemaEntry>();
 		if (duck_transaction.IsDeleted(schema_entry)) {

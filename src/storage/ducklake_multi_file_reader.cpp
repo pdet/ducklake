@@ -316,7 +316,7 @@ DuckLakeMultiFileReader::InitializeGlobalState(ClientContext &context, const Mul
                                                const vector<ColumnIndex> &global_column_ids) {
 	auto &ducklake_list = file_list.Cast<DuckLakeMultiFileList>();
 	auto transaction = read_info.GetTransaction();
-	unique_lock<mutex> change_guard;
+	unique_lock<std::recursive_mutex> change_guard;
 	if (context.transaction.IsInSharedTransaction()) {
 		// a statement of another connection ends rows and adds their new versions in one step
 		change_guard = transaction->LockChanges(context);

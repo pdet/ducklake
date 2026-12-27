@@ -787,6 +787,9 @@ void DuckLakeDelete::FinishPart(ClientContext &context, optional_ptr<DuckLakeIns
 	auto change_guard = transaction.LockChanges(context, table.GetTableId(), has_replaced_rows);
 	for (auto &entry : delete_map->finished_inserts) {
 		auto &insert = entry.get();
+		if (insert.inlined_data || !insert.written_files.empty()) {
+			transaction.VerifyColumns(table);
+		}
 		transaction.AppendFiles(table.GetTableId(), std::move(insert.written_files));
 		if (insert.inlined_data) {
 			transaction.AppendInlinedData(context, table.GetTableId(), std::move(insert.inlined_data));

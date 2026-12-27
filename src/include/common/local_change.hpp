@@ -27,7 +27,8 @@ enum class LocalChangeType {
 	REMOVE_COLUMN,
 	CHANGE_COLUMN_TYPE,
 	SET_DEFAULT,
-	SET_SORT_KEY
+	SET_SORT_KEY,
+	SET_OPTIONS
 };
 
 struct LocalChange {

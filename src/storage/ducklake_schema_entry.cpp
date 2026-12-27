@@ -77,6 +77,12 @@ unique_ptr<CreateInfo> DuckLakeSchemaEntry::GetInfo() const {
 
 bool DuckLakeSchemaEntry::HandleCreateConflict(CatalogTransaction transaction, CatalogType catalog_type,
                                                const Identifier &entry_name, CreateInfo &info) {
+	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
+	if (duck_transaction.IsDeleted(*this) ||
+	    (schema_id.IsTransactionLocal() && !duck_transaction.GetLocalEntryById(schema_id))) {
+		// another connection of the transaction dropped the schema
+		throw CatalogException::MissingEntry(CatalogType::SCHEMA_ENTRY, name, string());
+	}
 	auto existing_entry = GetEntry(transaction, catalog_type, entry_name);
 	if (!existing_entry) {
 		// no conflict
@@ -115,7 +121,10 @@ DuckLakeSchemaEntry::CreateTableExtended(CatalogTransaction transaction, BoundCr
                                          unique_ptr<DuckLakeSort> prebuilt_sort_data,
                                          map<string, string> prebuilt_table_options, vector<Value> initial_defaults) {
 	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
+	auto change_guard = duck_transaction.LockChanges(transaction.GetContext());
 	auto &base_info = info.Base();
+	// a lookup finds the replaced or the new entry
+	auto entries_guard = duck_transaction.LockEntries();
 	// check if we have an existing entry with this name
 	if (!HandleCreateConflict(transaction, CatalogType::TABLE_ENTRY, base_info.GetTableName(), base_info)) {
 		return nullptr;
@@ -190,6 +199,8 @@ bool DuckLakeSchemaEntry::CatalogTypeIsSupported(CatalogType type) {
 
 optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateFunction(CatalogTransaction transaction,
                                                                CreateFunctionInfo &info) {
+	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
+	auto change_guard = duck_transaction.LockChanges(transaction.GetContext());
 	auto &create_macro_info = info.Cast<CreateMacroInfo>();
 	auto &ducklake_catalog = ParentCatalog().Cast<DuckLakeCatalog>();
 	auto version = ducklake_catalog.GetDuckLakeVersion();
@@ -226,11 +237,11 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateFunction(CatalogTransactio
 		}
 	}
 	auto macro_entry = MacroCatalogEntry::Create(ParentCatalog(), *this, create_macro_info);
+	auto entries_guard = duck_transaction.LockEntries();
 	// We check if there is a conflict, as multi-macro implementations are only supported if they do not exist yet
 	if (!HandleCreateConflict(transaction, info.type, info.GetFunctionName(), info)) {
 		return nullptr;
 	}
-	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
 	auto result = macro_entry.get();
 	duck_transaction.CreateEntry(std::move(macro_entry));
 	duck_transaction.GetMetadataManager().OnCreateMacro(result->Cast<MacroCatalogEntry>());
@@ -342,11 +353,13 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateViewExtended(CatalogTransa
 			}
 		}
 	}
+	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
+	auto change_guard = duck_transaction.LockChanges(transaction.GetContext());
+	auto entries_guard = duck_transaction.LockEntries();
 	// check if we have an existing entry with this name
 	if (!HandleCreateConflict(transaction, CatalogType::VIEW_ENTRY, info.GetViewName(), info)) {
 		return nullptr;
 	}
-	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
 	// get a local view-id
 	auto view_id = TableIndex(duck_transaction.GetLocalCatalogId());
 	if (view_uuid.empty()) {
@@ -380,7 +393,14 @@ template <class T>
 bool TryAlterAs(DuckLakeSchemaEntry &schema, CatalogTransaction catalog_transaction, AlterInfo &info) {
 	auto &old_name = info.GetQualifiedName().Name();
 	optional_ptr<CatalogEntry> entry = schema.GetEntry(catalog_transaction, T::Type, old_name);
-	if (!entry || entry->type != T::Type) {
+	if (!entry) {
+		// another connection of the transaction dropped or renamed it
+		if (info.if_not_found == OnEntryNotFound::RETURN_NULL) {
+			return true;
+		}
+		throw CatalogException::MissingEntry(T::Type, old_name, string());
+	}
+	if (entry->type != T::Type) {
 		return false;
 	}
 	auto &context = catalog_transaction.GetContext();
@@ -408,6 +428,8 @@ void AlterAs(DuckLakeSchemaEntry &schema, CatalogTransaction catalog_transaction
 } // namespace
 
 void DuckLakeSchemaEntry::Alter(CatalogTransaction catalog_transaction, AlterInfo &info) {
+	auto &transaction = catalog_transaction.transaction->Cast<DuckLakeTransaction>();
+	auto change_guard = transaction.LockChanges(catalog_transaction.GetContext());
 	switch (info.type) {
 	case AlterType::ALTER_TABLE:
 		return AlterAs<DuckLakeTableEntry>(*this, catalog_transaction, info, NOT_A_TABLE_MESSAGE);
@@ -450,6 +472,7 @@ void DuckLakeSchemaEntry::Scan(ClientContext &context, CatalogType type,
 		return;
 	}
 	auto &duck_transaction = DuckLakeTransaction::Get(context, ParentCatalog());
+	auto entries_guard = duck_transaction.LockEntries();
 	if (type == CatalogType::SCHEMA_ENTRY) {
 		for (auto &child : duck_transaction.GetTransactionLocalChildSchemas(*this)) {
 			callback(child.get());
@@ -568,17 +591,18 @@ void DuckLakeSchemaEntry::DropEntry(ClientContext &context, DropInfo &info) {
 }
 
 void DuckLakeSchemaEntry::DropEntry(ClientContext &context, DropInfo &info, bool replacing) {
+	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	auto change_guard = transaction.LockChanges(context);
 	if (info.cascade) {
 		throw NotImplementedException("Cascade Drop not supported in DuckLake");
 	}
 	auto catalog_entry = GetEntry(GetCatalogTransaction(context), info.type, info.GetQualifiedName().Name());
 	if (!catalog_entry) {
-		// LCOV_EXCL_START
+		// another connection of the transaction dropped or renamed it
 		if (info.if_not_found == OnEntryNotFound::RETURN_NULL) {
 			return;
 		}
-		throw InternalException("Failed to drop entry %s - could not find entry", info.GetQualifiedName().Name());
-		// LCOV_EXCL_STOP
+		throw CatalogException::MissingEntry(info.type, info.GetQualifiedName().Name(), string());
 	}
 	if (catalog_entry->type != info.type) {
 		throw CatalogException("Existing object %s is of type %s, trying to drop type %s", catalog_entry->name,
@@ -588,7 +612,6 @@ void DuckLakeSchemaEntry::DropEntry(ClientContext &context, DropInfo &info, bool
 	if (info.type == CatalogType::MACRO_ENTRY && !replacing) {
 		ThrowIfTableCallsMacro(context, catalog, identifier_set_t {Identifier(catalog_entry->name)});
 	}
-	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	transaction.DropEntry(context, *catalog_entry);
 }
 
@@ -606,6 +629,7 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::LookupEntry(CatalogTransaction t
 		return nullptr;
 	}
 	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
+	auto entries_guard = duck_transaction.LockEntries();
 	auto at_clause = lookup_info.GetAtClause();
 	if (!at_clause) {
 		auto transaction_entry = catalog_type == CatalogType::SCHEMA_ENTRY

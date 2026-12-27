@@ -95,6 +95,10 @@ unique_ptr<GlobalSinkState> DuckLakeInsert::GetGlobalSinkState(ClientContext &co
 		auto created =
 		    ducklake_schema.CreateTableExtended(transaction, *info, table_uuid, table_data_path,
 		                                        std::move(partition_clone), std::move(sort_clone), ctas_table_options);
+		if (!created) {
+			// another connection of the transaction took the name since the plan
+			throw TransactionException("Catalog write-write conflict on create with %s", info->Base().GetTableName());
+		}
 		table_ptr = &created->Cast<DuckLakeTableEntry>();
 	} else {
 		// INSERT INTO
@@ -335,7 +339,11 @@ SinkFinalizeType DuckLakeInsert::Finalize(Pipeline &pipeline, Event &event, Clie
 		delete_op->FinishPart(context, global_state);
 	} else {
 		auto change_guard = transaction.LockChanges(context, global_state.table.GetTableId());
+		bool adds_rows = !global_state.written_files.empty();
 		transaction.AppendFiles(global_state.table.GetTableId(), std::move(global_state.written_files));
+		if (adds_rows) {
+			transaction.VerifyColumns(global_state.table);
+		}
 		if (reads_table) {
 			transaction.VerifyReads(context);
 		}

@@ -1,0 +1,557 @@
+# name: test/sql/transaction/shared_transaction_catalog_conflicts.test
+# description: A connection of a shared transaction changes an object that another connection uses or changes
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+# the connections take turns, each one counts the steps up and waits until the other one reached the given step
+statement ok
+CREATE TEMP SEQUENCE steps
+
+statement ok
+CREATE TEMP MACRO turn(step) AS CASE WHEN nextval('steps') > 0 THEN list_reduce(range(3000), lambda a, b:
+    CASE WHEN currval('steps') >= step THEN 1 WHEN sleep_ms(10) IS NULL THEN 0 END) = 1 END
+
+# a table is dropped while another connection fills or reads it, its rows and its files go with it
+foreach scene create replace replaced insert select
+
+statement ok
+CREATE OR REPLACE TEMP SEQUENCE steps
+
+statement ok
+BEGIN
+
+# a data file and an inlined row of the transaction
+statement ok
+CREATE TABLE lake.t AS SELECT i FROM range(20) t(i)
+
+statement ok
+INSERT INTO lake.t VALUES (20)
+
+statement ok
+SET VARIABLE txid = [share_transaction()]
+
+foreach txid <variable:txid>
+
+concurrentloop threadid 0 2
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+onlyif threadid=1
+statement ok
+SELECT turn(2)
+
+onlyif scene=create&&threadid=0
+statement ok
+CREATE TABLE lake.x AS SELECT i FROM range(20) t(i) WHERE i > 0 OR turn(3)
+
+onlyif scene=create&&threadid=1
+statement ok
+DROP TABLE lake.x
+
+onlyif scene=replace&&threadid=0
+statement ok
+CREATE OR REPLACE TABLE lake.t AS SELECT i FROM range(20) t(i) WHERE i > 0 OR turn(3)
+
+onlyif scene=replaced&&threadid=0
+statement ok
+CREATE TABLE lake.x AS SELECT i FROM range(5) t(i) WHERE i > 0 OR turn(3)
+
+onlyif scene=replaced&&threadid=1
+statement ok
+CREATE OR REPLACE TABLE lake.x (a INTEGER)
+
+onlyif scene=insert&&threadid=0
+statement ok
+INSERT INTO lake.t SELECT i FROM range(20) t(i) WHERE i > 0 OR turn(3)
+
+# the scan starts behind the DROP
+onlyif scene=select&&threadid=0
+query II
+SELECT count(*), sum(i) FROM lake.t WHERE i >= (SELECT min(i) FROM range(1) t(i) WHERE turn(3))
+----
+21	210
+
+onlyif threadid=1
+statement ok
+DROP TABLE lake.t
+
+onlyif threadid=1
+statement ok
+SELECT nextval('steps')
+
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+onlyif scene=replaced
+query I
+SELECT count(a) FROM lake.x
+----
+0
+
+statement ok
+DROP TABLE IF EXISTS lake.x
+
+statement ok
+COMMIT
+
+query III
+SELECT (SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake'),
+       (SELECT count(*) FROM ducklake_snapshots('lake')),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0	1	0
+
+endloop
+
+# the columns change while a statement that was planned before adds rows, which is refused, or deletes some
+statement ok
+COPY (SELECT i::INTEGER AS i, i::FLOAT AS j FROM range(5) t(i)) TO '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet'
+
+foreach change add_column drop_column set_not_null set_data_type
+
+foreach statement insert inline add_files update delete
+
+statement ok
+CREATE OR REPLACE TEMP SEQUENCE steps
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, j FLOAT)
+
+statement ok
+INSERT INTO lake.t SELECT i, i FROM range(5) t(i)
+
+statement ok
+SET VARIABLE txid = [share_transaction()]
+
+foreach txid <variable:txid>
+
+concurrentloop threadid 0 2
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+onlyif threadid=1
+statement ok
+SELECT turn(2)
+
+# its file has no statistics of an added column
+onlyif statement=insert&&threadid=0
+statement error
+INSERT INTO lake.t SELECT i, NULL FROM range(20) t(i) WHERE i > 0 OR turn(3)
+----
+The table was altered concurrently by a connection sharing the transaction
+
+# its rows would turn 0.1 into 0.10000000149011612
+onlyif statement=inline&&threadid=0
+statement error
+INSERT INTO lake.t SELECT i, 0.1 FROM range(5) t(i) WHERE i > 0 OR turn(3)
+----
+The table was altered concurrently by a connection sharing the transaction
+
+onlyif statement=add_files&&threadid=0
+statement error
+FROM ducklake_add_data_files('lake', 't', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet') WHERE (SELECT turn(3))
+----
+The table was altered concurrently by a connection sharing the transaction
+
+onlyif statement=update&&threadid=0
+statement error
+UPDATE lake.t SET j = NULL WHERE i > 0 OR turn(3)
+----
+The table was altered concurrently by a connection sharing the transaction
+
+onlyif statement=delete&&threadid=0
+query I
+DELETE FROM lake.t WHERE i > 1 AND (i > 2 OR turn(3))
+----
+3
+
+onlyif change=add_column&&threadid=1
+statement ok
+ALTER TABLE lake.t ADD COLUMN k INTEGER DEFAULT 7
+
+onlyif change=add_column&&threadid=1
+statement ok
+INSERT INTO lake.t VALUES (100, 100, 100)
+
+onlyif change=drop_column&&threadid=1
+statement ok
+ALTER TABLE lake.t DROP COLUMN j
+
+onlyif change=drop_column&&threadid=1
+statement ok
+INSERT INTO lake.t VALUES (100)
+
+onlyif change=set_not_null&&threadid=1
+statement ok
+ALTER TABLE lake.t ALTER COLUMN j SET NOT NULL
+
+onlyif change=set_data_type&&threadid=1
+statement ok
+ALTER TABLE lake.t ALTER COLUMN j SET DATA TYPE DOUBLE
+
+onlyif change<>add_column&&change<>drop_column&&threadid=1
+statement ok
+INSERT INTO lake.t VALUES (100, 100)
+
+onlyif threadid=1
+statement ok
+SELECT nextval('steps')
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+onlyif statement=delete&&threadid=0
+statement ok
+COMMIT
+
+# a refused statement ends the transaction of all
+onlyif statement<>delete&&threadid=0
+statement ok
+ROLLBACK
+
+endloop
+
+endloop
+
+onlyif statement=delete
+statement ok
+COMMIT
+
+onlyif statement=delete
+query II
+SELECT count(*), sum(i) FROM lake.t WHERE i < 100
+----
+2	1
+
+onlyif statement=delete&&change=add_column
+query I
+SELECT count(*) FROM lake.t WHERE k = 7
+----
+2
+
+onlyif statement=delete
+statement ok
+DROP TABLE lake.t
+
+onlyif statement<>delete
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+endloop
+
+endloop
+
+# the optimizer copies the scan of a CTE that is read twice, the copy looks the table up by its name again
+foreach change table view
+
+statement ok
+CREATE OR REPLACE TEMP SEQUENCE steps
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.t AS SELECT 100 AS j, 1 AS i FROM range(5)
+
+statement ok
+SET VARIABLE txid = [share_transaction()]
+
+foreach txid <variable:txid>
+
+concurrentloop threadid 0 2
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+statement ok
+SET current_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+SELECT turn(2)
+
+# the list is reduced behind the plan of the scan and before its copy
+onlyif threadid=0
+statement maybe
+WITH c AS NOT MATERIALIZED (SELECT i FROM lake.t)
+SELECT CASE WHEN sum(i) = 10 THEN 1 ELSE error('wrong rows') END FROM (FROM c UNION ALL FROM c)
+WHERE list_reduce(range(200000), lambda a, b: a + b) > 0
+----
+<REGEX>:.*(The table was altered concurrently by a connection sharing the transaction|does not exist).*
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(30)
+
+onlyif change=table&&threadid=1
+statement ok
+CREATE OR REPLACE TABLE lake.t AS SELECT 1 AS i, 100 AS j FROM range(5)
+
+onlyif change=view&&threadid=1
+statement ok
+DROP TABLE lake.t
+
+onlyif change=view&&threadid=1
+statement ok
+CREATE VIEW lake.t AS SELECT 1 AS i FROM range(5)
+
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+statement ok
+ROLLBACK
+
+endloop
+
+# a scan that starts behind a column change and the DROP of its table reads the committed rows
+statement ok
+CREATE OR REPLACE TEMP SEQUENCE steps
+
+statement ok
+CREATE TABLE lake.t AS SELECT i FROM range(5) t(i)
+
+statement ok
+BEGIN
+
+statement ok
+SET VARIABLE txid = [share_transaction()]
+
+foreach txid <variable:txid>
+
+concurrentloop threadid 0 2
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+onlyif threadid=0
+query I
+SELECT sum(i) FROM lake.t WHERE i >= (SELECT min(i) FROM range(1) t(i) WHERE turn(3))
+----
+10
+
+onlyif threadid=1
+statement ok
+SELECT turn(2)
+
+onlyif threadid=1
+statement ok
+ALTER TABLE lake.t ADD COLUMN k INTEGER
+
+onlyif threadid=1
+statement ok
+DROP TABLE lake.t
+
+onlyif threadid=1
+statement ok
+SELECT nextval('steps')
+
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+statement ok
+COMMIT
+
+# the name of a CREATE TABLE IF NOT EXISTS AS is taken behind its plan
+loop r 0 20
+
+statement ok
+CREATE OR REPLACE TEMP SEQUENCE steps
+
+statement ok
+BEGIN
+
+# the connection that uses the lake first stays until the others have left
+statement ok
+FROM ducklake_snapshots('lake')
+
+statement ok
+SET VARIABLE txid = [share_transaction()]
+
+foreach txid <variable:txid>
+
+concurrentloop threadid 0 4
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+statement ok
+SELECT turn(4)
+
+statement maybe
+CREATE TABLE IF NOT EXISTS lake.copy AS SELECT {threadid} AS i
+----
+<REGEX>:.*(Catalog write-write conflict on create with "?copy|Current transaction is aborted).*
+
+statement maybe
+COMMIT
+----
+<REGEX>:.*aborted.*
+
+endloop
+
+endloop
+
+statement ok
+ROLLBACK
+
+endloop
+
+# a name is taken, changed or dropped by one connection, the others are refused and the transaction goes on
+statement ok
+BEGIN
+
+loop r 0 10
+
+statement ok
+CREATE TABLE lake.altered_{r} (i INTEGER)
+
+statement ok
+CREATE TABLE lake.old_{r} (i INTEGER)
+
+statement ok
+CREATE SCHEMA lake.s_{r}
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+FROM ducklake_snapshots('lake')
+
+statement ok
+SET VARIABLE txid = [share_transaction()]
+
+foreach txid <variable:txid>
+
+concurrentloop threadid 0 8
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+statement ok
+SET current_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+loop r 0 10
+
+statement maybe
+CREATE TABLE lake.new_{r} (i INTEGER)
+----
+already exists
+
+statement maybe
+CREATE VIEW lake.new_{r} AS SELECT 1 AS i
+----
+already exists
+
+statement ok
+ALTER TABLE lake.altered_{r} ADD COLUMN IF NOT EXISTS k INTEGER
+
+statement ok
+ALTER TABLE lake.altered_{r} ADD COLUMN k_{threadid} INTEGER
+
+statement ok
+ALTER TABLE IF EXISTS lake.old_{r} ADD COLUMN IF NOT EXISTS k INTEGER
+
+statement maybe
+ALTER TABLE lake.old_{r} RENAME TO renamed_{r}
+----
+does not exist
+
+statement maybe
+DROP TABLE lake.old_{r}
+----
+does not exist
+
+statement maybe
+CREATE TABLE lake.s_{r}.t_{threadid} (i INTEGER)
+----
+does not exist
+
+onlyif threadid=0
+statement ok
+DROP SCHEMA lake.s_{r} CASCADE
+
+endloop
+
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+foreach state inside committed attached
+
+onlyif state=committed
+statement ok
+COMMIT
+
+onlyif state=attached
+statement ok
+DETACH lake
+
+onlyif state=attached
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+query III
+SELECT split_part(name, '_', 1) AS kind, count(*), count(DISTINCT name)
+FROM (SELECT table_name FROM duckdb_tables() WHERE database_name = 'lake'
+      UNION ALL SELECT view_name FROM duckdb_views() WHERE database_name = 'lake') t(name)
+WHERE kind <> 'renamed' GROUP BY kind ORDER BY kind
+----
+altered	10	10
+new	10	10
+
+query II
+SELECT count(*), count(DISTINCT table_name || column_name) FROM duckdb_columns()
+WHERE database_name = 'lake' AND table_name LIKE 'altered%'
+----
+100	100
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'lake' AND schema_name LIKE 's\_%' ESCAPE '\'
+----
+0
+
+query I nosort renamed
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'lake' AND table_name LIKE 'renamed%' ORDER BY table_name
+
+endloop

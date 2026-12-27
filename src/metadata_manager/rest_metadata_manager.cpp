@@ -60,7 +60,14 @@ DuckLakeRESTClient &RESTMetadataManager::GetClient() {
 	return transaction.GetCatalog().GetRESTClient();
 }
 
+template <class T>
+T &RESTMetadataManager::AddCatalogRequest() {
+	auto entries_guard = transaction.LockEntries();
+	return AddRequest<T>(catalog_requests);
+}
+
 bool RESTMetadataManager::HasPendingChanges() const {
+	auto entries_guard = transaction.LockEntries();
 	return !catalog_requests.empty();
 }
 
@@ -712,14 +719,14 @@ static RESTOptionSetting GetOptionSetting(const DuckLakeConfigOption &option) {
 }
 
 idx_t RESTMetadataManager::SetConfigOption(const DuckLakeConfigOption &option) {
-	auto &request = AddRequest<RESTSetOptionRequest>(catalog_requests);
+	auto &request = AddCatalogRequest<RESTSetOptionRequest>();
 	request.option = GetOptionSetting(option);
 	// the server writes the option when the transaction commits
 	return 1;
 }
 
 bool RESTMetadataManager::ResetConfigOption(const DuckLakeConfigOption &option) {
-	auto &request = AddRequest<RESTSetOptionRequest>(catalog_requests);
+	auto &request = AddCatalogRequest<RESTSetOptionRequest>();
 	request.option = GetOptionSetting(option);
 	request.reset = true;
 	return true;
@@ -838,7 +845,7 @@ void RESTMetadataManager::RemoveFilesScheduledForCleanup(const vector<DuckLakeFi
 // Catalog Changes
 //===--------------------------------------------------------------------===//
 void RESTMetadataManager::OnCreateSchema(DuckLakeSchemaEntry &schema) {
-	auto &request = AddRequest<RESTCreateSchemaRequest>(catalog_requests);
+	auto &request = AddCatalogRequest<RESTCreateSchemaRequest>();
 	request.placeholder_id = ToRequestId(schema.GetSchemaId().index);
 	created_oids[request.placeholder_id] = schema.oid;
 	auto parent = schema.ParentDuckLakeSchema();
@@ -852,7 +859,7 @@ void RESTMetadataManager::OnCreateSchema(DuckLakeSchemaEntry &schema) {
 
 void RESTMetadataManager::OnCreateTable(DuckLakeSchemaEntry &schema, const CreateTableInfo &info,
                                         const DuckLakeTableEntry &table) {
-	auto &request = AddRequest<RESTCreateTableRequest>(catalog_requests);
+	auto &request = AddCatalogRequest<RESTCreateTableRequest>();
 	request.placeholder_id = ToRequestId(table.GetTableId().index);
 	created_oids[request.placeholder_id] = table.oid;
 	request.schema_id = ToRequestId(schema.GetSchemaId().index);
@@ -884,7 +891,7 @@ void RESTMetadataManager::OnCreateTable(DuckLakeSchemaEntry &schema, const Creat
 }
 
 void RESTMetadataManager::OnCreateView(DuckLakeViewEntry &view) {
-	auto &request = AddRequest<RESTCreateViewRequest>(catalog_requests);
+	auto &request = AddCatalogRequest<RESTCreateViewRequest>();
 	request.placeholder_id = ToRequestId(view.GetViewId().index);
 	created_oids[request.placeholder_id] = view.oid;
 	request.schema_id = ToRequestId(view.ParentSchema().Cast<DuckLakeSchemaEntry>().GetSchemaId().index);
@@ -905,7 +912,7 @@ void RESTMetadataManager::OnCreateView(DuckLakeViewEntry &view) {
 }
 
 void RESTMetadataManager::OnCreateMacro(MacroCatalogEntry &macro) {
-	auto &request = AddRequest<RESTCreateMacroRequest>(catalog_requests);
+	auto &request = AddCatalogRequest<RESTCreateMacroRequest>();
 	// macros have no id before the commit: the placeholder id is a local id
 	auto placeholder_id = ToRequestId(transaction.GetLocalCatalogId());
 	local_macros[macro] = placeholder_id;
@@ -962,7 +969,7 @@ void RESTMetadataManager::OnAlterEntry(ClientContext &context, CatalogEntry &ent
 		DuckLakeTypes::ToString(altered_type);
 		DuckLakeTypes::CheckSupportedType(altered_type, transaction.GetCatalog().GetDuckLakeVersion());
 	}
-	auto &request = AddRequest<RESTAlterRequest>(catalog_requests);
+	auto &request = AddCatalogRequest<RESTAlterRequest>();
 	if (entry.type == CatalogType::TABLE_ENTRY) {
 		request.entry_id = ToRequestId(entry.Cast<DuckLakeTableEntry>().GetTableId().index);
 	} else {
@@ -972,7 +979,7 @@ void RESTMetadataManager::OnAlterEntry(ClientContext &context, CatalogEntry &ent
 }
 
 void RESTMetadataManager::OnDropEntry(CatalogEntry &entry) {
-	auto &request = AddRequest<RESTDropRequest>(catalog_requests);
+	auto &request = AddCatalogRequest<RESTDropRequest>();
 	switch (entry.type) {
 	case CatalogType::SCHEMA_ENTRY:
 		request.entry_type = "schema";

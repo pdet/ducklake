@@ -104,6 +104,7 @@ static unique_ptr<FunctionData> DuckLakeSetOptionBind(ClientContext &context, Ta
 void DuckLakeSetOptionExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &bind_data = data_p.bind_data->Cast<DuckLakeSetOptionData>();
 	auto &transaction = DuckLakeTransaction::Get(context, bind_data.catalog);
+	auto change_guard = transaction.LockChanges(context);
 	transaction.SetConfigOption(bind_data.option);
 }
 

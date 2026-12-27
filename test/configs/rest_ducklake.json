@@ -626,6 +626,7 @@
         "test/sql/stats/variant_stats_from_other_writers.test",
         "test/sql/time_travel/at_timestamp_gap_without_expiry.test",
         "test/sql/transaction/drop_column_local_inlined_data.test",
+        "test/sql/transaction/shared_transaction_catalog_changes.test",
         "test/sql/types/timestamptz_ns_v10_existing.test",
         "test/sql/view/view_binding_after_rollback.test",
         "test/sql/view/view_catalog_placeholder.test",
