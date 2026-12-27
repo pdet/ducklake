@@ -3,9 +3,8 @@
 #include "storage/ducklake_multi_file_list.hpp"
 #include "storage/ducklake_multi_file_reader.hpp"
 #include "storage/ducklake_inlined_data_reader.hpp"
-#include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
-#include "storage/ducklake_transaction_state.hpp"
+#include "storage/ducklake_catalog.hpp"
 
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/local_file_system.hpp"
@@ -24,6 +23,7 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/table_filter.hpp"
 #include "storage/ducklake_table_entry.hpp"
+#include "storage/ducklake_transaction_state.hpp"
 
 namespace duckdb {
 
@@ -675,6 +675,9 @@ vector<DuckLakeFileListExtendedEntry> DuckLakeMultiFileList::GetFilesExtended() 
 }
 
 void DuckLakeMultiFileList::VerifyLocalChanges(DuckLakeTransaction &transaction) const {
+	if (!read_info.include_local_changes) {
+		return;
+	}
 	auto branch_id = transaction.GetCatalog().AttachedBranchId();
 	// a file with rows of the snapshot that was written after it comes from a flush or a merge
 	bool rows_moved = std::any_of(files.begin(), files.end(), [&](const DuckLakeFileListEntry &entry) {
@@ -695,8 +698,8 @@ void DuckLakeMultiFileList::VerifyLocalChanges(DuckLakeTransaction &transaction)
 	remove_listed(files);
 	if (!missing_files.empty() && filter_info) {
 		// the filters can leave out a file that no merge removed
-		remove_listed(metadata_manager.GetFilesForTable(read_info.table, read_info.snapshot, nullptr,
-		                                                read_info.include_local_changes, GetProjection()));
+		remove_listed(
+		    metadata_manager.GetFilesForTable(read_info.table, read_info.snapshot, nullptr, true, GetProjection()));
 	}
 	if (!missing_files.empty()) {
 		DuckLakeTransactionState::ThrowIndexConflict(missing_files.begin()->index, "delete from file", "compacted it");
@@ -808,14 +811,15 @@ void DuckLakeMultiFileList::GetFilesForTable() const {
 	bool files_first = transaction.GetMetadataManager().IsRemote() && !IsTransactionLocal(read_info.table_id);
 	if (files_first) {
 		files = ReadCommittedFiles(transaction, inlined_rows);
+		VerifyLocalChanges(transaction);
 	}
 	inlined_data_tables =
 	    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
 	if (!files_first && !IsTransactionLocal(read_info.table_id)) {
 		files = ReadCommittedFiles(transaction, inlined_rows);
+		VerifyLocalChanges(transaction);
 	}
 	if (read_info.include_local_changes) {
-		VerifyLocalChanges(transaction);
 		ApplyLocalChanges(transaction);
 	}
 	idx_t transaction_row_start = DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START;

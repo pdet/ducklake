@@ -23,12 +23,12 @@ another transaction has flushed it
 statement ok con1
 ROLLBACK
 
-# the flush leaves the file with the deleted rows as it is
+# the flush leaves the file that the transaction drops as it is
 statement ok con1
 BEGIN
 
 statement ok con1
-DELETE FROM dl.kept WHERE p = 0
+DELETE FROM dl.kept WHERE p = 1
 
 statement ok con2
 CALL ducklake_flush_inlined_data('dl', table_name => 'kept')
@@ -36,7 +36,7 @@ CALL ducklake_flush_inlined_data('dl', table_name => 'kept')
 query II con1
 SELECT p, count(*) FROM dl.kept GROUP BY p ORDER BY p
 ----
-1	40
+0	19
 2	1
 
 statement ok con1
