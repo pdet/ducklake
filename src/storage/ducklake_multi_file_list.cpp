@@ -382,6 +382,11 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::ComplexFilterPushdown(ClientCon
 	table_filter_set.Finalize();
 
 	auto pushdown_info = filter_info ? filter_info->Copy() : make_uniq<FilterPushdownInfo>();
+	auto &filter_trees = pushdown_info->filter_trees;
+	if (!filter_trees.empty() && !filter_trees[0].source) {
+		// the trees of a copied scan have no source and are built again from the same filters
+		filter_trees.clear();
+	}
 
 	for (auto &entry : table_filter_set.ColumnFilters()) {
 		auto column_id = info.column_ids[entry.GetIndex().GetIndex()];

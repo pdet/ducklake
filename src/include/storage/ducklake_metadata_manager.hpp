@@ -34,6 +34,7 @@
 
 namespace duckdb {
 class ColumnList;
+class Deserializer;
 class DuckLakeCatalogSet;
 class DuckLakeSchemaEntry;
 class DuckLakeTableEntry;
@@ -48,6 +49,7 @@ struct CreateTableInfo;
 struct AlterInfo;
 class DuckLakeViewEntry;
 class MacroCatalogEntry;
+class Serializer;
 
 struct SnapshotAndStats;
 struct FlushedInlinedTableInfo;
@@ -133,6 +135,9 @@ struct ColumnFilterInfo {
 
 	ColumnFilterInfo(ColumnFilterInfo &&other) = default;
 	ColumnFilterInfo &operator=(ColumnFilterInfo &&other) = default;
+
+	void Serialize(Serializer &serializer) const;
+	static unique_ptr<ColumnFilterInfo> Deserialize(Deserializer &deserializer);
 };
 
 enum class DuckLakeFilterNodeType : uint8_t { COLUMN_FILTER, CONJUNCTION_AND, CONJUNCTION_OR, MATCH_NONE };
@@ -161,18 +166,21 @@ struct DuckLakeFilterNode {
 		}
 		return result;
 	}
+
+	void Serialize(Serializer &serializer) const;
+	static unique_ptr<DuckLakeFilterNode> Deserialize(Deserializer &deserializer);
 };
 
 //! A filter tree together with the expression it was derived from
 struct DuckLakeFilterTree {
 	unique_ptr<DuckLakeFilterNode> root;
-	//! Used to recognize the same filter being pushed down again
+	//! Used to recognize the same filter being pushed down again, not set in a copied scan
 	unique_ptr<Expression> source;
 
 	DuckLakeFilterTree Copy() const {
 		DuckLakeFilterTree result;
 		result.root = root->Copy();
-		result.source = source->Copy();
+		result.source = source ? source->Copy() : nullptr;
 		return result;
 	}
 };
@@ -214,6 +222,9 @@ struct FilterPushdownInfo {
 		result->file_order = file_order;
 		return result;
 	}
+
+	void Serialize(Serializer &serializer) const;
+	static unique_ptr<FilterPushdownInfo> Deserialize(Deserializer &deserializer);
 };
 
 //! The filter on an identity partition column in terms of its partition values
