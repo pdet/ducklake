@@ -1,0 +1,21 @@
+# name: test/sql/transaction/postgres_commit_into_expired_table_read_committed.test
+# description: at READ COMMITTED a commit into a table that another connection dropped and expired answers with a conflict
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', META_ISOLATION_LEVEL 'READ COMMITTED')
+
+include test/template/commit_into_expired_table.test_template

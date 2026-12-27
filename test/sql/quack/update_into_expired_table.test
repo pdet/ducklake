@@ -1,0 +1,43 @@
+# name: test/sql/quack/update_into_expired_table.test
+# description: the commit of an UPDATE of a row in a file answers with a conflict when its table was dropped and expired
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS k, 0 AS v FROM range(100)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+UPDATE dl.t SET v = 1 WHERE k = 5
+
+statement ok con2
+DROP TABLE dl.t
+
+statement ok con2
+SELECT count(*) FROM ducklake_expire_snapshots('dl', older_than => now())
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*Transaction conflict - attempting to (insert into|delete from) table with index "\d+" - but another transaction has dropped it.*
+
+# the process goes on
+statement ok con1
+CREATE TABLE dl.t AS SELECT 7 AS k
+
+query I
+FROM dl.t
+----
+7

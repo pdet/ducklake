@@ -1,0 +1,37 @@
+# name: test/template/commit_into_expired_table.test_template
+# description: a commit into a table that another connection dropped and expired answers with a conflict
+# group: [template]
+
+# one row is inlined, a hundred rows go into a file
+foreach rows 1 100
+
+statement ok
+CREATE TABLE dl.t{rows} (k INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t{rows} FROM range({rows})
+
+statement ok con2
+DROP TABLE dl.t{rows}
+
+statement ok con2
+SELECT count(*) FROM ducklake_expire_snapshots('dl', older_than => now())
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*Transaction conflict - attempting to insert into table with index "\d+" - but another transaction has dropped it.*
+
+# the process goes on
+statement ok con1
+CREATE TABLE dl.t{rows} AS SELECT 7 AS k
+
+query I
+FROM dl.t{rows}
+----
+7
+
+endloop
