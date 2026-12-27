@@ -1,0 +1,160 @@
+# name: test/sql/branches/branch_cherry_pick_rename_table.test
+# description: a cherry pick renames the tables that its commit renamed, behind the rows and the other ALTERs
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.o (i INTEGER)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 10), (2, 20)
+
+foreach name dev rel
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# snapshot 4 of dev renames a table and a column beside rows, 5 writes into it, 6 gives its first name to another table
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (3, 30)
+
+statement ok
+ALTER TABLE dev.t RENAME TO r
+
+statement ok
+ALTER TABLE dev.r RENAME COLUMN a TO b
+
+statement ok
+UPDATE dev.r SET b = 11 WHERE i = 1
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM dev.r WHERE i = 2
+
+statement ok
+ALTER TABLE dev.o RENAME TO t
+
+# 7 exchanges the two names
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.r RENAME TO x
+
+statement ok
+ALTER TABLE dev.t RENAME TO r
+
+statement ok
+ALTER TABLE dev.x RENAME TO t
+
+statement ok
+COMMIT
+
+# 8 renames a table in case alone
+statement ok
+ALTER TABLE dev.r RENAME TO "R"
+
+# the name that main has for another table is not taken from it, nothing of the commit lands
+statement ok
+CREATE TABLE lake.r (own INTEGER)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+Could not rename "t" to "r": another entry with this name already exists!
+
+statement ok
+DROP TABLE lake.r
+
+query II
+FROM lake.t ORDER BY i
+----
+1	10
+2	20
+
+# main takes 4 alone and the others as a range that begins with rows, the ids find the tables, rel takes one range
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	1	1	0
+
+query TTIII rowsort
+CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6)
+----
+main	o	0	0	0
+main	r	0	0	1
+
+query TTIII rowsort
+CALL ducklake_cherry_pick('rel', 'dev', 4, end_snapshot => 6)
+----
+main	o	0	0	0
+main	t	1	1	1
+
+foreach name lake rel
+
+query II
+FROM {name}.r ORDER BY i
+----
+1	11
+3	30
+
+query I
+SELECT count(*) FROM {name}.t
+----
+0
+
+statement error
+CALL ducklake_cherry_pick('{name}', 'dev', 7)
+----
+<REGEX>:.*it exchanged table names, which a cherry pick does not take yet\n
+
+endloop
+
+# a table that has another name on the target keeps it
+statement ok
+CALL ducklake_create_branch('lake', 'own', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own (METADATA_CATALOG 'meta', BRANCH 'own', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE own.t RENAME TO s
+
+statement error
+CALL ducklake_cherry_pick('own', 'dev', 4)
+----
+of branch "dev": table "t" has the name "s" on the attached branch
+
+statement error
+CALL ducklake_cherry_pick('own', 'dev', 4, end_snapshot => 5)
+----
+of branch "dev": table "t" has the name "s" on the attached branch
+
+statement error
+CALL ducklake_cherry_pick('own', 'dev', 8)
+----
+of branch "dev": table "r" has the name "o" on the attached branch

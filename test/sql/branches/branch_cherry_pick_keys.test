@@ -1,0 +1,157 @@
+# name: test/sql/branches/branch_cherry_pick_keys.test
+# description: a cherry pick sets and resets the partition key and the sort key of its commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, a INTEGER, d "NULL")
+
+statement ok
+INSERT INTO lake.t VALUES (1, 10, NULL), (2, 20, NULL)
+
+foreach name dev rel
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# snapshot 3 of dev gives a column its type and sets both keys beside a row, 4 writes a row under them
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.t ALTER d TYPE DATE
+
+statement ok
+ALTER TABLE dev.t SET PARTITIONED BY (bucket(4, i), year(d))
+
+statement ok
+ALTER TABLE dev.t SET SORTED BY (i, a % 7 DESC NULLS FIRST)
+
+statement ok
+INSERT INTO dev.t VALUES (3, 30, '2026-01-01')
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dev.t VALUES (4, 40, '2024-04-04')
+
+# 5 widens a sorted column, gives its name to another one and sorts by that name, 6 takes both keys away
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.t ALTER a TYPE BIGINT
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN a TO c
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN i TO a
+
+statement ok
+ALTER TABLE dev.t SET SORTED BY (a, c)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.t RESET PARTITIONED BY
+
+statement ok
+ALTER TABLE dev.t RESET SORTED BY
+
+statement ok
+COMMIT
+
+# main takes them in order
+foreach commit 3 4
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', {commit})
+----
+main	t	1	0	0
+
+endloop
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+main	t	0	0	0
+
+# its keys have ids of their own, the row of 4 lies under the one of main and that of 3 was written ahead of it
+query IT rowsort
+SELECT branch_id, string_agg(transform || ' ' || column_id, ', ' ORDER BY partition_key_index)
+FROM meta.ducklake_partition_info JOIN meta.ducklake_partition_column USING (partition_id)
+GROUP BY partition_id, branch_id
+----
+0	bucket(4) 1, year 3
+1	bucket(4) 1, year 3
+
+query IT rowsort
+SELECT branch_id, string_agg(expression || ' ' || sort_direction || ' ' || null_order, ', ' ORDER BY sort_key_index)
+FROM meta.ducklake_sort_info JOIN meta.ducklake_sort_expression USING (sort_id) GROUP BY sort_id, branch_id
+----
+0	a ASC NULLS_LAST, c ASC NULLS_LAST
+0	i ASC NULLS_LAST, (a % 7) DESC NULLS_FIRST
+1	a ASC NULLS_LAST, c ASC NULLS_LAST
+1	i ASC NULLS_LAST, (a % 7) DESC NULLS_FIRST
+
+query IT
+SELECT count(*), any_value(partition_value) FROM meta.ducklake_file_partition_value v
+JOIN meta.ducklake_data_file f USING (data_file_id) JOIN meta.ducklake_file_visibility e USING (data_file_id)
+JOIN meta.ducklake_partition_info p ON p.partition_id = f.partition_id
+WHERE e.branch_id = 0 AND p.branch_id = 0 AND partition_key_index = 1
+----
+1	2024
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	0	0	0
+
+# in a range the keys come and go, the names of the columns stay
+query TTIII
+CALL ducklake_cherry_pick('rel', 'dev', 3, end_snapshot => 6)
+----
+main	t	2	0	0
+
+foreach name lake rel
+
+statement ok
+INSERT INTO {name}.t VALUES (5, 50, NULL)
+
+query IITT
+SELECT a, c, typeof(c), d FROM {name}.t ORDER BY a
+----
+1	10	BIGINT	NULL
+2	20	BIGINT	NULL
+3	30	BIGINT	2026-01-01
+4	40	BIGINT	2024-04-04
+5	50	BIGINT	NULL
+
+endloop
+
+query I
+SELECT count(*) FROM meta.ducklake_partition_info WHERE branch_id = 2
+----
+0

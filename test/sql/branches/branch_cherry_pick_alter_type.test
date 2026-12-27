@@ -1,0 +1,15 @@
+# name: test/sql/branches/branch_cherry_pick_alter_type.test
+# description: a cherry pick changes a type ahead of the rows that its commit wrote for it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+test-env ROW_LIMIT 0
+
+include test/template/branch_cherry_pick_alter_type.test_template
