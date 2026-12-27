@@ -130,11 +130,11 @@ DROP SCHEMA lake.web CASCADE
 statement error
 CALL ducklake_revert('lake', 24)
 ----
-<REGEX>:.*it holds the change dropped_table:\d+, CREATE TABLE .. AS FROM .. AT \(VERSION => 23\) writes its rows again\n?
+it holds the change dropped_table:29, CREATE TABLE .. AS FROM .. AT (VERSION => 23) writes its rows again
 
 # the list is set by hand to name the schema alone, as another writer can write it
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'dropped_schema:21' WHERE snapshot_id = 24
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'dropped_schema:27' WHERE snapshot_id = 24
 
 statement error
 CALL ducklake_revert('lake', 24)

@@ -154,7 +154,7 @@ CREATE OR REPLACE MACRO lake.m() AS 2
 statement error con1
 COMMIT
 ----
-<REGEX>:.*attempting to drop macro .* - but another transaction has dropped it already.*
+attempting to drop macro with index "7" - but another transaction has dropped it already
 
 statement ok
 DETACH lake
