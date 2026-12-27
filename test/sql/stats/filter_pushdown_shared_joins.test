@@ -64,6 +64,12 @@ SELECT * FROM (SELECT count(*) FROM plain JOIN d USING (k) WHERE (b = 0 OR c = 1
 ----
 3	3
 
+# the joins differ in a disjunction
+query II
+SELECT * FROM (SELECT count(*) FROM plain JOIN d USING (k) WHERE b = 0 OR b IS NULL), (SELECT count(*) FROM plain JOIN d USING (k) WHERE b = 1 OR b IS NULL)
+----
+3	3
+
 # joins with equal filters still share their scans
 query II
 EXPLAIN SELECT * FROM (SELECT count(*) FROM plain JOIN d USING (k) WHERE b < 2 AND c > 10), (SELECT count(*) FROM plain JOIN d USING (k) WHERE c > 10 AND b < 2)
