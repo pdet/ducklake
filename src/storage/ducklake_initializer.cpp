@@ -3,6 +3,7 @@
 #include "duckdb/common/thread.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
@@ -285,10 +286,16 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	const string attach_query =
 	    "ATTACH OR REPLACE {METADATA_PATH} AS {METADATA_CATALOG_NAME_IDENTIFIER}" + GetAttachOptions();
 	const bool attaches_metadata = catalog.AttachesMetadataDatabase();
-	auto result = transaction.GetMetadataManager().AttachMetadata(attach_query);
+	auto &metadata_manager = transaction.GetMetadataManager();
+	auto result = metadata_manager.AttachMetadata(attach_query);
 	result->ThrowIfError("Failed to attach DuckLake MetaData \"" + catalog.MetadataDatabaseName() + "\" at path + \"" +
 	                     catalog.MetadataPath() + "\"");
-	if (attaches_metadata) {
+	auto &metadata_context = *transaction.GetConnection().context;
+	auto &attach_transaction = DuckTransaction::Get(metadata_context, Catalog::GetSystemCatalog(metadata_context));
+	// over Quack each ATTACH brings a new database, also for the one that the client attached
+	const bool always_attaches = metadata_manager.CommitsEachStatement();
+	// an ATTACH that finds its database attached leaves its transaction without a change
+	if (always_attaches ? attaches_metadata : attach_transaction.ChangesMade()) {
 		catalog.SetAttachedMetadata(transaction.GetMetadataCatalog().GetAttached());
 	}
 	// the extension of the metadata database registers its profile when the ATTACH loads it
