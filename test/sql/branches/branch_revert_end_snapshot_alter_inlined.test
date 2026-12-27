@@ -1,0 +1,17 @@
+# name: test/sql/branches/branch_revert_end_snapshot_alter_inlined.test
+# description: a revert of a range gives inlined rows their values from ahead of it and undoes the ALTERs between
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/branch_revert_end_snapshot_alter.test_template

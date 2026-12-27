@@ -65,21 +65,11 @@ CALL ducklake_revert('lake', 9, end_snapshot => 12)
 ----
 Invalid Input Error: No snapshot found at version 12 of branch "main"
 
-# a commit that holds more than changes of rows, as the first, the last and one between
+# the commit that created the DuckLake begins no range
 statement error
 CALL ducklake_revert('lake', 0, end_snapshot => 2)
 ----
-Cannot revert snapshot 0 of branch "main": it holds the change created_schema:"main", only inserts, updates and deletes
-
-statement error
-CALL ducklake_revert('lake', 6, end_snapshot => 7)
-----
-Cannot revert snapshot 7 of branch "main": it holds the change created_table:"main"."u", only inserts, updates and
-
-statement error
-CALL ducklake_revert('lake', 5, end_snapshot => 8)
-----
-Cannot revert snapshot 7 of branch "main": it holds the change created_table:"main"."u", only inserts, updates and
+Cannot revert snapshot 0 of branch "main": it created the DuckLake
 
 # rows that lived inside the range are no change of it
 statement error
@@ -202,38 +192,32 @@ CALL ducklake_revert('lake', 16, end_snapshot => 17)
 ----
 Cannot revert snapshot 16 of branch "main": table 2 does not exist on the attached branch
 
-# 18 dropped u, 19 renames a column of t and 20 inserts a row, a call for 19 alone undoes what a range does not take
+# 18 dropped u, 19 creates a tag and 20 inserts a row, another kind of change is told ahead of the dropped table
 statement error
 CALL ducklake_revert('lake', 17, end_snapshot => 18)
 ----
-Cannot revert snapshot 18 of branch "main": it holds the change dropped_table:2, CREATE TABLE .. AS FROM .. AT (VERSION
+snapshot 17 of branch "main": its range to snapshot 18 dropped table "u", CREATE TABLE .. AS FROM .. AT (VERSION => 16)
 
 statement ok
-ALTER TABLE lake.t RENAME v TO w
+CALL ducklake_create_tag('lake', 'here')
 
 statement ok
 INSERT INTO lake.t VALUES (6, 'a')
 
-statement error
-CALL ducklake_revert('lake', 19, end_snapshot => 20)
-----
-<REGEX>:.*snapshot 19 of branch "main".*altered_table:1, only inserts, updates and deletes of rows are reverted in a range\n
-
-query TTIII
-CALL ducklake_revert('lake', 19, end_snapshot => 19)
-----
-main	t	0	0	0
+foreach range 17,end_snapshot=>19 18,end_snapshot=>20 19,end_snapshot=>20
 
 statement error
-CALL ducklake_revert('lake', 20, end_snapshot => 21)
+CALL ducklake_revert('lake', {range})
 ----
-<REGEX>:.*snapshot 21 of branch "main".*altered_table:1, only inserts, updates and deletes of rows are reverted in a range\n
+<REGEX>:.*snapshot 19 of branch "main": it holds the change created_tag:"here", only .* schema changes are reverted\n
+
+endloop
 
 # no refused call left a snapshot or a file
 query T
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')
 ----
-[0, 1, 2, 3, 5, 7, 8, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+[0, 1, 2, 3, 5, 7, 8, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20]
 
 include test/template/branch_stored_files.test_template
 

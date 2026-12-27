@@ -1,0 +1,87 @@
+# name: test/sql/branches/branch_revert_end_snapshot_alter.test
+# description: a revert of a range gives the rows in files their values from ahead of it and undoes the ALTERs between
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_revert_end_snapshot_alter.test_template
+
+# 16 creates a table, the range 17 to 19 inserts a row, adds a column and fills it in a second row
+statement ok
+CREATE TABLE lake.u AS SELECT 1 AS i
+
+statement ok
+INSERT INTO lake.u VALUES (2)
+
+statement ok
+ALTER TABLE lake.u ADD COLUMN c INTEGER
+
+statement ok
+INSERT INTO lake.u VALUES (3, 30)
+
+# a value that a later commit wrote into the column holds it back, the text names the range
+statement ok
+UPDATE lake.u SET c = 10 WHERE i = 1
+
+statement error
+CALL ducklake_revert('lake', 17, end_snapshot => 19)
+----
+<REGEX>:.*snapshot 17 of .*: its range to snapshot 19 added column "c" of table "u",.* last written by snapshot 20\n
+
+# with the later commit in it the range lands
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 17, end_snapshot => 20)
+----
+main	u	0	1	2
+
+query I
+SELECT * FROM lake.u
+----
+1
+
+statement ok
+ROLLBACK
+
+# columns that a later commit changed are told under the last commit of the range
+statement ok
+ALTER TABLE lake.u RENAME i TO j
+
+statement error
+CALL ducklake_revert('lake', 19, end_snapshot => 20)
+----
+snapshot 20 of branch "main": the columns of table "u" on the attached branch are not the columns it had at
+
+# 22 to 24 exchange the names of the two columns, an ALTER by hand leaves the rows of a range, so none is named
+foreach from,to c,free j,c free,j
+
+statement ok
+ALTER TABLE lake.u RENAME {from} TO {to}
+
+endloop
+
+statement error
+CALL ducklake_revert('lake', 20, end_snapshot => 21)
+----
+<REGEX>:.*Cannot revert snapshot 21 of branch "main": table "u" was altered since, undo that first\n
+
+statement error
+CALL ducklake_revert('lake', 22, end_snapshot => 24)
+----
+<REGEX>:.*snapshot 22 of .* snapshot 24 exchanged column names of table "u", which a revert does not undo yet\n
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template

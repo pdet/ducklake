@@ -62,13 +62,15 @@ static vector<LogicalType> CherryPickStepTypes() {
 	return types;
 }
 
+//! What a refusal calls the one commit or the range of a call
+static string CommitText(const DuckLakePickedCommit &commit) {
+	return commit.range.empty() ? "it"
+	                            : StringUtil::Format("its range to snapshot %d", commit.Last().snapshot.snapshot_id);
+}
+
 //! Fails for a commit that holds no row to write, and for a range whose net change holds none
 [[noreturn]] static void ThrowChangedNoRows(const DuckLakePickedCommit &commit) {
-	if (commit.range.empty()) {
-		DuckLakeTransaction::ThrowCannotCherryPick(commit, "it changed no rows");
-	}
-	DuckLakeTransaction::ThrowCannotCherryPick(
-	    commit, StringUtil::Format("its range to snapshot %d changed no rows", commit.Last().snapshot.snapshot_id));
+	DuckLakeTransaction::ThrowCannotCherryPick(commit, CommitText(commit) + " changed no rows");
 }
 
 class DuckLakeCherryPickGlobalState : public GlobalSinkState {
@@ -499,8 +501,10 @@ static DuckLakeTableEntry &GetAttachedTable(DuckLakeTransaction &transaction, co
 static DuckLakeTableEntry &GetPickedTable(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
                                           TableIndex table_id) {
 	auto &table = GetAttachedTable(transaction, commit, table_id);
+	// a reverted range can alter the table between its commits
+	auto &latest = commit.revert ? commit.Last() : commit;
 	// this entry reads the files of the commit, so its columns and initial defaults have to be those of the commit
-	auto picked_columns = transaction.GetMetadataManager().GetTableColumnRows(table_id, commit.snapshot, commit.chain);
+	auto picked_columns = transaction.GetMetadataManager().GetTableColumnRows(table_id, latest.snapshot, commit.chain);
 	map<idx_t, DuckLakeColumnRow> columns;
 	AddColumnRows(table.GetTableColumns(), optional_idx(), columns);
 	bool same_columns = columns.size() == picked_columns.size();
@@ -514,7 +518,7 @@ static DuckLakeTableEntry &GetPickedTable(DuckLakeTransaction &transaction, cons
 	}
 	if (!same_columns) {
 		DuckLakeTransaction::ThrowCannotCherryPick(
-		    commit, StringUtil::Format("the columns of table \"%s\" on the attached branch are not the columns it had "
+		    latest, StringUtil::Format("the columns of table \"%s\" on the attached branch are not the columns it had "
 		                               "at that snapshot",
 		                               table.name.GetIdentifierName()));
 	}
@@ -841,11 +845,11 @@ static unique_ptr<LogicalOperator> PlanDropCheck(ClientContext &context, Binder 
 		rows = JoinRowIds(context, binder, JoinType::ANTI, std::move(rows), *attached[attached.size() - 2],
 		                  std::move(removed_rows), *removed[0]);
 	}
-	auto dropped = StringUtil::Format("it created table %s, which holds a row", table.name);
+	auto dropped = StringUtil::Format("%s created table %s, which holds a row", CommitText(*commit), table.name);
 	if (column_id.IsValid()) {
 		auto &column = table.GetColumnByFieldId(column_id);
-		dropped = StringUtil::Format("it added column %s of table %s, which holds a value in a row", column.Name(),
-		                             table.name);
+		dropped = StringUtil::Format("%s added column %s of table %s, which holds a value in a row",
+		                             CommitText(*commit), column.Name(), table.name);
 		auto filter = make_uniq<LogicalFilter>(IsNotNull(std::move(attached[column.Physical().index])));
 		filter->children.push_back(std::move(rows));
 		rows = std::move(filter);
@@ -915,8 +919,8 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 	auto added = from.GetNewFields(to);
 	auto refuse = [&](const string &change, const string &remark, const string &alter = string()) {
 		// beside an added column the ALTER is left out, the next statement to type would be a DROP COLUMN
-		refusal = StringUtil::Format("it %s of table %s, which a revert does not undo%s%s", change, from.name, remark,
-		                             added.empty() ? alter : string());
+		refusal = StringUtil::Format("%s %s of table %s, which a revert does not undo%s%s", CommitText(commit), change,
+		                             from.name, remark, added.empty() && commit.range.empty() ? alter : string());
 		return vector<unique_ptr<AlterInfo>>();
 	};
 	auto field_text = [](const DuckLakeFieldId &field) {
@@ -1070,9 +1074,10 @@ static void PlanDrop(Binder &binder, const DuckLakePickedCommit &commit, const C
                      vector<unique_ptr<LogicalOperator>> &steps) {
 	if (!(IsUnaltered(created, entry) || IsSameMacro(binder.context, created, entry)) || entry->tags != created.tags) {
 		DuckLakeTransaction::ThrowCannotCherryPick(
-		    commit, StringUtil::Format("%s %s was altered, replaced or dropped since%s",
-		                               StringUtil::Lower(CatalogTypeToString(created.type)), created.name,
-		                               entry && entry->oid != created.oid ? ", another entry has its name" : ""));
+		    commit.Last(),
+		    StringUtil::Format("%s %s was altered, replaced or dropped since%s",
+		                       StringUtil::Lower(CatalogTypeToString(created.type)), created.name,
+		                       entry && entry->oid != created.oid ? ", another entry has its name" : ""));
 	}
 	auto drop = make_uniq<DropInfo>();
 	drop->type = created.type;
@@ -1080,10 +1085,10 @@ static void PlanDrop(Binder &binder, const DuckLakePickedCommit &commit, const C
 	PlanEntryStep(binder, created, make_uniq<LogicalDrop>(std::move(drop)), steps);
 }
 
-//! The macro in the place of another one in a state of the catalog
-static optional_ptr<CatalogEntry> FindMacro(DuckLakeCatalogSet &entries, const CatalogEntry &macro) {
-	auto schema = entries.GetEntryById(macro.ParentSchema().Cast<DuckLakeSchemaEntry>().GetSchemaId());
-	return schema ? schema->Cast<DuckLakeSchemaEntry>().GetCatalogSet(macro.type).GetEntry(macro.name) : nullptr;
+//! The view or macro in the place of another one in a state of the catalog
+static optional_ptr<CatalogEntry> FindEntry(DuckLakeCatalogSet &entries, const CatalogEntry &entry) {
+	auto schema = entries.GetEntryById(entry.ParentSchema().Cast<DuckLakeSchemaEntry>().GetSchemaId());
+	return schema ? schema->Cast<DuckLakeSchemaEntry>().GetCatalogSet(entry.type).GetEntry(entry.name) : nullptr;
 }
 
 //! The drops of the views or macros that the commit created or altered
@@ -1092,30 +1097,32 @@ static void PlanEntryDrops(Binder &binder, const DuckLakePickedCommit &commit, D
                            const ENTRIES &entries, vector<unique_ptr<LogicalOperator>> &steps) {
 	for (auto &entry : entries) {
 		auto &after = entry.second.get();
-		if (after.type == CatalogType::TABLE_ENTRY || IsUnaltered(after, previous.GetEntryById(entry.first))) {
+		auto before = FindEntry(previous, after);
+		// one commit goes by the id, a range can have made the entry anew as it was
+		auto other = commit.range.empty() ? previous.GetEntryById(entry.first) : before;
+		if (after.type == CatalogType::TABLE_ENTRY || IsUnaltered(after, other) ||
+		    (other && IsSameMacro(binder.context, *other, after))) {
 			continue;
 		}
 		auto name = after.ParentSchema().GetQualifiedName(after.name);
 		auto now = Catalog::GetEntry(binder.context, EntryLookupInfo(after.type, name), OnEntryNotFound::RETURN_NULL);
 		// a macro that a table calls can be replaced and not dropped, so the drop of a replaced one is left out
 		vector<unique_ptr<LogicalOperator>> left_out;
-		bool replaced = after.type != CatalogType::VIEW_ENTRY && FindMacro(previous, after);
+		bool replaced = after.type != CatalogType::VIEW_ENTRY && before;
 		PlanDrop(binder, commit, after, name, now, replaced ? left_out : steps);
 	}
 }
 
-//! Creates the schemas, views or macros that the commit altered or dropped, fails for a dropped table it did not list
+//! Creates the schemas, views or macros that the commit altered or dropped
 template <class ENTRIES>
 static void PlanEntryCreates(Binder &binder, const DuckLakePickedCommit &commit, const ENTRIES &previous,
                              DuckLakeCatalogSet &entries, vector<unique_ptr<LogicalOperator>> &steps) {
 	for (auto &entry : previous) {
 		CatalogEntry &before = entry.second.get();
-		if (before.type == CatalogType::TABLE_ENTRY && !entries.GetEntryById(entry.first)) {
-			auto text = "it dropped table %s, CREATE TABLE .. AS FROM .. AT (VERSION => %d) writes its rows again";
-			DuckLakeTransaction::ThrowCannotCherryPick(
-			    commit, StringUtil::Format(text, before.name, commit.snapshot.snapshot_id - 1));
-		}
-		if (before.type == CatalogType::TABLE_ENTRY || IsUnaltered(before, entries.GetEntryById(entry.first))) {
+		auto after = before.type == CatalogType::SCHEMA_ENTRY ? nullptr : FindEntry(entries, before);
+		auto other = commit.range.empty() || !after ? entries.GetEntryById(entry.first) : after;
+		if (before.type == CatalogType::TABLE_ENTRY || IsUnaltered(before, other) ||
+		    IsSameMacro(binder.context, before, other)) {
 			continue;
 		}
 		auto type = LogicalOperatorType::LOGICAL_CREATE_MACRO;
@@ -1133,7 +1140,7 @@ static void PlanEntryCreates(Binder &binder, const DuckLakePickedCommit &commit,
 			auto text = "macro %s had an implementation before it that DuckDB cannot call";
 			DuckLakeTransaction::ThrowCannotCherryPick(commit, StringUtil::Format(text, before.name));
 		}
-		bool replaces = type == LogicalOperatorType::LOGICAL_CREATE_MACRO && FindMacro(entries, before);
+		bool replaces = type == LogicalOperatorType::LOGICAL_CREATE_MACRO && after;
 		info->on_conflict = replaces ? OnCreateConflict::REPLACE_ON_CONFLICT : OnCreateConflict::ERROR_ON_CONFLICT;
 		PlanEntryStep(binder, before, make_uniq<LogicalCreate>(type, std::move(info)), steps);
 	}
@@ -1160,8 +1167,9 @@ static void PlanSchemaDrops(Binder &binder, const DuckLakePickedCommit &commit, 
 			after.Scan(type, [&](CatalogEntry &held) { left.insert(held.name); });
 			schema->Scan(binder.context, type, [&](CatalogEntry &held) {
 				if (left.count(held.name) == 0) {
+					auto text = "%s created schema %s, which holds %s %s";
 					DuckLakeTransaction::ThrowCannotCherryPick(
-					    commit, StringUtil::Format("it created schema %s, which holds %s %s", after.name,
+					    commit, StringUtil::Format(text, CommitText(commit), after.name,
 					                               StringUtil::Lower(CatalogTypeToString(held.type)), held.name));
 				}
 			});
@@ -1186,7 +1194,16 @@ static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTr
 	// the name of each of these tables at the commit and the one before it
 	vector<pair<QualifiedName, QualifiedName>> names;
 	// a renamed table is listed as a created one, so every table is compared with the one before the commit
-	auto &tables = catalog.GetSchemaForSnapshot(transaction, commit.snapshot);
+	auto &tables = catalog.GetSchemaForSnapshot(transaction, commit.Last().snapshot);
+	for (auto &entry : previous_tables.GetTableIdMap()) {
+		// a dropped table is told first, one that a range created and dropped again stands in neither state
+		auto &before = entry.second.get();
+		if (before.type == CatalogType::TABLE_ENTRY && !tables.GetEntryById(entry.first)) {
+			auto text = "%s dropped table %s, CREATE TABLE .. AS FROM .. AT (VERSION => %d) writes its rows again";
+			DuckLakeTransaction::ThrowCannotCherryPick(
+			    commit, StringUtil::Format(text, CommitText(commit), before.name, commit.snapshot.snapshot_id - 1));
+		}
+	}
 	for (auto &entry : tables.GetTableIdMap()) {
 		if (entry.second.get().type != CatalogType::TABLE_ENTRY) {
 			continue;
@@ -1218,17 +1235,18 @@ static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTr
 			table_alters.try_emplace(name.ToString(), after, std::move(alters));
 		}
 	}
-	// where the call drops, no statement is named, the next one to type would be a DROP
+	// no ALTER is named where a DROP would be the next one to type, nor for a range, whose rows it leaves
 	auto creates = [&](const auto &entries) {
 		return std::any_of(entries.begin(), entries.end(),
 		                   [&](const auto &entry) { return !previous_tables.GetEntryById(entry.first); });
 	};
-	bool drops_entries = !drops.empty() || creates(tables.GetTableIdMap()) || creates(tables.GetMacroIdMap()) ||
-	                     creates(tables.GetSchemaIdMap());
+	bool no_alter = !commit.range.empty() || !drops.empty() || creates(tables.GetTableIdMap()) ||
+	                creates(tables.GetMacroIdMap()) || creates(tables.GetSchemaIdMap());
 	if (!OrderRenames(names)) {
 		DuckLakeTransaction::ThrowCannotCherryPick(
-		    commit, StringUtil::Format("it exchanged table names, which a revert does not undo yet%s",
-		                               drops_entries ? "" : ", ALTER TABLE .. RENAME TO does by way of a third name"));
+		    commit,
+		    StringUtil::Format("%s exchanged table names, which a revert does not undo yet%s", CommitText(commit),
+		                       no_alter ? "" : ", ALTER TABLE .. RENAME TO does by way of a third name"));
 	}
 	vector<unique_ptr<LogicalOperator>> steps;
 	// a renamed table can take its name back from a view
@@ -1241,8 +1259,8 @@ static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTr
 		if (table.name.GetIdentifierName() != after.name.GetIdentifierName() || !later_alters.empty() ||
 		    !refusal.empty()) {
 			DuckLakeTransaction::ThrowCannotCherryPick(
-			    commit, StringUtil::Format("table %s was altered since, undo that first%s", table.name,
-			                               drops_entries ? "" : " or alter the table by a statement"));
+			    commit.Last(), StringUtil::Format("table %s was altered since, undo that first%s", table.name,
+			                                      no_alter ? "" : " or alter the table by a statement"));
 		}
 		if (entry.second.empty()) {
 			PlanDrop(binder, commit, after, name.first, &table, steps);
@@ -1289,14 +1307,12 @@ static SnapshotChangeInformation GetPickedChanges(const DuckLakePickedCommit &co
 	}
 	string other_change;
 	// a revert reads the inlined rows of its commit, the scans of a pick list no inlined data table
-	if (SnapshotChangeInformation::FindChangeNotPicked(commit.changes_made, commit.revert, commit.revert && !range,
-	                                                   other_change)) {
+	if (SnapshotChangeInformation::FindChangeNotPicked(commit.changes_made, commit.revert, commit.revert, other_change,
+	                                                   commit.revert && range)) {
 		string reason = "only inserts, updates and deletes of rows are picked";
 		if (commit.revert && StringUtil::StartsWith(other_change, "dropped_table:")) {
 			reason = StringUtil::Format("CREATE TABLE .. AS FROM .. AT (VERSION => %d) writes its rows again",
 			                            commit.snapshot.snapshot_id - 1);
-		} else if (commit.revert && range) {
-			reason = "only inserts, updates and deletes of rows are reverted in a range";
 		} else if (commit.revert) {
 			reason = "only inserts, updates and deletes of rows and schema changes are reverted";
 		}
@@ -1314,7 +1330,7 @@ static void AddPickedTables(DuckLakeTransaction &transaction, const DuckLakePick
 	// each request of a metadata catalog that commits each statement reads the commits of its moment
 	bool sees_commits = transaction.GetMetadataManager().CommitsEachStatement();
 	if (commit.revert && sees_commits &&
-	    SnapshotChangeInformation::FindChangeNotPicked(commit.changes_made, false, true, other_change)) {
+	    SnapshotChangeInformation::FindChangeNotPicked(commit.changes_made, false, true, other_change, true)) {
 		// a flush between two reads of the call could move the inlined rows of the commit
 		DuckLakeTransaction::ThrowCannotCherryPick(
 		    commit, StringUtil::Format("it holds the change %s, a commit with inlined rows is not reverted on this "
@@ -1341,7 +1357,14 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	// each added column with its table, a created table without one
 	vector<pair<TableIndex, FieldIndex>> drops;
 	string other_change;
-	if (SnapshotChangeInformation::FindChangeNotPicked(commit->changes_made, true, false, other_change)) {
+	bool alters = SnapshotChangeInformation::FindChangeNotPicked(commit->changes_made, true, false, other_change);
+	// a change that no revert takes is told ahead of what the two ends of the range say
+	vector<SnapshotChangeInformation> range_changes;
+	for (auto &later : commit->range) {
+		range_changes.push_back(GetPickedChanges(later, true));
+		alters |= SnapshotChangeInformation::FindChangeNotPicked(later.changes_made, true, false, other_change);
+	}
+	if (alters) {
 		alter_steps = PlanAlters(binder, transaction, *commit, steps, drops);
 		commit->runs_alters = !alter_steps.empty();
 	}
@@ -1349,17 +1372,22 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	set<TableIndex> inserted_tables;
 	set<TableIndex> deleted_tables;
 	AddPickedTables(transaction, *commit, changes, inserted_tables, deleted_tables);
-	for (auto &later : commit->range) {
-		auto later_changes = GetPickedChanges(later, true);
-		AddPickedTables(transaction, later, later_changes, inserted_tables, deleted_tables);
+	for (idx_t i = 0; i < range_changes.size(); i++) {
+		auto &later_changes = range_changes[i];
+		AddPickedTables(transaction, commit->range[i], later_changes, inserted_tables, deleted_tables);
 		changes.tables_inserted_inlined.merge(later_changes.tables_inserted_inlined);
 		changes.tables_deleted_inlined.merge(later_changes.tables_deleted_inlined);
+		changes.dropped_tables.merge(later_changes.dropped_tables);
 	}
 	// a revert removes the rows the commit inserted and writes the rows it deleted
 	auto &written_tables = commit->revert ? deleted_tables : inserted_tables;
 	auto &removed_tables = commit->revert ? inserted_tables : deleted_tables;
 	auto tables = inserted_tables;
 	tables.insert(deleted_tables.begin(), deleted_tables.end());
+	for (auto &table_id : changes.dropped_tables) {
+		// the range created the table too, its rows went with it
+		tables.erase(table_id);
+	}
 	if (tables.empty() && alter_steps.empty()) {
 		ThrowChangedNoRows(*commit);
 	}
