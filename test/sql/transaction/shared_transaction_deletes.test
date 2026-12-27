@@ -291,6 +291,9 @@ WITH (data_inlining_row_limit = 100000)
 loop round 0 3
 
 statement ok
+CREATE OR REPLACE TEMP SEQUENCE steps
+
+statement ok
 BEGIN
 
 statement ok
@@ -308,6 +311,12 @@ JOIN TRANSACTION '{txid}'
 
 statement ok
 SET current_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+# nobody can join once a scan has ended the transaction
+query I
+SELECT turn(3)
+----
+true
 
 loop n 0 10
 
