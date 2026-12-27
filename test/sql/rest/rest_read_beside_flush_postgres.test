@@ -99,7 +99,7 @@ ATTACH 'ducklake:rest:' || getvariable('dev_uri') AS lake_dev (BRANCH 'dev')
 statement ok
 ATTACH 'ducklake:rest:' || getvariable('shared_uri') AS lake_shared
 
-foreach catalog,tbl lake,scanned lake,trimmed lake_dev,branched lake_dev,dropped lake_shared,shared
+foreach catalog,tbl lake,scanned lake_dev,branched lake_dev,dropped lake_shared,shared lake_shared,trimmed
 
 statement ok
 CREATE VIEW {tbl}_answer AS SELECT list(i ORDER BY i)::VARCHAR AS answer FROM {catalog}.{tbl}
