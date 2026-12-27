@@ -728,6 +728,8 @@ private:
 	atomic<idx_t> state_clock {0};
 	mutable mutex last_read_head_lock;
 	DuckLakeReadHead last_read_head;
+	//! Whether another DuckLake has or had the metadata catalog of this one, and can have loaded its tables
+	atomic<bool> shared_metadata_catalog {false};
 	//! Set ahead of what is forgotten, so a load compares it under the lock of the member that it fills
 	atomic<idx_t> catalog_generation {0};
 	mutex columns_with_values_lock;

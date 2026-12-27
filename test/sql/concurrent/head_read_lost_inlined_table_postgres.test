@@ -34,18 +34,22 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'head_read_types', METADATA_CATALOG 'meta',
     DATA_INLINING_ROW_LIMIT 10)
 
-# the scanner keeps the columns that one of these attaches reads for the other one too
-foreach attach shared shared_reader
+# the scanner keeps the columns that one attach reads for the others of its metadata catalog too
+foreach attach,catalog shared,shared shared_reader,shared alone,alone alone_reader,alone undone,undone
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {attach} (METADATA_SCHEMA 'head_read_types', METADATA_CATALOG 'meta_shared')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {attach} (METADATA_SCHEMA 'head_read_types', METADATA_CATALOG 'meta_{catalog}')
 
 endloop
 
+foreach attach shared alone undone
+
 query I
-FROM shared.t
+FROM {attach}.t
 ----
 1
+
+endloop
 
 statement ok
 CALL postgres_execute('pg', 'DO $b$
@@ -59,14 +63,29 @@ BEGIN
     END LOOP;
 END $b$')
 
-# the catalog loses this commit, two attaches read the inlined data table that it made
+# the catalog loses this commit, these attaches read the inlined data table that it made
 statement ok
 ALTER TABLE other.t ADD COLUMN j BIGINT
 
 statement ok
 INSERT INTO other.t VALUES (2, 20)
 
-foreach attach dl shared_reader
+statement ok con1
+BEGIN
+
+statement ok con1
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS undone_reader (METADATA_SCHEMA 'head_read_types', METADATA_CATALOG 'meta_undone')
+
+query II con1
+FROM undone_reader.t ORDER BY i
+----
+1	NULL
+2	20
+
+statement ok con1
+ROLLBACK
+
+foreach attach dl shared_reader alone_reader
 
 query II
 FROM {attach}.t ORDER BY i
@@ -75,6 +94,9 @@ FROM {attach}.t ORDER BY i
 2	20
 
 endloop
+
+statement ok
+DETACH alone_reader
 
 # this attach loads the columns of the tables and reads nothing before the catalog is put back
 statement ok
@@ -103,7 +125,7 @@ ALTER TABLE other.t ADD COLUMN j DOUBLE
 statement ok
 INSERT INTO other.t VALUES (2, 2.5)
 
-foreach attach idle shared shared_reader dl
+foreach attach idle shared shared_reader alone undone dl
 
 query II
 FROM {attach}.t ORDER BY i

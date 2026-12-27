@@ -2012,8 +2012,8 @@ idx_t DuckLakeCatalog::SetLastReadHead(DuckLakeMetadataManager &metadata_manager
 		ForgetLoadedCatalog(head.read_time.end);
 	} else if (below_last) {
 		return catalog_generation;
-	} else if (head.schema_version != last_head.schema_version && metadata_manager.CachesMetadataTables() &&
-	           SharesMetadataCatalog()) {
+	} else if (head.schema_version != last_head.schema_version && shared_metadata_catalog &&
+	           metadata_manager.CachesMetadataTables()) {
 		// the scanner keeps the tables that another attach of the metadata catalog read, also those that were lost
 		metadata_manager.ClearCache();
 	}
@@ -2094,6 +2094,10 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
 		auto &other_name = other.GetAttached().GetName();
+		if (other.OwnsMetadataDatabase() && other.MetadataDatabaseName() == MetadataDatabaseName()) {
+			shared_metadata_catalog = true;
+			other.shared_metadata_catalog = true;
+		}
 		if (other_name == name) {
 			if (!replace) {
 				throw BinderException("Failed to attach database: database with name %s already exists", name);
