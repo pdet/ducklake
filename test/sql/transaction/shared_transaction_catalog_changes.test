@@ -259,6 +259,53 @@ SELECT comment FROM duckdb_columns() WHERE database_name = 'lake' AND table_name
 ----
 comment
 
+# neither do the bindings of two views that each flush the DuckLake of the other
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_other_files')
+
+statement ok
+CREATE VIEW lake.flushes_other AS SELECT rows_flushed
+FROM range(CASE WHEN sleep_ms(300) IS NULL THEN 1 ELSE 1 END), ducklake_flush_inlined_data('other')
+
+statement ok
+CREATE VIEW other.flushes_lake AS SELECT rows_flushed
+FROM range(CASE WHEN sleep_ms(300) IS NULL THEN 1 ELSE 1 END), ducklake_flush_inlined_data('lake', table_name => 'new_00')
+
+statement ok
+BEGIN
+
+statement ok
+SET VARIABLE txid = [share_transaction()]
+
+foreach txid <variable:txid>
+
+concurrentloop threadid 0 2
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+onlyif threadid=0
+query I
+SELECT name FROM pragma_table_info('lake.flushes_other')
+----
+rows_flushed
+
+onlyif threadid=1
+query I
+SELECT name FROM pragma_table_info('other.flushes_lake')
+----
+rows_flushed
+
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+statement ok
+COMMIT
+
 # a table is changed and dropped behind its flush or while the flush runs, the version before keeps its rows
 foreach scene flushed flush
 

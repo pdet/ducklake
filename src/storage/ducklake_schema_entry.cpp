@@ -388,11 +388,27 @@ namespace {
 constexpr const char *NOT_A_TABLE_MESSAGE = "Cannot use ALTER TABLE on entry %s - it is not a table";
 constexpr const char *NOT_A_VIEW_MESSAGE = "Cannot use ALTER VIEW on entry %s - it is not a view";
 
+//! Whether the alter comments on a column of a view that is not bound
+bool NeedsBinding(optional_ptr<CatalogEntry> entry, const AlterInfo &info) {
+	return info.type == AlterType::SET_COLUMN_COMMENT && entry && entry->type == CatalogType::VIEW_ENTRY &&
+	       !entry->Cast<DuckLakeViewEntry>().GetColumnInfo();
+}
+
 //! Applies an alter to the table or view (T) that it names, returns false if there is none
 template <class T>
 bool TryAlterAs(DuckLakeSchemaEntry &schema, CatalogTransaction catalog_transaction, AlterInfo &info) {
+	auto &context = catalog_transaction.GetContext();
+	auto &transaction = DuckLakeTransaction::Get(context, schema.catalog);
+	auto change_guard = transaction.LockChanges(context);
 	auto &old_name = info.GetQualifiedName().Name();
 	optional_ptr<CatalogEntry> entry = schema.GetEntry(catalog_transaction, T::Type, old_name);
+	while (NeedsBinding(entry, info)) {
+		// a flush in the query of the view takes the change lock of its DuckLake, no other one is held then
+		change_guard.unlock();
+		entry->Cast<DuckLakeViewEntry>().BindView(context);
+		change_guard.lock();
+		entry = schema.GetEntry(catalog_transaction, T::Type, old_name);
+	}
 	if (!entry) {
 		// another connection of the transaction dropped or renamed it
 		if (info.if_not_found == OnEntryNotFound::RETURN_NULL) {
@@ -403,8 +419,6 @@ bool TryAlterAs(DuckLakeSchemaEntry &schema, CatalogTransaction catalog_transact
 	if (entry->type != T::Type) {
 		return false;
 	}
-	auto &context = catalog_transaction.GetContext();
-	auto &transaction = DuckLakeTransaction::Get(context, schema.catalog);
 	// recorded before the alter is applied, applying it can move expressions out of the info
 	transaction.GetMetadataManager().OnAlterEntry(context, *entry, info);
 	auto new_entry = entry->Cast<T>().Alter(context, transaction, info);
@@ -428,8 +442,6 @@ void AlterAs(DuckLakeSchemaEntry &schema, CatalogTransaction catalog_transaction
 } // namespace
 
 void DuckLakeSchemaEntry::Alter(CatalogTransaction catalog_transaction, AlterInfo &info) {
-	auto &transaction = catalog_transaction.transaction->Cast<DuckLakeTransaction>();
-	auto change_guard = transaction.LockChanges(catalog_transaction.GetContext());
 	switch (info.type) {
 	case AlterType::ALTER_TABLE:
 		return AlterAs<DuckLakeTableEntry>(*this, catalog_transaction, info, NOT_A_TABLE_MESSAGE);

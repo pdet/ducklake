@@ -73,7 +73,6 @@ unique_ptr<CatalogEntry> DuckLakeViewEntry::Alter(ClientContext &context, DuckLa
 		throw InvalidInputException("DuckLake 1.0 does not support COMMENT ON COLUMN for views");
 	}
 
-	BindView(context);
 	auto column_name = ResolveColumnName(info.column_name);
 	auto create_info = GetInfo();
 	auto &view_info = create_info->Cast<CreateViewInfo>();
@@ -156,8 +155,6 @@ string DuckLakeViewEntry::GetQuerySQL() const {
 }
 
 void DuckLakeViewEntry::BindView(ClientContext &context, BindViewAction action) {
-	// a flush in the query takes the change lock, which comes before the lock of the binding
-	auto change_guard = DuckLakeTransaction::Get(context, catalog).LockChanges(context);
 	try {
 		ViewCatalogEntry::BindView(context, action);
 	} catch (const std::exception &ex) {
