@@ -257,6 +257,8 @@ public:
 	shared_ptr<DuckLakeSchemaCacheEntry> GetQuerySchemaCacheEntry(idx_t schema_version);
 
 	DuckLakeSnapshot GetSnapshot();
+	//! Whether the running statement has read the snapshot of this transaction
+	bool SnapshotReadByQuery();
 	//! Pins the snapshot that the transaction operates on
 	void SetSnapshot(DuckLakeSnapshot new_snapshot);
 	//! The snapshot written by the commit of this transaction, invalid if it did not write one
@@ -689,6 +691,8 @@ private:
 	unique_ptr<DuckLakeSchemaPinState> schema_pins;
 	//! The query that checked the attached branch last, a later one checks it again
 	transaction_t branch_checked_query = MAXIMUM_QUERY_ID;
+	//! The query that read the snapshot of this transaction
+	transaction_t snapshot_query = MAXIMUM_QUERY_ID;
 	//! Per-transaction mutable change state (new/dropped/renamed entries, local file changes, flushed
 	//! inlined tables) and the Commit loop. Owns the data formerly held directly on the transaction.
 	unique_ptr<DuckLakeTransactionState> state;

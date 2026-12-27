@@ -1,0 +1,64 @@
+# name: test/sql/quack/scan_reads_registry_once.test
+# description: on Quack a statement that reads the newest snapshot itself does not read the list of the inlined data tables
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require quack
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 10)
+
+# twenty rows in a file and one inlined row
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(20)
+
+statement ok
+INSERT INTO lake.t VALUES (20)
+
+statement ok
+SELECT sum(i) FROM lake.t
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+query I
+SELECT sum(i) FROM lake.t
+----
+210
+
+query II
+SELECT count(*), count(*) FILTER (message LIKE '%ducklake_inlined_data_tables%') FROM duckdb_logs WHERE type = 'DuckLakeMetadata'
+----
+3	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a later statement of a transaction reads the list, another client can have replaced and flushed the table since then
+statement ok
+BEGIN
+
+query I
+SELECT sum(i) FROM lake.t
+----
+210
+
+query I
+SELECT sum(i) FROM lake.t
+----
+210
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FILTER (message LIKE '%ducklake_inlined_data_tables%') FROM duckdb_logs WHERE type = 'DuckLakeMetadata'
+----
+1

@@ -3364,11 +3364,17 @@ Identifier DuckLakeTransaction::GetDefaultSchemaName() {
 	return *default_schema;
 }
 
+bool DuckLakeTransaction::SnapshotReadByQuery() {
+	lock_guard<mutex> guard(snapshot_lock);
+	return snapshot && snapshot_query != MAXIMUM_QUERY_ID && snapshot_query == GetActiveQuery();
+}
+
 DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 	lock_guard<mutex> guard(snapshot_lock);
 	if (!snapshot) {
 		// no snapshot loaded yet for this transaction - load it
 		snapshot = metadata_manager->GetSnapshot();
+		snapshot_query = GetActiveQuery();
 	} else if (branch_checked_query != GetActiveQuery()) {
 		// a later statement checks the row of the attached branch once
 		VerifyAttachedBranchRow();
