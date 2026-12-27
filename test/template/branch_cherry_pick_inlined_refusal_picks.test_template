@@ -153,7 +153,7 @@ main	t	0	1	0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 11)
 ----
-it holds the change inline_flush:1, only inserts, updates and deletes of rows are picked
+it holds the change inline_flush:1, only inserts, updates and deletes of rows and schema changes are picked
 
 # the feed of main for the two picks is the feed dev read ahead of its flush, the inserted rows under new row ids
 query ITIIT
@@ -318,7 +318,7 @@ main	t	1	0	1
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 17)
 ----
-it holds the change expired_snapshot:14, only inserts, updates and deletes of rows are picked
+it holds the change expired_snapshot:14, only inserts, updates and deletes of rows and schema changes are picked
 
 # the feed of main for the pick is the feed dev read, the deleted row under its row id, the inserted row under a new one
 statement ok

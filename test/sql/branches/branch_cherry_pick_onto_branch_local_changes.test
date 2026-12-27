@@ -303,11 +303,18 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 12	inserted_into_table:1
 13	created_schema:"s",created_view:"s"."w",inserted_into_table:1
 
-# main does not pick that commit
-statement error
+# main picks that commit with its schema and its view
+query TTIII rowsort
 CALL ducklake_cherry_pick('lake', 'kid', 13)
 ----
-it holds the change created_schema:"s", only inserts, updates and deletes of rows are picked
+main	t	1	0	0
+s	NULL	0	0	0
+s	w	0	0	0
+
+query I
+SELECT list(id ORDER BY id) FROM lake.s.w
+----
+[5, 12, 20, 20, 30, 30]
 
 include test/template/branch_write_invariants.test_template
 

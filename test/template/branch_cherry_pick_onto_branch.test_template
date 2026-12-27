@@ -1164,7 +1164,7 @@ set variable dev_head <variable:dev_head>
 statement error
 CALL ducklake_cherry_pick('late', 'dev', {dev_head})
 ----
-Cannot cherry pick snapshot {dev_head} of branch "dev": it holds the change expired_snapshot:5, only inserts, updates and deletes of rows are picked
+Cannot cherry pick snapshot {dev_head} of branch "dev": it holds the change expired_snapshot:5, only inserts, updates and deletes of rows and schema changes are picked
 
 statement ok
 DETACH late

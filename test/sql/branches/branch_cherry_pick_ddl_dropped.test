@@ -102,27 +102,27 @@ include test/template/branch_write_invariants.test_template
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', 9)
 ----
-Cannot cherry pick snapshot 9 of branch "dev": it holds the change dropped_table:1, only inserts, updates and deletes of rows are picked
+Cannot cherry pick snapshot 9 of branch "dev": it holds the change dropped_table:1, which a cherry pick does not take yet
 
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', 12)
 ----
-Cannot cherry pick snapshot 12 of branch "dev": it holds the change dropped_table:2, only inserts, updates and deletes of rows are picked
+Cannot cherry pick snapshot 12 of branch "dev": it holds the change dropped_table:2, which a cherry pick does not take yet
 
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', 14)
 ----
-Cannot cherry pick snapshot 14 of branch "dev": it holds the change dropped_table:7, only inserts, updates and deletes of rows are picked
+Cannot cherry pick snapshot 14 of branch "dev": it holds the change dropped_table:7, which a cherry pick does not take yet
 
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', 15)
 ----
-Cannot cherry pick snapshot 15 of branch "dev": it holds the change dropped_schema:4, only inserts, updates and deletes of rows are picked
+Cannot cherry pick snapshot 15 of branch "dev": it holds the change dropped_table:5, which a cherry pick does not take yet
 
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', 17)
 ----
-Cannot cherry pick snapshot 17 of branch "dev": it holds the change dropped_table:8, only inserts, updates and deletes of rows are picked
+Cannot cherry pick snapshot 17 of branch "dev": it holds the change dropped_table:8, which a cherry pick does not take yet
 
 # it takes no row of a table it lacks, its own table of the name is another one
 foreach snapshot 11 18

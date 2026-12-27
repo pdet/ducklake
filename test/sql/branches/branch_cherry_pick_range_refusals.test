@@ -564,7 +564,7 @@ Cannot cherry pick snapshot 10 of branch "main": it holds the change created_bra
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 11, end_snapshot => 12)
 ----
-Cannot cherry pick snapshot 12 of branch "main": it holds the change dropped_table:3, only inserts
+Cannot cherry pick snapshot 12 of branch "main": it holds the change dropped_table:3, which a cherry pick does not take yet
 
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 15, end_snapshot => 16)

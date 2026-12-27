@@ -147,7 +147,7 @@ ROLLBACK
 statement error
 SELECT count(*) FROM ducklake_cherry_pick('lake', 'dev', 5), range(2)
 ----
-Binder Error: ducklake_cherry_pick: stands alone in its statement where it picks an ALTER
+Binder Error: ducklake_cherry_pick: stands alone in its statement where it picks an ALTER, a CREATE or a DROP
 
 # the comment of snapshot 5 typed by hand leads to snapshot 6 as well, a pick that came already is refused
 statement ok
@@ -232,14 +232,10 @@ statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = replace(changes_made, '_view', '_table')
 WHERE snapshot_id IN (13, 14)
 
-foreach commit 13 14
-
 statement error
-CALL ducklake_cherry_pick('lake', 'dev', {commit})
+CALL ducklake_cherry_pick('lake', 'dev', 14)
 ----
-of branch "dev": it changed no rows
-
-endloop
+of branch "dev": the attached branch does not hold view "v" as it was before that snapshot
 
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:99' WHERE snapshot_id = 14
@@ -247,7 +243,16 @@ UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:99' WHER
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 14)
 ----
-of branch "dev": it changed no rows
+of branch "dev": the attached branch does not hold view "v" as it was before that snapshot
+
+# the view itself lands, whatever the list calls it
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 13)
+
+query I
+FROM lake.v
+----
+1
 
 # 15 of dev drops a table, another writer can list that as an ALTER
 statement ok

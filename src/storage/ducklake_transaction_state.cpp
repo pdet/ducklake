@@ -470,8 +470,12 @@ void DuckLakeTransactionState::CheckForConflicts(const TransactionChangeInformat
 	CheckChangeConflicts(changes, other_changes, checks);
 	if (std::any_of(picked_commits.begin(), picked_commits.end(),
 	                [](const DuckLakePickedCommit &commit) { return commit.revert && commit.runs_alters; })) {
-		// a revert drops a table or a view as its commit left it
+		// a revert drops a table as its commit left it
 		ConflictCheck(changes.dropped_tables, "drop table", {{other_changes.altered_tables, "altered it"}});
+	}
+	if (std::any_of(picked_commits.begin(), picked_commits.end(),
+	                [](const DuckLakePickedCommit &commit) { return commit.runs_alters; })) {
+		// a cherry pick or a revert drops a view as it found it
 		ConflictCheck(changes.dropped_views, "drop view", {{other_changes.altered_views, "altered it"}});
 	}
 }
@@ -4379,6 +4383,12 @@ void DuckLakeTransactionState::GetNewViewInfo(DuckLakeCommitState &commit_state,
 			// the comment the view was created with, unless a later COMMENT ON replaces it
 			if (view_change == LocalChangeType::CREATED && view_comment_remaining == 0 && !view.comment.IsNull()) {
 				result.new_tags.push_back(CommentTag(new_view_id.index, view.comment));
+			}
+			if (view_change == LocalChangeType::CREATED) {
+				// a cherry pick or a revert creates a view with the other tags it had
+				for (auto &tag : view.tags) {
+					result.new_tags.push_back({new_view_id.index, tag.first, tag.second});
+				}
 			}
 			break;
 		}

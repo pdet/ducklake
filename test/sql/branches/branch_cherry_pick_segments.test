@@ -123,7 +123,7 @@ SELECT list(i ORDER BY rowid) FROM lake.c
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 7)
 ----
-it holds the change merge_adjacent:2, only inserts, updates and deletes of rows are picked
+it holds the change merge_adjacent:2, only inserts, updates and deletes of rows and schema changes are picked
 
 # the pick of the third delete reads its position inside the delete file, behind the two it dated before
 query TTIII

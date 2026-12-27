@@ -113,12 +113,12 @@ SELECT rowid, i, v FROM lake.t ORDER BY rowid
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 7)
 ----
-it holds the change merge_adjacent:1, only inserts, updates and deletes of rows are picked
+it holds the change merge_adjacent:1, only inserts, updates and deletes of rows and schema changes are picked
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 8)
 ----
-it holds the change rewrite_delete:1, only inserts, updates and deletes of rows are picked
+it holds the change rewrite_delete:1, only inserts, updates and deletes of rows and schema changes are picked
 
 # snapshot 9 of dev inserts a row, 10 deletes it and 11 updates a row main holds, the expiry of 9 is snapshot 12
 statement ok
@@ -171,7 +171,7 @@ main	t	0	1	0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 12)
 ----
-it holds the change expired_snapshot:9, only inserts, updates and deletes of rows are picked
+it holds the change expired_snapshot:9, only inserts, updates and deletes of rows and schema changes are picked
 
 # a transaction of dev that changes rows and expires commits one snapshot, 13 inserts a row and expires 7
 statement ok

@@ -26,6 +26,7 @@
 #include "duckdb/common/enums/order_type.hpp"
 
 namespace duckdb {
+struct CreateInfo;
 struct DuckLakeVariantStatsInfo;
 
 //===--------------------------------------------------------------------===//
@@ -884,6 +885,8 @@ struct DuckLakePickedCommit {
 	bool runs_alters = false;
 	//! Copies of the tables with each new type and without each NOT NULL that goes, the rows are written into them
 	map<TableIndex, shared_ptr<DuckLakeTableEntry>> open_tables;
+	//! The new views and macros of a cherry pick, each has to bind behind its steps
+	vector<shared_ptr<CreateInfo>> new_entries;
 	//! The change list, author, message and extra info of the commit
 	string changes_made;
 	DuckLakeSnapshotCommit commit_info;

@@ -328,7 +328,7 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateViewExtended(CatalogTransa
 	if (info.query) {
 		StripCatalogFromPivots(*info.query->node, ParentCatalog().GetName());
 	}
-	// a view that a revert brings back has the text of its query alone
+	// a view of a cherry pick or a revert has the text of its query alone
 	auto query_sql = info.query ? info.query->ToString() : info.sql;
 	if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
 		auto existing_entry = GetEntry(transaction, CatalogType::VIEW_ENTRY, info.GetViewName());

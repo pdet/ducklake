@@ -93,7 +93,7 @@ main	t	0	0	1
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 5)
 ----
-Cannot cherry pick snapshot 5 of branch "dev": it holds the change created_branch:"kid", only inserts, updates and deletes of rows are picked
+Cannot cherry pick snapshot 5 of branch "dev": it holds the change created_branch:"kid", only inserts, updates and deletes of rows and schema changes are picked
 
 query III
 SELECT rowid, id, a FROM lake.t ORDER BY rowid

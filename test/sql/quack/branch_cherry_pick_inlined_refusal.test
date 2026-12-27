@@ -268,7 +268,7 @@ endloop
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 10)
 ----
-it holds the change inline_flush:1, only inserts, updates and deletes of rows are picked
+it holds the change inline_flush:1, only inserts, updates and deletes of rows and schema changes are picked
 
 # the commit of files lands behind the flush that replaced its delete file, with the feed dev read for it
 query TTIII
@@ -362,7 +362,7 @@ CALL ducklake_cherry_pick('lake', 'dev', 15)
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 16)
 ----
-it holds the change expired_snapshot:13, only inserts, updates and deletes of rows are picked
+it holds the change expired_snapshot:13, only inserts, updates and deletes of rows and schema changes are picked
 
 # main holds the two picks of commits of files alone and no refused call left a file
 query IT
