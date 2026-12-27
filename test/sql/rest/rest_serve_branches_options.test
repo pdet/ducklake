@@ -249,3 +249,30 @@ endloop
 
 statement ok
 SELECT * FROM ducklake_rest_stop(regexp_extract('{lake_uri}', '^(.*://[^/]+)', 1))
+
+# a process that was opened read-only, a metadata catalog with the name that the attach of the branch has
+load {TEST_DIR}/{BASE_TEST_NAME}_process.db
+
+load {TEST_DIR}/{BASE_TEST_NAME}_process.db readonly
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (READ_WRITE, METADATA_CATALOG 'lake@dev')
+
+statement ok
+SET VARIABLE lake_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+
+set variable lake_uri <variable:lake_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{lake_uri}' AS dev (BRANCH 'dev', READ_WRITE, DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM lake.t)
+----
+[1, 10, 11]	[1]
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract('{lake_uri}', '^(.*://[^/]+)', 1))

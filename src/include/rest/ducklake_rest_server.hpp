@@ -11,6 +11,7 @@
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/deque.hpp"
 #include "duckdb/common/error_data.hpp"
+#include "duckdb/common/lru_cache.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/function/table_function.hpp"
@@ -44,7 +45,7 @@ struct DuckLakeRESTRequestContext {
 	idx_t branch_id = 0;
 	//! The branches that the prefix of main serves besides it, nullptr if it serves none
 	shared_ptr<DuckLakeRESTBranches> branches;
-	//! What the prefix has behind the prefix of main, empty unless one of these branches is asked for
+	//! The suffix that makes the prefix of main the one of such a branch, empty for every other prefix
 	string branch_suffix;
 	//! The directory this catalog publishes inline rows to, empty if disabled
 	string inlined_data_path;
@@ -121,7 +122,7 @@ public:
 	//! Throws unless the client of the request connected to the DuckLake and branch of the catalog, main has no token
 	void VerifyCatalogToken(const string &catalog_token);
 
-	//! The attach of a branch that the server made, released behind the transaction
+	//! Keeps the branch that the server attached until the connection has ended
 	shared_ptr<AttachedDatabase> attached_branch;
 	Connection connection;
 	DuckLakeCatalog *catalog = nullptr;
@@ -174,21 +175,15 @@ public:
 	//! Reads the id of the branch and the suffix from a prefix, returns 0 if it is not the prefix of a branch
 	static idx_t ParsePrefix(const string &prefix, string &suffix);
 	//! The attach of the branch, made if there is none, nullptr if the suffix is not one of the DuckLake
-	shared_ptr<AttachedDatabase> Attach(ClientContext &context, DuckLakeCatalog &catalog, idx_t branch_id,
-	                                    const string &suffix);
+	shared_ptr<AttachedDatabase> Attach(DuckLakeCatalog &catalog, idx_t branch_id, const string &suffix);
 
 private:
-	struct Branch {
-		shared_ptr<AttachedDatabase> attached;
-		std::chrono::steady_clock::time_point used;
-	};
-
 	//! The attaches end ahead of the database
 	shared_ptr<DatabaseInstance> db;
 	mutex lock;
 	//! The oids of the DuckLake and of its metadata database that the branches were attached for
 	pair<idx_t, idx_t> attached_for;
-	map<string, Branch> branches;
+	SharedLruCache<string, AttachedDatabase> branches;
 };
 
 //! An HTTP server that exposes DuckLake catalogs through the DuckLake REST API. The URLs of a catalog have its prefix

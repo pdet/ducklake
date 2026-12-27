@@ -132,7 +132,6 @@ void DuckLakeRESTClient::Discover(const string &catalog_name, const string &bran
 	request.catalog_name = catalog_name.empty() ? prefix : catalog_name;
 	request.branch_name = branch_name;
 	if (!branch_name.empty()) {
-		// a server that attaches branches returns the prefix of this one
 		request.serve_branch = true;
 	}
 	auto response = Config(request);

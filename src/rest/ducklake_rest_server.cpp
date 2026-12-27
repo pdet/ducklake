@@ -157,7 +157,7 @@ void DuckLakeRESTRequest::Begin(const string &catalog_name) {
 		branches = nullptr;
 	}
 	if (!branch_suffix.empty()) {
-		attached_branch = branches ? branches->Attach(context, *catalog, branch_id, branch_suffix) : nullptr;
+		attached_branch = branches ? branches->Attach(*catalog, branch_id, branch_suffix) : nullptr;
 		if (!attached_branch) {
 			auto main_prefix = prefix.substr(0, prefix.size() - branch_suffix.size());
 			throw InvalidInputException("No branch of the DuckLake that is served under \"%s\" has the prefix \"%s\": "
@@ -215,21 +215,8 @@ void DuckLakeRESTRequest::VerifyCatalogToken(const string &catalog_token) {
 //! The number of branches that a prefix of main keeps attached between requests
 static constexpr idx_t MAX_ATTACHED_BRANCHES = 32;
 
-//! Removes the oldest entries until there is room for a new one
-template <class MAP, class GET_TIME>
-static void MakeRoom(MAP &entries, idx_t max_entries, const GET_TIME &get_time) {
-	while (entries.size() >= max_entries) {
-		auto oldest = entries.begin();
-		for (auto entry = entries.begin(); entry != entries.end(); entry++) {
-			if (get_time(entry->second) < get_time(oldest->second)) {
-				oldest = entry;
-			}
-		}
-		entries.erase(oldest);
-	}
-}
-
-DuckLakeRESTBranches::DuckLakeRESTBranches(shared_ptr<DatabaseInstance> db_p) : db(std::move(db_p)) {
+DuckLakeRESTBranches::DuckLakeRESTBranches(shared_ptr<DatabaseInstance> db_p)
+    : db(std::move(db_p)), branches(MAX_ATTACHED_BRANCHES) {
 }
 
 string DuckLakeRESTBranches::PrefixSuffix(idx_t branch_id, const string &catalog_token) {
@@ -264,7 +251,8 @@ static shared_ptr<AttachedDatabase> AttachBranch(DuckLakeCatalog &catalog, idx_t
 	    DuckLakeServedBranchState::KEY, catalog, branch_name, metadata_oid);
 	AttachInfo info;
 	info.name = Identifier(catalog.GetName().GetIdentifierName() + "@" + branch_name);
-	AttachOptions options(DBConfig::GetConfig(context).options);
+	// the DuckLake takes commits, also in a process that was opened read-only
+	AttachOptions options(context.GetContext(), info.options, AccessMode::READ_WRITE);
 	options.db_type = "ducklake";
 	shared_ptr<AttachedDatabase> result;
 	// a transaction of its own, a connection pool can have no room for two metadata transactions at a time
@@ -284,31 +272,31 @@ static shared_ptr<AttachedDatabase> AttachBranch(DuckLakeCatalog &catalog, idx_t
 	return result;
 }
 
-shared_ptr<AttachedDatabase> DuckLakeRESTBranches::Attach(ClientContext &context, DuckLakeCatalog &catalog,
-                                                          idx_t branch_id, const string &suffix) {
-	auto &metadata_catalog = Catalog::GetCatalog(context, catalog.MetadataDatabaseName());
-	auto databases = make_pair(catalog.GetOid(), metadata_catalog.GetOid());
+shared_ptr<AttachedDatabase> DuckLakeRESTBranches::Attach(DuckLakeCatalog &catalog, idx_t branch_id,
+                                                          const string &suffix) {
+	// the transaction of the request does not use this database, which can have the name of the attached branch
+	auto metadata_database = DatabaseManager::Get(*db).GetDatabase(catalog.MetadataDatabaseName());
+	if (!metadata_database) {
+		throw BinderException("Catalog %s does not exist!", catalog.MetadataDatabaseName());
+	}
+	auto databases = make_pair(catalog.GetOid(), metadata_database->oid);
 	// a request that waits finds the attach of another one
 	lock_guard<mutex> guard(lock);
 	if (attached_for != databases) {
 		// the DuckLake was attached again
-		branches.clear();
+		branches.Clear();
 		attached_for = databases;
 	}
-	auto entry = branches.find(suffix);
+	auto attached = branches.Get(suffix);
 	// a fatal error ends an attach
-	if (entry == branches.end() || ValidChecker::IsInvalidated(*entry->second.attached)) {
-		auto attached = AttachBranch(catalog, databases.second, branch_id, suffix);
-		if (!attached) {
-			return nullptr;
+	if (!attached || ValidChecker::IsInvalidated(*attached)) {
+		attached = AttachBranch(catalog, databases.second, branch_id, suffix);
+		if (attached) {
+			// the branch that was used least recently makes room, its next request attaches it again
+			branches.Put(suffix, attached);
 		}
-		// the branch that was used least recently goes, its next request attaches it again
-		MakeRoom(branches, MAX_ATTACHED_BRANCHES, [](const Branch &branch) { return branch.used; });
-		branches[suffix].attached = std::move(attached);
 	}
-	auto &branch = branches[suffix];
-	branch.used = std::chrono::steady_clock::now();
-	return branch.attached;
+	return attached;
 }
 
 //===--------------------------------------------------------------------===//
@@ -346,7 +334,16 @@ string DuckLakeRESTPlans::Add(shared_ptr<DuckLakeRESTPlan> plan) {
 			entry++;
 		}
 	}
-	MakeRoom(plans, MAX_PLANS, [](const shared_ptr<DuckLakeRESTPlan> &kept) { return kept->created; });
+	while (plans.size() >= MAX_PLANS) {
+		// the oldest plan goes
+		auto oldest = plans.begin();
+		for (auto entry = plans.begin(); entry != plans.end(); entry++) {
+			if (entry->second->created < oldest->second->created) {
+				oldest = entry;
+			}
+		}
+		plans.erase(oldest);
+	}
 	plans.emplace(id, std::move(plan));
 	return id;
 }
