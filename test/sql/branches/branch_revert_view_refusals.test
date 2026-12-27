@@ -395,7 +395,10 @@ SELECT comment FROM duckdb_columns() WHERE database_name = 'lake' AND schema_nam
 ----
 NULL
 
-# snapshot 40 renames a table beside a comment on a view and a dropped view, a statement for the table is still named
+statement ok
+CREATE MACRO lake.s.m() AS 1
+
+# snapshot 41 renames a table beside a comment on a view and a dropped schema, a statement for the table is still named
 statement ok
 BEGIN
 
@@ -403,7 +406,7 @@ statement ok
 COMMENT ON VIEW lake.q.w IS 'second'
 
 statement ok
-DROP VIEW lake.s.v
+DROP SCHEMA lake.s CASCADE
 
 statement ok
 ALTER TABLE lake.t RENAME TO t_base
@@ -415,7 +418,7 @@ statement ok
 COMMENT ON TABLE lake.t_base IS 'since'
 
 statement error
-CALL ducklake_revert('lake', 40)
+CALL ducklake_revert('lake', 41)
 ----
 table "t_base" was altered since, undo that first or alter the table by a statement
 

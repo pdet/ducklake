@@ -135,18 +135,18 @@ CALL ducklake_revert('lake', 9)
 ----
 <REGEX>:.*macro function "later" was altered, replaced or dropped since\n.*
 
-# snapshot 14 makes the macro of snapshot 13 anew with the same definition, snapshots 15 to 19 replace it by others that
-# differ in a default, in its type, in the name or type of a parameter or in the case of the name of the macro alone
+# snapshot 14 makes the macro of snapshot 13 anew with the same definition, snapshots 15 to 20 replace it by others that
+# differ in a default, in its type, in the name or type of a parameter, in the case of a name or in the text alone
 statement ok
 CREATE MACRO lake.codes(a, b) AS TABLE (SELECT a), (x := 1) AS TABLE VALUES (2), (3)
 
 statement ok
 CREATE OR REPLACE MACRO lake.codes(a, b) AS TABLE (SELECT a), (x := 1) AS TABLE VALUES (2), (3)
 
-foreach name,parameter codes,x:=2 codes,x:=1::TINYINT codes,y:=1 codes,"x"INTEGER:=1 Codes,x:=1
+foreach name,param,text codes,x:=2,a codes,x:=1::TINYINT,a codes,X:=1,a codes,"x"INTEGER:=1,a codes,x:=1,A Codes,x:=1,a
 
 statement ok
-CREATE OR REPLACE MACRO lake.{name}(a, b) AS TABLE (SELECT a), ({parameter}) AS TABLE VALUES (2), (3)
+CREATE OR REPLACE MACRO lake.{name}(a, b) AS TABLE (SELECT {text}), ({param}) AS TABLE VALUES (2), (3)
 
 statement error
 CALL ducklake_revert('lake', 14)
@@ -156,7 +156,7 @@ table macro function "codes" was altered, replaced or dropped since, another ent
 endloop
 
 # a macro that comes back has its query read and printed once more, it counts as the one that the older commit left
-foreach snapshot 19 18 17 16 15 14
+foreach snapshot 20 19 18 17 16 15 14
 
 query TTIII
 CALL ducklake_revert('lake', {snapshot})
@@ -193,7 +193,7 @@ statement ok
 CREATE MACRO lake.recent(n) AS TABLE SELECT n AS id
 
 statement error
-CALL ducklake_revert('lake', 28)
+CALL ducklake_revert('lake', 30)
 ----
 Catalog Error: Table Macro Function with name "recent" already exists!
 
@@ -201,7 +201,7 @@ statement ok
 ROLLBACK
 
 query TTIII
-CALL ducklake_revert('lake', 28)
+CALL ducklake_revert('lake', 30)
 ----
 main	recent	0	0	0
 
@@ -209,7 +209,7 @@ query TTTTT
 FROM before EXCEPT FROM macros()
 ----
 
-# snapshot 32 puts an implementation of another dialect beside the one of snapshot 31, its revert replaces both
+# snapshot 34 puts an implementation of another dialect beside the one of snapshot 33, its revert replaces both
 statement ok
 CREATE MACRO lake.mixed(x) AS x
 
@@ -219,24 +219,36 @@ CREATE OR REPLACE MACRO lake.mixed(x) AS x, (x, y) AS y
 statement ok
 UPDATE meta.ducklake_macro_impl SET dialect = 'spark' WHERE sql = 'y'
 
+# it holds no other macro of the schema back
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 2)
+----
+main	taxed	0	0	0
+
+statement ok
+ROLLBACK
+
 statement error
-CALL ducklake_revert('lake', 31)
+CALL ducklake_revert('lake', 33)
 ----
 macro function "mixed" was altered, replaced or dropped since, another entry has its name
 
 query TTIII
-CALL ducklake_revert('lake', 32)
+CALL ducklake_revert('lake', 34)
 ----
 main	mixed	0	0	0
 
-# that implementation does not come back, and the macro of now is not the one that snapshot 32 left
+# that implementation does not come back, and the macro of now is not the one that snapshot 34 left
 statement error
-CALL ducklake_revert('lake', 33)
+CALL ducklake_revert('lake', 35)
 ----
-Cannot revert snapshot 33 of branch "main": macro "mixed" had an implementation before it that DuckDB cannot call
+Cannot revert snapshot 35 of branch "main": macro "mixed" had an implementation before it that DuckDB cannot call
 
 statement error
-CALL ducklake_revert('lake', 32)
+CALL ducklake_revert('lake', 34)
 ----
 macro function "mixed" was altered, replaced or dropped since, another entry has its name
 
