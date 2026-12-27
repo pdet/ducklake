@@ -130,11 +130,10 @@ statement ok
 CALL disable_logging()
 
 query II
-SELECT query LIKE '%postgres_query(%', len(regexp_extract_all(query, 'f\.\w+_file_id\)')) =
-       len(regexp_extract_all(query, 'f\.\w+_file_id\) (del_src|data)\b'))
+SELECT query LIKE '%postgres_query(%', len(regexp_extract_all(query, 'f\.\w+_id( = \d+)?\) (del_src|data)\b'))
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_data_file%'
 ----
-true	true
+true	2
 
 statement ok
 CALL truncate_duckdb_logs()
