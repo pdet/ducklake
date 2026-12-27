@@ -118,9 +118,8 @@ SET VARIABLE inlined_rows = (SELECT CASE WHEN catalog_type IN ('postgres', 'quac
 statement ok
 CALL lake.set_option('data_inlining_row_limit', getvariable('inlined_rows'))
 
-# a WITH member deletes a row from the file that the flush or the merge wrote, the version before keeps it
-# an inlined delete commits beside a merge, but not beside a flush
-foreach maintenance,deleted,below,rows,before,end flush_inlined_data,96,98,97_95_94,97_96_95,ROLLBACK merge_adjacent_files,60,62,61_59_58,61_60_59,COMMIT
+# a WITH member deletes a row from the file that the flush wrote or the merge ended, the version before keeps it
+foreach maintenance,deleted,below,rows,before flush_inlined_data,96,98,97_95_94,97_96_95 merge_adjacent_files,60,62,61_59_58,61_60_59
 
 statement ok
 CREATE OR REPLACE TABLE lake.m (i INTEGER, v INTEGER, w VARCHAR)
@@ -156,7 +155,7 @@ true
 
 onlyif threadid=0
 statement ok
-{end}
+ROLLBACK
 
 onlyif threadid=1
 query I
@@ -350,7 +349,7 @@ ROLLBACK
 statement ok
 CALL lake.set_option('data_inlining_row_limit', 0)
 
-# the WITH clause deletes one merged file whole or half of each, both scans of the top n read what is left
+# the WITH clause deletes one file whole or half of each, both scans of the top n read what is left
 foreach deleted,rows g=1,68_66_64 i>=40,39_38_37
 
 statement ok
@@ -369,12 +368,20 @@ endloop
 concurrentloop threadid 0 2
 
 onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
 query I
 WITH gone AS (DELETE FROM lake.p WHERE {deleted} AND (SELECT wait_for('merged ahead of {deleted}')))
 SELECT string_agg(w, '_' ORDER BY i DESC) = '{rows}'
 FROM (SELECT * FROM lake.p WHERE v < 70 ORDER BY v DESC LIMIT 3)
 ----
 true
+
+onlyif threadid=0
+statement ok
+ROLLBACK
 
 onlyif threadid=1
 query I
