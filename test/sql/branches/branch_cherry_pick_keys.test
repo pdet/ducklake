@@ -139,8 +139,8 @@ foreach name lake rel
 statement ok
 INSERT INTO {name}.t VALUES (6, 60, NULL)
 
-query IITT
-SELECT a, c, typeof(c), d FROM {name}.t ORDER BY a
+query ITTT
+SELECT a, c::VARCHAR, typeof(c), d FROM {name}.t ORDER BY a
 ----
 1	10.0	DOUBLE	NULL
 2	20.0	DOUBLE	NULL

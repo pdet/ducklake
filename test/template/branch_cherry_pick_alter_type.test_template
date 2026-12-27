@@ -59,7 +59,7 @@ DELETE FROM dev.t WHERE i = 2
 statement ok
 COMMIT
 
-# 7 does the same below a column, in a field and in the element of a list, and sets a sort key ahead of the rows
+# 7 does the same below a column, in a field and in the element of a list, and sets both keys ahead of the rows
 statement ok
 BEGIN
 
@@ -71,6 +71,9 @@ ALTER TABLE dev.t ALTER l TYPE BIGINT[]
 
 statement ok
 ALTER TABLE dev.t SET SORTED BY (i)
+
+statement ok
+ALTER TABLE dev.t SET PARTITIONED BY (i)
 
 statement ok
 UPDATE dev.t SET s = {'p': {'x': 7000000000}, 'y': 'd'}, l = [8000000000, NULL] WHERE i = 3
@@ -231,7 +234,7 @@ CALL ducklake_cherry_pick('rel', 'main', 13, end_snapshot => 14)
 ----
 main	b	0	0	0
 
-query R
-SELECT max(r.f) FROM rel.b
+query T
+SELECT max(r.f)::VARCHAR FROM rel.b
 ----
 16777216.0

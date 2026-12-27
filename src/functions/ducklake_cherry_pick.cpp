@@ -1072,7 +1072,7 @@ static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTr
 		std::swap(tables_from, tables_to);
 	}
 	string refusal;
-	// an ALTER of any table that the call does not take is told ahead of how the attached branch stands
+	// a kind of ALTER that the call does not take is told for every table ahead of how the attached branch stands
 	map<string, pair<const_reference<DuckLakeTableEntry>, vector<unique_ptr<AlterInfo>>>> table_alters;
 	// the name of each of these tables ahead of its ALTERs and behind them
 	vector<pair<QualifiedName, QualifiedName>> names;
