@@ -146,6 +146,7 @@ ORDER BY timestamp
 ----
 ducklake_inlined_delete
 ducklake_data_file
+ducklake_snapshot
 ducklake_branch
 ducklake_snapshot_changes
 ducklake_branch

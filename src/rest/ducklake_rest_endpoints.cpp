@@ -218,11 +218,12 @@ static void AddSnapshotData(DuckLakeRESTRequest &request, const RESTSnapshotIncl
 
 RESTSnapshotData DuckLakeRESTEndpoints::GetLatestSnapshot(DuckLakeRESTRequest &request,
                                                           const RESTGetLatestSnapshotRequest &parameters) {
-	if (!parameters.catalog_token.empty()) {
-		request.VerifyCatalogToken(parameters.catalog_token);
-	}
 	RESTSnapshotData result;
 	result.snapshot = request.transaction->GetSnapshot();
+	if (!parameters.catalog_token.empty()) {
+		// the head read forgets the token once the metadata are those of another DuckLake
+		request.VerifyCatalogToken(parameters.catalog_token);
+	}
 	AddSnapshotData(request, parameters, result);
 	return result;
 }
@@ -907,6 +908,8 @@ private:
 	DuckLakeTransaction &transaction;
 	DuckLakeCatalog &catalog;
 	ClientContext &context;
+	//! The catalog token that the commit names
+	string catalog_token;
 	map<int64_t, TableIndex> placeholder_ids;
 	//! The request after the one that is applied
 	optional_ptr<RESTCommitRequest> next_request;
@@ -1492,7 +1495,7 @@ void DuckLakeRESTCommit::Configure(const RESTCommitTransactionRequest &parameter
 void DuckLakeRESTCommit::ApplyRequests(const RESTCommitTransactionRequest &parameters) {
 	auto &requests = parameters.requests;
 	// a commit to a branch names its token in a request, a commit without a token is one of a client of main
-	auto catalog_token = catalog.OnBranch() ? string() : parameters.catalog_token;
+	catalog_token = catalog.OnBranch() ? string() : parameters.catalog_token;
 	for (auto &commit_request : requests) {
 		if (commit_request->type == RESTCommitRequestType::VERIFY_CATALOG) {
 			catalog_token = commit_request->Cast<RESTVerifyCatalogRequest>().catalog_token;
@@ -1534,14 +1537,15 @@ RESTCommitTransactionResponse DuckLakeRESTCommit::Run(const RESTCommitTransactio
 	}
 	Configure(parameters);
 	ApplyRequests(parameters);
+	if (catalog.OnBranch()) {
+		// a commit starts from the snapshot of its client, so the head is read here to check its branch and DuckLake
+		request.GetMetadataManager().GetSnapshot();
+		request.VerifyCatalogToken(catalog_token);
+	}
 	return Commit();
 }
 
 RESTCommitTransactionResponse DuckLakeRESTCommit::Commit() {
-	if (catalog.OnBranch()) {
-		// a commit ends the transaction of its request, so it checks its branch here as the head read does
-		catalog.VerifyAttachedBranch(request.GetMetadataManager().LoadBranches());
-	}
 	auto transaction_ref = transaction.shared_from_this();
 	try {
 		request.connection.Commit();
@@ -1646,6 +1650,10 @@ string DuckLakeRESTCommitGroup::Commit(DuckLakeRESTRequest &request,
 	}
 	if (has_snapshot) {
 		request.transaction->SetSnapshot(oldest);
+	}
+	if (request.catalog->OnBranch()) {
+		// the head read forgets the kept token of another DuckLake, so it goes ahead of the tokens of the commits
+		request.GetMetadataManager().GetSnapshot();
 	}
 	RESTCommitTransactionResponse result;
 	for (idx_t i = 0; i < group.size(); i++) {

@@ -150,6 +150,10 @@ its file lists fail with a `400` if that is at a branch. A DuckLake keeps its to
 another process or moved to another metadata database. A copy of it with a data path of its own has another token. A
 backup that is put back and a copy at the same data path have its token where a branch of the same name has the same id
 and continues from the same commit.
+When the metadata of an attached DuckLake is replaced in place by that of another DuckLake, the next head read and every
+commit of a client at a branch fail with the same `400`. A request that carries a `snapshot`, or asks for one with
+`snapshots/at`, is answered for the other DuckLake until a request under the prefix reads the head, and a client at
+`main` reads and writes the other one without an error, as a direct attach can.
 A rebase ends its branch as a reset does and the rebased branch is another branch: behind a rebase the head read, a scan
 and a commit under the prefix fail as behind a reset, with a `400` in place of an answer, and `snapshots/at` by the name
 of the branch fails with a `501` where no snapshot tag answers for the name.

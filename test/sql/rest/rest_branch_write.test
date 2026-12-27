@@ -83,7 +83,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement ok
 COMMIT
 
-# a commit without a client that names no snapshot reads no head, the server checks its branch and answers
+# a commit without a client that changes nothing, the server reads the head and checks its branch
 query I
 SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
     '{"requests": [{verify_dev}]}')
@@ -93,15 +93,17 @@ SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake
 statement ok rest_db:rest_server_con
 CALL disable_logging()
 
-# the six statements of the COMMIT, then the one of the commit without a client
+# the seven statements of the COMMIT, then the two of the commit without a client
 query I rest_db:rest_server_con
 SELECT regexp_extract(query, '\.(ducklake_[a-z_]+)', 1) FROM duckdb_logs_parsed('DuckLakeMetadata') ORDER BY timestamp
 ----
+ducklake_snapshot
 ducklake_branch
 ducklake_snapshot_changes
 ducklake_branch
 ducklake_id_counter
 ducklake_table_stats
+ducklake_snapshot
 ducklake_snapshot
 ducklake_branch
 
@@ -509,6 +511,88 @@ SELECT main_rows() = getvariable('main_rows'), (SELECT list(snapshot_id ORDER BY
     FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE branch_id = 1)
 ----
 true	[2, 3, 4, 5, 6, 7]
+
+# the snapshot that a commit of the client at dev starts from, and the uuid by which its token knows the DuckLake
+statement ok
+SET VARIABLE head_value = (SELECT response->>'$.snapshot'
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rest_lake_dev/snapshots/latest', ''))
+
+set variable head <variable:head_value>
+
+statement ok rest_db:rest_server_con
+SET VARIABLE uuid_value = (SELECT schema_uuid FROM __ducklake_metadata_rest_lake.ducklake_schema)
+
+set variable schema_uuid <variable:rest_server_con:uuid_value>
+
+statement ok
+DELETE FROM outcomes
+
+foreach request read scan commit group-commit
+
+query I
+SELECT count(*) FROM dev.t
+----
+7
+
+# another DuckLake takes the place of the served one, it has the same snapshots and the same id for its dev
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_schema SET schema_uuid = uuid()
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_snapshot SET snapshot_time = snapshot_time::TIMESTAMP - INTERVAL 1 DAY
+
+# the first request behind it that carries the token of dev is refused
+onlyif request=read
+statement error
+FROM dev.t
+----
+serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to
+
+onlyif request=scan
+statement ok
+INSERT INTO outcomes SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST',
+    '/v1/rest_lake_dev/tables/1/scan', '{"catalog_token": {dev_token}}')
+
+onlyif request=commit
+statement ok
+INSERT INTO outcomes FROM raw_commit('rest_lake_dev', '{request}',
+    '"snapshot": {head}, ', '{verify_dev}, ' || file_in(1))
+
+# two commits that wait until both are there
+onlyif request=group-commit
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=2
+
+concurrentloop i 0 2
+
+onlyif request=group-commit
+statement ok
+INSERT INTO outcomes FROM raw_commit('rest_lake_dev', '{request}',
+    '"snapshot": {head}, ', '{verify_dev}, ' || file_in(1))
+
+endloop
+
+# the DuckLake comes back
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_schema SET schema_uuid = '{schema_uuid}'
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_snapshot SET snapshot_time = snapshot_time::TIMESTAMP + INTERVAL 1 DAY
+
+endloop
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=0
+
+query III
+SELECT count(*), status, answer FROM outcomes GROUP BY ALL
+----
+4	400	The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+query I
+SELECT count(*) FROM dev.t
+----
+7
 
 statement ok
 DETACH main_client
