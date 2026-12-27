@@ -37,6 +37,9 @@ DETACH dl
 statement ok
 SET ducklake_max_retry_count = 0
 
+statement ok
+SET wal_autocheckpoint = '1GB'
+
 # a migration to 2.0 commits its first batch, its second one creates a table of this name
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'dl_meta', DUCKLAKE_VERSION '2.0-dev1',
@@ -48,6 +51,12 @@ statement error
 DETACH dl_meta
 ----
 database not found
+
+# the first batch is in the file, a backup copied over it finds no log beside it
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}.db.wal')
+----
+0
 
 # the transaction of a failed ATTACH that goes on and commits
 statement ok

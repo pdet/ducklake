@@ -2086,7 +2086,7 @@ bool DuckLakeCatalog::UnregisterCatalog(bool undo_attach) {
 		metadata_database = AttachedDatabase::TryGetReference(entry->second);
 		auto &db_manager = DatabaseManager::Get(GetDatabase());
 		if (metadata_database && db_manager.DetachInternal(MetadataDatabaseName(), metadata_database.get())) {
-			metadata_database->MarkDetached(DatabaseCloseAction::SKIP_CHECKPOINT);
+			metadata_database->MarkDetached(DatabaseCloseAction::TRY_CHECKPOINT);
 		}
 	}
 	metadata_databases.erase(entry);
