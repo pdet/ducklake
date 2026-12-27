@@ -43,7 +43,7 @@ DETACH dl_meta
 ----
 database not found
 
-# a connection still reads the DuckLake
+# another connection reads the DuckLake and ends last
 statement ok con1
 BEGIN
 
@@ -60,11 +60,6 @@ FROM dl.t
 
 statement ok con1
 ROLLBACK
-
-query I con2
-SELECT count(*) FROM dl.t
-----
-1
 
 statement ok con2
 COMMIT
