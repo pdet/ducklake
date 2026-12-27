@@ -3054,22 +3054,17 @@ static string SnapshotTableRebuildSql(const DuckLakeMetadataManager::V2_0Snapsho
 	string result;
 	auto rebuild_table = table.name + "_rebuild";
 	auto old_table = table.name + "_old";
-	if (table.has_table && table.has_branch_column) {
-		// the rebuilt table is in place, only the leftovers remain
+	bool in_place = table.has_table && table.has_branch_column;
+	if (in_place || table.old_has_branch_column) {
+		// the rebuilt table is in place or moves back from its old name, only the leftovers remain
 		if (table.has_rebuild) {
 			result += StringUtil::Format("DROP TABLE {METADATA_CATALOG}.%s;\n", rebuild_table);
 		}
-		if (table.has_old) {
+		if (!in_place) {
+			result += StringUtil::Format("ALTER TABLE {METADATA_CATALOG}.%s RENAME TO %s;\n", old_table, table.name);
+		} else if (table.has_old) {
 			result += StringUtil::Format("DROP TABLE {METADATA_CATALOG}.%s;\n", old_table);
 		}
-		return result;
-	}
-	if (table.old_has_branch_column) {
-		// the old table is a rebuilt one, so it moves back with the branch of each row
-		if (table.has_rebuild) {
-			result += StringUtil::Format("DROP TABLE {METADATA_CATALOG}.%s;\n", rebuild_table);
-		}
-		result += StringUtil::Format("ALTER TABLE {METADATA_CATALOG}.%s RENAME TO %s;\n", old_table, table.name);
 		return result;
 	}
 	bool changes = table.name == "ducklake_snapshot_changes";
