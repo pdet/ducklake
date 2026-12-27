@@ -1,0 +1,76 @@
+# name: test/sql/migration/postgres_migration_attached_metadata.test
+# description: a migration that is tried again keeps the inlined rows of a Postgres catalog that was attached before
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS attached_before CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'attached_before', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+SET ducklake_max_retry_count = 1
+
+# each try renames the columns of the inlined rows before it is refused, the next one reads their names again
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', METADATA_SCHEMA 'attached_before',
+    AUTOMATIC_MIGRATION TRUE)
+----
+holds rows and the migration to 2.0 converts no inlined rows
+
+statement ok
+SET ducklake_max_retry_count = 0
+
+# the server refuses the last statement of the migration to 1.1 for a while
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE attached_before.ducklake_metadata
+    ADD CONSTRAINT reject_version_update CHECK (key <> ''version'') NOT VALID')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', METADATA_SCHEMA 'attached_before',
+    AUTOMATIC_MIGRATION TRUE, DUCKLAKE_VERSION '1.1')
+----
+reject_version_update
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE attached_before.ducklake_metadata DROP CONSTRAINT reject_version_update')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', METADATA_SCHEMA 'attached_before',
+    AUTOMATIC_MIGRATION TRUE, DUCKLAKE_VERSION '1.1')
+
+query I
+FROM dl.t
+----
+1
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA attached_before CASCADE')
