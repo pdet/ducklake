@@ -23,6 +23,39 @@ another transaction has flushed the inlined data
 statement ok con1
 ROLLBACK
 
+# a flush that began before the last insert leaves the row of that insert inlined
+statement ok
+INSERT INTO dl.inlined VALUES (5)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+SELECT * FROM dl.inlined
+
+statement ok
+INSERT INTO dl.inlined VALUES (6)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dl.inlined WHERE i = 5
+
+statement ok con2
+CALL ducklake_flush_inlined_data('dl', table_name => 'inlined')
+
+statement ok con2
+COMMIT
+
+statement error con1
+SELECT count(*) FROM dl.inlined
+----
+another transaction has flushed the inlined data
+
+statement ok con1
+ROLLBACK
+
 # the delete is inlined, writes a delete file or drops the data file
 foreach rows 2 12 20
 

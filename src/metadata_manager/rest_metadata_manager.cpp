@@ -639,10 +639,19 @@ vector<DuckLakeInlinedTableInfo> RESTMetadataManager::GetInlinedDataTables(const
 }
 
 bool RESTMetadataManager::InlinedRowsFlushedAfterSnapshot(TableIndex table_id, DuckLakeSnapshot snapshot) {
+	auto inlined_table_name = InlinedTableName(table_id, snapshot.schema_version);
+	auto missing_rows = transaction.GetInlinedDeletes(table_id, inlined_table_name)->rows;
 	// the server returns the inlined rows of the snapshot that no flush has moved
 	RESTInlinedRowsKey key {RESTInlinedRowsKind::SCAN, 0, snapshot.snapshot_id, table_id.index};
 	auto inlined_data = FetchInlinedRows(key, snapshot, snapshot)->rows;
-	return !inlined_data || inlined_data->rows.rows.rows->Count() == 0;
+	if (inlined_data) {
+		lock_guard<mutex> read_guard(inlined_data->read_lock);
+		for (auto &row : inlined_data->rows.rows.rows->Rows()) {
+			// the first column is the row id
+			missing_rows.erase(row.GetValue(0).GetValue<idx_t>());
+		}
+	}
+	return !missing_rows.empty();
 }
 
 vector<DuckLakeSnapshotInfo> RESTMetadataManager::GetAllSnapshots(const DuckLakeSnapshotFilter &filter) {
